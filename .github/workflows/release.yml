@@ -246,7 +246,7 @@ jobs:
 
       - name: Attest build provenance (public repos only; free tier)
         if: github.event.repository.private == false
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/v${{ needs.plan.outputs.version }}/*
 
