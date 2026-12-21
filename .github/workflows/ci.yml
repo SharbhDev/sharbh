@@ -491,7 +491,7 @@ jobs:
         run: cargo test -p srx-mobile --test abi_parity
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -518,7 +518,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
