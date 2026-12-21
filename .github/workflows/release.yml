@@ -117,7 +117,7 @@ jobs:
           --out dist/v${{ needs.plan.outputs.version }}
 
       - name: Upload Linux and Windows artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-linux-windows
           path: dist/v${{ needs.plan.outputs.version }}/*
@@ -150,7 +150,7 @@ jobs:
           --out dist/v${{ needs.plan.outputs.version }}
 
       - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-macos
           path: dist/v${{ needs.plan.outputs.version }}/*
@@ -201,7 +201,7 @@ jobs:
           --out dist/v${{ needs.plan.outputs.version }}
 
       - name: Upload Windows MSI artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-windows-msi-${{ matrix.arch }}
           path: dist/v${{ needs.plan.outputs.version }}/*.msi
@@ -251,7 +251,7 @@ jobs:
           subject-path: dist/v${{ needs.plan.outputs.version }}/*
 
       - name: Upload assembled release bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-bundle
           path: dist/v${{ needs.plan.outputs.version }}
