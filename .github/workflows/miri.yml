@@ -40,7 +40,7 @@ jobs:
           ./target/debug/srx-verify miri --audit-safety --workspace . --json
 
       - name: Install nightly Rust toolchain with Miri
-        uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # nightly
         with:
           toolchain: nightly
           components: miri, rust-src
