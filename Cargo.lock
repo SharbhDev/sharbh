@@ -2195,7 +2195,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.10",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -2549,7 +2549,7 @@ dependencies = [
  "cc",
  "memchr",
  "rustc_version",
- "toml 1.2.3+spec-1.1.0",
+ "toml",
  "vswhom",
  "winreg",
 ]
@@ -9294,15 +9294,6 @@ dependencies = [
 
 [[package]]
 name = "serde_spanned"
-version = "0.6.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "serde_spanned"
 version = "1.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
@@ -9753,7 +9744,7 @@ dependencies = [
  "srx-tui",
  "srx-web",
  "srx-wit",
- "toml 0.8.23",
+ "toml",
  "uuid",
 ]
 
@@ -9794,7 +9785,7 @@ dependencies = [
  "subtle",
  "thiserror 2.0.21",
  "tokio",
- "toml 0.8.23",
+ "toml",
  "uuid",
  "zeroize",
 ]
@@ -9838,7 +9829,7 @@ dependencies = [
  "subtle",
  "thiserror 2.0.21",
  "tokio",
- "toml 0.8.23",
+ "toml",
  "uuid",
  "zbus 5.19.0",
  "zeroize",
@@ -9997,7 +9988,7 @@ dependencies = [
  "srx-proto",
  "subtle",
  "thiserror 2.0.21",
- "toml 0.8.23",
+ "toml",
  "toml_edit 0.22.27",
  "uuid",
  "zeroize",
@@ -10030,7 +10021,7 @@ dependencies = [
  "srx-proto",
  "srx-sys",
  "thiserror 2.0.21",
- "toml 0.8.23",
+ "toml",
 ]
 
 [[package]]
@@ -10074,7 +10065,7 @@ dependencies = [
  "srx-sys",
  "thiserror 2.0.21",
  "tokio",
- "toml 0.8.23",
+ "toml",
 ]
 
 [[package]]
@@ -10209,7 +10200,7 @@ dependencies = [
  "subtle",
  "thiserror 2.0.21",
  "tokio",
- "toml 0.8.23",
+ "toml",
  "zeroize",
 ]
 
@@ -10229,7 +10220,7 @@ dependencies = [
  "srx-store",
  "subtle",
  "thiserror 2.0.21",
- "toml 0.8.23",
+ "toml",
  "uuid",
  "zeroize",
 ]
@@ -10302,7 +10293,7 @@ dependencies = [
  "serde",
  "sha2 0.10.9",
  "thiserror 2.0.21",
- "toml 0.8.23",
+ "toml",
 ]
 
 [[package]]
@@ -11103,25 +11094,13 @@ dependencies = [
 
 [[package]]
 name = "toml"
-version = "0.8.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362"
-dependencies = [
- "serde",
- "serde_spanned 0.6.9",
- "toml_datetime 0.6.11",
- "toml_edit 0.22.27",
-]
-
-[[package]]
-name = "toml"
 version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
 dependencies = [
  "indexmap 2.15.0",
  "serde_core",
- "serde_spanned 1.1.3",
+ "serde_spanned",
  "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
  "toml_writer",
@@ -11133,9 +11112,6 @@ name = "toml_datetime"
 version = "0.6.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "22cddaf88f4fbc13c51aebbf5f8eceb5c7c5a9da2ac40a13519eb5b0a0e8f11c"
-dependencies = [
- "serde",
-]
 
 [[package]]
 name = "toml_datetime"
@@ -11153,8 +11129,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a"
 dependencies = [
  "indexmap 2.15.0",
- "serde",
- "serde_spanned 0.6.9",
  "toml_datetime 0.6.11",
  "toml_write",
  "winnow 0.7.15",
