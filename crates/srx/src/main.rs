@@ -57,7 +57,8 @@ use std::process::ExitCode;
 #[command(
     name = "srx",
     version,
-    about = "Unified Sharbh terminal UI (TTY) and scriptable CLI (subcommands or piped output)."
+    about = "Unified Sharbh terminal UI (TTY) and scriptable CLI (subcommands or piped output).",
+    subcommand_precedence_over_arg = true
 )]
 struct Cli {
     /// Override active built-in theme slug (e.g. sharbh-dark, patra-light, shulni, prangri, hc-dark).
@@ -106,14 +107,19 @@ struct Cli {
     #[arg(short = 'w', long = "wait")]
     wait: bool,
     /// Add paths to the currently open window (Zed parity).
-    #[arg(long = "add")]
+    #[arg(short = 'a', long = "add")]
     add: bool,
     /// Open paths in a new window (Zed parity).
     #[arg(short = 'n', long = "new")]
     new_window: bool,
-    /// Diff two file paths side by side (Zed parity).
-    #[arg(long = "diff", num_args = 2, value_names = ["LEFT", "RIGHT"])]
-    diff: Option<Vec<String>>,
+    /// Diff two file paths side by side (repeatable, Zed parity).
+    #[arg(
+        long = "diff",
+        num_args = 2,
+        value_names = ["LEFT", "RIGHT"],
+        action = clap::ArgAction::Append
+    )]
+    diff: Vec<String>,
     /// Files, `path[:line[:col]]`, `-` (stdin), or `ssh://...` remote URIs to open.
     #[arg(value_name = "TARGET")]
     targets: Vec<String>,
@@ -1269,13 +1275,14 @@ fn theme_telemetry_json(ctx: &CliThemeContext) -> serde_json::Value {
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let Some(command) = cli.command else {
-        if cli.wait || cli.add || cli.new_window || cli.diff.is_some() || !cli.targets.is_empty() {
+        if cli.wait || cli.add || cli.new_window || !cli.diff.is_empty() || !cli.targets.is_empty()
+        {
             let plan = match open_cli::build_open_dispatch_plan(
                 &cli.targets,
                 cli.wait,
                 cli.add,
                 cli.new_window,
-                cli.diff.as_deref(),
+                &cli.diff,
             ) {
                 Ok(p) => p,
                 Err(msg) => {
@@ -1283,21 +1290,42 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     return Ok(ExitCode::from(2));
                 }
             };
-            let stdin_bytes = if plan
+            let stdin_capture = if plan
                 .targets
                 .iter()
                 .any(|t| matches!(t, open_cli::OpenTarget::Stdin))
                 && !std::io::stdin().is_terminal()
             {
-                Some(open_cli::read_bounded_stdin_len()?)
+                match open_cli::read_bounded_stdin() {
+                    Ok(cap) => Some(cap),
+                    Err(msg) => {
+                        eprintln!("ERROR: {msg}");
+                        return Ok(ExitCode::from(2));
+                    }
+                }
             } else {
                 None
             };
+            let ui_argv = open_cli::build_ui_launch_argv(
+                &plan,
+                &open_cli::UiLaunchOptions {
+                    state_dir: cli.state_dir.clone(),
+                    theme: cli.theme.clone(),
+                    font_profile: cli.font_profile.clone(),
+                    cvd_safe: cli.cvd_safe,
+                    add_dirs: cli.add_dirs.clone(),
+                },
+            );
             if cli.output_format.eq_ignore_ascii_case("json") {
                 let mut value =
                     serde_json::to_value(&plan).map_err(|e| format!("JSON encode error: {e}"))?;
-                if let (Some(bytes), Some(obj)) = (stdin_bytes, value.as_object_mut()) {
-                    obj.insert("stdin_bytes".to_owned(), serde_json::json!(bytes));
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("ui_argv".to_owned(), serde_json::json!(ui_argv));
+                    if let Some(ref cap) = stdin_capture {
+                        obj.insert("stdin_bytes".to_owned(), serde_json::json!(cap.bytes));
+                        obj.insert("stdin_lines".to_owned(), serde_json::json!(cap.lines));
+                        obj.insert("stdin_sha256".to_owned(), serde_json::json!(cap.sha256));
+                    }
                 }
                 println!(
                     "{}",
@@ -1306,14 +1334,17 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 );
             } else {
                 println!(
-                    "open plan: targets={} diff={} wait={} add={} new={}{}",
+                    "open plan: targets={} diffs={} wait={} add={} new={}{}",
                     plan.targets.len(),
-                    plan.diff_pair.is_some(),
+                    plan.diff_pairs.len(),
                     plan.wait,
                     plan.add_to_window,
                     plan.new_window,
-                    stdin_bytes
-                        .map(|n| format!(" stdin_bytes={n}"))
+                    stdin_capture
+                        .map(|c| format!(
+                            " stdin_bytes={} stdin_lines={} stdin_sha256={}",
+                            c.bytes, c.lines, c.sha256
+                        ))
                         .unwrap_or_default()
                 );
             }
@@ -1415,6 +1446,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         println!();
         return Ok(ExitCode::SUCCESS);
     };
+
+    if cli.wait || cli.add || cli.new_window || !cli.diff.is_empty() || !cli.targets.is_empty() {
+        eprintln!(
+            "ERROR: open flags (--wait, --diff, --add, --new) and targets cannot combine with a subcommand"
+        );
+        return Ok(ExitCode::from(2));
+    }
 
     let repo_hint = match command.as_ref() {
         Commands::Core(CoreCommands::Config { action }) => match action.as_ref() {
