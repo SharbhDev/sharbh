@@ -1,12 +1,18 @@
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use srx_sandbox_sys::{JailPlan, spawn_confined_process, terminate_process_group};
 use srx_sandbox_sys::{
     SbplConfig, generate_sbpl_profile, probe_host_sandbox, scrub_child_env,
     validate_windows_batch_args,
 };
 use std::collections::BTreeMap;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::time::Duration;
+
+#[test]
+fn child_process_handle_is_send() {
+    fn assert_send<T: Send>() {}
+    assert_send::<srx_sandbox_sys::ChildProcessHandle>();
+}
 
 #[test]
 fn host_probe_reports_os_and_arch() {
@@ -139,6 +145,43 @@ fn spawn_and_terminate_process_group() -> Result<(), Box<dyn std::error::Error>>
     })?;
     let _ = exited.wait()?;
     terminate_process_group(&mut exited, Duration::from_millis(10))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_spawn_and_terminate_job_object() -> Result<(), Box<dyn std::error::Error>> {
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let mut env = BTreeMap::new();
+    env.insert("SystemRoot".to_owned(), sys_root.clone());
+    env.insert("GITHUB_TOKEN".to_owned(), "ghp_should_not_exist".to_owned());
+
+    let mut handle = spawn_confined_process(&JailPlan {
+        worktree_root: std::env::temp_dir().to_string_lossy().into_owned(),
+        read_only_mounts: vec![],
+        writable_dirs: vec![],
+        command: vec![
+            format!(r"{sys_root}\System32\ping.exe"),
+            "-n".to_owned(),
+            "30".to_owned(),
+            "127.0.0.1".to_owned(),
+        ],
+        clean_env: env,
+        deny_network: false,
+        allow_loopback_port: None,
+        allow_loopback_bind: false,
+        allow_network_bind: false,
+        allow_network_inbound: false,
+        allow_udp: false,
+        allow_unix_socket_dir: None,
+        allow_metal: false,
+        metal_cache_dir: None,
+        restrict_socket_umask: false,
+        stdio_piped: false,
+        use_seatbelt_if_available: false,
+    })?;
+    terminate_process_group(&mut handle, Duration::from_millis(50))?;
+    assert!(handle.try_wait()?.is_some());
     Ok(())
 }
 

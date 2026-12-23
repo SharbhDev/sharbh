@@ -27,28 +27,6 @@ pub struct JailPlan {
     pub use_seatbelt_if_available: bool,
 }
 
-#[cfg(windows)]
-#[derive(Debug)]
-struct JobObjectHandle(windows_sys::Win32::Foundation::HANDLE);
-
-#[cfg(windows)]
-#[allow(unsafe_code)]
-// SAFETY: Win32 Job Object HANDLEs are process-wide kernel handles safe to send across threads.
-unsafe impl Send for JobObjectHandle {}
-
-#[cfg(windows)]
-impl Drop for JobObjectHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            #[allow(unsafe_code)]
-            // SAFETY: `self.0` is an owned anonymous Job Object handle created by `CreateJobObjectW`.
-            unsafe {
-                windows_sys::Win32::Foundation::CloseHandle(self.0);
-            }
-        }
-    }
-}
-
 /// Handle to one launched confined child process tree.
 #[derive(Debug)]
 pub struct ChildProcessHandle {
@@ -56,7 +34,7 @@ pub struct ChildProcessHandle {
     #[cfg(unix)]
     pub pgid: i32,
     #[cfg(windows)]
-    job: Option<JobObjectHandle>,
+    job: Option<std::os::windows::io::OwnedHandle>,
     child: std::process::Child,
 }
 
@@ -245,8 +223,8 @@ pub fn spawn_confined_process(plan: &JailPlan) -> Result<ChildProcessHandle, San
 #[cfg(windows)]
 fn assign_child_kill_on_close_job(
     child: &std::process::Child,
-) -> Result<JobObjectHandle, SandboxSysError> {
-    use std::os::windows::io::AsRawHandle;
+) -> Result<std::os::windows::io::OwnedHandle, SandboxSysError> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -262,7 +240,9 @@ fn assign_child_kill_on_close_job(
             std::io::Error::last_os_error()
         )));
     }
-    let handle = JobObjectHandle(job);
+    #[allow(unsafe_code)]
+    // SAFETY: `job` is a non-null owned Win32 Job Object handle returned by `CreateJobObjectW`.
+    let handle = unsafe { OwnedHandle::from_raw_handle(job) };
     let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = {
         #[allow(unsafe_code)]
         // SAFETY: All-zero initialization is valid for this Win32 POD struct.
@@ -274,10 +254,10 @@ fn assign_child_kill_on_close_job(
     let info_len = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
         .map_err(|_| SandboxSysError::SpawnFailed("job info size overflow".into()))?;
     #[allow(unsafe_code)]
-    // SAFETY: `info` is properly initialized and `handle.0` is a valid Job Object handle.
+    // SAFETY: `info` is properly initialized and `handle` is a valid Job Object handle.
     let set_ok = unsafe {
         SetInformationJobObject(
-            handle.0,
+            handle.as_raw_handle(),
             JobObjectExtendedLimitInformation,
             (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
             info_len,
@@ -291,7 +271,8 @@ fn assign_child_kill_on_close_job(
     }
     #[allow(unsafe_code)]
     // SAFETY: `child.as_raw_handle()` is a live process handle owned by `child`.
-    let assign_ok = unsafe { AssignProcessToJobObject(handle.0, child.as_raw_handle()) };
+    let assign_ok =
+        unsafe { AssignProcessToJobObject(handle.as_raw_handle(), child.as_raw_handle()) };
     if assign_ok == 0 {
         return Err(SandboxSysError::SpawnFailed(format!(
             "AssignProcessToJobObject failed: {}",
@@ -356,11 +337,14 @@ pub fn terminate_process_group(
     }
     #[cfg(windows)]
     {
+        use std::os::windows::io::AsRawHandle;
         let _ = grace;
         if let Some(job) = &handle.job {
             #[allow(unsafe_code)]
-            // SAFETY: `job.0` is a valid owned Job Object handle assigned to the child tree.
-            let _ = unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(job.0, 1) };
+            // SAFETY: `job` is a valid owned Job Object handle assigned to the child tree.
+            let _ = unsafe {
+                windows_sys::Win32::System::JobObjects::TerminateJobObject(job.as_raw_handle(), 1)
+            };
         }
         let _ = handle.child.kill();
         let _ = handle.wait();
