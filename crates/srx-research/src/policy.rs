@@ -266,7 +266,9 @@ pub fn contains_word(haystack: &str, needle: &str) -> bool {
 /// Load local consultation timestamps from `.srx/research-ledger.json`.
 pub fn load_ledger(root: &Path) -> JsonValue {
     let path = root.join(LEDGER_REL_PATH);
-    let Ok(text) = fs::read_to_string(&path) else {
+    let Ok(text) =
+        crate::fetch::read_bounded_utf8_nofollow(&path, crate::fetch::MAX_RESEARCH_DOC_BYTES)
+    else {
         let mut obj = JsonValue::empty_object();
         obj.set("schema", JsonValue::String(POLICY_VERSION.to_owned()));
         obj.set("entries", JsonValue::empty_object());
@@ -313,9 +315,70 @@ pub fn record_ledger_consultation(root: &Path, class: &str, query: &str) -> Resu
 
     let path = root.join(LEDGER_REL_PATH);
     if let Some(parent) = path.parent() {
+        crate::fetch::reject_if_symlink(parent)?;
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
     }
-    fs::write(&path, ledger.to_pretty_string())
-        .map_err(|e| format!("failed to write {}: {e}", path.display()))
+    crate::fetch::write_file_atomic(&path, ledger.to_pretty_string().as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_tmp_dir(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!("srx-research-policy-{label}-{}-{nanos}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn ledger_round_trip_writes_atomically() {
+        let dir = unique_tmp_dir("roundtrip");
+        let res = record_ledger_consultation(&dir, "arxiv-listing", "transformer kv cache");
+        assert!(res.is_ok(), "expected ledger write ok: {res:?}");
+        let ledger = load_ledger(&dir);
+        let key = ledger_key("arxiv-listing", "transformer kv cache");
+        let observed = ledger.get("entries").and_then(|e| e.get_u64(&key));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(observed.is_some(), "expected recorded timestamp in ledger");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ledger_rejects_symlink_target_and_symlink_read() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_tmp_dir("symlink");
+        let srx_dir = dir.join(".srx");
+        let _ = fs::create_dir_all(&srx_dir);
+        let real = dir.join("real.json");
+        let _ = fs::write(
+            &real,
+            r#"{"schema":"sharbh.reuse-policy/v1","entries":{"arxiv-listing::test":123}}"#,
+        );
+        let link = dir.join(LEDGER_REL_PATH);
+        let _ = symlink(&real, &link);
+
+        let loaded = load_ledger(&dir);
+        assert!(
+            loaded
+                .get("entries")
+                .and_then(|e| e.get_u64("arxiv-listing::test"))
+                .is_none(),
+            "expected symlinked ledger to be ignored"
+        );
+        let write_res = record_ledger_consultation(&dir, "arxiv-listing", "test");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            write_res.is_err(),
+            "expected symlinked ledger destination to fail closed"
+        );
+    }
 }
