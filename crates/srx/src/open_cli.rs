@@ -196,17 +196,20 @@ impl PathCheckFs for OsPathCheckFs {
 
 fn rel_for_policy(path: &Path) -> String {
     let raw = path.to_string_lossy();
-    let trimmed = raw.trim();
-    if let Some(idx) = trimmed.find("/.git/") {
-        return trimmed[idx + 1..].to_owned();
+    #[cfg(windows)]
+    let normalized = raw.trim().replace('\\', "/");
+    #[cfg(not(windows))]
+    let normalized = raw.trim().to_owned();
+    if let Some(idx) = normalized.find("/.git/") {
+        return normalized[idx + 1..].to_owned();
     }
-    if let Some(idx) = trimmed.find("/.ssh/") {
-        return trimmed[idx + 1..].to_owned();
+    if let Some(idx) = normalized.find("/.ssh/") {
+        return normalized[idx + 1..].to_owned();
     }
-    if let Some(rest) = trimmed.strip_prefix("./") {
+    if let Some(rest) = normalized.strip_prefix("./") {
         return rest.to_owned();
     }
-    trimmed.to_owned()
+    normalized
 }
 
 fn is_protected_local_open_path(path: &Path) -> bool {
@@ -242,10 +245,23 @@ fn is_protected_local_open_path(path: &Path) -> bool {
 
 fn check_linked_worktree_ancestor(path: &Path) -> Result<(), String> {
     let raw = path.to_string_lossy();
-    let Some(idx) = raw.find("/.git/") else {
+    #[cfg(windows)]
+    let found = raw
+        .find("/.git/")
+        .into_iter()
+        .chain(raw.find(r"\.git\"))
+        .min();
+    #[cfg(not(windows))]
+    let found = raw.find("/.git/");
+    let Some(idx) = found else {
         return Ok(());
     };
     let dot_git = Path::new(&raw[..idx + 5]);
+    #[cfg(windows)]
+    let target_rel_owned = raw[idx + 6..].replace('\\', "/");
+    #[cfg(windows)]
+    let target_rel = target_rel_owned.as_str();
+    #[cfg(not(windows))]
     let target_rel = &raw[idx + 6..];
     if let Ok(meta) = std::fs::symlink_metadata(dot_git)
         && meta.file_type().is_file()
@@ -778,16 +794,16 @@ impl OpenTarget {
                 "unsupported URI scheme in `{raw}`; use ssh://[user@]host[:port]/path"
             ));
         }
+        let (drive, rest) = split_windows_drive(raw);
+        if rest.is_empty() {
+            return Err(format!("invalid local open target `{raw}`"));
+        }
         if Path::new(raw).exists() {
             return Ok(Self::LocalFile {
                 path: raw.to_owned(),
                 line: None,
                 col: None,
             });
-        }
-        let (drive, rest) = split_windows_drive(raw);
-        if rest.is_empty() {
-            return Err(format!("invalid local open target `{raw}`"));
         }
         let (path_body, line, col) = split_optional_line_col(rest)?;
         let path = format!("{drive}{path_body}");
