@@ -48,6 +48,29 @@ const UNIX_O_NOFOLLOW: i32 = 0o400000;
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0;
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x0800;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
 /// Maximum accepted byte length for a data-only JSON theme document (`FF-064`).
 pub const MAX_THEME_JSON_BYTES: usize = 65_536;
 
@@ -794,7 +817,7 @@ fn read_user_config_bounded(path: &std::path::Path) -> Option<String> {
         use std::os::unix::fs::OpenOptionsExt;
         OpenOptions::new()
             .read(true)
-            .custom_flags(UNIX_O_NOFOLLOW)
+            .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK)
             .open(path)
             .ok()?
     };
@@ -803,6 +826,13 @@ fn read_user_config_bounded(path: &std::path::Path) -> Option<String> {
     let meta = file.metadata().ok()?;
     if !meta.file_type().is_file() || meta.len() > MAX_USER_CONFIG_BYTES {
         return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.dev(), meta.ino()) != (pre.dev(), pre.ino()) {
+            return None;
+        }
     }
     let mut buf = Vec::new();
     file.take(MAX_USER_CONFIG_BYTES.saturating_add(1))
@@ -860,4 +890,43 @@ pub fn detect_runtime_theme(
     let (resolved, output_cap, icon_mode, _) =
         detect_runtime_theme_with_options(cli_theme, cli_cvd_safe, ascii_icons, false);
     (resolved, output_cap, icon_mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_user_config_bounded_enforces_cap_and_rejects_symlinks() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-tui-theme-cfg-{}-{nanos}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let ok = dir.join("config.toml");
+        let big = dir.join("big.toml");
+        fs::write(&ok, "theme = \"sharbh-dark\"\n").unwrap_or_else(|e| panic!("write ok: {e}"));
+        fs::write(&big, "x".repeat((MAX_USER_CONFIG_BYTES as usize) + 64))
+            .unwrap_or_else(|e| panic!("write big: {e}"));
+
+        assert_eq!(
+            read_user_config_bounded(&ok).as_deref(),
+            Some("theme = \"sharbh-dark\"\n")
+        );
+        assert!(read_user_config_bounded(&big).is_none());
+        assert!(read_user_config_bounded(&dir).is_none());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.toml");
+            std::os::unix::fs::symlink(&ok, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(read_user_config_bounded(&link).is_none());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
