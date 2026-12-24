@@ -86,11 +86,21 @@ fn create_temp_file(path: &Path) -> Result<std::fs::File, LlmError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32;
+        opts.mode(0o600).custom_flags(flags);
     }
-    opts.open(path).map_err(|e| LlmError::TransportFailed {
+    let file = opts.open(path).map_err(|e| LlmError::TransportFailed {
         detail: format!("create temp file {}: {e}", path.display()),
-    })
+    })?;
+    let meta = file.metadata().map_err(|e| LlmError::TransportFailed {
+        detail: format!("fstat temp file {}: {e}", path.display()),
+    })?;
+    if !meta.file_type().is_file() {
+        return Err(LlmError::TransportFailed {
+            detail: format!("temp file {} is not a regular file", path.display()),
+        });
+    }
+    Ok(file)
 }
 
 /// Integrity sidecar persisted as `<weights>/<sha256_hex>/sidecar.json`.
@@ -1077,6 +1087,17 @@ fn open_regular_nofollow(path: &Path) -> Result<std::fs::File, LlmError> {
     }
     #[cfg(not(unix))]
     {
+        let link_meta =
+            std::fs::symlink_metadata(path).map_err(|e| LlmError::WeightDigestMismatch {
+                expected: "regular non-symlink file".to_owned(),
+                actual: e.to_string(),
+            })?;
+        if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+            return Err(LlmError::WeightDigestMismatch {
+                expected: "regular non-symlink file".to_owned(),
+                actual: "symlink or non-regular file".to_owned(),
+            });
+        }
         let file = std::fs::File::open(path).map_err(|e| LlmError::WeightDigestMismatch {
             expected: "readable file".to_owned(),
             actual: e.to_string(),
@@ -1153,5 +1174,35 @@ fn check_free_disk_space(dir: &Path, file_size_bytes: u64) -> Result<(), LlmErro
     {
         let _ = (dir, file_size_bytes);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_temp_file_enforces_create_new_and_rejects_symlinks() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-llm-cas-tmp-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let p = dir.join("stage.tmp");
+        assert!(create_temp_file(&p).is_ok());
+        assert!(create_temp_file(&p).is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.tmp");
+            std::os::unix::fs::symlink(&p, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(create_temp_file(&link).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
