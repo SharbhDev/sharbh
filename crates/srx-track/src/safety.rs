@@ -151,10 +151,10 @@ pub(crate) fn atomic_write_nofollow(
     restrictive_mode: bool,
 ) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(path)
-        && (meta.file_type().is_symlink() || meta.file_type().is_dir())
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
         return Err(format!(
-            "refusing to overwrite symlink or directory: {}",
+            "refusing to overwrite symlink or non-regular file: {}",
             path.display()
         ));
     }
@@ -162,8 +162,24 @@ pub(crate) fn atomic_write_nofollow(
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
+    if let Ok(pmeta) = fs::symlink_metadata(parent)
+        && (pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir())
+    {
+        return Err(format!(
+            "refusing symlink or non-directory parent: {}",
+            parent.display()
+        ));
+    }
     fs::create_dir_all(parent)
         .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+    let pmeta = fs::symlink_metadata(parent)
+        .map_err(|e| format!("failed to inspect {}: {e}", parent.display()))?;
+    if pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir() {
+        return Err(format!(
+            "refusing symlink or non-directory parent: {}",
+            parent.display()
+        ));
+    }
 
     let file_name = path
         .file_name()
@@ -179,7 +195,8 @@ pub(crate) fn atomic_write_nofollow(
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         let mode = if restrictive_mode { 0o600 } else { 0o644 };
-        opts.custom_flags(unix_o_nofollow()).mode(mode);
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock())
+            .mode(mode);
     }
     #[cfg(not(unix))]
     let _ = restrictive_mode;
@@ -187,6 +204,14 @@ pub(crate) fn atomic_write_nofollow(
     let mut file = opts
         .open(&tmp)
         .map_err(|e| format!("failed to create temp file {}: {e}", tmp.display()))?;
+    let tmp_meta = file
+        .metadata()
+        .map_err(|e| format!("failed to stat temp file {}: {e}", tmp.display()))?;
+    if !tmp_meta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("refusing non-regular temp file: {}", tmp.display()));
+    }
 
     let write_res = file
         .write_all(data)
@@ -200,11 +225,11 @@ pub(crate) fn atomic_write_nofollow(
     }
 
     if let Ok(meta) = fs::symlink_metadata(path)
-        && (meta.file_type().is_symlink() || meta.file_type().is_dir())
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
         let _ = fs::remove_file(&tmp);
         return Err(format!(
-            "refusing to overwrite symlink or directory: {}",
+            "refusing to overwrite symlink or non-regular file: {}",
             path.display()
         ));
     }
@@ -472,4 +497,44 @@ pub(crate) fn escape_curl_config_value(val: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_nofollow_writes_regular_and_rejects_symlinks() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("srx-track-safety-{}-{stamp}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            panic!("mkdir failed: {e}");
+        }
+        let target = dir.join("out.json");
+        if let Err(e) = atomic_write_nofollow(&target, b"{}\n", true) {
+            panic!("atomic write failed: {e}");
+        }
+        assert_eq!(fs::read(&target).ok().as_deref(), Some(&b"{}\n"[..]));
+
+        #[cfg(unix)]
+        {
+            let link_file = dir.join("link.json");
+            if let Err(e) = std::os::unix::fs::symlink(&target, &link_file) {
+                panic!("symlink file failed: {e}");
+            }
+            assert!(atomic_write_nofollow(&link_file, b"{}", true).is_err());
+
+            let link_dir = dir.join("link-dir");
+            if let Err(e) = std::os::unix::fs::symlink(&dir, &link_dir) {
+                panic!("symlink dir failed: {e}");
+            }
+            assert!(atomic_write_nofollow(&link_dir.join("x.json"), b"{}", true).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
