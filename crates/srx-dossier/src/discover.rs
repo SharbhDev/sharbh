@@ -81,8 +81,10 @@ pub fn validate_alias_relative_link(link: &str) -> Result<(), String> {
 
 pub fn discover_repo(root: &Path, offline: bool, limit: usize) -> Result<DiscoverReport, String> {
     let sources_path = root.join("dossiers/sources.md");
-    let sources_text = fs::read_to_string(&sources_path)
-        .map_err(|e| format!("failed to read {}: {e}", sources_path.display()))?;
+    let sources_text = crate::refresh::read_regular_utf8_capped(
+        &sources_path,
+        crate::refresh::MAX_DOSSIER_FILE_BYTES,
+    )?;
 
     let parsed = parse_sources_md(root, &sources_text)?;
     let sources = parsed.sources;
@@ -345,7 +347,9 @@ pub fn parse_sources_md(root: &Path, text: &str) -> Result<ParsedSources, String
 fn collect_cataloged_repos(root: &Path) -> Result<HashSet<String>, String> {
     let mut set = HashSet::new();
     for path in collect_dossier_paths(&root.join("dossiers"))? {
-        if let Ok(text) = fs::read_to_string(&path) {
+        if let Ok(text) =
+            crate::refresh::read_regular_utf8_capped(&path, crate::refresh::MAX_DOSSIER_FILE_BYTES)
+        {
             for repo in extract_all_github_repos(&text) {
                 set.insert(repo.to_ascii_lowercase());
             }

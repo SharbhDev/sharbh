@@ -741,7 +741,9 @@ pub fn extract_meta_field(lines: &[&str], keys: &[&str]) -> Option<String> {
 /// Parse `.gitmodules` into `slug -> owner/repo`.
 pub fn parse_gitmodules(path: &Path) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
-    let Ok(text) = fs::read_to_string(path) else {
+    let Ok(text) =
+        crate::refresh::read_regular_utf8_capped(path, crate::refresh::MAX_DOSSIER_FILE_BYTES)
+    else {
         return map;
     };
     let mut current_path: Option<String> = None;
@@ -759,4 +761,59 @@ pub fn parse_gitmodules(path: &Path) -> BTreeMap<String, String> {
         }
     }
     map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_tmp_dir(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!("srx-dossier-model-{label}-{}-{nanos}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn parse_gitmodules_reads_regular_file() {
+        let dir = unique_tmp_dir("regular");
+        let p = dir.join(".gitmodules");
+        let _ = fs::write(
+            &p,
+            "[submodule \"demo\"]\n\tpath = vendor/demo\n\turl = https://github.com/owner/repo.git\n",
+        );
+
+        let parsed = parse_gitmodules(&p);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(
+            parsed.get("vendor/demo").map(String::as_str),
+            Some("owner/repo")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_gitmodules_rejects_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_tmp_dir("symlink");
+        let real = dir.join("real.gitmodules");
+        let _ = fs::write(
+            &real,
+            "[submodule \"demo\"]\n\tpath = vendor/demo\n\turl = https://github.com/owner/repo.git\n",
+        );
+        let link = dir.join(".gitmodules");
+        let _ = symlink(&real, &link);
+
+        let parsed = parse_gitmodules(&link);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            parsed.is_empty(),
+            "expected symlinked .gitmodules to be rejected"
+        );
+    }
 }

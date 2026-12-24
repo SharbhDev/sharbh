@@ -640,8 +640,10 @@ pub fn check_dossiers_with_check_options(
             continue;
         };
         let rel = format!("dossiers/{slug}/README.md");
-        let text = fs::read_to_string(&path)
-            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let text = crate::refresh::read_regular_utf8_capped(
+            &path,
+            crate::refresh::MAX_DOSSIER_FILE_BYTES,
+        )?;
         let lines: Vec<&str> = text.lines().collect();
 
         // 1. Canonical verdict.
