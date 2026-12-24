@@ -361,12 +361,15 @@ fn redact_secret_assignments(input: &str) -> (String, u32) {
             let sep_idx = lhs.len();
             let sep = &body[sep_idx..sep_idx + 1];
             let trimmed_lhs = lhs.trim();
-            let without_export =
-                if trimmed_lhs.len() >= 7 && trimmed_lhs[..7].eq_ignore_ascii_case("export ") {
-                    trimmed_lhs[7..].trim()
-                } else {
-                    trimmed_lhs
-                };
+            let without_export = if trimmed_lhs
+                .as_bytes()
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"export "))
+            {
+                trimmed_lhs[7..].trim()
+            } else {
+                trimmed_lhs
+            };
             let norm_key = without_export
                 .trim_matches(|c| c == '"' || c == '\'')
                 .to_ascii_lowercase()
@@ -630,4 +633,20 @@ fn walk_import_dir(
         report.imported_files.push(rel_str);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod utf8_scrub_tests {
+    use super::*;
+
+    #[test]
+    fn scrub_bot_secrets_handles_multibyte_utf8_keys_without_panicking() {
+        let matcher = LinearSecretMatcher::new();
+        // Multi-byte UTF-8 key spans byte index 7 ("é" is 2 bytes, so 4 × "é" = 8 bytes).
+        let input = "éééé=supersecretvalue\nEXPORT api_key=supersecretvalue\n";
+        let (scrubbed, count) = scrub_bot_secrets(input, &matcher);
+        assert_eq!(count, 1);
+        assert!(scrubbed.contains("éééé=supersecretvalue\n"));
+        assert!(scrubbed.contains("EXPORT api_key= \"[REDACTED:SRX]\"\n"));
+    }
 }
