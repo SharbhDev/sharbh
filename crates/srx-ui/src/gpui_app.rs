@@ -80,6 +80,124 @@ pub const MAX_WORKTREE_DIFF_BYTES: usize = 256 * 1024;
 pub const MAX_PARSED_HUNKS: usize = 512;
 /// Maximum UTF-8 bytes accepted in a single interactive input buffer (`4 KiB`).
 pub const MAX_INPUT_BUF_BYTES: usize = 4_096;
+/// Maximum size in bytes read from a single `.vscode/*.json` file during passive import (`256 KiB`).
+const MAX_VSCODE_IMPORT_FILE_BYTES: u64 = 256 * 1024;
+/// Maximum workspace root directory entries scanned for `*.code-workspace` files.
+const MAX_VSCODE_WORKSPACE_SCAN_ENTRIES: usize = 4_096;
+
+#[cfg(unix)]
+const fn unix_o_nofollow_flag() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock_flag() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn is_non_symlink_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+}
+
+fn is_non_symlink_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_file())
+}
+
+fn read_vscode_regular_utf8_capped(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+
+    let link_meta = std::fs::symlink_metadata(path).ok()?;
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+        return None;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(unix_o_nofollow_flag() | unix_o_nonblock_flag());
+    }
+    let file = opts.open(path).ok()?;
+    let file_meta = file.metadata().ok()?;
+    if !file_meta.file_type().is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (file_meta.dev(), file_meta.ino()) != (link_meta.dev(), link_meta.ino()) {
+            return None;
+        }
+    }
+    let cap = MAX_VSCODE_IMPORT_FILE_BYTES.saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(cap).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_VSCODE_IMPORT_FILE_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
 
 /// Active keyboard input target inside [`SharbhDesktopView`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4717,64 +4835,72 @@ impl SharbhDesktopView {
                 "no workspace root open for VS Code import".to_owned(),
             ));
         };
-        let mut summary = VsCodeImportUiSummary::default();
-        let settings_path = root.join(".vscode").join("settings.json");
-        if settings_path.is_file()
-            && let Ok(raw) = std::fs::read_to_string(&settings_path)
-        {
-            let imported = srx_kit::import_vscode_settings_jsonc(&raw)?;
-            summary.settings_imported = imported.imported_keys.len();
-            summary.settings_ignored = imported.skipped_keys.len();
-            summary.blocked_security_keys = imported.blocked_security_keys;
-            if let Some(enabled) = imported.minimap_enabled {
-                self.minimap_visible = enabled;
-                let _ = self.shell.ide_mut().settings_search.apply_override(
-                    srx_kit::SettingScope::Workspace,
-                    "editor.minimap.enabled",
-                    srx_kit::SettingValue::Bool(enabled),
-                );
-            }
-            if let Some(enabled) = imported.sticky_scroll_enabled {
-                self.sticky_scroll_visible = enabled;
-                let _ = self.shell.ide_mut().settings_search.apply_override(
-                    srx_kit::SettingScope::Workspace,
-                    "editor.stickyScroll.enabled",
-                    srx_kit::SettingValue::Bool(enabled),
-                );
-            }
-            summary
-                .notes
-                .push("Parsed .vscode/settings.json passively (zero script execution).".to_owned());
+        if !is_non_symlink_dir(&root) {
+            return Err(SurfaceError::Platform(
+                "workspace root must be a non-symlink directory for VS Code import".to_owned(),
+            ));
         }
-        let kb_path = root.join(".vscode").join("keybindings.json");
-        if kb_path.is_file()
-            && let Ok(raw) = std::fs::read_to_string(&kb_path)
-        {
-            let imported = srx_kit::import_vscode_keybindings_jsonc(&raw)?;
-            summary.keybindings_imported = imported.len();
-            for item in imported {
-                if !item.is_removal {
-                    self.shell.ide_mut().keybindings_editor.set_override(
-                        item.command,
-                        item.key,
-                        item.when,
+        let mut summary = VsCodeImportUiSummary::default();
+        let vscode_dir = root.join(".vscode");
+        if is_non_symlink_dir(&vscode_dir) {
+            let settings_path = vscode_dir.join("settings.json");
+            if let Some(raw) = read_vscode_regular_utf8_capped(&settings_path) {
+                let imported = srx_kit::import_vscode_settings_jsonc(&raw)?;
+                summary.settings_imported = imported.imported_keys.len();
+                summary.settings_ignored = imported.skipped_keys.len();
+                summary.blocked_security_keys = imported.blocked_security_keys;
+                if let Some(enabled) = imported.minimap_enabled {
+                    self.minimap_visible = enabled;
+                    let _ = self.shell.ide_mut().settings_search.apply_override(
+                        srx_kit::SettingScope::Workspace,
+                        "editor.minimap.enabled",
+                        srx_kit::SettingValue::Bool(enabled),
                     );
                 }
+                if let Some(enabled) = imported.sticky_scroll_enabled {
+                    self.sticky_scroll_visible = enabled;
+                    let _ = self.shell.ide_mut().settings_search.apply_override(
+                        srx_kit::SettingScope::Workspace,
+                        "editor.stickyScroll.enabled",
+                        srx_kit::SettingValue::Bool(enabled),
+                    );
+                }
+                summary.notes.push(
+                    "Parsed .vscode/settings.json passively (zero script execution).".to_owned(),
+                );
             }
-            summary
-                .notes
-                .push("Parsed .vscode/keybindings.json passively.".to_owned());
-        }
-        if root.join(".vscode").join("tasks.json").is_file() {
-            summary.tasks_detected = 1;
-            summary.notes.push(
-                "Detected .vscode/tasks.json (auto-run denied; use srx ide import-vscode)."
-                    .to_owned(),
-            );
+            let kb_path = vscode_dir.join("keybindings.json");
+            if let Some(raw) = read_vscode_regular_utf8_capped(&kb_path) {
+                let imported = srx_kit::import_vscode_keybindings_jsonc(&raw)?;
+                summary.keybindings_imported = imported.len();
+                for item in imported {
+                    if !item.is_removal {
+                        self.shell.ide_mut().keybindings_editor.set_override(
+                            item.command,
+                            item.key,
+                            item.when,
+                        );
+                    }
+                }
+                summary
+                    .notes
+                    .push("Parsed .vscode/keybindings.json passively.".to_owned());
+            }
+            if is_non_symlink_file(&vscode_dir.join("tasks.json")) {
+                summary.tasks_detected = 1;
+                summary.notes.push(
+                    "Detected .vscode/tasks.json (auto-run denied; use srx ide import-vscode)."
+                        .to_owned(),
+                );
+            }
         }
         if let Ok(entries) = std::fs::read_dir(&root) {
-            for ent in entries.flatten() {
-                if ent.path().extension().and_then(|e| e.to_str()) == Some("code-workspace") {
+            for ent in entries.flatten().take(MAX_VSCODE_WORKSPACE_SCAN_ENTRIES) {
+                if ent
+                    .file_type()
+                    .is_ok_and(|ft| !ft.is_symlink() && ft.is_file())
+                    && ent.path().extension().and_then(|e| e.to_str()) == Some("code-workspace")
+                {
                     summary.workspace_files_detected += 1;
                 }
             }
@@ -11549,3 +11675,79 @@ fn scrub_mcp_call_resp(mut resp: McpCallResp) -> McpCallResp {
 #[cfg(test)]
 #[path = "gpui/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod vscode_import_nofollow_tests {
+    use super::*;
+
+    #[test]
+    fn passive_vscode_import_skips_oversize_files_and_symlinks() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "srx-ui-vscode-hardened-{}-{nanos}",
+            std::process::id()
+        ));
+        let vscode = root.join(".vscode");
+        let _ = std::fs::create_dir_all(&vscode);
+
+        let oversized = format!(
+            "{{\"editor.minimap.enabled\": false, \"pad\": \"{}\"}}",
+            "x".repeat((MAX_VSCODE_IMPORT_FILE_BYTES as usize) + 64)
+        );
+        std::fs::write(vscode.join("settings.json"), oversized)
+            .unwrap_or_else(|e| panic!("write oversized settings: {e}"));
+
+        let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+        view.workspace = WorkspaceWorkbenchState::new(Some(root.clone()));
+        let summary = view
+            .run_passive_vscode_import()
+            .unwrap_or_else(|e| panic!("oversized passive import should skip file: {e}"));
+        assert_eq!(summary.settings_imported, 0);
+
+        #[cfg(unix)]
+        {
+            let outside = std::env::temp_dir().join(format!(
+                "srx-ui-vscode-outside-{}-{nanos}",
+                std::process::id()
+            ));
+            let _ = std::fs::create_dir_all(&outside);
+            let ext_settings = outside.join("settings.json");
+            let ext_tasks = outside.join("tasks.json");
+            let ext_ws = outside.join("demo.code-workspace");
+            std::fs::write(&ext_settings, "{\"editor.minimap.enabled\": false}\n")
+                .unwrap_or_else(|e| panic!("write ext settings: {e}"));
+            std::fs::write(&ext_tasks, "{\"tasks\": []}\n")
+                .unwrap_or_else(|e| panic!("write ext tasks: {e}"));
+            std::fs::write(&ext_ws, "{\"folders\": []}\n")
+                .unwrap_or_else(|e| panic!("write ext workspace: {e}"));
+
+            let _ = std::fs::remove_file(vscode.join("settings.json"));
+            std::os::unix::fs::symlink(&ext_settings, vscode.join("settings.json"))
+                .unwrap_or_else(|e| panic!("symlink settings: {e}"));
+            std::os::unix::fs::symlink(&ext_tasks, vscode.join("tasks.json"))
+                .unwrap_or_else(|e| panic!("symlink tasks: {e}"));
+            std::os::unix::fs::symlink(&ext_ws, root.join("demo.code-workspace"))
+                .unwrap_or_else(|e| panic!("symlink code-workspace: {e}"));
+
+            let sym_summary = view
+                .run_passive_vscode_import()
+                .unwrap_or_else(|e| panic!("symlink passive import: {e}"));
+            assert_eq!(sym_summary.settings_imported, 0);
+            assert_eq!(sym_summary.tasks_detected, 0);
+            assert_eq!(sym_summary.workspace_files_detected, 0);
+
+            let link_root = outside.join("root-link");
+            std::os::unix::fs::symlink(&root, &link_root)
+                .unwrap_or_else(|e| panic!("symlink root: {e}"));
+            view.workspace = WorkspaceWorkbenchState::new(Some(link_root));
+            assert!(view.run_passive_vscode_import().is_err());
+
+            let _ = std::fs::remove_dir_all(&outside);
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
