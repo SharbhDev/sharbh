@@ -474,66 +474,61 @@ fn run_probe(repo_root: &Path, json: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn run_bench(repo_root: &Path, frames: u64, json: bool) -> Result<(), String> {
-    let probe_out = Command::new("cargo")
-        .current_dir(repo_root)
-        .args(["run", "-q", "-p", "srx", "--", "doctor", "--json"])
-        .output()
-        .map_err(|e| format!("Failed to spawn srx doctor --json: {e}"))?;
-    if !probe_out.status.success() {
-        let stderr = String::from_utf8_lossy(&probe_out.stderr);
+fn parse_bounded_json_object(label: &str, output: BoundedProbeOutput) -> Result<String, String> {
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
-            "srx doctor --json failed ({}): {}",
-            probe_out.status,
+            "{label} failed ({}): {}",
+            output.status,
             stderr.trim()
         ));
     }
-    let host_json = String::from_utf8(probe_out.stdout)
-        .map_err(|e| format!("srx doctor --json emitted invalid UTF-8: {e}"))?;
-    let host_trimmed = host_json.trim();
-    if !(host_trimmed.starts_with('{') && host_trimmed.ends_with('}')) {
-        return Err("srx doctor --json did not return a JSON object.".to_owned());
+    if output.stdout_truncated {
+        return Err(format!(
+            "{label} output exceeded {MAX_PROBE_STDOUT_BYTES} bytes."
+        ));
     }
+    let text = String::from_utf8(output.stdout)
+        .map_err(|e| format!("{label} emitted invalid UTF-8: {e}"))?;
+    let trimmed = text.trim();
+    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+        return Err(format!("{label} did not return a JSON object."));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn run_bench(repo_root: &Path, frames: u64, json: bool) -> Result<(), String> {
+    let mut probe_cmd = Command::new("cargo");
+    probe_cmd
+        .current_dir(repo_root)
+        .args(["run", "-q", "-p", "srx", "--", "doctor", "--json"]);
+    let probe_out = run_probe_command_bounded(&mut probe_cmd)
+        .map_err(|e| format!("Failed to run srx doctor --json: {e}"))?;
+    let host_trimmed = parse_bounded_json_object("srx doctor --json", probe_out)?;
 
     let tiers = ["flat", "balanced", "full"];
     let mut results: Vec<(&'static str, String)> = Vec::with_capacity(tiers.len());
     for tier in tiers {
-        let out = Command::new("cargo")
-            .current_dir(repo_root)
-            .args([
-                "run",
-                "-q",
-                "-p",
-                "srx-ui",
-                "--",
-                "--headless-bench",
-                "--frames",
-                &frames.to_string(),
-                "--fidelity-profile",
-                tier,
-                "--backdrop-mode",
-                "auto",
-                "--json",
-            ])
-            .output()
-            .map_err(|e| format!("Failed to spawn srx-ui bench ({tier}): {e}"))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return Err(format!(
-                "srx-ui bench ({tier}) failed ({}): {}",
-                out.status,
-                stderr.trim()
-            ));
-        }
-        let body = String::from_utf8(out.stdout)
-            .map_err(|e| format!("srx-ui bench ({tier}) emitted invalid UTF-8: {e}"))?;
-        let trimmed = body.trim();
-        if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
-            return Err(format!(
-                "srx-ui bench ({tier}) did not return a JSON object."
-            ));
-        }
-        results.push((tier, trimmed.to_owned()));
+        let mut bench_cmd = Command::new("cargo");
+        bench_cmd.current_dir(repo_root).args([
+            "run",
+            "-q",
+            "-p",
+            "srx-ui",
+            "--",
+            "--headless-bench",
+            "--frames",
+            &frames.to_string(),
+            "--fidelity-profile",
+            tier,
+            "--backdrop-mode",
+            "auto",
+            "--json",
+        ]);
+        let out = run_probe_command_bounded(&mut bench_cmd)
+            .map_err(|e| format!("Failed to run srx-ui bench ({tier}): {e}"))?;
+        let trimmed = parse_bounded_json_object(&format!("srx-ui bench ({tier})"), out)?;
+        results.push((tier, trimmed));
     }
 
     if json {
@@ -722,5 +717,55 @@ mod tests {
         assert_eq!(format_rss_mib("1048576"), "1.0");
         assert_eq!(format_rss_mib("16252928"), "15.5");
         assert_eq!(format_rss_mib("null"), "?");
+    }
+
+    #[test]
+    fn parse_bounded_json_object_rejects_truncation_and_non_object() {
+        let ok_status = Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) {
+                &["/C", "exit", "0"][..]
+            } else {
+                &[][..]
+            })
+            .status()
+            .unwrap_or_else(|e| panic!("status: {e}"));
+
+        let ok = parse_bounded_json_object(
+            "bench",
+            BoundedProbeOutput {
+                status: ok_status,
+                stdout: b"  {\"ok\":true} \n".to_vec(),
+                stderr: Vec::new(),
+                stdout_truncated: false,
+            },
+        )
+        .unwrap_or_else(|e| panic!("expected ok: {e}"));
+        assert_eq!(ok, "{\"ok\":true}");
+
+        let trunc_err = parse_bounded_json_object(
+            "bench",
+            BoundedProbeOutput {
+                status: ok_status,
+                stdout: b"{\"ok\":true}".to_vec(),
+                stderr: Vec::new(),
+                stdout_truncated: true,
+            },
+        )
+        .err()
+        .unwrap_or_else(|| panic!("expected truncation error"));
+        assert!(trunc_err.contains("exceeded"));
+
+        let non_obj_err = parse_bounded_json_object(
+            "bench",
+            BoundedProbeOutput {
+                status: ok_status,
+                stdout: b"[]".to_vec(),
+                stderr: Vec::new(),
+                stdout_truncated: false,
+            },
+        )
+        .err()
+        .unwrap_or_else(|| panic!("expected non-object error"));
+        assert!(non_obj_err.contains("JSON object"));
     }
 }
