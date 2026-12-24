@@ -4,11 +4,12 @@ use crate::json::JsonValue;
 use crate::model::{CACHE_DIR_REL_PATH, CACHE_INDEX_REL_PATH, PaperRecord, now_utc_iso, safe_slug};
 use crate::sha256::sha256_hex;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::IpAddr;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 const USER_AGENT: &str = concat!(
     "SharbhResearch/",
@@ -26,7 +27,119 @@ pub const MAX_CACHE_INDEX_BYTES: u64 = 8 * 1024 * 1024;
 /// Maximum allowed committed research document/ledger size (`16 MiB`).
 pub(crate) const MAX_RESEARCH_DOC_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_DOMAIN_SLUG_BYTES: usize = 128;
+const MAX_CMD_STDOUT_BYTES: usize = 64 * 1024;
+const MAX_CMD_STDERR_BYTES: usize = 64 * 1024;
+const CURL_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(70);
+const PDF_EXTRACT_TIMEOUT: Duration = Duration::from_secs(30);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct BoundedCommandOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+}
+
+enum BoundedCommandError {
+    Spawn(std::io::Error),
+    TimedOut,
+    Io(String),
+}
+
+impl BoundedCommandError {
+    fn describe(&self, label: &str) -> String {
+        match self {
+            Self::Spawn(e) => format!("failed to run {label}: {e}"),
+            Self::TimedOut => format!("{label} timed out"),
+            Self::Io(msg) => format!("{label} failed: {msg}"),
+        }
+    }
+}
+
+fn drain_bounded_reader<R: Read>(
+    mut reader: R,
+    max_bytes: usize,
+) -> Result<Vec<u8>, std::io::Error> {
+    let mut out = Vec::with_capacity(max_bytes.min(8 * 1024));
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(out.len());
+                let take = n.min(remaining);
+                out.extend_from_slice(&chunk[..take]);
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+fn run_command_bounded(
+    cmd: &mut Command,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+) -> Result<BoundedCommandOutput, BoundedCommandError> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(BoundedCommandError::Spawn)?;
+    let Some(stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(BoundedCommandError::Io(
+            "stdout pipe unavailable".to_owned(),
+        ));
+    };
+    let Some(stderr_pipe) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(BoundedCommandError::Io(
+            "stderr pipe unavailable".to_owned(),
+        ));
+    };
+
+    let stdout_handle =
+        std::thread::spawn(move || drain_bounded_reader(stdout_pipe, max_stdout_bytes));
+    let stderr_handle =
+        std::thread::spawn(move || drain_bounded_reader(stderr_pipe, max_stderr_bytes));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(BoundedCommandError::TimedOut);
+                }
+                let wait_for = POLL_INTERVAL.min(deadline.saturating_duration_since(now));
+                std::thread::sleep(wait_for);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(BoundedCommandError::Io(e.to_string()));
+            }
+        }
+    };
+
+    let stdout_res = stdout_handle
+        .join()
+        .unwrap_or_else(|_| Err(std::io::Error::other("stdout reader panicked")));
+    let _ = stderr_handle.join();
+    let stdout = stdout_res.map_err(|e| BoundedCommandError::Io(e.to_string()))?;
+    Ok(BoundedCommandOutput { status, stdout })
+}
 
 #[cfg(any(
     target_os = "macos",
@@ -540,32 +653,42 @@ pub fn fetch_paper(root: &Path, paper: &PaperRecord) -> Result<FetchOutcome, Str
         let pdf_str = pdf_file
             .to_str()
             .ok_or_else(|| "non-UTF-8 cache path".to_owned())?;
-        let status = Command::new("curl")
-            .args([
-                "-q",
-                "-sS",
-                "-L",
-                "--fail",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--max-redirs",
-                "5",
-                "--max-filesize",
-                "52428800",
-                "--max-time",
-                "60",
-                "-A",
-                USER_AGENT,
-                "-o",
-                pdf_str,
-                "--",
-                pdf_url,
-            ])
-            .status()
-            .map_err(|e| format!("failed to run curl: {e}"))?;
-        if !status.success() {
+        let mut curl_cmd = Command::new("curl");
+        curl_cmd.args([
+            "-q",
+            "-sS",
+            "-L",
+            "--fail",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "5",
+            "--max-filesize",
+            "52428800",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "60",
+            "-A",
+            USER_AGENT,
+            "-o",
+            pdf_str,
+            "--",
+            pdf_url,
+        ]);
+        let output = run_command_bounded(
+            &mut curl_cmd,
+            CURL_DOWNLOAD_TIMEOUT,
+            MAX_CMD_STDOUT_BYTES,
+            MAX_CMD_STDERR_BYTES,
+        )
+        .map_err(|e| {
+            let _ = fs::remove_file(&pdf_file);
+            e.describe("curl")
+        })?;
+        if !output.status.success() {
             let _ = fs::remove_file(&pdf_file);
             return Err(format!("curl failed downloading {pdf_url}"));
         }
@@ -643,10 +766,14 @@ fn extract_pdf_text(pdf_path: &Path, md_path: &Path) -> Result<String, String> {
     }
 
     // Try poppler `pdftotext` first.
-    if let Ok(out) = Command::new("pdftotext")
-        .args(["-layout", "--", pdf_str, md_str])
-        .output()
-        && out.status.success()
+    let mut pdftotext_cmd = Command::new("pdftotext");
+    pdftotext_cmd.args(["-layout", "--", pdf_str, md_str]);
+    if let Ok(out) = run_command_bounded(
+        &mut pdftotext_cmd,
+        PDF_EXTRACT_TIMEOUT,
+        MAX_CMD_STDOUT_BYTES,
+        MAX_CMD_STDERR_BYTES,
+    ) && out.status.success()
         && fs::symlink_metadata(md_path)
             .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
     {
@@ -677,10 +804,14 @@ except Exception:
     pass
 sys.exit(2)
 ";
-    if let Ok(out) = Command::new("python3")
-        .args(["-c", py_script, pdf_str, md_str])
-        .output()
-        && out.status.success()
+    let mut py_cmd = Command::new("python3");
+    py_cmd.args(["-I", "-c", py_script, pdf_str, md_str]);
+    if let Ok(out) = run_command_bounded(
+        &mut py_cmd,
+        PDF_EXTRACT_TIMEOUT,
+        MAX_CMD_STDOUT_BYTES,
+        MAX_CMD_STDERR_BYTES,
+    ) && out.status.success()
         && fs::symlink_metadata(md_path)
             .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
     {
@@ -765,4 +896,46 @@ fn rel_to_root(root: &Path, path: &Path) -> String {
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drain_bounded_reader_caps_oversized_output() {
+        let payload = vec![b'a'; 20_000];
+        let kept = drain_bounded_reader(payload.as_slice(), 256)
+            .unwrap_or_else(|e| panic!("drain failed: {e}"));
+        assert_eq!(kept.len(), 256);
+    }
+
+    #[test]
+    fn run_command_bounded_enforces_timeout_and_reaps_child() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            let mut c = Command::new(format!(r"{sys_root}\System32\ping.exe"));
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+
+        let started = Instant::now();
+        let res = run_command_bounded(&mut cmd, Duration::from_millis(120), 1_024, 1_024);
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(res, Err(BoundedCommandError::TimedOut)),
+            "hanging command must time out"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "bounded command timeout took too long: {elapsed:?}"
+        );
+    }
 }
