@@ -17,6 +17,18 @@ const MAX_ACCOUNT_ID_BYTES: usize = 128;
 const MAX_BROKER_REF_BYTES: usize = 512;
 const MAX_CLI_FIELD_BYTES: usize = 128;
 
+const fn is_bidi_or_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
+}
+
 /// One broker-backed account entry holding only an opaque secret reference (`FF-030`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountSlot {
@@ -41,7 +53,10 @@ impl MultiAccountRegistry {
     pub fn register(&mut self, slot: AccountSlot) -> Result<(), AgentError> {
         if slot.account_id.trim().is_empty()
             || slot.account_id.len() > MAX_ACCOUNT_ID_BYTES
-            || slot.account_id.chars().any(char::is_control)
+            || slot
+                .account_id
+                .chars()
+                .any(|c| c.is_control() || is_bidi_or_invisible(c))
         {
             return Err(AgentError::PolicyDenied {
                 reason: "invalid account_id".to_owned(),
@@ -67,6 +82,7 @@ impl MultiAccountRegistry {
             || r.chars().any(|c| {
                 c.is_whitespace()
                     || c.is_control()
+                    || is_bidi_or_invisible(c)
                     || matches!(c, ';' | '|' | '&' | '$' | '`' | '<' | '>' | '\\')
             })
         {
@@ -96,10 +112,14 @@ impl MultiAccountRegistry {
 
 fn header_u64(headers: &BTreeMap<String, String>, keys: &[&str]) -> Option<u64> {
     for &wanted in keys {
-        if let Some((_, val)) = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(wanted))
-            && let Ok(parsed) = val.trim().parse::<u64>()
-        {
-            return Some(parsed);
+        if let Some((_, val)) = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(wanted)) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty()
+                && trimmed.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(parsed) = trimmed.parse::<u64>()
+            {
+                return Some(parsed);
+            }
         }
     }
     None
@@ -202,10 +222,17 @@ pub fn evaluate_cli_update(
     ] {
         if val.trim().is_empty()
             || val.len() > MAX_CLI_FIELD_BYTES
+            || val.starts_with('-')
             || val.contains("..")
-            || val
-                .chars()
-                .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\'))
+            || val.chars().any(|c| {
+                c.is_control()
+                    || c.is_whitespace()
+                    || is_bidi_or_invisible(c)
+                    || matches!(
+                        c,
+                        '/' | '\\' | ';' | '|' | '&' | '$' | '`' | '\'' | '"' | '<' | '>'
+                    )
+            })
         {
             return CliUpdateVerdict::Denied {
                 reason: format!("invalid CLI update {label}"),
@@ -252,4 +279,89 @@ pub fn evaluate_cli_update(
         };
     }
     CliUpdateVerdict::Allowed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_proto::{ApprovalDecision, ContentDigest, HardwareSig, SessionId, Sha256Digest};
+
+    fn dummy_approval(expires_ns: i64) -> ApprovalReceipt {
+        ApprovalReceipt {
+            receipt_id: [1u8; 16],
+            host_node_id: [2u8; 32],
+            device_id: [3u8; 16],
+            session_id: SessionId([4u8; 16]),
+            request_id: [5u8; 16],
+            challenge_nonce: [6u8; 32],
+            card_display_digest: Sha256Digest([7u8; 32]),
+            action_digest: ContentDigest([8u8; 32]),
+            decision: ApprovalDecision::ApproveOnce,
+            expires_ns,
+            signature: HardwareSig::Ed25519([9u8; 64]),
+        }
+    }
+
+    #[test]
+    fn account_registry_and_headers_reject_bidi_and_signed_counts() {
+        let mut reg = MultiAccountRegistry::new();
+        assert!(
+            reg.register(AccountSlot {
+                account_id: "acct\u{202E}1".to_owned(),
+                provider: AccountProvider::Claude,
+                broker_ref: "aws://us-east-1/acct#tok".to_owned(),
+            })
+            .is_err()
+        );
+        assert!(
+            reg.register(AccountSlot {
+                account_id: "acct-1".to_owned(),
+                provider: AccountProvider::Claude,
+                broker_ref: "aws://us-east-1/\u{200B}acct#tok".to_owned(),
+            })
+            .is_err()
+        );
+
+        let mut headers = BTreeMap::new();
+        headers.insert("x-ratelimit-remaining".to_owned(), "+50".to_owned());
+        headers.insert("retry-after".to_owned(), "+10".to_owned());
+        let quota = parse_provider_quota_headers(AccountProvider::Claude, &headers, 1_000);
+        assert_eq!(quota.remaining_requests, None);
+        assert_eq!(quota.reset_at_ns, 1_000);
+    }
+
+    #[test]
+    fn evaluate_cli_update_blocks_flag_shell_and_bidi_injection() {
+        let policy = CliUpdatePolicy::default();
+        let approval = dummy_approval(10_000);
+        for (cli_name, version) in [
+            ("--registry=https://evil.example", "1.0.0"),
+            ("codex", "--preid=evil"),
+            ("codex;rm", "1.0.0"),
+            ("codex", "1.0.0\u{202E}"),
+        ] {
+            let cand = CliReleaseCandidate {
+                cli_name: cli_name.to_owned(),
+                version: version.to_owned(),
+                published_unix_secs: 1_000,
+                provenance_verified: true,
+                ignore_scripts_enabled: true,
+                user_opted_in: true,
+            };
+            assert!(
+                matches!(
+                    evaluate_cli_update(
+                        &policy,
+                        &cand,
+                        1_000 + DEFAULT_MIN_RELEASE_AGE_SECS + 10,
+                        5_000,
+                        EgressTier::InternetRelay,
+                        Some(&approval),
+                    ),
+                    CliUpdateVerdict::Denied { .. }
+                ),
+                "expected denied for cli_name={cli_name:?} version={version:?}"
+            );
+        }
+    }
 }
