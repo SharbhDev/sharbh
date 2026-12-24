@@ -2,12 +2,25 @@
 //!
 //! `srx-pqc-sys` stays outside root `Cargo.toml` members, `dispatch::TOOL_CRATES`, and Track B `sn`.
 
+use crate::package::run_cmd_bounded;
 use crate::sha256::sha256_file;
 #[cfg(unix)]
 use crate::sha256::sha256_hex;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
+
+const PQC_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const PQC_CARGO_PROBE_TIMEOUT: Duration = Duration::from_secs(600);
+const PQC_SMALL_OUTPUT_BYTES: usize = 64 * 1024;
+const PQC_KV_MAX_STDOUT_BYTES: usize = 2 * 1024 * 1024;
+const PQC_SYMBOLS_MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+const PQC_MAX_STDERR_BYTES: usize = 256 * 1024;
+#[cfg(unix)]
+const PQC_HARNESS_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(unix)]
+const PQC_DISASM_MAX_STDOUT_BYTES: usize = 32 * 1024 * 1024;
 
 const PQC_MANIFEST: &str = "crates/srx-pqc-sys/Cargo.toml";
 const SHULNI_WORKSPACE_MANIFEST: &str = "shulni/Cargo.toml";
@@ -182,10 +195,15 @@ fn run_cargo(repo_root: &Path, args: &[&str], rustflags: Option<&str>) -> Result
 }
 
 fn run_deny(repo_root: &Path) -> Result<(), String> {
-    let probe = Command::new("cargo")
-        .args(["deny", "--version"])
-        .output()
-        .map_err(|e| format!("Failed probing cargo-deny: {e}"))?;
+    let mut probe_cmd = Command::new("cargo");
+    probe_cmd.args(["deny", "--version"]);
+    let probe = run_cmd_bounded(
+        &mut probe_cmd,
+        PQC_PROBE_TIMEOUT,
+        PQC_SMALL_OUTPUT_BYTES,
+        PQC_SMALL_OUTPUT_BYTES,
+    )
+    .map_err(|e| format!("Failed probing cargo-deny: {e}"))?;
     if !probe.status.success() {
         return Err(
             "cargo-deny is not installed. Install it (`cargo install cargo-deny --locked`) and re-run `cargo xtask pqc deny`."
@@ -210,16 +228,25 @@ fn run_deny(repo_root: &Path) -> Result<(), String> {
 }
 
 fn run_probe_kv(repo_root: &Path, args: &[&str]) -> Result<BTreeMap<String, String>, String> {
-    let output = Command::new("cargo")
-        .current_dir(repo_root)
-        .args(args)
-        .output()
-        .map_err(|e| format!("Failed invoking cargo {args:?}: {e}"))?;
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(repo_root).args(args);
+    let output = run_cmd_bounded(
+        &mut cmd,
+        PQC_CARGO_PROBE_TIMEOUT,
+        PQC_KV_MAX_STDOUT_BYTES,
+        PQC_MAX_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed invoking cargo {args:?}: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
             "cargo {args:?} exited with {}.\n{stderr}",
             output.status
+        ));
+    }
+    if output.stdout_truncated {
+        return Err(format!(
+            "cargo {args:?} probe stdout exceeded {PQC_KV_MAX_STDOUT_BYTES} bytes."
         ));
     }
     let stdout = String::from_utf8(output.stdout)
@@ -464,10 +491,15 @@ fn verify_linked_c_harness(repo_root: &Path, archive_path: &Path) -> Result<(), 
     let cc = ["clang", "cc"]
         .into_iter()
         .find(|bin| {
-            Command::new(bin)
-                .arg("--version")
-                .output()
-                .is_ok_and(|o| o.status.success())
+            let mut cmd = Command::new(bin);
+            cmd.arg("--version");
+            run_cmd_bounded(
+                &mut cmd,
+                PQC_PROBE_TIMEOUT,
+                PQC_SMALL_OUTPUT_BYTES,
+                PQC_SMALL_OUTPUT_BYTES,
+            )
+            .is_ok_and(|o| o.status.success())
         })
         .ok_or_else(|| "No host ISO C11 compiler (clang or cc) found on PATH.".to_owned())?;
 
@@ -480,7 +512,8 @@ fn verify_linked_c_harness(repo_root: &Path, archive_path: &Path) -> Result<(), 
         let bin_path = tmp_dir.join("c_abi_harness");
         let abi_dir = repo_root.join("crates/srx-pqc-sys/abi");
         let harness_c = repo_root.join("crates/srx-pqc-sys/tests/c_abi_harness.c");
-        let link_status = Command::new(cc)
+        let mut link_cmd = Command::new(cc);
+        link_cmd
             .args([
                 "-O2",
                 "-std=c11",
@@ -493,20 +526,36 @@ fn verify_linked_c_harness(repo_root: &Path, archive_path: &Path) -> Result<(), 
             .arg(&harness_c)
             .arg(archive_path)
             .args(["-lpthread", "-lm", "-o"])
-            .arg(&bin_path)
-            .status()
-            .map_err(|e| format!("Failed spawning {cc}: {e}"))?;
-        if !link_status.success() {
+            .arg(&bin_path);
+        let link_out = run_cmd_bounded(
+            &mut link_cmd,
+            PQC_HARNESS_TIMEOUT,
+            PQC_MAX_STDERR_BYTES,
+            PQC_MAX_STDERR_BYTES,
+        )
+        .map_err(|e| format!("Failed spawning {cc}: {e}"))?;
+        if !link_out.status.success() {
             return Err(format!(
-                "{cc} failed linking c_abi_harness ({link_status})."
+                "{cc} failed linking c_abi_harness ({}): {}",
+                link_out.status,
+                String::from_utf8_lossy(&link_out.stderr).trim()
             ));
         }
 
-        let run_status = Command::new(&bin_path)
-            .status()
-            .map_err(|e| format!("Failed running c_abi_harness: {e}"))?;
-        if !run_status.success() {
-            return Err(format!("c_abi_harness exited with {run_status}."));
+        let mut run_cmd = Command::new(&bin_path);
+        let run_out = run_cmd_bounded(
+            &mut run_cmd,
+            PQC_HARNESS_TIMEOUT,
+            PQC_MAX_STDERR_BYTES,
+            PQC_MAX_STDERR_BYTES,
+        )
+        .map_err(|e| format!("Failed running c_abi_harness: {e}"))?;
+        if !run_out.status.success() {
+            return Err(format!(
+                "c_abi_harness exited with {}: {}",
+                run_out.status,
+                String::from_utf8_lossy(&run_out.stderr).trim()
+            ));
         }
 
         let exe_syms = dump_archive_symbols(&bin_path)?;
@@ -520,12 +569,19 @@ fn verify_linked_c_harness(repo_root: &Path, archive_path: &Path) -> Result<(), 
             .map_err(|e| format!("Failed copying c_abi_harness for strip: {e}"))?;
         strip_binary(&stripped_path)?;
 
-        let stripped_status = Command::new(&stripped_path)
-            .status()
-            .map_err(|e| format!("Failed running stripped c_abi_harness: {e}"))?;
-        if !stripped_status.success() {
+        let mut stripped_cmd = Command::new(&stripped_path);
+        let stripped_out = run_cmd_bounded(
+            &mut stripped_cmd,
+            PQC_HARNESS_TIMEOUT,
+            PQC_MAX_STDERR_BYTES,
+            PQC_MAX_STDERR_BYTES,
+        )
+        .map_err(|e| format!("Failed running stripped c_abi_harness: {e}"))?;
+        if !stripped_out.status.success() {
             return Err(format!(
-                "stripped c_abi_harness exited with {stripped_status}."
+                "stripped c_abi_harness exited with {}: {}",
+                stripped_out.status,
+                String::from_utf8_lossy(&stripped_out.stderr).trim()
             ));
         }
 
@@ -557,9 +613,21 @@ fn verify_linked_c_harness(repo_root: &Path, archive_path: &Path) -> Result<(), 
 #[cfg(unix)]
 fn dump_disassembly(bin_path: &Path) -> Result<String, String> {
     for tool in ["llvm-objdump", "objdump"] {
-        let Ok(out) = Command::new(tool).args(["-d"]).arg(bin_path).output() else {
+        let mut cmd = Command::new(tool);
+        cmd.args(["-d"]).arg(bin_path);
+        let Ok(out) = run_cmd_bounded(
+            &mut cmd,
+            PQC_PROBE_TIMEOUT,
+            PQC_DISASM_MAX_STDOUT_BYTES,
+            PQC_MAX_STDERR_BYTES,
+        ) else {
             continue;
         };
+        if out.stdout_truncated {
+            return Err(format!(
+                "{tool} disassembly output exceeded {PQC_DISASM_MAX_STDOUT_BYTES} bytes."
+            ));
+        }
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
         }
@@ -570,7 +638,14 @@ fn dump_disassembly(bin_path: &Path) -> Result<String, String> {
 #[cfg(unix)]
 fn strip_binary(bin_path: &Path) -> Result<(), String> {
     for tool in ["strip", "llvm-strip"] {
-        let Ok(out) = Command::new(tool).arg(bin_path).output() else {
+        let mut cmd = Command::new(tool);
+        cmd.arg(bin_path);
+        let Ok(out) = run_cmd_bounded(
+            &mut cmd,
+            PQC_PROBE_TIMEOUT,
+            PQC_SMALL_OUTPUT_BYTES,
+            PQC_SMALL_OUTPUT_BYTES,
+        ) else {
             continue;
         };
         if out.status.success() {
@@ -584,26 +659,43 @@ fn strip_binary(bin_path: &Path) -> Result<(), String> {
 fn extract_text_section_bytes(bin_path: &Path) -> Result<Vec<u8>, String> {
     #[cfg(target_os = "macos")]
     {
-        let out = Command::new("otool")
-            .args(["-s", "__TEXT", "__text"])
-            .arg(bin_path)
-            .output()
-            .map_err(|e| format!("Failed invoking otool: {e}"))?;
+        let mut cmd = Command::new("otool");
+        cmd.args(["-s", "__TEXT", "__text"]).arg(bin_path);
+        let out = run_cmd_bounded(
+            &mut cmd,
+            PQC_PROBE_TIMEOUT,
+            PQC_DISASM_MAX_STDOUT_BYTES,
+            PQC_MAX_STDERR_BYTES,
+        )
+        .map_err(|e| format!("Failed invoking otool: {e}"))?;
         if !out.status.success() {
             return Err(format!("otool exited with {}.", out.status));
+        }
+        if out.stdout_truncated {
+            return Err(format!(
+                "otool section dump exceeded {PQC_DISASM_MAX_STDOUT_BYTES} bytes."
+            ));
         }
         parse_otool_section_hex(&String::from_utf8_lossy(&out.stdout))
     }
     #[cfg(not(target_os = "macos"))]
     {
         for tool in ["objdump", "llvm-objdump"] {
-            let Ok(out) = Command::new(tool)
-                .args(["-s", "-j", ".text"])
-                .arg(bin_path)
-                .output()
-            else {
+            let mut cmd = Command::new(tool);
+            cmd.args(["-s", "-j", ".text"]).arg(bin_path);
+            let Ok(out) = run_cmd_bounded(
+                &mut cmd,
+                PQC_PROBE_TIMEOUT,
+                PQC_DISASM_MAX_STDOUT_BYTES,
+                PQC_MAX_STDERR_BYTES,
+            ) else {
                 continue;
             };
+            if out.stdout_truncated {
+                return Err(format!(
+                    "{tool} section dump exceeded {PQC_DISASM_MAX_STDOUT_BYTES} bytes."
+                ));
+            }
             if out.status.success() {
                 return parse_objdump_section_hex(&String::from_utf8_lossy(&out.stdout));
             }
@@ -824,9 +916,21 @@ fn dump_archive_symbols(archive_path: &Path) -> Result<String, String> {
         ("objdump", &["-t"]),
     ];
     for (tool, flags) in candidates {
-        let Ok(out) = Command::new(tool).args(flags).arg(archive_path).output() else {
+        let mut cmd = Command::new(tool);
+        cmd.args(flags).arg(archive_path);
+        let Ok(out) = run_cmd_bounded(
+            &mut cmd,
+            PQC_PROBE_TIMEOUT,
+            PQC_SYMBOLS_MAX_STDOUT_BYTES,
+            PQC_MAX_STDERR_BYTES,
+        ) else {
             continue;
         };
+        if out.stdout_truncated {
+            return Err(format!(
+                "{tool} symbol dump exceeded {PQC_SYMBOLS_MAX_STDOUT_BYTES} bytes."
+            ));
+        }
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
         }
