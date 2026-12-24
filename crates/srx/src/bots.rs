@@ -98,7 +98,7 @@ pub enum BotsAction {
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0x0100;
 #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-const UNIX_O_NOFOLLOW: i32 = 0x10000;
+const UNIX_O_NOFOLLOW: i32 = 0o100000;
 #[cfg(all(
     target_os = "linux",
     not(any(target_arch = "aarch64", target_arch = "arm"))
