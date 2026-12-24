@@ -739,6 +739,8 @@ pub fn dispatch_submitted_line(
                 "max" | "xhigh" => ("max", "xhigh"),
                 _ => ("medium", "medium"),
             };
+            #[cfg(not(unix))]
+            let _ = wire_lvl;
             #[cfg(unix)]
             if let Some(b) = bridge {
                 match b.settings_update(&srx_proto::AntigravitySettingsUpdateReq {
@@ -1966,8 +1968,9 @@ pub fn dispatch_submitted_line(
             | SlashCommandResult::AddedDir(_)
             | SlashCommandResult::ClearedTranscript
             | SlashCommandResult::ShowHelp => {}
-            SlashCommandResult::OpenedPlugins(arg) =>
-            {
+            SlashCommandResult::OpenedPlugins(arg) => {
+                #[cfg(not(unix))]
+                let _ = arg;
                 #[cfg(unix)]
                 if let Some(b) = bridge {
                     if arg.as_deref().map(str::trim) == Some("slots") {
@@ -2698,8 +2701,9 @@ pub fn dispatch_submitted_line(
                     }
                 }
             }
-            SlashCommandResult::ModelCmd(arg) =>
-            {
+            SlashCommandResult::ModelCmd(arg) => {
+                #[cfg(not(unix))]
+                let _ = arg;
                 #[cfg(unix)]
                 if let Some(b) = bridge {
                     let mut parts = arg.split_whitespace();
@@ -2726,8 +2730,9 @@ pub fn dispatch_submitted_line(
                     app.push_chat_line("[model] Standalone mode (no --state-dir configured).");
                 }
             }
-            SlashCommandResult::HandoffCmd(arg) =>
-            {
+            SlashCommandResult::HandoffCmd(arg) => {
+                #[cfg(not(unix))]
+                let _ = arg;
                 #[cfg(unix)]
                 if let Some(b) = bridge {
                     let mut parts = arg.split_whitespace();
@@ -2761,8 +2766,9 @@ pub fn dispatch_submitted_line(
                     app.push_chat_line("[handoff] Standalone mode (no --state-dir configured).");
                 }
             }
-            SlashCommandResult::CheckpointCmd(arg) =>
-            {
+            SlashCommandResult::CheckpointCmd(arg) => {
+                #[cfg(not(unix))]
+                let _ = arg;
                 #[cfg(unix)]
                 if let Some(b) = bridge {
                     if let Some(tid) = app.active_thread_id.clone() {
@@ -2790,8 +2796,9 @@ pub fn dispatch_submitted_line(
                     app.push_chat_line("[checkpoint] Standalone mode (no --state-dir configured).");
                 }
             }
-            SlashCommandResult::RevertCmd(arg) =>
-            {
+            SlashCommandResult::RevertCmd(arg) => {
+                #[cfg(not(unix))]
+                let _ = arg;
                 #[cfg(unix)]
                 if let Some(b) = bridge {
                     let mut parts = arg.split_whitespace();
@@ -2878,8 +2885,9 @@ pub fn dispatch_submitted_line(
                     app.push_chat_line("[queue] Standalone mode (no --state-dir configured).");
                 }
             }
-            SlashCommandResult::CommitCmd(arg) =>
-            {
+            SlashCommandResult::CommitCmd(arg) => {
+                #[cfg(not(unix))]
+                let _ = arg;
                 #[cfg(unix)]
                 if let Some(b) = bridge {
                     let mut parts = arg.splitn(2, ' ');
@@ -2906,6 +2914,8 @@ pub fn dispatch_submitted_line(
                 if app.airgap_view.egress_tier == srx_proto::EgressTier::AirgapLocal {
                     app.push_chat_line("[push] Worktree push blocked in AirgapLocal mode.");
                 } else {
+                    #[cfg(not(unix))]
+                    let _ = arg;
                     #[cfg(unix)]
                     if let Some(b) = bridge {
                         let mut parts = arg.split_whitespace();
@@ -2931,8 +2941,9 @@ pub fn dispatch_submitted_line(
                     }
                 }
             }
-            SlashCommandResult::PrDraftCmd(arg) =>
-            {
+            SlashCommandResult::PrDraftCmd(arg) => {
+                #[cfg(not(unix))]
+                let _ = arg;
                 #[cfg(unix)]
                 if let Some(b) = bridge {
                     let mut parts = arg.split_whitespace();
@@ -2970,8 +2981,9 @@ pub fn dispatch_submitted_line(
                 ));
             }
             SlashCommandResult::ZedCmd(_) => {}
-            SlashCommandResult::DeltaCmd(arg) =>
-            {
+            SlashCommandResult::DeltaCmd(arg) => {
+                #[cfg(not(unix))]
+                let _ = arg;
                 #[cfg(unix)]
                 if let Some(b) = bridge {
                     let mut parts = arg.split_whitespace();
@@ -3160,8 +3172,9 @@ pub fn dispatch_submitted_line(
                     }
                 }
             }
-            SlashCommandResult::ScheduleCmd(arg) =>
-            {
+            SlashCommandResult::ScheduleCmd(arg) => {
+                #[cfg(not(unix))]
+                let _ = arg;
                 #[cfg(unix)]
                 if let Some(b) = bridge {
                     if let Some(rest) = arg.strip_prefix("create ") {
@@ -3261,8 +3274,9 @@ pub fn dispatch_submitted_line(
                     }
                 }
             }
-            SlashCommandResult::LearnCmd(arg) =>
-            {
+            SlashCommandResult::LearnCmd(arg) => {
+                #[cfg(not(unix))]
+                let _ = arg;
                 #[cfg(unix)]
                 if let Some(b) = bridge {
                     if let Some(sha_raw) = arg.strip_prefix("apply ") {
