@@ -527,15 +527,17 @@ impl InMemoryRelayHub {
         let now_ns = (self.now_ns_fn)();
         let mut guard = self.state.lock().await;
         let _ = Self::purge_expired_locked(&mut guard, now_ns);
-        let Some((expected_pk, expires_ns)) = guard.pending_challenges.remove(challenge) else {
+        let Some(&(expected_pk, expires_ns)) = guard.pending_challenges.get(challenge) else {
             return Err(RelayError::NonceReplayed);
         };
         if expires_ns <= now_ns {
+            guard.pending_challenges.remove(challenge);
             return Err(RelayError::NonceReplayed);
         }
         if &expected_pk != peer_pubkey {
             return Err(RelayError::ChallengeFailed);
         }
+        guard.pending_challenges.remove(challenge);
         Ok(())
     }
 
@@ -616,9 +618,10 @@ impl InMemoryRelayHub {
             .entry(box_id)
             .and_modify(|e| *e = (*e).max(tombstone_exp))
             .or_insert(tombstone_exp);
-        for queue in guard.device_queues.values_mut() {
+        guard.device_queues.retain(|_, queue| {
             queue.retain(|b| b.box_id != box_id);
-        }
+            !queue.is_empty()
+        });
         let seq = guard.clear_seq;
         guard.clear_seq = seq.saturating_add(1);
         let mut payload = Vec::with_capacity(1 + 1 + 16 + 32 + 8 + 64);
@@ -821,9 +824,10 @@ impl RelayPushTransport for InMemoryRelayHub {
             .entry(box_id)
             .and_modify(|e| *e = (*e).max(expires_ns))
             .or_insert(expires_ns);
-        for queue in guard.device_queues.values_mut() {
+        guard.device_queues.retain(|_, queue| {
             queue.retain(|b| b.box_id != box_id);
-        }
+            !queue.is_empty()
+        });
         let seq = guard.clear_seq;
         guard.clear_seq = seq.saturating_add(1);
         let mut payload = Vec::with_capacity(17);
@@ -920,27 +924,28 @@ fn validate_pairing_hint(hint: &str, ticket: &PairingTicket) -> Result<(), Relay
         || hint.trim().is_empty()
         || hint
             .chars()
-            .any(|c| c.is_control() || crate::is_invisible_format(c))
+            .any(|c| c.is_control() || c.is_whitespace() || crate::is_invisible_format(c))
         || hint.contains('?')
         || hint.contains('#')
         || hint.contains('@')
+        || hint.contains('\\')
     {
         return Err(RelayError::ConfigInvalid {
             detail: "pairing hint contains forbidden characters".to_owned(),
         });
     }
-    for prefix in ["AKIA", "ASIA"] {
-        if hint.contains(prefix) {
-            return Err(RelayError::ConfigInvalid {
-                detail: "pairing hint contains forbidden secret pattern".to_owned(),
-            });
-        }
-    }
     let lower = hint.to_ascii_lowercase();
-    for enc in ["%3f", "%23", "%40", "%0d", "%0a"] {
+    for enc in ["%3f", "%23", "%40", "%0d", "%0a", "%5c", "%00"] {
         if lower.contains(enc) {
             return Err(RelayError::ConfigInvalid {
                 detail: "pairing hint contains forbidden encoded delimiter".to_owned(),
+            });
+        }
+    }
+    for prefix in ["akia", "asia", "github_pat_", "-----begin"] {
+        if lower.contains(prefix) {
+            return Err(RelayError::ConfigInvalid {
+                detail: "pairing hint contains forbidden secret pattern".to_owned(),
             });
         }
     }
@@ -1072,7 +1077,7 @@ pub fn unpad_mailbox_ciphertext(padded: &[u8]) -> Result<Vec<u8>, RelayError> {
         });
     }
     let len = u32::from_le_bytes([padded[0], padded[1], padded[2], padded[3]]) as usize;
-    if len == 0 || 4 + len > padded.len() {
+    if len == 0 || len.checked_add(4).is_none_or(|total| total > padded.len()) {
         return Err(RelayError::ConfigInvalid {
             detail: "invalid mailbox plaintext length prefix".to_owned(),
         });
@@ -1260,4 +1265,62 @@ fn system_now_ns() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod push_hardening_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wrong_peer_signature_does_not_burn_pending_challenge() {
+        let hub = InMemoryRelayHub::with_clock(64 * 1024, Arc::new(|| 1_000_000_000));
+        let victim = SigningKey::from_bytes(&[7u8; 32]);
+        let attacker = SigningKey::from_bytes(&[9u8; 32]);
+        let victim_pk = victim.verifying_key().to_bytes();
+        let attacker_pk = attacker.verifying_key().to_bytes();
+
+        let Ok(challenge) = hub.issue_challenge(victim_pk).await else {
+            panic!("issue_challenge failed");
+        };
+        let attacker_sig = attacker.sign(&challenge).to_bytes();
+        assert!(matches!(
+            hub.verify_and_consume_challenge(&challenge, &attacker_pk, &attacker_sig)
+                .await,
+            Err(RelayError::ChallengeFailed)
+        ));
+
+        let victim_sig = victim.sign(&challenge).to_bytes();
+        assert!(
+            hub.verify_and_consume_challenge(&challenge, &victim_pk, &victim_sig)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn unpad_rejects_u32_max_length_and_pairing_hint_rejects_backslash_whitespace() {
+        let mut buf = vec![0u8; MAILBOX_PAD_SMALL_BYTES];
+        buf[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(unpad_mailbox_ciphertext(&buf).is_err());
+
+        let key = SigningKey::from_bytes(&[5u8; 32]);
+        let mut ticket = PairingTicket {
+            ticket_id: [1u8; 16],
+            host_node_id: key.verifying_key().to_bytes(),
+            nonce: [2u8; 32],
+            expires_ns: 60_000_000_000,
+            intended_surface: SurfaceKind::Mobile,
+            max_role: PeerRole::Operator,
+            lan_hint: Some("https://relay.example\\evil".to_owned()),
+            relay_hint: None,
+            host_sig: [0u8; 64],
+        };
+        ticket.host_sig = key.sign(&pairing_ticket_signing_bytes(&ticket)).to_bytes();
+        let mut session = BridgeSession::new(EgressTier::InternetRelay);
+        assert!(
+            session
+                .accept_pairing_ticket(&ticket, 1_000_000_000)
+                .is_err()
+        );
+    }
 }
