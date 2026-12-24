@@ -1052,7 +1052,14 @@ impl SkillInstaller {
             path: e.to_string(),
         })?;
         let mut actual_files = BTreeSet::new();
-        collect_regular_files(stage_abs, stage_abs, 0, &mut actual_files)?;
+        let mut visited_entries = 0usize;
+        collect_regular_files(
+            stage_abs,
+            stage_abs,
+            0,
+            &mut visited_entries,
+            &mut actual_files,
+        )?;
         for found in &actual_files {
             if found != "manifest.json" && !declared.contains_key(found.as_str()) {
                 return Err(SkillError::UndeclaredFile {
@@ -1369,11 +1376,19 @@ impl SkillInstaller {
         }
         let res = (|| -> Result<usize, SkillError> {
             let staging_dir = self.root.as_path().join(".staging");
+            let staging_meta = fs::symlink_metadata(&staging_dir).map_err(|e| SkillError::Io {
+                detail: e.to_string(),
+            })?;
+            if staging_meta.file_type().is_symlink() || !staging_meta.file_type().is_dir() {
+                return Err(SkillError::PathRejected {
+                    path: ".staging".to_owned(),
+                });
+            }
             let mut removed = 0usize;
             let entries = fs::read_dir(&staging_dir).map_err(|e| SkillError::Io {
                 detail: e.to_string(),
             })?;
-            for entry in entries {
+            for entry in entries.take(MAX_SKILL_DIR_ENTRIES) {
                 let entry = entry.map_err(|e| SkillError::Io {
                     detail: e.to_string(),
                 })?;
@@ -1553,11 +1568,19 @@ impl SkillInstaller {
     /// Lists all active installed skills sorted by `skill_id`.
     pub fn list_installed(&self) -> Result<Vec<InstalledSkillRecord>, SkillError> {
         let dir = self.root.as_path().join("installed");
+        let dir_meta = fs::symlink_metadata(&dir).map_err(|e| SkillError::Io {
+            detail: e.to_string(),
+        })?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            return Err(SkillError::PathRejected {
+                path: "installed".to_owned(),
+            });
+        }
         let mut out = Vec::new();
         let entries = fs::read_dir(&dir).map_err(|e| SkillError::Io {
             detail: e.to_string(),
         })?;
-        for entry in entries {
+        for entry in entries.take(MAX_SKILL_DIR_ENTRIES) {
             let entry = entry.map_err(|e| SkillError::Io {
                 detail: e.to_string(),
             })?;
@@ -1885,11 +1908,13 @@ fn set_non_executable_readonly(path: &Path) -> Result<(), SkillError> {
 }
 
 const MAX_SKILL_DIR_DEPTH: usize = 16;
+const MAX_SKILL_DIR_ENTRIES: usize = MAX_SKILL_BUNDLE_FILES * 8;
 
 fn collect_regular_files(
     root: &Path,
     dir: &Path,
     depth: usize,
+    visited_entries: &mut usize,
     out: &mut BTreeSet<String>,
 ) -> Result<(), SkillError> {
     if depth > MAX_SKILL_DIR_DEPTH {
@@ -1901,6 +1926,13 @@ fn collect_regular_files(
         detail: e.to_string(),
     })?;
     for entry in entries {
+        if *visited_entries >= MAX_SKILL_DIR_ENTRIES {
+            return Err(SkillError::TooManyFiles {
+                max_files: MAX_SKILL_DIR_ENTRIES,
+                actual_files: visited_entries.saturating_add(1),
+            });
+        }
+        *visited_entries = visited_entries.saturating_add(1);
         let entry = entry.map_err(|e| SkillError::Io {
             detail: e.to_string(),
         })?;
@@ -1914,7 +1946,7 @@ fn collect_regular_files(
             });
         }
         if meta.is_dir() {
-            collect_regular_files(root, &p, depth.saturating_add(1), out)?;
+            collect_regular_files(root, &p, depth.saturating_add(1), visited_entries, out)?;
         } else if meta.is_file() {
             if out.len() >= MAX_SKILL_BUNDLE_FILES * 4 {
                 return Err(SkillError::TooManyFiles {
@@ -2003,5 +2035,23 @@ mod manual_only_tests {
         let invalid =
             "---\nname: demo-skill\ndescription: Clean helper\nmanual_only: maybe\n---\nBody\n";
         assert!(parse_plugin_skill_frontmatter(invalid).is_err());
+    }
+
+    #[test]
+    fn collect_regular_files_enforces_visited_entry_cap() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("srx-mcp-skill-cap-{}-{stamp}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("empty-subdir")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let mut visited = MAX_SKILL_DIR_ENTRIES;
+        let mut out = BTreeSet::new();
+        let res = collect_regular_files(&dir, &dir, 0, &mut visited, &mut out);
+        assert!(matches!(res, Err(SkillError::TooManyFiles { .. })));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
