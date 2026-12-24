@@ -3540,14 +3540,12 @@ impl DaemonRuntime {
         let edges = build_plan_edges(&updated_items);
         let readme_path = plan_dir.join("README.md");
         reject_symlink_path(&readme_path)?;
-        let existing_readme = if readme_path.is_file() {
-            Some(
-                std::fs::read_to_string(&readme_path)
-                    .map_err(|e| DaemonError::Io(e.to_string()))?,
-            )
-        } else {
-            None
-        };
+        let existing_readme = read_optional_regular_text_capped(
+            &readme_path,
+            MAX_PLAN_README_BYTES,
+            "plan/README.md",
+        )
+        .map_err(DaemonError::Io)?;
         let synced = sync_readme_guarded_blocks(existing_readme.as_deref(), &updated_items, &edges)
             .map_err(|e| DaemonError::Io(e.to_string()))?;
         atomic_write_bytes(&readme_path, synced.as_bytes())?;
@@ -6117,11 +6115,10 @@ impl DaemonRuntime {
     pub fn apply_rollback_config(&self, target: LlmEngineMode) -> Result<String, DaemonError> {
         let cfg_path = user_config_path()
             .ok_or_else(|| DaemonError::Config("cannot determine user config path".to_owned()))?;
-        let existing = match std::fs::read_to_string(&cfg_path) {
-            Ok(s) => s,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(err) => return Err(DaemonError::Io(err.to_string())),
-        };
+        let existing =
+            read_optional_regular_text_capped(&cfg_path, MAX_USER_CONFIG_BYTES, "user config.toml")
+                .map_err(DaemonError::Io)?
+                .unwrap_or_default();
         let updated = set_llm_engine_in_toml(&existing, target)
             .map_err(|e| DaemonError::Config(e.to_string()))?;
         if let Some(parent) = cfg_path.parent() {
@@ -6320,19 +6317,112 @@ fn split_cli_overrides_jcs(raw: Option<&str>) -> (Option<String>, Option<String>
     (axis_opt, llm_opt)
 }
 
+const MAX_USER_CONFIG_BYTES: u64 = 1024 * 1024;
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn read_optional_regular_text_capped(
+    path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Option<String>, String> {
+    use std::io::Read as _;
+
+    let pre_meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("stat {label} {}: {err}", path.display())),
+    };
+    if pre_meta.file_type().is_symlink() || !pre_meta.file_type().is_file() {
+        return Err(format!(
+            "refusing symlink or non-regular {label}: {}",
+            path.display()
+        ));
+    }
+    if pre_meta.len() > max_bytes {
+        return Err(format!("{label} {} exceeds {max_bytes} bytes", path.display()));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW | unix_o_nonblock());
+    }
+    let file = match opts.open(path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("open {label} {}: {err}", path.display())),
+    };
+    let opened_meta = file
+        .metadata()
+        .map_err(|err| format!("fstat {label} {}: {err}", path.display()))?;
+    if !opened_meta.file_type().is_file() {
+        return Err(format!("refusing non-regular {label}: {}", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened_meta.dev(), opened_meta.ino()) != (pre_meta.dev(), pre_meta.ino()) {
+            return Err(format!("{label} {} changed between stat and open", path.display()));
+        }
+    }
+    if opened_meta.len() > max_bytes {
+        return Err(format!("{label} {} exceeds {max_bytes} bytes", path.display()));
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("read {label} {}: {err}", path.display()))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(format!(
+            "{label} {} grew past {max_bytes} bytes during read",
+            path.display()
+        ));
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|e| format!("{label} {} is not valid UTF-8: {e}", path.display()))
+}
+
 fn load_user_global_llm_jcs() -> Result<Option<String>, DaemonError> {
     let Some(path) = user_config_path() else {
         return Ok(None);
     };
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(DaemonError::Config(format!(
-                "read {}: {err}",
-                path.display()
-            )));
-        }
+    let Some(raw) =
+        read_optional_regular_text_capped(&path, MAX_USER_CONFIG_BYTES, "user config.toml")
+            .map_err(DaemonError::Config)?
+    else {
+        return Ok(None);
     };
     let jcs = toml_to_jcs(&raw).map_err(|e| DaemonError::Config(e.to_string()))?;
     Ok(Some(jcs))
@@ -7094,5 +7184,37 @@ mod editor_broker_tests {
 
         drop(rt);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_optional_regular_text_capped_enforces_limit_missing_and_symlinks() {
+        let dir = std::env::temp_dir().join(format!("srxd-lib-read-cap-{}", uuid::Uuid::now_v7()));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let missing = dir.join("absent.toml");
+        assert_eq!(
+            read_optional_regular_text_capped(&missing, 64, "absent").ok(),
+            Some(None)
+        );
+
+        let ok = dir.join("config.toml");
+        let _ = std::fs::write(&ok, "engine = \"interop\"\n");
+        assert_eq!(
+            read_optional_regular_text_capped(&ok, 64, "config").ok(),
+            Some(Some("engine = \"interop\"\n".to_owned()))
+        );
+
+        let big = dir.join("big.toml");
+        let _ = std::fs::write(&big, vec![b'a'; 128]);
+        assert!(read_optional_regular_text_capped(&big, 64, "big").is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.toml");
+            let _ = std::os::unix::fs::symlink(&ok, &link);
+            assert!(read_optional_regular_text_capped(&link, 64, "link").is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
