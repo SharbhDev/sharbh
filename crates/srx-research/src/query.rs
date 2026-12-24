@@ -4,13 +4,120 @@ use crate::json::{JsonValue, append_jsonl};
 use crate::model::{RECEIPT_SCHEMA, RECEIPTS_REL_PATH, now_utc_iso};
 use crate::policy::record_ledger_consultation;
 use crate::sha256::{digest_id_set, sha256_hex};
-use std::io::Read as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const MAX_ARXIV_ATOM_ENTRIES: usize = 1_000;
 const MAX_ARXIV_AUTHORS: usize = 256;
 const MAX_STDERR_BYTES: u64 = 64 * 1024;
+const CURL_QUERY_TIMEOUT: Duration = Duration::from_secs(35);
+
+fn drain_pipe_capped<R: std::io::Read>(
+    mut reader: R,
+    cap: u64,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let cap_usize = usize::try_from(cap).unwrap_or(usize::MAX);
+    let mut buf = Vec::new();
+    let mut truncated = false;
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        let rem = cap_usize.saturating_sub(buf.len());
+        if rem > 0 {
+            let take = n.min(rem);
+            buf.extend_from_slice(&chunk[..take]);
+            if take < n {
+                truncated = true;
+            }
+        } else {
+            truncated = true;
+        }
+    }
+    Ok((buf, truncated))
+}
+
+struct BoundedCommandOutput {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stdout_truncated: bool,
+    stderr: Vec<u8>,
+}
+
+fn run_command_output_bounded(
+    cmd: &mut Command,
+    max_stdout: u64,
+    max_stderr: u64,
+    timeout: Duration,
+    label: &str,
+) -> Result<BoundedCommandOutput, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to execute {label}: {e}"))?;
+    let Some(stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("{label} stdout pipe unavailable"));
+    };
+    let Some(stderr_pipe) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("{label} stderr pipe unavailable"));
+    };
+
+    let stdout_handle = thread::spawn(move || drain_pipe_capped(stdout_pipe, max_stdout));
+    let stderr_handle = thread::spawn(move || drain_pipe_capped(stderr_pipe, max_stderr));
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!(
+                        "{label} timed out after {}s",
+                        timeout.as_secs().max(1)
+                    ));
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("failed waiting on {label}: {e}"));
+            }
+        }
+    };
+
+    let (stdout, stdout_truncated) = stdout_handle
+        .join()
+        .unwrap_or_else(|_| Err(std::io::Error::other("stdout reader panicked")))
+        .map_err(|e| format!("failed reading {label} stdout: {e}"))?;
+    let (stderr, _) = stderr_handle
+        .join()
+        .unwrap_or_else(|_| Err(std::io::Error::other("stderr reader panicked")))
+        .map_err(|e| format!("failed reading {label} stderr: {e}"))?;
+
+    Ok(BoundedCommandOutput {
+        status,
+        stdout,
+        stdout_truncated,
+        stderr,
+    })
+}
 
 fn validate_query_input(val: &str, label: &str) -> Result<(), String> {
     if val
@@ -154,78 +261,44 @@ pub fn append_receipt(root: &Path, input: &ReceiptInput) -> Result<String, Strin
 
 fn curl_get(url: &str) -> Result<(i64, String), String> {
     crate::fetch::validate_fetch_url(url)?;
-    let mut child = Command::new("curl")
-        .args([
-            "-q",
-            "-sS",
-            "-L",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-redirs",
-            "5",
-            "--max-filesize",
-            "16777216",
-            "--max-time",
-            "30",
-            "-A",
-            USER_AGENT,
-            "-w",
-            "\n%{http_code}",
-            "--",
-            url,
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to execute curl: {e}"))?;
-    let Some(stdout_pipe) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("curl stdout pipe unavailable".to_owned());
-    };
-    let Some(stderr_pipe) = child.stderr.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("curl stderr pipe unavailable".to_owned());
-    };
     let max_out = crate::fetch::MAX_RESEARCH_DOC_BYTES;
-    let stdout_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        stdout_pipe
-            .take(max_out.saturating_add(1))
-            .read_to_end(&mut buf)
-            .map(|_| buf)
-    });
-    let mut stderr_buf = Vec::new();
-    let _ = stderr_pipe
-        .take(MAX_STDERR_BYTES)
-        .read_to_end(&mut stderr_buf);
-    let stdout_res = stdout_handle
-        .join()
-        .unwrap_or_else(|_| Err(std::io::Error::other("curl stdout reader panicked")));
-    let stdout_buf = match stdout_res {
-        Ok(b) => b,
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("failed reading curl stdout: {e}"));
-        }
-    };
-    if stdout_buf.len() as u64 > max_out {
-        let _ = child.kill();
-        let _ = child.wait();
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-q",
+        "-sS",
+        "-L",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-redirs",
+        "5",
+        "--max-filesize",
+        "16777216",
+        "--max-time",
+        "30",
+        "-A",
+        USER_AGENT,
+        "-w",
+        "\n%{http_code}",
+        "--",
+        url,
+    ]);
+    let out = run_command_output_bounded(
+        &mut cmd,
+        max_out,
+        MAX_STDERR_BYTES,
+        CURL_QUERY_TIMEOUT,
+        "curl",
+    )?;
+    if out.stdout_truncated {
         return Err(format!("curl response exceeded {max_out} bytes for {url}"));
     }
-    let status = child
-        .wait()
-        .map_err(|e| format!("failed waiting on curl: {e}"))?;
-    if !status.success() {
-        let stderr = crate::fetch::sanitize_terminal_text(&String::from_utf8_lossy(&stderr_buf));
+    if !out.status.success() {
+        let stderr = crate::fetch::sanitize_terminal_text(&String::from_utf8_lossy(&out.stderr));
         return Err(format!("curl failed for {url}: {}", stderr.trim()));
     }
-    let raw = String::from_utf8_lossy(&stdout_buf).into_owned();
+    let raw = String::from_utf8_lossy(&out.stdout).into_owned();
     let Some((body, code_str)) = raw.rsplit_once('\n') else {
         return Err(format!("unexpected curl response framing for {url}"));
     };
@@ -856,4 +929,44 @@ fn decode_xml(input: &str) -> String {
 fn normalize_ws(input: &str) -> String {
     let parts: Vec<&str> = input.split_whitespace().collect();
     parts.join(" ")
+}
+
+#[cfg(test)]
+mod bounded_query_tests {
+    use super::{drain_pipe_capped, run_command_output_bounded};
+    use std::io::Cursor;
+    use std::process::Command;
+    use std::time::Duration;
+
+    #[test]
+    fn drain_pipe_capped_bounds_memory_and_flags_overflow() {
+        let data = vec![b'x'; 20_000];
+        let (buf, trunc) = drain_pipe_capped(Cursor::new(data), 1024)
+            .unwrap_or_else(|e| panic!("drain failed: {e}"));
+        assert_eq!(buf.len(), 1024);
+        assert!(trunc);
+
+        let (small, small_trunc) = drain_pipe_capped(Cursor::new(b"ok".to_vec()), 1024)
+            .unwrap_or_else(|e| panic!("drain failed: {e}"));
+        assert_eq!(small, b"ok");
+        assert!(!small_trunc);
+    }
+
+    #[test]
+    fn bounded_command_reaps_timed_out_child() {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("5");
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping", "-n", "6", "127.0.0.1", ">NUL"]);
+            c
+        };
+        let res = run_command_output_bounded(&mut cmd, 1024, 1024, Duration::from_millis(50), "t");
+        assert!(res.is_err());
+    }
 }
