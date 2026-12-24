@@ -1,13 +1,12 @@
 use srx_pitch::deck::load_pitch;
 use srx_pitch::error::PitchError;
-use srx_pitch::fonts::stage_fonts;
+use srx_pitch::fonts::{ensure_non_symlink_dir, stage_fonts, write_atomic_nofollow};
 use srx_pitch::media::{KokoroSynthOpts, render_media, synth_audio_kokoro, write_recording_guide};
 use srx_pitch::pdf::build_pdf;
 use srx_pitch::pptx::build_pptx;
 use srx_pitch::release::{PackageReleaseOpts, package_release, verify_release};
 use srx_research::sha256::sha256_hex;
 use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -92,13 +91,13 @@ fn run() -> Result<(), PitchError> {
                 i += 1;
             }
             let loaded = load_pitch(&repo)?;
-            fs::create_dir_all(&out_dir)?;
+            ensure_non_symlink_dir(&out_dir)?;
             let pptx = build_pptx(&loaded)?;
             let pdf = build_pdf(&loaded)?;
             let pptx_name = format!("sharbh-pitch-{}.pptx", loaded.facts.version);
             let pdf_name = format!("sharbh-pitch-{}.pdf", loaded.facts.version);
-            fs::write(out_dir.join(&pptx_name), &pptx)?;
-            fs::write(out_dir.join(&pdf_name), &pdf)?;
+            write_atomic_nofollow(&out_dir.join(&pptx_name), &pptx)?;
+            write_atomic_nofollow(&out_dir.join(&pdf_name), &pdf)?;
             println!(
                 "OK: built {pptx_name} ({}B sha256={}) and {pdf_name} ({}B sha256={})",
                 pptx.len(),
