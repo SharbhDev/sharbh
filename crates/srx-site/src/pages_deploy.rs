@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const CF_API_BASE: &str = "https://api.cloudflare.com/client/v4";
 const MAX_FILES: usize = 20_000;
+const MAX_DEPLOY_ASSET_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_BATCH_BYTES: usize = 12 * 1024 * 1024;
 const MAX_BATCH_ITEMS: usize = 500;
 const MAX_ERROR_BODY_CHARS: usize = 400;
@@ -479,7 +480,7 @@ pub fn collect_deploy_bundle(dir: &Path) -> Result<DeployBundle, SiteError> {
         let bytes = if rel.starts_with("assets/pitch/media/") {
             crate::read_regular_bytes_capped(&path, crate::theme::MAX_PITCH_MEDIA_FILE_BYTES)?
         } else {
-            fs::read(&path)?
+            crate::read_regular_bytes_capped(&path, MAX_DEPLOY_ASSET_BYTES)?
         };
         let (key, value_base64) = hash_pages_asset(&bytes, &rel);
         let content_type = content_type_for_path(&rel);
@@ -1083,6 +1084,29 @@ mod tests {
         let mut over = Vec::new();
         assert!(walk_bundle_files(&dir, &dir, MAX_DEPLOY_WALK_DEPTH + 1, &mut over).is_err());
 
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn collect_bundle_reads_regular_assets_via_capped_nofollow_reader() -> Result<(), SiteError> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-bundle-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("index.html"), b"<html>ok</html>")?;
+        #[cfg(unix)]
+        {
+            let outside = dir.join("outside.bin");
+            fs::write(&outside, b"secret")?;
+            std::os::unix::fs::symlink(&outside, dir.join("sym.html"))?;
+        }
+
+        let bundle = collect_deploy_bundle(&dir)?;
+        assert!(bundle.manifest.contains_key("/index.html"));
+        assert!(!bundle.manifest.contains_key("/sym.html"));
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
