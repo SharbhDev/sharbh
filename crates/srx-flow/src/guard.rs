@@ -1,4 +1,4 @@
-use crate::lock::now_epoch_secs;
+use crate::lock::{now_epoch_secs, read_regular_utf8_capped};
 use crate::worktree::{
     GH_CMD_TIMEOUT, GIT_CMD_TIMEOUT, MAX_CMD_STDERR_BYTES, MAX_CMD_STDOUT_BYTES, PROBE_CMD_TIMEOUT,
     git_output, hardened_git_cmd, primary_worktree_path, read_meta_field, run_command_bounded,
@@ -382,16 +382,14 @@ where
     Ok(())
 }
 
-fn is_using_founder_signing_key(repo: &Path) -> bool {
-    let Ok(signing_key) = git_output(repo, &["config", "--get", "user.signingkey"]) else {
-        return false;
-    };
+const MAX_SIGNING_KEY_FILE_BYTES: u64 = 64 * 1024;
+
+fn founder_signing_key_matches(signers_path: &Path, signing_key: &str) -> bool {
     let key = signing_key.trim();
     if key.is_empty() {
         return false;
     }
-    let signers_path = repo.join(".srx/allowed_signers");
-    let Ok(signers) = std::fs::read_to_string(&signers_path) else {
+    let Ok(signers) = read_regular_utf8_capped(signers_path, MAX_SIGNING_KEY_FILE_BYTES) else {
         return false;
     };
     let key_payload = if let Some(b64) = key.split_whitespace().nth(1) {
@@ -409,7 +407,7 @@ fn is_using_founder_signing_key(repo: &Path) -> bool {
         } else {
             PathBuf::from(format!("{}.pub", expanded.display()))
         };
-        let Ok(pub_text) = std::fs::read_to_string(&pub_path) else {
+        let Ok(pub_text) = read_regular_utf8_capped(&pub_path, MAX_SIGNING_KEY_FILE_BYTES) else {
             return false;
         };
         let Some(b64) = pub_text.split_whitespace().nth(1) else {
@@ -421,6 +419,13 @@ fn is_using_founder_signing_key(repo: &Path) -> bool {
         let t = line.trim();
         !t.starts_with('#') && t.contains("sarvex@sharbh") && t.contains(&key_payload)
     })
+}
+
+fn is_using_founder_signing_key(repo: &Path) -> bool {
+    let Ok(signing_key) = git_output(repo, &["config", "--get", "user.signingkey"]) else {
+        return false;
+    };
+    founder_signing_key_matches(&repo.join(".srx/allowed_signers"), &signing_key)
 }
 
 pub fn check_commit_env(repo: &Path, require_worktree: bool) -> Result<(), String> {
@@ -839,7 +844,10 @@ fn is_under_git_metadata(target: &Path, primary: &Path) -> bool {
 
 #[cfg(test)]
 mod guard_walk_tests {
-    use super::{MAX_GUARD_WALK_DEPTH, any_rs_newer_than, any_rs_newer_than_depth};
+    use super::{
+        MAX_GUARD_WALK_DEPTH, any_rs_newer_than, any_rs_newer_than_depth,
+        founder_signing_key_matches,
+    };
     use std::fs;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -866,6 +874,50 @@ mod guard_walk_tests {
             future,
             MAX_GUARD_WALK_DEPTH + 1
         ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn founder_signing_key_matches_rejects_symlinks_and_accepts_regular_files() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-guard-key-{}-{nanos}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let signers = dir.join("allowed_signers");
+        let key_pub = dir.join("founder.pub");
+        let _ = fs::write(
+            &signers,
+            "sarvex@sharbh ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITEST\n",
+        );
+        let _ = fs::write(
+            &key_pub,
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITEST sarvex\n",
+        );
+
+        assert!(founder_signing_key_matches(
+            &signers,
+            &key_pub.to_string_lossy()
+        ));
+
+        #[cfg(unix)]
+        {
+            let sym_signers = dir.join("sym_signers");
+            let sym_pub = dir.join("sym_founder.pub");
+            let _ = std::os::unix::fs::symlink(&signers, &sym_signers);
+            let _ = std::os::unix::fs::symlink(&key_pub, &sym_pub);
+            assert!(!founder_signing_key_matches(
+                &sym_signers,
+                &key_pub.to_string_lossy()
+            ));
+            assert!(!founder_signing_key_matches(
+                &signers,
+                &sym_pub.to_string_lossy()
+            ));
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }
