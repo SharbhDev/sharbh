@@ -688,7 +688,9 @@ fn sanitize_raw_html(
         | "<sub>" | "</sub>" => return lower,
         _ => {}
     }
-    let single_tag = trimmed.len() >= 2
+    let single_tag = trimmed.starts_with('<')
+        && trimmed.ends_with('>')
+        && trimmed.len() >= 2
         && !trimmed[1..].contains('<')
         && !trimmed[..trimmed.len() - 1].contains('>');
     if single_tag && lower.starts_with("<source ") && lower.ends_with('>') {
@@ -737,4 +739,22 @@ fn extract_attr(tag: &str, attr: &str) -> Option<String> {
         search_from = idx + needle.len();
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_raw_html_handles_multibyte_utf8_without_panicking() {
+        let versions = BTreeMap::new();
+        assert_eq!(sanitize_raw_html("é", "/", &versions), "é");
+        assert_eq!(sanitize_raw_html("éx", "/", &versions), "éx");
+        assert_eq!(sanitize_raw_html("xé", "/", &versions), "xé");
+        assert_eq!(sanitize_raw_html("😀", "/", &versions), "😀");
+        assert_eq!(
+            sanitize_raw_html("é<script>x</script>é", "/", &versions),
+            "é&lt;script&gt;x&lt;/script&gt;é"
+        );
+    }
 }
