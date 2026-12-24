@@ -326,7 +326,10 @@ mod tests {
         assert!(ExternalLauncher::editor_command("code", root, "../etc/passwd").is_err());
         let (prog, args) = ExternalLauncher::editor_command("zed", root, "src/lib.rs")?;
         assert_eq!(prog, "zed");
-        assert_eq!(args, vec!["/tmp/ws/src/lib.rs"]);
+        assert_eq!(
+            args,
+            vec![root.join("src/lib.rs").to_string_lossy().into_owned()]
+        );
         Ok(())
     }
 }
