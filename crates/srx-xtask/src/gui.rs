@@ -1,8 +1,95 @@
 //! Zero-dependency pure-Rust GUI verification runner (`K-INV-15`, swatches, workloads).
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+const CARGO_TREE_TIMEOUT: Duration = Duration::from_secs(60);
+const SMOKE_RUN_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_SUBPROCESS_STDOUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SUBPROCESS_STDERR_BYTES: usize = 256 * 1024;
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+struct BoundedCommandOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stdout_truncated: bool,
+}
+
+fn drain_bounded_stream<R: Read>(reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let cap = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    let _ = reader.take(cap).read_to_end(&mut buf);
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+        (buf, true)
+    } else {
+        (buf, false)
+    }
+}
+
+fn run_command_bounded(
+    cmd: &mut Command,
+    timeout: Duration,
+    max_stdout: usize,
+    max_stderr: usize,
+) -> Result<BoundedCommandOutput, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout pipe missing".to_owned())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "stderr pipe missing".to_owned())?;
+    let stdout_handle = std::thread::spawn(move || drain_bounded_stream(stdout_pipe, max_stdout));
+    let stderr_handle = std::thread::spawn(move || drain_bounded_stream(stderr_pipe, max_stderr));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!("command timed out after {}s", timeout.as_secs()));
+                }
+                std::thread::sleep(POLL_INTERVAL);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("wait failed: {e}"));
+            }
+        }
+    };
+    let (stdout, stdout_truncated) = stdout_handle
+        .join()
+        .map_err(|_| "stdout reader thread panicked".to_owned())?;
+    let (stderr, _) = stderr_handle
+        .join()
+        .map_err(|_| "stderr reader thread panicked".to_owned())?;
+    Ok(BoundedCommandOutput {
+        status,
+        stdout,
+        stderr,
+        stdout_truncated,
+    })
+}
 
 /// Surface crates governed by the `K-INV-15` GUI dependency wall.
 pub const SURFACE_CRATES: &[&str] = &["srx-kit", "srx-ui", "srx-drive", "srx-web"];
@@ -216,22 +303,33 @@ fn run_cargo_status(repo_root: &Path, args: &[&str], label: &str) -> Result<(), 
 /// Verifies the `K-INV-15` surface dependency wall across [`SURFACE_CRATES`] and `srx-ui --features gpui-native`.
 pub fn run_wall(repo_root: &Path) -> Result<(), String> {
     for pkg in SURFACE_CRATES {
-        let output = Command::new("cargo")
-            .args(["tree", "--prefix", "none", "-p", pkg])
-            .current_dir(repo_root)
-            .output()
-            .map_err(|e| format!("Failed running cargo tree for {pkg}: {e}"))?;
+        let mut cmd = Command::new("cargo");
+        cmd.args(["tree", "--prefix", "none", "-p", pkg])
+            .current_dir(repo_root);
+        let output = run_command_bounded(
+            &mut cmd,
+            CARGO_TREE_TIMEOUT,
+            MAX_SUBPROCESS_STDOUT_BYTES,
+            MAX_SUBPROCESS_STDERR_BYTES,
+        )
+        .map_err(|e| format!("Failed running cargo tree for {pkg}: {e}"))?;
         if !output.status.success() {
             return Err(format!(
                 "cargo tree failed for {pkg}: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
+        if output.stdout_truncated {
+            return Err(format!(
+                "cargo tree output for {pkg} exceeded {MAX_SUBPROCESS_STDOUT_BYTES} bytes"
+            ));
+        }
         let stdout = String::from_utf8_lossy(&output.stdout);
         check_dependency_tree_text(pkg, &stdout)?;
     }
 
-    let gpui_out = Command::new("cargo")
+    let mut gpui_cmd = Command::new("cargo");
+    gpui_cmd
         .args([
             "tree",
             "--prefix",
@@ -241,13 +339,23 @@ pub fn run_wall(repo_root: &Path) -> Result<(), String> {
             "--features",
             "gpui-native",
         ])
-        .current_dir(repo_root)
-        .output()
-        .map_err(|e| format!("Failed running cargo tree for srx-ui[gpui-native]: {e}"))?;
+        .current_dir(repo_root);
+    let gpui_out = run_command_bounded(
+        &mut gpui_cmd,
+        CARGO_TREE_TIMEOUT,
+        MAX_SUBPROCESS_STDOUT_BYTES,
+        MAX_SUBPROCESS_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed running cargo tree for srx-ui[gpui-native]: {e}"))?;
     if !gpui_out.status.success() {
         return Err(format!(
             "cargo tree failed for srx-ui[gpui-native]: {}",
             String::from_utf8_lossy(&gpui_out.stderr).trim()
+        ));
+    }
+    if gpui_out.stdout_truncated {
+        return Err(format!(
+            "cargo tree output for srx-ui[gpui-native] exceeded {MAX_SUBPROCESS_STDOUT_BYTES} bytes"
         ));
     }
     let gpui_stdout = String::from_utf8_lossy(&gpui_out.stdout);
@@ -257,7 +365,8 @@ pub fn run_wall(repo_root: &Path) -> Result<(), String> {
         FORBIDDEN_GPUI_NATIVE_CRATES,
     )?;
 
-    let gpui_feat_out = Command::new("cargo")
+    let mut gpui_feat_cmd = Command::new("cargo");
+    gpui_feat_cmd
         .args([
             "tree",
             "--prefix",
@@ -269,27 +378,48 @@ pub fn run_wall(repo_root: &Path) -> Result<(), String> {
             "--features",
             "gpui-native",
         ])
-        .current_dir(repo_root)
-        .output()
-        .map_err(|e| format!("Failed running cargo tree features for srx-ui[gpui-native]: {e}"))?;
+        .current_dir(repo_root);
+    let gpui_feat_out = run_command_bounded(
+        &mut gpui_feat_cmd,
+        CARGO_TREE_TIMEOUT,
+        MAX_SUBPROCESS_STDOUT_BYTES,
+        MAX_SUBPROCESS_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed running cargo tree features for srx-ui[gpui-native]: {e}"))?;
     if !gpui_feat_out.status.success() {
         return Err(format!(
             "cargo tree features failed for srx-ui[gpui-native]: {}",
             String::from_utf8_lossy(&gpui_feat_out.stderr).trim()
         ));
     }
+    if gpui_feat_out.stdout_truncated {
+        return Err(format!(
+            "cargo tree features output for srx-ui[gpui-native] exceeded {MAX_SUBPROCESS_STDOUT_BYTES} bytes"
+        ));
+    }
     let gpui_feat_stdout = String::from_utf8_lossy(&gpui_feat_out.stdout);
     check_gpui_native_features_text(&gpui_feat_stdout)?;
 
-    let tui_out = Command::new("cargo")
+    let mut tui_cmd = Command::new("cargo");
+    tui_cmd
         .args(["tree", "--prefix", "none", "-p", "srx-tui"])
-        .current_dir(repo_root)
-        .output()
-        .map_err(|e| format!("Failed running cargo tree for srx-tui: {e}"))?;
+        .current_dir(repo_root);
+    let tui_out = run_command_bounded(
+        &mut tui_cmd,
+        CARGO_TREE_TIMEOUT,
+        MAX_SUBPROCESS_STDOUT_BYTES,
+        MAX_SUBPROCESS_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed running cargo tree for srx-tui: {e}"))?;
     if !tui_out.status.success() {
         return Err(format!(
             "cargo tree failed for srx-tui: {}",
             String::from_utf8_lossy(&tui_out.stderr).trim()
+        ));
+    }
+    if tui_out.stdout_truncated {
+        return Err(format!(
+            "cargo tree output for srx-tui exceeded {MAX_SUBPROCESS_STDOUT_BYTES} bytes"
         ));
     }
     let tui_stdout = String::from_utf8_lossy(&tui_out.stdout);
@@ -477,11 +607,15 @@ pub fn check_binary_linked_libs(repo_root: &Path, binary_rel: &str) -> Result<()
     }
     #[cfg(target_os = "macos")]
     {
-        let output = Command::new("otool")
-            .arg("-L")
-            .arg(&bin_path)
-            .output()
-            .map_err(|e| format!("Failed running otool -L on {}: {e}", bin_path.display()))?;
+        let mut cmd = Command::new("otool");
+        cmd.arg("-L").arg(&bin_path);
+        let output = run_command_bounded(
+            &mut cmd,
+            Duration::from_secs(30),
+            MAX_SUBPROCESS_STDOUT_BYTES,
+            MAX_SUBPROCESS_STDERR_BYTES,
+        )
+        .map_err(|e| format!("Failed running otool -L on {}: {e}", bin_path.display()))?;
         if !output.status.success() {
             return Err(format!(
                 "otool -L failed for {}: {}",
@@ -489,20 +623,37 @@ pub fn check_binary_linked_libs(repo_root: &Path, binary_rel: &str) -> Result<()
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
+        if output.stdout_truncated {
+            return Err(format!(
+                "otool -L output for {} exceeded {MAX_SUBPROCESS_STDOUT_BYTES} bytes",
+                bin_path.display()
+            ));
+        }
         let stdout = String::from_utf8_lossy(&output.stdout);
         check_linked_libs_text(binary_rel, &stdout)
     }
     #[cfg(target_os = "linux")]
     {
-        let output = Command::new("ldd")
-            .arg(&bin_path)
-            .output()
-            .map_err(|e| format!("Failed running ldd on {}: {e}", bin_path.display()))?;
+        let mut cmd = Command::new("ldd");
+        cmd.arg(&bin_path);
+        let output = run_command_bounded(
+            &mut cmd,
+            Duration::from_secs(30),
+            MAX_SUBPROCESS_STDOUT_BYTES,
+            MAX_SUBPROCESS_STDERR_BYTES,
+        )
+        .map_err(|e| format!("Failed running ldd on {}: {e}", bin_path.display()))?;
         if !output.status.success() {
             return Err(format!(
                 "ldd failed for {}: {}",
                 bin_path.display(),
                 String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        if output.stdout_truncated {
+            return Err(format!(
+                "ldd output for {} exceeded {MAX_SUBPROCESS_STDOUT_BYTES} bytes",
+                bin_path.display()
             ));
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -533,15 +684,20 @@ pub fn run_tier0(repo_root: &Path) -> Result<(), String> {
     let srxcap_dir = tmp_dir.join("srxcap");
 
     let roundtrip_res = (|| -> Result<(), String> {
-        let output = Command::new("cargo")
-            .args(["run", "-p", "srx-ui", "--", "--smoke-render", "--cvd-safe"])
+        let mut cmd = Command::new("cargo");
+        cmd.args(["run", "-p", "srx-ui", "--", "--smoke-render", "--cvd-safe"])
             .arg("--ui-state")
             .arg(&ui_state)
             .arg("--srxcap-dir")
             .arg(&srxcap_dir)
-            .current_dir(repo_root)
-            .output()
-            .map_err(|e| format!("Failed spawning srx-ui tier0 smoke: {e}"))?;
+            .current_dir(repo_root);
+        let output = run_command_bounded(
+            &mut cmd,
+            SMOKE_RUN_TIMEOUT,
+            MAX_SUBPROCESS_STDOUT_BYTES,
+            MAX_SUBPROCESS_STDERR_BYTES,
+        )
+        .map_err(|e| format!("Failed spawning srx-ui tier0 smoke: {e}"))?;
         if !output.status.success() {
             return Err(format!(
                 "srx-ui tier0 smoke failed: {}",
@@ -581,11 +737,17 @@ pub fn run_tier0(repo_root: &Path) -> Result<(), String> {
 
     check_binary_linked_libs(repo_root, "target/debug/srx-ui")?;
 
-    let tui_smoke = Command::new("cargo")
+    let mut tui_smoke_cmd = Command::new("cargo");
+    tui_smoke_cmd
         .args(["run", "-p", "srx", "--", "--smoke-render"])
-        .current_dir(repo_root)
-        .output()
-        .map_err(|e| format!("Failed spawning srx tier0 smoke: {e}"))?;
+        .current_dir(repo_root);
+    let tui_smoke = run_command_bounded(
+        &mut tui_smoke_cmd,
+        SMOKE_RUN_TIMEOUT,
+        MAX_SUBPROCESS_STDOUT_BYTES,
+        MAX_SUBPROCESS_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed spawning srx tier0 smoke: {e}"))?;
     if !tui_smoke.status.success() {
         return Err(format!(
             "srx tier0 smoke failed: {}",
@@ -599,11 +761,17 @@ pub fn run_tier0(repo_root: &Path) -> Result<(), String> {
         ));
     }
 
-    let tui_mini = Command::new("cargo")
+    let mut tui_mini_cmd = Command::new("cargo");
+    tui_mini_cmd
         .args(["run", "-p", "srx", "--", "--mini", "--smoke-render"])
-        .current_dir(repo_root)
-        .output()
-        .map_err(|e| format!("Failed spawning srx mini tier0 smoke: {e}"))?;
+        .current_dir(repo_root);
+    let tui_mini = run_command_bounded(
+        &mut tui_mini_cmd,
+        SMOKE_RUN_TIMEOUT,
+        MAX_SUBPROCESS_STDOUT_BYTES,
+        MAX_SUBPROCESS_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed spawning srx mini tier0 smoke: {e}"))?;
     if !tui_mini.status.success() {
         return Err(format!(
             "srx mini tier0 smoke failed: {}",
@@ -644,15 +812,25 @@ pub fn run_tier0(repo_root: &Path) -> Result<(), String> {
 
 /// Runs `srx-drive workloads --json` and asserts `"all_passed":true`.
 pub fn run_workloads(repo_root: &Path) -> Result<(), String> {
-    let output = Command::new("cargo")
-        .args(["run", "-p", "srx-drive", "--", "workloads", "--json"])
-        .current_dir(repo_root)
-        .output()
-        .map_err(|e| format!("Failed spawning srx-drive workloads: {e}"))?;
+    let mut cmd = Command::new("cargo");
+    cmd.args(["run", "-p", "srx-drive", "--", "workloads", "--json"])
+        .current_dir(repo_root);
+    let output = run_command_bounded(
+        &mut cmd,
+        SMOKE_RUN_TIMEOUT,
+        MAX_SUBPROCESS_STDOUT_BYTES,
+        MAX_SUBPROCESS_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed spawning srx-drive workloads: {e}"))?;
     if !output.status.success() {
         return Err(format!(
             "srx-drive workloads failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    if output.stdout_truncated {
+        return Err(format!(
+            "srx-drive workloads output exceeded {MAX_SUBPROCESS_STDOUT_BYTES} bytes"
         ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -668,6 +846,17 @@ pub fn run_workloads(repo_root: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drain_bounded_stream_caps_output_and_flags_truncation() {
+        let (exact, trunc_exact) = drain_bounded_stream(std::io::Cursor::new(b"tree"), 4);
+        assert_eq!(exact, b"tree");
+        assert!(!trunc_exact);
+
+        let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"tree-overflow"), 4);
+        assert_eq!(capped, b"tree");
+        assert!(trunc_over);
+    }
 
     #[test]
     fn gpui_native_feature_check_rejects_test_support_on_gpui() {
