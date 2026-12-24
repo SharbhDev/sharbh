@@ -1,6 +1,10 @@
 use crate::cli::{BuildMode, SiteTarget};
 use crate::error::SiteError;
 use crate::theme::sha256_sri;
+use crate::{
+    MAX_SITE_BINARY_FILE_BYTES, MAX_SITE_TEXT_FILE_BYTES, read_regular_bytes_capped,
+    read_regular_utf8_capped,
+};
 use flate2::Compression;
 use flate2::GzBuilder;
 use srx_docgen::check::check_public_jargon_text;
@@ -8,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+
+const MAX_WALK_DEPTH: usize = 64;
 
 pub const TOOLS_GZIP_HARD_CAP: usize = 153_600;
 pub const PAGE_GZIP_SOFT_WARN: usize = 61_440;
@@ -137,7 +143,7 @@ pub fn verify_site_all(
     }
 
     let mut acc = WalkAcc::default();
-    walk_out(out_dir, out_dir, &mut acc)?;
+    walk_out(out_dir, out_dir, 0, &mut acc)?;
     let WalkAcc {
         non_arcade_js,
         non_arcade_wasm,
@@ -243,8 +249,10 @@ pub fn verify_site_all(
         }
         let boot_rel = &island_js_rels[0];
         let wasm_rel = &island_wasm_rels[0];
-        let boot_bytes = fs::read(out_dir.join(boot_rel))?;
-        let wasm_bytes = fs::read(out_dir.join(wasm_rel))?;
+        let boot_bytes =
+            read_regular_bytes_capped(&out_dir.join(boot_rel), MAX_SITE_BINARY_FILE_BYTES)?;
+        let wasm_bytes =
+            read_regular_bytes_capped(&out_dir.join(wasm_rel), MAX_SITE_BINARY_FILE_BYTES)?;
         let boot_name = boot_rel.strip_prefix("assets/islands/").unwrap_or("");
         let wasm_name = wasm_rel.strip_prefix("assets/islands/").unwrap_or("");
         let boot_h = crate::theme::sha256_hex12(&boot_bytes);
@@ -367,7 +375,7 @@ pub fn verify_site_all(
                 "Replay enabled but assets/replay/verify.js is missing.".to_owned(),
             ));
         }
-        let bytes = fs::read(&replay_path)?;
+        let bytes = read_regular_bytes_capped(&replay_path, MAX_SITE_BINARY_FILE_BYTES)?;
         let gz = deterministic_gzip_len(&bytes)?;
         if gz > REPLAY_JS_GZIP_HARD_CAP {
             return Err(SiteError::BudgetExceeded(format!(
@@ -385,7 +393,7 @@ pub fn verify_site_all(
         let boot_path = out_dir.join("assets/arcade/boot.js");
         let wasm_path = out_dir.join("assets/arcade/srx_arcade.wasm");
         if boot_path.is_file() {
-            let bytes = fs::read(&boot_path)?;
+            let bytes = read_regular_bytes_capped(&boot_path, MAX_SITE_BINARY_FILE_BYTES)?;
             arcade_boot_gzip = deterministic_gzip_len(&bytes)?;
             if arcade_boot_gzip > ARCADE_BOOT_JS_GZIP_HARD_CAP {
                 return Err(SiteError::BudgetExceeded(format!(
@@ -395,7 +403,7 @@ pub fn verify_site_all(
             expected_boot_sri = Some(sha256_sri(&bytes));
         }
         if wasm_path.is_file() {
-            let bytes = fs::read(&wasm_path)?;
+            let bytes = read_regular_bytes_capped(&wasm_path, MAX_SITE_BINARY_FILE_BYTES)?;
             arcade_wasm_gzip = deterministic_gzip_len(&bytes)?;
             if arcade_wasm_gzip > ARCADE_WASM_GZIP_HARD_CAP {
                 return Err(SiteError::BudgetExceeded(format!(
@@ -430,7 +438,7 @@ pub fn verify_site_all(
                     "website output missing Cloudflare _headers file.".to_owned(),
                 ));
             }
-            let headers = fs::read_to_string(&headers_path)?;
+            let headers = read_regular_utf8_capped(&headers_path, MAX_SITE_TEXT_FILE_BYTES)?;
             verify_website_headers_all(
                 &headers,
                 allow_arcade,
@@ -451,7 +459,7 @@ pub fn verify_site_all(
     ] {
         let css_path = out_dir.join(css_name);
         if css_path.is_file() {
-            let css = fs::read_to_string(&css_path)?;
+            let css = read_regular_utf8_capped(&css_path, MAX_SITE_TEXT_FILE_BYTES)?;
             check_duplicate_keyframes(&css_path, &css)?;
             if css_name == "assets/site.css" || css_name == "assets/studio.css" {
                 check_css_urls(out_dir, &css_path, &css)?;
@@ -492,7 +500,7 @@ pub fn verify_site_all(
     let mut broken = 0usize;
     let mut seen_titles: HashMap<String, String> = HashMap::new();
     for path in &html_files {
-        let bytes = fs::read(path)?;
+        let bytes = read_regular_bytes_capped(path, MAX_SITE_TEXT_FILE_BYTES)?;
         let html = String::from_utf8_lossy(&bytes).into_owned();
         let lower = html.to_ascii_lowercase();
         for banned in [
@@ -656,9 +664,10 @@ pub fn verify_site_all(
     if target == SiteTarget::Website {
         let narrative_path = repo_root.join("brand/narrative.yaml");
         if narrative_path.is_file() {
-            let raw = fs::read_to_string(&narrative_path)?;
+            let raw = read_regular_utf8_capped(&narrative_path, MAX_SITE_TEXT_FILE_BYTES)?;
             if let Ok(nar) = srx_docgen::narrative::parse_narrative_yaml(&raw) {
-                let index_html = fs::read_to_string(out_dir.join("index.html"))?;
+                let index_path = out_dir.join("index.html");
+                let index_html = read_regular_utf8_capped(&index_path, MAX_SITE_TEXT_FILE_BYTES)?;
                 if !index_html.contains(&nar.positioning.headline) {
                     return Err(SiteError::InvalidManifest(
                         "index.html is missing canonical brand/narrative.yaml headline.".to_owned(),
@@ -682,7 +691,7 @@ pub fn verify_site_all(
                 }
                 let llms_path = out_dir.join("llms.txt");
                 if llms_path.is_file() {
-                    let llms = fs::read_to_string(&llms_path)?;
+                    let llms = read_regular_utf8_capped(&llms_path, MAX_SITE_TEXT_FILE_BYTES)?;
                     if !llms.contains(&nar.positioning.tagline) {
                         return Err(SiteError::InvalidManifest(
                             "llms.txt is missing canonical brand/narrative.yaml tagline."
@@ -714,7 +723,7 @@ pub fn verify_site_all(
 
     let tools_path = out_dir.join("tools/index.html");
     let tools_gzip = if tools_path.is_file() {
-        let bytes = fs::read(&tools_path)?;
+        let bytes = read_regular_bytes_capped(&tools_path, MAX_SITE_TEXT_FILE_BYTES)?;
         let gz = deterministic_gzip_len(&bytes)?;
         if gz > TOOLS_GZIP_HARD_CAP {
             return Err(SiteError::BudgetExceeded(format!(
@@ -772,10 +781,17 @@ fn verify_route_og_cards(out_dir: &Path, target: SiteTarget) -> Result<(), SiteE
     for entry in fs::read_dir(&og_dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("png") {
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            return Err(SiteError::SecurityViolation(format!(
+                "OG card '{}' must not be a symlink.",
+                path.display()
+            )));
+        }
+        if !ft.is_file() || path.extension().and_then(|s| s.to_str()) != Some("png") {
             continue;
         }
-        let bytes = fs::read(&path)?;
+        let bytes = read_regular_bytes_capped(&path, OG_CARD_HARD_CAP as u64)?;
         if bytes.is_empty() || bytes.len() > OG_CARD_HARD_CAP {
             return Err(SiteError::BudgetExceeded(format!(
                 "OG card '{}' size {} B is out of range (1..={OG_CARD_HARD_CAP} B).",
@@ -1587,7 +1603,13 @@ fn check_css_urls(out_dir: &Path, css_path: &Path, css: &str) -> Result<(), Site
     Ok(())
 }
 
-fn walk_out(root: &Path, dir: &Path, acc: &mut WalkAcc) -> Result<(), SiteError> {
+fn walk_out(root: &Path, dir: &Path, depth: usize, acc: &mut WalkAcc) -> Result<(), SiteError> {
+    if depth > MAX_WALK_DEPTH {
+        return Err(SiteError::SecurityViolation(format!(
+            "{}: site output directory depth exceeds {MAX_WALK_DEPTH}.",
+            dir.display()
+        )));
+    }
     let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(Result::ok).collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -1600,7 +1622,7 @@ fn walk_out(root: &Path, dir: &Path, acc: &mut WalkAcc) -> Result<(), SiteError>
             )));
         }
         if ft.is_dir() {
-            walk_out(root, &path, acc)?;
+            walk_out(root, &path, depth + 1, acc)?;
         } else if ft.is_file() {
             let meta = entry.metadata()?;
             acc.total_bytes += meta.len();
@@ -1621,7 +1643,8 @@ fn walk_out(root: &Path, dir: &Path, acc: &mut WalkAcc) -> Result<(), SiteError>
                         "{rel}: only .woff files are allowed under assets/fonts/."
                     )));
                 }
-                let head = fs::read(&path)?;
+                let head =
+                    read_regular_bytes_capped(&path, crate::webfont::MAX_WEBFONT_TOTAL_BYTES)?;
                 if head.len() < 4 || &head[0..4] != b"wOFF" {
                     return Err(SiteError::SecurityViolation(format!(
                         "{rel}: invalid WOFF 1.0 signature under assets/fonts/."
@@ -2809,5 +2832,74 @@ mod tests {
                 "must reject: {bad}"
             );
         }
+    }
+
+    #[test]
+    fn walk_out_rejects_excessive_depth_and_og_cards_enforce_size_cap() {
+        use super::{
+            MAX_WALK_DEPTH, OG_CARD_HARD_CAP, PNG_MAGIC, WalkAcc, verify_route_og_cards, walk_out,
+        };
+        use crate::cli::SiteTarget;
+        use crate::error::SiteError;
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!("srx-site-verify-{}-{nanos}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let og_dir = dir.join("assets/og");
+        let _ = fs::create_dir_all(&og_dir);
+
+        let mut big = Vec::with_capacity(OG_CARD_HARD_CAP + 16);
+        big.extend_from_slice(PNG_MAGIC);
+        big.resize(OG_CARD_HARD_CAP + 16, 0);
+        let _ = fs::write(og_dir.join("big.png"), &big);
+
+        let res_og = verify_route_og_cards(&dir, SiteTarget::GhPages);
+        assert!(
+            matches!(res_og, Err(SiteError::BudgetExceeded(_))),
+            "expected BudgetExceeded for oversized OG PNG, got {res_og:?}"
+        );
+
+        let mut acc = WalkAcc::default();
+        let res_depth = walk_out(&dir, &dir, MAX_WALK_DEPTH + 1, &mut acc);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            matches!(res_depth, Err(SiteError::SecurityViolation(_))),
+            "expected SecurityViolation for excessive walk depth, got {res_depth:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_route_og_cards_rejects_symlinked_png() {
+        use super::{PNG_MAGIC, verify_route_og_cards};
+        use crate::cli::SiteTarget;
+        use crate::error::SiteError;
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!("srx-site-verify-sym-{}-{nanos}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let og_dir = dir.join("assets/og");
+        let _ = fs::create_dir_all(&og_dir);
+        let real = dir.join("real.png");
+        let _ = fs::write(&real, PNG_MAGIC);
+        let _ = symlink(&real, og_dir.join("linked.png"));
+
+        let res = verify_route_og_cards(&dir, SiteTarget::GhPages);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            matches!(res, Err(SiteError::SecurityViolation(_))),
+            "expected SecurityViolation for symlinked OG PNG, got {res:?}"
+        );
     }
 }
