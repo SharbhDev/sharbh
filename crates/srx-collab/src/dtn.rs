@@ -1887,7 +1887,7 @@ impl ProximityDtnSpool {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+            opts.mode(0o600).custom_flags(unix_o_nofollow());
         }
         let mut file = opts
             .open(&tmp_path)
@@ -1950,8 +1950,33 @@ impl ProximityDtnSpool {
             )));
         }
 
-        let file = std::fs::File::open(&src)
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+        }
+        let file = opts
+            .open(&src)
             .map_err(|e| CollabError::Transport(format!("open DTN spool file: {e}")))?;
+        let fmeta = file
+            .metadata()
+            .map_err(|e| CollabError::Transport(format!("fstat DTN spool file: {e}")))?;
+        if !fmeta.file_type().is_file() {
+            return Err(CollabError::Transport(
+                "opened DTN spool file is not a regular file".to_owned(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (fmeta.dev(), fmeta.ino()) != (meta.dev(), meta.ino()) {
+                return Err(CollabError::Transport(
+                    "DTN spool file changed between stat and open".to_owned(),
+                ));
+            }
+        }
         let mut bytes = Vec::new();
         file.take((PROXIMITY_SPOOL_MAX_DISK_BYTES as u64).saturating_add(1))
             .read_to_end(&mut bytes)
@@ -2027,6 +2052,75 @@ struct PersistedDtnSpool {
     seen_order: Vec<[u8; 32]>,
     tombstone_keys: Vec<([u8; 32], [u8; 32])>,
     tombstone_order: Vec<[u8; 32]>,
+}
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
 }
 
 fn ensure_private_spool_dir(dir: &std::path::Path) -> Result<(), CollabError> {
@@ -3057,6 +3151,42 @@ mod tests {
             open_xwing_proximity_mailbox(&weak_sender, &recipient_sk, now_ns, &mut seen),
             Err(CollabError::SignatureInvalid { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn dtn_spool_save_and_load_rejects_symlinks_and_directories() -> Result<(), CollabError> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-dtn-spool-nofollow-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let spool = ProximityDtnSpool::new();
+        let saved = spool.save_to_dir(&dir)?;
+        assert!(saved.is_file());
+        let loaded = ProximityDtnSpool::load_from_dir(&dir, 1_000)?;
+        assert_eq!(loaded.len(), 0);
+
+        // Replace spool file with a directory -> load_from_dir must fail closed.
+        let _ = std::fs::remove_file(&saved);
+        let _ = std::fs::create_dir(&saved);
+        assert!(ProximityDtnSpool::load_from_dir(&dir, 1_000).is_err());
+        let _ = std::fs::remove_dir(&saved);
+
+        #[cfg(unix)]
+        {
+            let target = dir.join("outside.bin");
+            let _ = std::fs::write(&target, b"not-a-spool");
+            let _ = std::os::unix::fs::symlink(&target, &saved);
+            assert!(ProximityDtnSpool::load_from_dir(&dir, 1_000).is_err());
+            assert!(spool.save_to_dir(&dir).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }
