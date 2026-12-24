@@ -1,8 +1,9 @@
 //! Zero-dependency pure-Rust multi-surface soak and RSS leak-slope harness (`t-v10-soak-rss-harness`).
 
 use crate::bench::{JsonVal, parse_json};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -10,6 +11,89 @@ const ONE_MIB_KIB: f64 = 1024.0;
 const DEFAULT_SOAK_72H_DURATION_SECS: u64 = 72 * 3_600;
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const REAP_TIMEOUT: Duration = Duration::from_secs(5);
+const JSON_CMD_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_JSON_STDOUT_BYTES: usize = 1024 * 1024;
+const MAX_SUBPROCESS_STDERR_BYTES: usize = 64 * 1024;
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+struct BoundedCommandOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stdout_truncated: bool,
+}
+
+fn drain_bounded_stream<R: Read>(reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let cap = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    let _ = reader.take(cap).read_to_end(&mut buf);
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+        (buf, true)
+    } else {
+        (buf, false)
+    }
+}
+
+fn run_command_bounded(
+    cmd: &mut Command,
+    timeout: Duration,
+    max_stdout: usize,
+    max_stderr: usize,
+) -> Result<BoundedCommandOutput, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout pipe missing".to_owned())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "stderr pipe missing".to_owned())?;
+    let stdout_handle = thread::spawn(move || drain_bounded_stream(stdout_pipe, max_stdout));
+    let stderr_handle = thread::spawn(move || drain_bounded_stream(stderr_pipe, max_stderr));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!("command timed out after {}s", timeout.as_secs()));
+                }
+                thread::sleep(POLL_INTERVAL);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("wait failed: {e}"));
+            }
+        }
+    };
+    let (stdout, stdout_truncated) = stdout_handle
+        .join()
+        .map_err(|_| "stdout reader thread panicked".to_owned())?;
+    let (stderr, _) = stderr_handle
+        .join()
+        .map_err(|_| "stderr reader thread panicked".to_owned())?;
+    Ok(BoundedCommandOutput {
+        status,
+        stdout,
+        stderr,
+        stdout_truncated,
+    })
+}
 
 /// Execution profile for `cargo xtask bench soak`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -472,10 +556,15 @@ pub fn probe_process_rss_kib(pid: u32) -> Option<u64> {
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        let out = Command::new("ps")
-            .args(["-o", "rss=", "-p", &pid.to_string()])
-            .output()
-            .ok()?;
+        let mut cmd = Command::new("ps");
+        cmd.args(["-o", "rss=", "-p", &pid.to_string()]);
+        let out = run_command_bounded(
+            &mut cmd,
+            Duration::from_secs(5),
+            64 * 1024,
+            MAX_SUBPROCESS_STDERR_BYTES,
+        )
+        .ok()?;
         if !out.status.success() {
             return None;
         }
@@ -500,10 +589,15 @@ pub fn probe_process_open_fds(pid: u32) -> Option<u64> {
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        let out = Command::new("lsof")
-            .args(["-a", "-p", &pid.to_string(), "-F", "f"])
-            .output()
-            .ok()?;
+        let mut cmd = Command::new("lsof");
+        cmd.args(["-a", "-p", &pid.to_string(), "-F", "f"]);
+        let out = run_command_bounded(
+            &mut cmd,
+            Duration::from_secs(5),
+            256 * 1024,
+            MAX_SUBPROCESS_STDERR_BYTES,
+        )
+        .ok()?;
         if !out.status.success() {
             return None;
         }
@@ -624,9 +718,13 @@ fn json_get_obj<'a>(val: &'a JsonVal, key: &str) -> Option<&'a JsonVal> {
 }
 
 fn run_json_cmd(cmd: &mut Command, label: &str) -> Result<JsonVal, String> {
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Failed to run {label}: {e}"))?;
+    let out = run_command_bounded(
+        cmd,
+        JSON_CMD_TIMEOUT,
+        MAX_JSON_STDOUT_BYTES,
+        MAX_SUBPROCESS_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed to run {label}: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -635,6 +733,11 @@ fn run_json_cmd(cmd: &mut Command, label: &str) -> Result<JsonVal, String> {
             out.status.code(),
             stdout.trim(),
             stderr.trim()
+        ));
+    }
+    if out.stdout_truncated {
+        return Err(format!(
+            "{label} output exceeded {MAX_JSON_STDOUT_BYTES} bytes"
         ));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -867,4 +970,20 @@ pub fn format_soak_report_json(r: &SoakReport) -> String {
         r.passed,
         failures.join(",")
     )
+}
+
+#[cfg(test)]
+mod bounded_subprocess_tests {
+    use super::drain_bounded_stream;
+
+    #[test]
+    fn drain_bounded_stream_caps_output_and_flags_truncation() {
+        let (exact, trunc_exact) = drain_bounded_stream(std::io::Cursor::new(b"{}"), 2);
+        assert_eq!(exact, b"{}");
+        assert!(!trunc_exact);
+
+        let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"{\"ok\":true}"), 4);
+        assert_eq!(capped, b"{\"ok");
+        assert!(trunc_over);
+    }
 }
