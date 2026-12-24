@@ -503,6 +503,20 @@ impl CredentialPool for StickyCredentialPool {
                         should_sync = true;
                     }
                     401 => {
+                        // A stale-token `401` during an in-flight OAuth refresh must not reset
+                        // the slot. Otherwise `refresh_once` discards the completed refresh
+                        // result (V-LLM-01).
+                        if matches!(slot.auth_kind, AuthKind::OAuth)
+                            && matches!(
+                                slot.state,
+                                QuarantineState::AuthExpired {
+                                    refresh_in_flight: true
+                                }
+                            )
+                        {
+                            out = (slot.state, None);
+                            break;
+                        }
                         slot.state = match slot.auth_kind {
                             AuthKind::StaticApiKey => {
                                 QuarantineState::Quarantined { reason_code: 401 }

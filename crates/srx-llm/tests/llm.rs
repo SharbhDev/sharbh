@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 struct CountingRefresher {
     calls: AtomicU64,
@@ -22,6 +22,22 @@ impl TokenRefresher for CountingRefresher {
     async fn refresh(&self, _account: &AccountHandle) -> Result<(), LlmError> {
         tokio::time::sleep(Duration::from_millis(20)).await;
         self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+struct GatedRefresher {
+    calls: AtomicU64,
+    started: Notify,
+    release: Notify,
+}
+
+#[async_trait]
+impl TokenRefresher for GatedRefresher {
+    async fn refresh(&self, _account: &AccountHandle) -> Result<(), LlmError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.started.notify_one();
+        self.release.notified().await;
         Ok(())
     }
 }
@@ -94,6 +110,57 @@ async fn v_llm_01_single_flight_oauth_refresh() {
         let res = h.await.unwrap_or_else(|e| panic!("join: {e}"));
         assert!(res.is_ok());
     }
+    assert_eq!(refresher.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(pool.refresh_count(), 1);
+    assert_eq!(pool.state_of(&acct).await, Some(QuarantineState::Active));
+}
+
+#[tokio::test]
+async fn v_llm_01_stale_401_keeps_in_flight_refresh() {
+    let refresher = Arc::new(GatedRefresher {
+        calls: AtomicU64::new(0),
+        started: Notify::new(),
+        release: Notify::new(),
+    });
+    let pool = Arc::new(StickyCredentialPool::new(refresher.clone()));
+    let acct = AccountHandle("acct-gated".to_owned());
+    pool.add_account("anthropic", acct.clone(), 1).await;
+    let state = pool.report_status(&acct, 401, None).await;
+    assert_eq!(
+        state,
+        QuarantineState::AuthExpired {
+            refresh_in_flight: false
+        }
+    );
+
+    let refresh = {
+        let p = pool.clone();
+        let a = acct.clone();
+        tokio::spawn(async move { p.refresh_once(&a).await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), refresher.started.notified())
+        .await
+        .unwrap_or_else(|_| panic!("refresher did not start"));
+    assert_eq!(
+        pool.state_of(&acct).await,
+        Some(QuarantineState::AuthExpired {
+            refresh_in_flight: true
+        })
+    );
+
+    // A concurrent request that still carries the stale token reports `401` mid-refresh.
+    let state = pool.report_status(&acct, 401, None).await;
+    assert_eq!(
+        state,
+        QuarantineState::AuthExpired {
+            refresh_in_flight: true
+        },
+        "a stale 401 must not reset an in-flight refresh"
+    );
+
+    refresher.release.notify_one();
+    let res = refresh.await.unwrap_or_else(|e| panic!("join: {e}"));
+    assert!(res.is_ok());
     assert_eq!(refresher.calls.load(Ordering::SeqCst), 1);
     assert_eq!(pool.refresh_count(), 1);
     assert_eq!(pool.state_of(&acct).await, Some(QuarantineState::Active));
