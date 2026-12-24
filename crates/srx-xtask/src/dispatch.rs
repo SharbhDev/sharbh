@@ -1,8 +1,124 @@
+use crate::package::run_cmd_bounded;
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_VERSION_FILE_BYTES: u64 = 64 * 1024;
+const RUSTUP_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const RUSTUP_PROBE_MAX_BYTES: usize = 64 * 1024;
+const TOOL_CAPTURE_TIMEOUT: Duration = Duration::from_secs(900);
+const TOOL_CAPTURE_MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+const TOOL_CAPTURE_MAX_STDERR_BYTES: usize = 1024 * 1024;
+static INSTALL_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const UNIX_O_NOFOLLOW: i32 = 0o100000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0o400000;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0o4000;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let meta =
+        fs::symlink_metadata(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "Refusing to read non-regular or symlink file {}.",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| format!("Cannot stat {}: {e}", path.display()))?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!(
+            "Opened path {} is not a regular file.",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (fmeta.dev(), fmeta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(format!(
+                "Path {} changed between stat and open.",
+                path.display()
+            ));
+        }
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "File {} exceeds {max_bytes} byte cap.",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("File {} is not valid UTF-8: {e}", path.display()))
+}
 
 pub const TOOL_CRATES: &[(&str, &str)] = &[
     ("srx-xtask", "crates/srx-xtask"),
@@ -45,8 +161,7 @@ fn walk_for_root(start: &Path) -> Option<PathBuf> {
 
 pub fn read_version(repo_root: &Path) -> Result<String, String> {
     let path = repo_root.join("VERSION");
-    let raw =
-        fs::read_to_string(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    let raw = read_regular_utf8_capped(&path, MAX_VERSION_FILE_BYTES)?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(format!("VERSION file {} is empty.", path.display()));
@@ -55,18 +170,32 @@ pub fn read_version(repo_root: &Path) -> Result<String, String> {
     Ok(parsed.to_string())
 }
 
+fn probe_rustup_cargo() -> Option<PathBuf> {
+    let mut cmd = Command::new("rustup");
+    cmd.args(["which", "cargo"]);
+    let out = run_cmd_bounded(
+        &mut cmd,
+        RUSTUP_PROBE_TIMEOUT,
+        RUSTUP_PROBE_MAX_BYTES,
+        RUSTUP_PROBE_MAX_BYTES,
+    )
+    .ok()?;
+    if !out.status.success() || out.stdout_truncated {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(trimmed))
+}
+
 pub fn resolved_cargo_program() -> PathBuf {
-    if let Ok(out) = Command::new("rustup").args(["which", "cargo"]).output()
-        && out.status.success()
+    if let Some(candidate) = probe_rustup_cargo()
+        && is_executable_file(&candidate)
     {
-        let raw = String::from_utf8_lossy(&out.stdout);
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            let candidate = PathBuf::from(trimmed);
-            if is_executable_file(&candidate) {
-                return candidate;
-            }
-        }
+        return candidate;
     }
     PathBuf::from("cargo")
 }
@@ -79,16 +208,10 @@ pub fn toolchain_search_dirs() -> Vec<PathBuf> {
         }
     };
 
-    if let Ok(out) = Command::new("rustup").args(["which", "cargo"]).output()
-        && out.status.success()
+    if let Some(cargo_path) = probe_rustup_cargo()
+        && let Some(parent) = cargo_path.parent()
     {
-        let raw = String::from_utf8_lossy(&out.stdout);
-        let trimmed = raw.trim();
-        if !trimmed.is_empty()
-            && let Some(parent) = Path::new(trimmed).parent()
-        {
-            push_unique(parent.to_path_buf());
-        }
+        push_unique(parent.to_path_buf());
     }
 
     if let Some(home) = env::var_os("HOME") {
@@ -324,15 +447,26 @@ pub fn run_tool_capture(
     args: &[String],
 ) -> Result<String, String> {
     let mut cmd = build_tool_command(repo_root, bin_name, crate_rel, args);
-    let output = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .output()
-        .map_err(|e| format!("Failed to start {bin_name}: {e}"))?;
+    let output = run_cmd_bounded(
+        &mut cmd,
+        TOOL_CAPTURE_TIMEOUT,
+        TOOL_CAPTURE_MAX_STDOUT_BYTES,
+        TOOL_CAPTURE_MAX_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed to start {bin_name}: {e}"))?;
     if !output.status.success() {
         let code = output.status.code().unwrap_or(1);
-        return Err(format!("{bin_name} exited with code {code}."));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let trimmed = stderr.trim();
+        if trimmed.is_empty() {
+            return Err(format!("{bin_name} exited with code {code}."));
+        }
+        return Err(format!("{bin_name} exited with code {code}: {trimmed}"));
+    }
+    if output.stdout_truncated {
+        return Err(format!(
+            "{bin_name} stdout exceeded {TOOL_CAPTURE_MAX_STDOUT_BYTES} bytes."
+        ));
     }
     String::from_utf8(output.stdout)
         .map_err(|e| format!("{bin_name} produced non-UTF-8 stdout: {e}"))
@@ -368,9 +502,38 @@ pub fn install_tools(repo_root: &Path) -> Result<(), String> {
         };
         let src = crate_dir.join("target").join("release").join(&exe_name);
         let dst = install_dir.join(&exe_name);
-        let tmp = install_dir.join(format!(".{exe_name}.tmp.{}", std::process::id()));
-        fs::copy(&src, &tmp)
-            .map_err(|e| format!("Cannot copy {} to {}: {e}", src.display(), tmp.display()))?;
+        if let Ok(dst_meta) = fs::symlink_metadata(&dst)
+            && dst_meta.file_type().is_symlink()
+        {
+            return Err(format!(
+                "Refusing to overwrite symlink install target {}.",
+                dst.display()
+            ));
+        }
+        let seq = INSTALL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_name = format!(".{exe_name}.tmp.{}.{nanos}.{seq}", std::process::id());
+        let tmp = install_dir.join(tmp_name);
+        let mut src_file =
+            fs::File::open(&src).map_err(|e| format!("Cannot open {}: {e}", src.display()))?;
+        let mut tmp_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("Cannot create temp {}: {e}", tmp.display()))?;
+        if let Err(e) = std::io::copy(&mut src_file, &mut tmp_file) {
+            drop(tmp_file);
+            let _ = fs::remove_file(&tmp);
+            return Err(format!(
+                "Cannot copy {} to {}: {e}",
+                src.display(),
+                tmp.display()
+            ));
+        }
+        drop(tmp_file);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -388,4 +551,45 @@ pub fn install_tools(repo_root: &Path) -> Result<(), String> {
         println!("Installed {}", dst.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_tmp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!("srx-xtask-dispatch-{label}-{}-{nanos}", std::process::id());
+        let dir = env::temp_dir().join(name);
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn read_version_accepts_regular_semver_file() {
+        let dir = unique_tmp_dir("semver");
+        let _ = fs::write(dir.join("VERSION"), "0.1.0\n");
+
+        let res = read_version(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(res.ok().as_deref(), Some("0.1.0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_version_rejects_symlink_version_file() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_tmp_dir("symlink");
+        let real = dir.join("real.txt");
+        let _ = fs::write(&real, "0.1.0\n");
+        let _ = symlink(&real, dir.join("VERSION"));
+
+        let res = read_version(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "expected symlinked VERSION to be rejected");
+    }
 }
