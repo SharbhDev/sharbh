@@ -444,11 +444,29 @@ pub fn parse_proc_status_vmrss_bytes(status: &str) -> Option<u64> {
     None
 }
 
+#[cfg(any(target_os = "linux", test))]
+const MAX_PROC_STATUS_BYTES: u64 = 64 * 1024;
+
+#[cfg(any(target_os = "linux", test))]
+fn read_bounded_proc_status(path: &std::path::Path, max_bytes: u64) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let cap = max_bytes.saturating_add(1);
+    let mut buf = Vec::with_capacity(usize::try_from(max_bytes.min(8 * 1024)).unwrap_or(0));
+    file.take(cap).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
 /// Samples current process resident set size (`VmRSS`) in bytes on Linux or macOS.
 pub fn sample_process_rss_bytes() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
-        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let status = read_bounded_proc_status(
+            std::path::Path::new("/proc/self/status"),
+            MAX_PROC_STATUS_BYTES,
+        )?;
         parse_proc_status_vmrss_bytes(&status)
     }
     #[cfg(target_os = "macos")]
@@ -1407,5 +1425,30 @@ mod morph_gate_tests {
             elapsed < Duration::from_secs(5),
             "bounded command timeout took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn read_bounded_proc_status_enforces_size_cap() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-drive-gates-proc-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let ok_file = dir.join("status.txt");
+        let big_file = dir.join("big.txt");
+        std::fs::write(&ok_file, "VmRSS:\t2048 kB\n").unwrap_or_else(|e| panic!("write ok: {e}"));
+        std::fs::write(&big_file, "x".repeat((MAX_PROC_STATUS_BYTES as usize) + 32))
+            .unwrap_or_else(|e| panic!("write big: {e}"));
+
+        let text = read_bounded_proc_status(&ok_file, MAX_PROC_STATUS_BYTES)
+            .unwrap_or_else(|| panic!("expected bounded proc status"));
+        assert_eq!(parse_proc_status_vmrss_bytes(&text), Some(2048 * 1024));
+        assert!(read_bounded_proc_status(&big_file, MAX_PROC_STATUS_BYTES).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
