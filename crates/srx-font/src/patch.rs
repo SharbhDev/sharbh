@@ -181,6 +181,19 @@ pub fn patch_go_suite(
     })
 }
 
+fn escape_toml_basic_string(raw: &str) -> String {
+    let cleaned = sanitize_terminal_display(raw);
+    let mut out = String::with_capacity(cleaned.len());
+    for c in cleaned.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// Renders a deterministic `MANIFEST.toml` for patched font sidecars (`VER-SURF-64`).
 #[must_use]
 pub fn render_patched_manifest_toml(
@@ -190,8 +203,8 @@ pub fn render_patched_manifest_toml(
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "schema_version = 1");
-    let _ = writeln!(out, "profile = \"{profile}\"");
-    let _ = writeln!(out, "spdx = \"{spdx}\"");
+    let _ = writeln!(out, "profile = \"{}\"", escape_toml_basic_string(profile));
+    let _ = writeln!(out, "spdx = \"{}\"", escape_toml_basic_string(spdx));
     let _ = writeln!(out, "generator = \"crates/srx-font\"");
     let _ = writeln!(out, "sharbh_pua_range = \"U+E900..=U+E936\"");
     let _ = writeln!(out, "variant_count = {}", files.len());
@@ -201,12 +214,16 @@ pub fn render_patched_manifest_toml(
         let subfamily = item.audit.subfamily.as_deref().unwrap_or("Regular");
         let _ = writeln!(out);
         let _ = writeln!(out, "[[fonts]]");
-        let _ = writeln!(out, "file = \"{}\"", item.filename);
-        let _ = writeln!(out, "family = \"{}\"", sanitize_terminal_display(family));
+        let _ = writeln!(
+            out,
+            "file = \"{}\"",
+            escape_toml_basic_string(&item.filename)
+        );
+        let _ = writeln!(out, "family = \"{}\"", escape_toml_basic_string(family));
         let _ = writeln!(
             out,
             "subfamily = \"{}\"",
-            sanitize_terminal_display(subfamily)
+            escape_toml_basic_string(subfamily)
         );
         let _ = writeln!(out, "weight = {}", item.audit.weight_class);
         let _ = writeln!(out, "italic = {}", item.audit.is_italic);
@@ -215,7 +232,11 @@ pub fn render_patched_manifest_toml(
         let _ = writeln!(out, "glyphs = {}", item.audit.glyph_count);
         let _ = writeln!(out, "sharbh_pua = {}", item.audit.sharbh_pua_present);
         let _ = writeln!(out, "pua_total = {}", item.audit.pua_total_present);
-        let _ = writeln!(out, "sha256 = \"{}\"", item.audit.sha256);
+        let _ = writeln!(
+            out,
+            "sha256 = \"{}\"",
+            escape_toml_basic_string(&item.audit.sha256)
+        );
     }
     out
 }
@@ -380,13 +401,17 @@ fn patch_single(
     let mut new_glyf = Vec::new();
     let mut new_loca = Vec::with_capacity(raw_glyphs.len() + 1);
     for g in &raw_glyphs {
-        new_loca.push(new_glyf.len() as u32);
+        let off = u32::try_from(new_glyf.len())
+            .map_err(|_| "Patched glyf table exceeds u32::MAX bytes.".to_owned())?;
+        new_loca.push(off);
         new_glyf.extend_from_slice(g);
         while new_glyf.len() % 4 != 0 {
             new_glyf.push(0);
         }
     }
-    new_loca.push(new_glyf.len() as u32);
+    let final_off = u32::try_from(new_glyf.len())
+        .map_err(|_| "Patched glyf table exceeds u32::MAX bytes.".to_owned())?;
+    new_loca.push(final_off);
 
     let mut loca_bytes = Vec::with_capacity(new_loca.len() * 4);
     for off in new_loca {
@@ -442,12 +467,17 @@ fn patch_single(
 }
 
 fn encode_simple_glyph_raw(outline: &crate::outline::GlyphOutline) -> Result<Vec<u8>, String> {
-    if outline.contours.is_empty() {
+    let non_empty: Vec<&crate::outline::Contour> = outline
+        .contours
+        .iter()
+        .filter(|c| !c.0.is_empty())
+        .collect();
+    if non_empty.is_empty() {
         return Ok(Vec::new());
     }
     let b = outline.bbox();
-    let num_contours = i16::try_from(outline.contours.len())
-        .map_err(|_| "Contour count exceeds i16::MAX.".to_owned())?;
+    let num_contours =
+        i16::try_from(non_empty.len()).map_err(|_| "Contour count exceeds i16::MAX.".to_owned())?;
     let mut buf = Vec::new();
     buf.extend_from_slice(&num_contours.to_be_bytes());
     buf.extend_from_slice(&b.x_min.to_be_bytes());
@@ -457,12 +487,13 @@ fn encode_simple_glyph_raw(outline: &crate::outline::GlyphOutline) -> Result<Vec
 
     let mut end_idx = 0usize;
     let mut all_pts = Vec::new();
-    for c in &outline.contours {
-        if c.0.is_empty() {
-            continue;
-        }
-        end_idx += c.0.len();
-        buf.extend_from_slice(&((end_idx - 1) as u16).to_be_bytes());
+    for c in non_empty {
+        end_idx = end_idx
+            .checked_add(c.0.len())
+            .ok_or_else(|| "Glyph point count overflow.".to_owned())?;
+        let end_pt = u16::try_from(end_idx - 1)
+            .map_err(|_| "Glyph point index exceeds u16::MAX.".to_owned())?;
+        buf.extend_from_slice(&end_pt.to_be_bytes());
         all_pts.extend_from_slice(&c.0);
     }
     buf.extend_from_slice(&0u16.to_be_bytes());
@@ -474,17 +505,19 @@ fn encode_simple_glyph_raw(outline: &crate::outline::GlyphOutline) -> Result<Vec
     let mut py = 0i32;
     for p in &all_pts {
         let mut f = if p.on_curve { 0x01u8 } else { 0x00u8 };
-        let dx = (p.x as i32) - px;
-        let dy = (p.y as i32) - py;
-        px = p.x as i32;
-        py = p.y as i32;
+        let dx = i32::from(p.x) - px;
+        let dy = i32::from(p.y) - py;
+        px = i32::from(p.x);
+        py = i32::from(p.y);
         if dx == 0 {
             f |= 0x10;
         } else if (-255..=255).contains(&dx) {
             f |= 0x02 | if dx > 0 { 0x10 } else { 0 };
             xb.push(dx.unsigned_abs() as u8);
         } else {
-            xb.extend_from_slice(&(dx as i16).to_be_bytes());
+            let dx16 = i16::try_from(dx)
+                .map_err(|_| "Glyph X coordinate delta exceeds i16 range.".to_owned())?;
+            xb.extend_from_slice(&dx16.to_be_bytes());
         }
         if dy == 0 {
             f |= 0x20;
@@ -492,7 +525,9 @@ fn encode_simple_glyph_raw(outline: &crate::outline::GlyphOutline) -> Result<Vec
             f |= 0x04 | if dy > 0 { 0x20 } else { 0 };
             yb.push(dy.unsigned_abs() as u8);
         } else {
-            yb.extend_from_slice(&(dy as i16).to_be_bytes());
+            let dy16 = i16::try_from(dy)
+                .map_err(|_| "Glyph Y coordinate delta exceeds i16 range.".to_owned())?;
+            yb.extend_from_slice(&dy16.to_be_bytes());
         }
         flags.push(f);
     }
@@ -581,8 +616,8 @@ fn encode_patched_cmap(map: &BTreeMap<u32, u16>) -> Result<Vec<u8>, String> {
     for (&cp, &gid) in map {
         let g = u32::from(gid);
         if let Some(last) = grps.last_mut()
-            && cp == last.end + 1
-            && g == last.gid + (cp - last.start)
+            && last.end.checked_add(1) == Some(cp)
+            && last.gid.checked_add(cp - last.start) == Some(g)
         {
             last.end = cp;
         } else {
@@ -593,13 +628,18 @@ fn encode_patched_cmap(map: &BTreeMap<u32, u16>) -> Result<Vec<u8>, String> {
             });
         }
     }
-    let f12_len = 16u32 + (grps.len() as u32) * 12;
+    let grp_count =
+        u32::try_from(grps.len()).map_err(|_| "cmap format 12 group overflow.".to_owned())?;
+    let f12_len = grp_count
+        .checked_mul(12)
+        .and_then(|n| 16u32.checked_add(n))
+        .ok_or_else(|| "cmap format 12 length overflow.".to_owned())?;
     let mut f12 = Vec::with_capacity(f12_len as usize);
     f12.extend_from_slice(&12u16.to_be_bytes());
     f12.extend_from_slice(&0u16.to_be_bytes());
     f12.extend_from_slice(&f12_len.to_be_bytes());
     f12.extend_from_slice(&0u32.to_be_bytes());
-    f12.extend_from_slice(&(grps.len() as u32).to_be_bytes());
+    f12.extend_from_slice(&grp_count.to_be_bytes());
     for grp in grps {
         f12.extend_from_slice(&grp.start.to_be_bytes());
         f12.extend_from_slice(&grp.end.to_be_bytes());
@@ -608,7 +648,11 @@ fn encode_patched_cmap(map: &BTreeMap<u32, u16>) -> Result<Vec<u8>, String> {
 
     let hdr_len = 4 + 3 * 8;
     let f4_off = hdr_len as u32;
-    let f12_off = f4_off + f4.len() as u32;
+    let f4_len_u32 =
+        u32::try_from(f4.len()).map_err(|_| "cmap format 4 offset overflow.".to_owned())?;
+    let f12_off = f4_off
+        .checked_add(f4_len_u32)
+        .ok_or_else(|| "cmap format 12 offset overflow.".to_owned())?;
     let mut buf = Vec::with_capacity(hdr_len + f4.len() + f12.len());
     buf.extend_from_slice(&0u16.to_be_bytes());
     buf.extend_from_slice(&3u16.to_be_bytes());
@@ -715,4 +759,87 @@ fn rewrite_patched_name(
     }
     buf.extend_from_slice(&storage);
     Ok(buf)
+}
+
+#[cfg(test)]
+mod patch_hardening_tests {
+    use super::*;
+    use crate::outline::{Contour, GlyphOutline, Point};
+
+    #[test]
+    fn manifest_toml_escapes_quotes_backslashes_and_controls() {
+        let artifact = PatchedFontArtifact {
+            filename: "Go\"Evil\\.ttf".to_owned(),
+            bytes: Vec::new(),
+            audit: FontAuditReport {
+                sha256: "abc\"def".to_owned(),
+                byte_len: 0,
+                upem: 2048,
+                glyph_count: 1,
+                codepoint_count: 0,
+                is_fixed_pitch: true,
+                is_italic: false,
+                weight_class: 400,
+                min_advance: 0,
+                max_advance: 0,
+                has_gdef: false,
+                gdef_base_count: 0,
+                gdef_ligature_count: 0,
+                gdef_mark_count: 0,
+                has_gsub: false,
+                gsub_lookup_count: 0,
+                gsub_scripts: Vec::new(),
+                gsub_features: Vec::new(),
+                has_gpos: false,
+                gpos_lookup_count: 0,
+                gpos_features: Vec::new(),
+                has_kern: false,
+                kern_pair_count: 0,
+                table_tags: Vec::new(),
+                family: Some("Go \"Injected\"\nsha256 = \"00\"".to_owned()),
+                subfamily: Some("Reg\\ular\x1b[31m".to_owned()),
+                full_name: None,
+                postscript_name: None,
+                license_records: Vec::new(),
+                sharbh_pua_present: 0,
+                astral_pua_present: 0,
+                powerline_present: 0,
+                pomicons_present: 0,
+                weather_present: 0,
+                font_logos_present: 0,
+                pua_total_present: 0,
+                box_drawing_present: 0,
+                has_hinting: false,
+                hinted_glyph_count: 0,
+                latin_ext_present: 0,
+                greek_math_present: 0,
+                devanagari_present: 0,
+                checksum_valid: true,
+            },
+        };
+        let toml = render_patched_manifest_toml("sharbh-go", "BSD-3-Clause", &[artifact]);
+        assert!(toml.contains(r#"file = "Go\"Evil\\.ttf""#));
+        assert!(toml.contains(r#"family = "Go \"Injected\"sha256 = \"00\"""#));
+        assert!(toml.contains(r#"subfamily = "Reg\\ular""#));
+        assert!(!toml.contains('\x1b'));
+    }
+
+    #[test]
+    fn encode_simple_glyph_skips_empty_contours_and_rejects_delta_overflow() -> Result<(), String> {
+        let mut outline = GlyphOutline::empty();
+        outline.contours.push(Contour(Vec::new()));
+        outline.contours.push(Contour(vec![
+            Point::on(0, 0),
+            Point::on(100, 0),
+            Point::on(100, 100),
+        ]));
+        let raw = encode_simple_glyph_raw(&outline)?;
+        assert_eq!(i16::from_be_bytes([raw[0], raw[1]]), 1);
+
+        let mut wide = GlyphOutline::empty();
+        wide.contours
+            .push(Contour(vec![Point::on(-20_000, 0), Point::on(20_000, 0)]));
+        assert!(encode_simple_glyph_raw(&wide).is_err());
+        Ok(())
+    }
 }
