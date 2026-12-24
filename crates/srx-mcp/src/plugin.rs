@@ -19,6 +19,7 @@ pub const PLUGIN_MANIFEST_SCHEMA_VERSION: u32 = 1;
 pub const MAX_PLUGIN_MANIFEST_BYTES: usize = 256 * 1024;
 /// Maximum regular files permitted inside one plugin bundle.
 pub const MAX_BUNDLE_FILES: usize = 1_024;
+const MAX_BUNDLE_VISITED_ENTRIES: usize = MAX_BUNDLE_FILES * 8;
 /// Maximum total uncompressed bytes permitted inside one plugin bundle (`100 MiB`).
 pub const MAX_BUNDLE_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
 /// Maximum relative directory nesting depth inside one plugin bundle.
@@ -591,6 +592,7 @@ fn collect_bundle_files(
     root: &Path,
     rel: &str,
     depth: usize,
+    visited_entries: &mut usize,
     total_bytes: &mut u64,
     seen_lower: &mut BTreeSet<String>,
     out: &mut Vec<(String, [u8; 32])>,
@@ -607,6 +609,10 @@ fn collect_bundle_files(
         .map_err(|e| deny(format!("failed to read plugin bundle directory: {e}")))?;
 
     for entry in entries {
+        if *visited_entries >= MAX_BUNDLE_VISITED_ENTRIES {
+            return Err(deny("plugin bundle exceeds directory entry traversal cap"));
+        }
+        *visited_entries = visited_entries.saturating_add(1);
         let entry = entry.map_err(|e| deny(format!("failed to read bundle entry: {e}")))?;
         let file_name = entry.file_name();
         let Some(name_str) = file_name.to_str() else {
@@ -653,7 +659,15 @@ fn collect_bundle_files(
             return Err(deny(format!("plugin bundle forbids symlink '{child_rel}'")));
         }
         if meta.file_type().is_dir() {
-            collect_bundle_files(root, &child_rel, depth + 1, total_bytes, seen_lower, out)?;
+            collect_bundle_files(
+                root,
+                &child_rel,
+                depth + 1,
+                visited_entries,
+                total_bytes,
+                seen_lower,
+                out,
+            )?;
             continue;
         }
         if !meta.file_type().is_file() {
@@ -748,8 +762,17 @@ pub fn compute_bundle_merkle_blake3(root: &Path) -> Result<String, McpError> {
     }
     let mut leaves = Vec::new();
     let mut seen_lower = BTreeSet::new();
+    let mut visited_entries = 0usize;
     let mut total_bytes = 0u64;
-    collect_bundle_files(root, "", 0, &mut total_bytes, &mut seen_lower, &mut leaves)?;
+    collect_bundle_files(
+        root,
+        "",
+        0,
+        &mut visited_entries,
+        &mut total_bytes,
+        &mut seen_lower,
+        &mut leaves,
+    )?;
     leaves.sort_by(|(a, _), (b, _)| a.as_bytes().cmp(b.as_bytes()));
 
     let mut root_hasher = blake3::Hasher::new();
@@ -986,6 +1009,7 @@ fn collect_foreign_files(
     root: &Path,
     rel: &str,
     depth: usize,
+    visited_entries: &mut usize,
     total_bytes: &mut u64,
     file_count: &mut usize,
     out: &mut Vec<(String, String)>,
@@ -1001,6 +1025,10 @@ fn collect_foreign_files(
     let entries = fs::read_dir(&dir)
         .map_err(|e| deny(format!("failed to read foreign bundle directory: {e}")))?;
     for entry in entries {
+        if *visited_entries >= MAX_BUNDLE_VISITED_ENTRIES {
+            return Err(deny("foreign bundle exceeds directory entry traversal cap"));
+        }
+        *visited_entries = visited_entries.saturating_add(1);
         let entry = entry.map_err(|e| deny(format!("failed to read foreign bundle entry: {e}")))?;
         let name = entry
             .file_name()
@@ -1023,7 +1051,15 @@ fn collect_foreign_files(
             )));
         }
         if meta.file_type().is_dir() {
-            collect_foreign_files(root, &child_rel, depth + 1, total_bytes, file_count, out)?;
+            collect_foreign_files(
+                root,
+                &child_rel,
+                depth + 1,
+                visited_entries,
+                total_bytes,
+                file_count,
+                out,
+            )?;
             continue;
         }
         if !meta.file_type().is_file() {
@@ -1056,6 +1092,23 @@ fn collect_foreign_files(
         let mut file = opts
             .open(&child_path)
             .map_err(|e| deny(format!("open failed for '{child_rel}': {e}")))?;
+        let opened_meta = file
+            .metadata()
+            .map_err(|e| deny(format!("fstat failed for '{child_rel}': {e}")))?;
+        if !opened_meta.file_type().is_file() {
+            return Err(deny(format!(
+                "foreign bundle forbids non-regular file '{child_rel}'"
+            )));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if (opened_meta.dev(), opened_meta.ino()) != (meta.dev(), meta.ino()) {
+                return Err(deny(format!(
+                    "foreign bundle file changed during open '{child_rel}'"
+                )));
+            }
+        }
         let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
         let limit = (MAX_PLUGIN_MANIFEST_BYTES as u64).saturating_add(1);
         file.by_ref()
@@ -1088,6 +1141,7 @@ pub fn import_foreign_bundle(
             "foreign bundle root must be a regular non-symlink directory",
         ));
     }
+    let mut visited_entries = 0usize;
     let mut total_bytes = 0u64;
     let mut file_count = 0usize;
     let mut files = Vec::new();
@@ -1095,6 +1149,7 @@ pub fn import_foreign_bundle(
         bundle_root,
         "",
         0,
+        &mut visited_entries,
         &mut total_bytes,
         &mut file_count,
         &mut files,
@@ -3737,6 +3792,57 @@ hooks = ["hooks/pre.sh"]
             Err(e) => panic!("parse z0 manifest failed: {e}"),
         };
         assert!(validate_declarative_plugin_assets_bundle(&dir, &z0_parsed).is_err());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bundle_and_foreign_walks_enforce_visited_entry_cap() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base = std::env::temp_dir().join(format!(
+            "srx-mcp-plugin-walk-cap-{}-{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        if let Err(e) = fs::create_dir_all(base.join("empty-dir")) {
+            panic!("mkdir failed: {e}");
+        }
+
+        let mut bundle_visited = MAX_BUNDLE_VISITED_ENTRIES;
+        let mut bundle_bytes = 0u64;
+        let mut seen_lower = BTreeSet::new();
+        let mut leaves = Vec::new();
+        assert!(
+            collect_bundle_files(
+                &base,
+                "",
+                0,
+                &mut bundle_visited,
+                &mut bundle_bytes,
+                &mut seen_lower,
+                &mut leaves,
+            )
+            .is_err()
+        );
+
+        let mut foreign_visited = MAX_BUNDLE_VISITED_ENTRIES;
+        let mut foreign_bytes = 0u64;
+        let mut foreign_count = 0usize;
+        let mut foreign_files = Vec::new();
+        assert!(
+            collect_foreign_files(
+                &base,
+                "",
+                0,
+                &mut foreign_visited,
+                &mut foreign_bytes,
+                &mut foreign_count,
+                &mut foreign_files,
+            )
+            .is_err()
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
