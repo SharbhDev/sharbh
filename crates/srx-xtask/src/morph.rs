@@ -3,8 +3,94 @@
 //! Runs deterministic adaptive-fidelity verification gates and captures the Phase-0
 //! host probe baseline without external crate dependencies.
 
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(180);
+const MAX_PROBE_STDOUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PROBE_STDERR_BYTES: usize = 256 * 1024;
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+struct BoundedProbeOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stdout_truncated: bool,
+}
+
+fn drain_bounded_stream<R: Read>(reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let cap = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    let _ = reader.take(cap).read_to_end(&mut buf);
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+        (buf, true)
+    } else {
+        (buf, false)
+    }
+}
+
+fn run_probe_command_bounded(cmd: &mut Command) -> Result<BoundedProbeOutput, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout pipe missing".to_owned())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "stderr pipe missing".to_owned())?;
+    let stdout_handle =
+        std::thread::spawn(move || drain_bounded_stream(stdout_pipe, MAX_PROBE_STDOUT_BYTES));
+    let stderr_handle =
+        std::thread::spawn(move || drain_bounded_stream(stderr_pipe, MAX_PROBE_STDERR_BYTES));
+
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!(
+                        "probe timed out after {}s",
+                        PROBE_TIMEOUT.as_secs()
+                    ));
+                }
+                std::thread::sleep(POLL_INTERVAL);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("wait failed: {e}"));
+            }
+        }
+    };
+    let (stdout, stdout_truncated) = stdout_handle
+        .join()
+        .map_err(|_| "stdout reader thread panicked".to_owned())?;
+    let (stderr, _) = stderr_handle
+        .join()
+        .map_err(|_| "stderr reader thread panicked".to_owned())?;
+    Ok(BoundedProbeOutput {
+        status,
+        stdout,
+        stderr,
+        stdout_truncated,
+    })
+}
 
 const USAGE: &str = "Usage: cargo xtask morph <check [--skip-site] | probe [--json]>";
 
@@ -254,17 +340,22 @@ fn run_check(repo_root: &Path, skip_site: bool) -> Result<(), String> {
 }
 
 fn run_probe(repo_root: &Path, json: bool) -> Result<(), String> {
-    let output = Command::new("cargo")
-        .current_dir(repo_root)
-        .args(["run", "-q", "-p", "srx", "--", "doctor", "--json"])
-        .output()
-        .map_err(|e| format!("Failed to spawn srx doctor --json: {e}"))?;
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(repo_root)
+        .args(["run", "-q", "-p", "srx", "--", "doctor", "--json"]);
+    let output = run_probe_command_bounded(&mut cmd)
+        .map_err(|e| format!("Failed to run srx doctor --json: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
             "srx doctor --json failed ({}): {}",
             output.status,
             stderr.trim()
+        ));
+    }
+    if output.stdout_truncated {
+        return Err(format!(
+            "srx doctor --json output exceeded {MAX_PROBE_STDOUT_BYTES} bytes."
         ));
     }
     let stdout = String::from_utf8(output.stdout)
@@ -397,5 +488,16 @@ mod tests {
             extract_json_object_field(sample, "adaptive_fidelity"),
             Some(r#"{"os":"macos","label":"a}b","nested":{"hz":120}}"#)
         );
+    }
+
+    #[test]
+    fn drain_bounded_stream_caps_output_and_flags_truncation() {
+        let (exact, trunc_exact) = drain_bounded_stream(std::io::Cursor::new(b"{}"), 2);
+        assert_eq!(exact, b"{}");
+        assert!(!trunc_exact);
+
+        let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"{\"hz\":120}"), 4);
+        assert_eq!(capped, b"{\"hz");
+        assert!(trunc_over);
     }
 }
