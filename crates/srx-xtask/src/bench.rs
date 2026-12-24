@@ -1,5 +1,6 @@
 //! Zero-dependency pure-Rust `cargo xtask bench local-16gb` hardware-in-the-loop soak harness.
 
+use crate::package::run_cmd_bounded;
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -14,6 +15,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const DEFAULT_DURATION_SECS: u64 = 1_800;
 const SOFT_UNLOAD_GRACE: Duration = Duration::from_secs(2);
 const REAP_TIMEOUT: Duration = Duration::from_secs(5);
+const BENCH_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const BENCH_VERIFY_TIMEOUT: Duration = Duration::from_secs(120);
+const SYS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const BENCH_PROBE_MAX_STDOUT_BYTES: usize = 2 * 1024 * 1024;
+const BENCH_PROBE_MAX_STDERR_BYTES: usize = 256 * 1024;
+const SYS_PROBE_MAX_BYTES: usize = 64 * 1024;
 const MAX_HTTP_STATUS_LINE_BYTES: usize = 8 * 1024;
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_CHUNK_LINE_BYTES: usize = 4 * 1024;
@@ -798,15 +805,26 @@ pub fn run_bench_hooks_in(
     }
 
     // Probe 1: srx-agent prompt-budget --json (V-AGT-01 hello-tax < 1,000 tokens).
-    let budget_out = Command::new(&agent_bin)
+    let mut budget_cmd = Command::new(&agent_bin);
+    budget_cmd
         .current_dir(repo_root)
-        .args(["prompt-budget", "--json"])
-        .output()
-        .map_err(|e| format!("Failed to run {}: {e}", agent_bin.display()))?;
+        .args(["prompt-budget", "--json"]);
+    let budget_out = run_cmd_bounded(
+        &mut budget_cmd,
+        BENCH_PROBE_TIMEOUT,
+        BENCH_PROBE_MAX_STDOUT_BYTES,
+        BENCH_PROBE_MAX_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed to run {}: {e}", agent_bin.display()))?;
     if !budget_out.status.success() {
         return Err(format!(
             "srx-agent prompt-budget failed: {}",
             String::from_utf8_lossy(&budget_out.stderr).trim()
+        ));
+    }
+    if budget_out.stdout_truncated {
+        return Err(format!(
+            "srx-agent prompt-budget stdout exceeded {BENCH_PROBE_MAX_STDOUT_BYTES} bytes."
         ));
     }
     let budget_str = String::from_utf8_lossy(&budget_out.stdout);
@@ -823,12 +841,18 @@ pub fn run_bench_hooks_in(
     // Probe 2: srx doctor --json cold start in isolated clean HOME.
     let tmp_home = create_private_temp_dir("srx-bench-hooks")?;
     let start = Instant::now();
-    let doctor_res = Command::new(&srx_bin)
+    let mut doctor_cmd = Command::new(&srx_bin);
+    doctor_cmd
         .current_dir(repo_root)
         .env("HOME", &tmp_home)
         .env("USERPROFILE", &tmp_home)
-        .args(["doctor", "--json"])
-        .output();
+        .args(["doctor", "--json"]);
+    let doctor_res = run_cmd_bounded(
+        &mut doctor_cmd,
+        BENCH_PROBE_TIMEOUT,
+        BENCH_PROBE_MAX_STDOUT_BYTES,
+        BENCH_PROBE_MAX_STDERR_BYTES,
+    );
     let cold_start_ms = start.elapsed().as_millis() as u64;
     let _ = std::fs::remove_dir_all(&tmp_home);
     let doctor_out = doctor_res.map_err(|e| format!("Failed to run {}: {e}", srx_bin.display()))?;
@@ -838,19 +862,29 @@ pub fn run_bench_hooks_in(
             String::from_utf8_lossy(&doctor_out.stderr).trim()
         ));
     }
+    if doctor_out.stdout_truncated {
+        return Err(format!(
+            "srx doctor --json stdout exceeded {BENCH_PROBE_MAX_STDOUT_BYTES} bytes."
+        ));
+    }
     let doctor_str = String::from_utf8_lossy(&doctor_out.stdout);
     let _ =
         parse_json(&doctor_str).map_err(|e| format!("Invalid JSON from srx doctor --json: {e}"))?;
 
     // Probe 3: srx-verify --self-test (V-TEST-26 & V-TEST-10).
-    let verify_out = Command::new(&verify_bin)
-        .current_dir(repo_root)
-        .arg("--self-test")
-        .output()
-        .map_err(|e| format!("Failed to run {}: {e}", verify_bin.display()))?;
+    let mut verify_cmd = Command::new(&verify_bin);
+    verify_cmd.current_dir(repo_root).arg("--self-test");
+    let verify_out = run_cmd_bounded(
+        &mut verify_cmd,
+        BENCH_VERIFY_TIMEOUT,
+        BENCH_PROBE_MAX_STDOUT_BYTES,
+        BENCH_PROBE_MAX_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed to run {}: {e}", verify_bin.display()))?;
     let verify_stdout = String::from_utf8_lossy(&verify_out.stdout);
-    let verify_ok =
-        verify_out.status.success() && verify_stdout.contains("benchmarks=pass miri=pass");
+    let verify_ok = verify_out.status.success()
+        && !verify_out.stdout_truncated
+        && verify_stdout.contains("benchmarks=pass miri=pass");
     let verify_self_test = if verify_ok { "pass" } else { "fail" }.to_owned();
 
     let interop_ademark = interop_status("ademark");
@@ -1862,11 +1896,14 @@ fn terminate_and_reap(mut child: Child) -> (f64, Option<f64>, u64) {
         } else {
             "kill"
         };
-        let _ = Command::new(kill_bin)
-            .args(["-TERM", &target_pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let mut kill_cmd = Command::new(kill_bin);
+        kill_cmd.args(["-TERM", &target_pid.to_string()]);
+        let _ = run_cmd_bounded(
+            &mut kill_cmd,
+            SYS_PROBE_TIMEOUT,
+            SYS_PROBE_MAX_BYTES,
+            SYS_PROBE_MAX_BYTES,
+        );
     }
     let grace_deadline = Instant::now() + SOFT_UNLOAD_GRACE;
     let mut oom_kills = 0u64;
@@ -1910,10 +1947,15 @@ fn find_child_pid_macos(parent_pid: u32) -> Option<u32> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    let out = Command::new("pgrep")
-        .args(["-P", &parent_pid.to_string()])
-        .output()
-        .ok()?;
+    let mut cmd = Command::new("pgrep");
+    cmd.args(["-P", &parent_pid.to_string()]);
+    let out = run_cmd_bounded(
+        &mut cmd,
+        SYS_PROBE_TIMEOUT,
+        SYS_PROBE_MAX_BYTES,
+        SYS_PROBE_MAX_BYTES,
+    )
+    .ok()?;
     let txt = String::from_utf8_lossy(&out.stdout);
     txt.lines().next()?.trim().parse::<u32>().ok()
 }
@@ -2424,7 +2466,14 @@ pub fn parse_proc_status_vmhwm_mib(text: &str) -> Option<f64> {
 
 fn sample_swap_in_bytes() -> Option<u64> {
     if cfg!(target_os = "macos") {
-        let out = Command::new("vm_stat").output().ok()?;
+        let mut cmd = Command::new("vm_stat");
+        let out = run_cmd_bounded(
+            &mut cmd,
+            SYS_PROBE_TIMEOUT,
+            SYS_PROBE_MAX_BYTES,
+            SYS_PROBE_MAX_BYTES,
+        )
+        .ok()?;
         parse_vm_stat_swap_in_bytes(&String::from_utf8_lossy(&out.stdout))
     } else {
         let text = std::fs::read_to_string("/proc/vmstat").ok()?;
@@ -2434,7 +2483,14 @@ fn sample_swap_in_bytes() -> Option<u64> {
 
 fn detect_host_ram_gib() -> u64 {
     if cfg!(target_os = "macos") {
-        let out = Command::new("sysctl").args(["-n", "hw.memsize"]).output();
+        let mut cmd = Command::new("sysctl");
+        cmd.args(["-n", "hw.memsize"]);
+        let out = run_cmd_bounded(
+            &mut cmd,
+            SYS_PROBE_TIMEOUT,
+            SYS_PROBE_MAX_BYTES,
+            SYS_PROBE_MAX_BYTES,
+        );
         if let Ok(o) = out
             && let Ok(bytes) = String::from_utf8_lossy(&o.stdout).trim().parse::<u64>()
         {
