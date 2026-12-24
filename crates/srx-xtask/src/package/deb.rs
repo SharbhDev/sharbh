@@ -1,9 +1,9 @@
-use super::{create_tar_gz, create_tar_zst, dir_size_bytes, reset_dir, run_cmd};
+use super::{create_tar_gz, create_tar_zst, dir_size_bytes, reset_dir, run_cmd, run_cmd_bounded};
 use crate::dispatch::command_exists;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn semver_to_deb_version(version: &str) -> String {
     match version.split_once('-') {
@@ -203,8 +203,7 @@ Description: Modular pure-Rust Agentic Development Environment\n\
     if command_exists("dpkg-deb") {
         let mut verify = Command::new("dpkg-deb");
         verify.args(["--info"]).arg(out_deb);
-        let out = verify
-            .output()
+        let out = run_cmd_bounded(&mut verify, Duration::from_secs(30), 256 * 1024, 64 * 1024)
             .map_err(|e| format!("Failed to run dpkg-deb --info: {e}"))?;
         if !out.status.success() {
             let _ = fs::remove_dir_all(&work_dir);

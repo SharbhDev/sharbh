@@ -1,12 +1,13 @@
 use super::{
     PackageOpts, copy_file, create_tar_gz, ensure_runtime_crate, reset_dir, run_cargo_build,
-    run_cmd,
+    run_cmd, run_cmd_bounded,
 };
 use crate::dispatch::command_exists;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 pub const WEB_PAYLOAD_WARN_BYTES: usize = 1_572_864;
 pub const WEB_PAYLOAD_CAP_BYTES: usize = 2_097_152;
@@ -134,7 +135,8 @@ pub fn package_web(
         return Err("cargo not found.".to_owned());
     }
 
-    let tree_out = Command::new("cargo")
+    let mut tree_cmd = Command::new("cargo");
+    tree_cmd
         .args([
             "tree",
             "--prefix",
@@ -146,11 +148,19 @@ pub fn package_web(
             "-e",
             "normal",
         ])
-        .current_dir(repo_root)
-        .output()
-        .map_err(|e| format!("Failed to run cargo tree: {e}"))?;
+        .current_dir(repo_root);
+    let tree_out = run_cmd_bounded(
+        &mut tree_cmd,
+        Duration::from_secs(60),
+        4 * 1024 * 1024,
+        256 * 1024,
+    )
+    .map_err(|e| format!("Failed to run cargo tree: {e}"))?;
     if !tree_out.status.success() {
         return Err("cargo tree failed for srx-web.".to_owned());
+    }
+    if tree_out.stdout_truncated {
+        return Err("cargo tree output for srx-web exceeded 4 MiB.".to_owned());
     }
     if has_forbidden_web_deps(&String::from_utf8_lossy(&tree_out.stdout)) {
         return Err("srx-web must not depend on wgpu, naga, vello, or tree-sitter.".to_owned());

@@ -1,11 +1,13 @@
 use super::{
     PackageOpts, create_tar_gz, ensure_runtime_crate, reset_dir, run_cargo_build, run_cmd,
+    run_cmd_bounded,
 };
 use crate::dispatch::command_exists;
 use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 fn load_segment_is_16k(line: &str) -> bool {
     if let Some(idx) = line.find("align 2**") {
@@ -144,11 +146,28 @@ pub fn run(repo_root: &Path, version: &str, opts: &PackageOpts) -> Result<(), St
                 {
                     let so = entry.path();
                     if so.extension().and_then(|e| e.to_str()) == Some("so") {
-                        let out = Command::new("llvm-readelf")
-                            .arg("-l")
-                            .arg(&so)
-                            .output()
-                            .map_err(|e| format!("Failed to run llvm-readelf: {e}"))?;
+                        let mut readelf = Command::new("llvm-readelf");
+                        readelf.arg("-l").arg(&so);
+                        let out = run_cmd_bounded(
+                            &mut readelf,
+                            Duration::from_secs(30),
+                            1024 * 1024,
+                            64 * 1024,
+                        )
+                        .map_err(|e| format!("Failed to run llvm-readelf: {e}"))?;
+                        if !out.status.success() {
+                            return Err(format!(
+                                "llvm-readelf failed for {}: {}",
+                                so.display(),
+                                String::from_utf8_lossy(&out.stderr).trim()
+                            ));
+                        }
+                        if out.stdout_truncated {
+                            return Err(format!(
+                                "llvm-readelf output for {} exceeded 1 MiB",
+                                so.display()
+                            ));
+                        }
                         if !has_16k_elf_alignment(&String::from_utf8_lossy(&out.stdout)) {
                             return Err(format!(
                                 "{} lacks 16 KB ELF LOAD alignment.",

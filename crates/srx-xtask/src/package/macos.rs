@@ -1,14 +1,15 @@
 use super::{
     CargoBuilder, PackageOpts, V01_CLI_BINS, V01_DESKTOP_BINS, available_bundle_bins, copy_file,
     create_tar_gz, create_tar_zst, deb, ensure_runtime_crate, has_desktop_crates, host_triple,
-    installed_rustup_targets, reset_dir, run_cmd, run_three_pass_cli_build, select_cargo_builder,
-    set_executable_if_unix, target_bin_dir,
+    installed_rustup_targets, reset_dir, run_cmd, run_cmd_bounded, run_three_pass_cli_build,
+    select_cargo_builder, set_executable_if_unix, target_bin_dir,
 };
 use crate::dispatch::command_exists;
 use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 fn is_bidi_control(ch: char) -> bool {
     matches!(
@@ -613,16 +614,26 @@ fn notarize_if_configured(dmg_path: &Path) -> Result<(), String> {
 }
 
 fn extract_tar_gz(archive: &Path, dst_dir: &Path) -> Result<(), String> {
-    let list_out = Command::new("tar")
-        .arg("-tzf")
-        .arg(archive)
-        .output()
-        .map_err(|e| format!("Failed to list tar archive {}: {e}", archive.display()))?;
+    let mut list_cmd = Command::new("tar");
+    list_cmd.arg("-tzf").arg(archive);
+    let list_out = run_cmd_bounded(
+        &mut list_cmd,
+        Duration::from_secs(60),
+        4 * 1024 * 1024,
+        256 * 1024,
+    )
+    .map_err(|e| format!("Failed to list tar archive {}: {e}", archive.display()))?;
     if !list_out.status.success() {
         return Err(format!(
             "tar -tzf failed for {}: {}",
             archive.display(),
             String::from_utf8_lossy(&list_out.stderr).trim()
+        ));
+    }
+    if list_out.stdout_truncated {
+        return Err(format!(
+            "tar -tzf listing for {} exceeded 4 MiB",
+            archive.display()
         ));
     }
     validate_tar_listing(&String::from_utf8_lossy(&list_out.stdout))?;
