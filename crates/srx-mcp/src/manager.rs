@@ -257,18 +257,24 @@ pub fn validate_remote_endpoint(
             reason: "remote MCP host contains invalid characters".to_owned(),
         });
     }
-    // Reject embedded ports in host field (require explicit `ep.port`).
+    // Reject embedded ports or non-IPv6 literals in bracketed hosts (require explicit `ep.port`).
     if host.starts_with('[') {
-        if !host.ends_with(']') {
+        let Some(ipv6_literal) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
             return Err(McpError::RemoteEndpointBlocked {
                 server_id: server_id.to_owned(),
                 reason: "malformed bracketed IPv6 host".to_owned(),
             });
+        };
+        if ipv6_literal.parse::<Ipv6Addr>().is_err() {
+            return Err(McpError::RemoteEndpointBlocked {
+                server_id: server_id.to_owned(),
+                reason: "bracketed host must be a valid IPv6 literal".to_owned(),
+            });
         }
-    } else if host.contains(':') {
+    } else if host.contains(':') || host.contains('[') || host.contains(']') {
         return Err(McpError::RemoteEndpointBlocked {
             server_id: server_id.to_owned(),
-            reason: "unbracketed colon or embedded port in host is blocked".to_owned(),
+            reason: "unbracketed colon, brackets, or embedded port in host is blocked".to_owned(),
         });
     }
     let lower_host = host.to_ascii_lowercase();
@@ -1531,11 +1537,63 @@ pub fn parse_streamable_http_response(raw_body: &str) -> Result<serde_json::Valu
         });
     }
     if let Some(data_line) = trimmed.lines().find_map(|l| l.strip_prefix("data:")) {
-        return serde_json::from_str(data_line.trim()).map_err(|e| McpError::TransportFailed {
+        let payload = data_line.trim();
+        crate::wire::precheck_json_depth(payload.as_bytes(), crate::wire::MAX_JSON_NESTING_DEPTH)?;
+        return serde_json::from_str(payload).map_err(|e| McpError::TransportFailed {
             detail: format!("invalid MCP SSE JSON: {e}"),
         });
     }
+    crate::wire::precheck_json_depth(trimmed.as_bytes(), crate::wire::MAX_JSON_NESTING_DEPTH)?;
     serde_json::from_str(trimmed).map_err(|e| McpError::TransportFailed {
         detail: format!("invalid MCP HTTP JSON: {e}"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_remote_endpoint_rejects_bracketed_hostnames_and_stray_brackets() {
+        for bad_host in [
+            "[metadata.google.internal]",
+            "[localhost]",
+            "[mcp.example.com]",
+            "[[::1]]",
+            "mcp[1].example.com",
+        ] {
+            let ep = RemoteMcpEndpoint {
+                scheme: "https".to_owned(),
+                host: bad_host.to_owned(),
+                port: 443,
+                path_prefix: "/v1/mcp".to_owned(),
+                proxy_listen_addr: "127.0.0.1:8080".to_owned(),
+                allow_rule: PinnedAllowRule {
+                    scheme: "https".to_owned(),
+                    host: bad_host.to_owned(),
+                    path_prefix: "/v1/mcp".to_owned(),
+                    credential_slot: "mcp-slot".to_owned(),
+                    account_handle_header: None,
+                    require_cedar_permit: true,
+                    max_redirects: 0,
+                },
+            };
+            assert!(
+                validate_remote_endpoint("srv", &ep, EgressTier::InternetRelay).is_err(),
+                "expected bracketed/malformed host rejected: {bad_host}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_streamable_http_response_rejects_deeply_nested_json() {
+        let deep = format!(
+            "{}1{}",
+            "[".repeat(crate::wire::MAX_JSON_NESTING_DEPTH + 4),
+            "]".repeat(crate::wire::MAX_JSON_NESTING_DEPTH + 4)
+        );
+        assert!(parse_streamable_http_response(&deep).is_err());
+        let deep_sse = format!("data: {deep}\n");
+        assert!(parse_streamable_http_response(&deep_sse).is_err());
+    }
 }
