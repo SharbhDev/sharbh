@@ -232,22 +232,28 @@ pub fn verify_release(repo_root: &Path, dir: &Path) -> Result<String, PitchError
     let sig_path = dir.join("SHA256SUMS.sig");
     let signers_path = repo_root.join(".srx/allowed_signers");
     if sig_path.is_file() && signers_path.is_file() {
-        let status = Command::new("ssh-keygen")
-            .args([
-                "-Y",
-                "verify",
-                "-f",
-                &signers_path.to_string_lossy(),
-                "-I",
-                "sarvex@sharbh",
-                "-n",
-                "file",
-                "-s",
-                &sig_path.to_string_lossy(),
-            ])
-            .stdin(std::fs::File::open(&sums_path)?)
-            .output()
-            .map_err(|e| PitchError::VerificationFailed(format!("ssh-keygen failed: {e}")))?;
+        let sums_text = crate::read_regular_utf8_capped(&sums_path, 4 * 1024 * 1024)?;
+        let mut cmd = Command::new("ssh-keygen");
+        cmd.args([
+            "-Y",
+            "verify",
+            "-f",
+            &signers_path.to_string_lossy(),
+            "-I",
+            "sarvex@sharbh",
+            "-n",
+            "file",
+            "-s",
+            &sig_path.to_string_lossy(),
+        ]);
+        let status = crate::run_command_bounded(
+            &mut cmd,
+            Some(sums_text.as_bytes()),
+            crate::VERIFY_CMD_TIMEOUT,
+            crate::MAX_CMD_STDOUT_BYTES,
+            crate::MAX_CMD_STDERR_BYTES,
+        )
+        .map_err(|e| PitchError::VerificationFailed(format!("ssh-keygen failed: {e}")))?;
         if !status.status.success() {
             return Err(PitchError::VerificationFailed(format!(
                 "SSH signature verification failed: {}",

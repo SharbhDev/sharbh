@@ -485,10 +485,15 @@ fn resolve_git_sha(repo_root: &Path) -> String {
             return trimmed.chars().take(7).collect();
         }
     }
-    if let Ok(out) = hardened_git_cmd(repo_root)
-        .args(["rev-parse", "--short=7", "HEAD"])
-        .output()
-        && out.status.success()
+    let mut cmd = hardened_git_cmd(repo_root);
+    cmd.args(["rev-parse", "--short=7", "HEAD"]);
+    if let Ok(out) = crate::run_command_bounded(
+        &mut cmd,
+        None,
+        crate::GIT_CMD_TIMEOUT,
+        4_096,
+        crate::MAX_CMD_STDERR_BYTES,
+    ) && out.status.success()
     {
         let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         if !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit()) {

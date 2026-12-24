@@ -135,18 +135,24 @@ pub fn find_slide_audio(audio_dir: &Path, slide_id: &str, script_sha256: &str) -
 
 /// Probes exact media duration in seconds via external `Interop` `ffprobe`.
 pub fn probe_duration_sec(path: &Path) -> Result<f64, PitchError> {
-    let output = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            &path.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| PitchError::MediaTool(format!("Failed to spawn ffprobe: {e}")))?;
+    let mut cmd = Command::new("ffprobe");
+    cmd.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        &path.to_string_lossy(),
+    ]);
+    let output = crate::run_command_bounded(
+        &mut cmd,
+        None,
+        crate::VERIFY_CMD_TIMEOUT,
+        4_096,
+        crate::MAX_CMD_STDERR_BYTES,
+    )
+    .map_err(|e| PitchError::MediaTool(format!("Failed to spawn ffprobe: {e}")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(PitchError::MediaTool(format!(
@@ -200,12 +206,11 @@ pub fn synth_audio_kokoro(
         )));
     }
     fs::create_dir_all(opts.out_dir)?;
-    let use_direct = Command::new("kokoro-tts")
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
+    let mut ver_cmd = Command::new("kokoro-tts");
+    ver_cmd.arg("--version");
+    let use_direct =
+        crate::run_command_bounded(&mut ver_cmd, None, crate::PROBE_CMD_TIMEOUT, 4_096, 4_096)
+            .is_ok_and(|o| o.status.success());
     let speed_str = format!("{:.2}", opts.speed);
     let mut outputs = Vec::with_capacity(loaded.script.slides.len());
 
@@ -243,7 +248,13 @@ pub fn synth_audio_kokoro(
             "--voices",
             opts.voices.to_string_lossy().as_ref(),
         ]);
-        let res = cmd.output();
+        let res = crate::run_command_bounded(
+            &mut cmd,
+            None,
+            crate::MEDIA_CMD_TIMEOUT,
+            crate::MAX_CMD_STDOUT_BYTES,
+            crate::MAX_CMD_STDERR_BYTES,
+        );
         let _ = fs::remove_file(&tmp_txt);
         let output = res.map_err(|e| {
             PitchError::MediaTool(format!("Failed to launch kokoro-tts (via PATH/uvx): {e}"))
@@ -622,12 +633,11 @@ pub fn write_content_addressed(
 
 fn ensure_ffmpeg() -> Result<(), PitchError> {
     for bin in ["ffmpeg", "ffprobe"] {
-        let status = Command::new(bin)
-            .arg("-version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        if !status.is_ok_and(|s| s.success()) {
+        let mut cmd = Command::new(bin);
+        cmd.arg("-version");
+        let ok = crate::run_command_bounded(&mut cmd, None, crate::PROBE_CMD_TIMEOUT, 4_096, 4_096)
+            .is_ok_and(|o| o.status.success());
+        if !ok {
             return Err(PitchError::MediaTool(format!(
                 "External Interop binary '{bin}' was not found on PATH."
             )));
@@ -637,10 +647,16 @@ fn ensure_ffmpeg() -> Result<(), PitchError> {
 }
 
 fn run_ffmpeg(args: &[&str]) -> Result<(), PitchError> {
-    let output = Command::new("ffmpeg")
-        .args(args)
-        .output()
-        .map_err(|e| PitchError::MediaTool(format!("Failed to spawn ffmpeg: {e}")))?;
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(args);
+    let output = crate::run_command_bounded(
+        &mut cmd,
+        None,
+        crate::MEDIA_CMD_TIMEOUT,
+        crate::MAX_CMD_STDOUT_BYTES,
+        crate::MAX_CMD_STDERR_BYTES,
+    )
+    .map_err(|e| PitchError::MediaTool(format!("Failed to spawn ffmpeg: {e}")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(PitchError::MediaTool(format!(
