@@ -2701,9 +2701,7 @@ async fn phase1_responses_api_custom_path_headers_and_rolling_429_mapping() {
 #[test]
 fn phase2_cas_sibling_provenance_preserves_sidecar_and_rejects_tamper() {
     use sha2::{Digest, Sha256};
-    use srx_llm::{
-        HubTrustTier, WeightCasStore, WeightProvenance, read_weight_provenance, verify_model,
-    };
+    use srx_llm::{HubTrustTier, WeightCasStore, WeightProvenance, verify_model};
     use srx_proto::{CANONICAL_CHAT_TEMPLATE_OVERRIDE, HUB_PROVENANCE_SCHEMA_VERSION};
 
     let tmp = std::env::temp_dir().join(format!("srx-llm-prov-test-{}", std::process::id()));
@@ -2813,7 +2811,7 @@ fn phase2_cas_sibling_provenance_preserves_sidecar_and_rejects_tamper() {
         let target = src_dir.join("evil.json");
         std::fs::write(&target, b"{}").unwrap_or_else(|e| panic!("write evil: {e}"));
         std::os::unix::fs::symlink(&target, &prov_path).unwrap_or_else(|e| panic!("symlink: {e}"));
-        assert!(read_weight_provenance(&store.model_path(&sha_hex)).is_err());
+        assert!(srx_llm::read_weight_provenance(&store.model_path(&sha_hex)).is_err());
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -10,11 +10,11 @@ use crate::{LlmError, estimate_model_mib};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static CAL_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -1366,12 +1366,87 @@ fn parse_rocm_smi_csv(stdout: &str) -> Option<(String, u32)> {
     Some((label, mib))
 }
 
-fn run_cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(bin).args(args).output().ok()?;
-    if !out.status.success() {
+const PROBE_CMD_TIMEOUT: Duration = Duration::from_secs(3);
+const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const MAX_PROBE_STDOUT_BYTES: usize = 256 * 1024;
+
+fn drain_bounded_stdout<R: Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 4_096];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(out.len());
+                let keep = n.min(remaining);
+                if keep > 0 {
+                    out.extend_from_slice(&chunk[..keep]);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+fn run_cmd_stdout_bounded(
+    bin: &str,
+    args: &[&str],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Option<String> {
+    let mut child = Command::new(bin)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout_thread = child
+        .stdout
+        .take()
+        .map(|stdout| std::thread::spawn(move || drain_bounded_stdout(stdout, max_bytes)));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(handle) = stdout_thread {
+                        let _ = handle.join();
+                    }
+                    return None;
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                std::thread::sleep(remaining.min(PROBE_POLL_INTERVAL));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(handle) = stdout_thread {
+                    let _ = handle.join();
+                }
+                return None;
+            }
+        }
+    };
+
+    let stdout = stdout_thread
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
         return None;
     }
-    String::from_utf8(out.stdout).ok()
+    String::from_utf8(stdout).ok()
+}
+
+fn run_cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
+    run_cmd_stdout_bounded(bin, args, PROBE_CMD_TIMEOUT, MAX_PROBE_STDOUT_BYTES)
 }
 
 /// Detects host CPU, unified/discrete memory, and inferred bandwidth without hard failures.
@@ -1453,7 +1528,7 @@ pub fn detect_hardware() -> HardwareProfile {
                     .ok()
                     .and_then(|s| parse_proc_meminfo_total_mib(&s))
             })
-            .unwrap_or(16_384);
+            .unwrap_or(fallback_total_ram_mib);
         if let Some(csv) = run_cmd_stdout(
             "nvidia-smi",
             &[
@@ -2395,13 +2470,14 @@ mod tests {
     use super::{
         AcceleratorKind, CalibrationRecord, CalibrationStore, FitVerdict, GgufHeaderSummary,
         HardwareProfile, KvQuantMode, MAX_CALIBRATION_RECORDS, UseCase, compute_hardware_budgets,
-        detect_hardware, estimate_tok_per_s, infer_apple_silicon_bandwidth_gb_s, model_key,
-        parse_gguf_header, parse_nvidia_smi_csv, parse_proc_meminfo_total_mib,
-        predict_fit_calibrated, predict_fit_from_summary, predict_fit_from_summary_with_kv_quant,
-        quant_label, recommend_models, recommend_models_with_kv_quant,
+        detect_hardware, drain_bounded_stdout, estimate_tok_per_s,
+        infer_apple_silicon_bandwidth_gb_s, model_key, parse_gguf_header, parse_nvidia_smi_csv,
+        parse_proc_meminfo_total_mib, predict_fit_calibrated, predict_fit_from_summary,
+        predict_fit_from_summary_with_kv_quant, quant_label, recommend_models,
+        recommend_models_with_kv_quant, run_cmd_stdout_bounded,
     };
     use std::path::{Path, PathBuf};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     fn tmp_path(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -3169,5 +3245,35 @@ mod tests {
         let s_zero = parse_gguf_header(&p_zero).unwrap_or_else(|e| panic!("parse swa zero: {e}"));
         let _ = std::fs::remove_file(&p_zero);
         assert_eq!(s_zero.sliding_window, None);
+    }
+
+    #[test]
+    fn drain_bounded_stdout_caps_oversized_probe_output() {
+        let payload = vec![b'a'; 16_384];
+        let kept = drain_bounded_stdout(payload.as_slice(), 128);
+        assert_eq!(kept.len(), 128);
+    }
+
+    #[test]
+    fn run_cmd_stdout_bounded_returns_none_on_timeout_and_reaps_child() {
+        #[cfg(windows)]
+        let (bin, args): (String, [&str; 3]) = {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            (
+                format!(r"{sys_root}\System32\ping.exe"),
+                ["-n", "30", "127.0.0.1"],
+            )
+        };
+        #[cfg(not(windows))]
+        let (bin, args): (String, [&str; 1]) = ("sleep".to_owned(), ["30"]);
+
+        let started = Instant::now();
+        let out = run_cmd_stdout_bounded(&bin, &args, Duration::from_millis(120), 1_024);
+        let elapsed = started.elapsed();
+        assert!(out.is_none(), "hanging probe must return None on timeout");
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "probe timeout took too long: {elapsed:?}"
+        );
     }
 }
