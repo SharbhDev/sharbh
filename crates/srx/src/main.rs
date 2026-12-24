@@ -1297,7 +1297,7 @@ fn open_regular_nofollow_main(path: &Path) -> Result<std::fs::File, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
+        opts.custom_flags(UNIX_O_NOFOLLOW | crate::audit::unix_o_nonblock());
     }
     let file = opts
         .open(path)
@@ -5327,11 +5327,25 @@ fn run_llm_kv_quant(
     if let Some(parent) = config_path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
+        match std::fs::symlink_metadata(parent) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+                return Err(format!(
+                    "refusing symlink or non-directory config parent: {}",
+                    parent.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| format!("create dir {}: {err}", parent.display()))?;
+            }
+            Err(e) => return Err(format!("stat {}: {e}", parent.display())),
+        }
     }
+    static KV_QUANT_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = KV_QUANT_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp_name = format!(
-        "{}.tmp.{}",
+        ".{}.tmp.{}.{seq}",
         config_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -5339,8 +5353,28 @@ fn run_llm_kv_quant(
         std::process::id()
     );
     let tmp_path = config_path.with_file_name(tmp_name);
-    std::fs::write(&tmp_path, updated_toml.as_bytes())
-        .map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW).mode(0o600);
+    }
+    let mut tmp_file = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("create {}: {e}", tmp_path.display()))?;
+    {
+        use std::io::Write as _;
+        if let Err(e) = tmp_file
+            .write_all(updated_toml.as_bytes())
+            .and_then(|()| tmp_file.sync_all())
+        {
+            drop(tmp_file);
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("write {}: {e}", tmp_path.display()));
+        }
+    }
+    drop(tmp_file);
     std::fs::rename(&tmp_path, config_path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp_path);
         format!("rename onto {}: {e}", config_path.display())
@@ -5677,6 +5711,30 @@ mod tests {
         assert!(saved.contains("kv_quant = \"q4_0\""));
 
         assert!(run_llm_kv_quant(Some("bogus"), &cfg_path).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&cfg_path)
+                .map(|m| m.permissions().mode() & 0o777)
+                .unwrap_or(0);
+            assert_eq!(mode, 0o600);
+
+            let outside = dir.join("outside.toml");
+            let _ = std::fs::write(&outside, "untouched\n");
+            let link_cfg = dir.join("link.toml");
+            let _ = std::os::unix::fs::symlink(&outside, &link_cfg);
+            assert!(run_llm_kv_quant(Some("q8_0"), &link_cfg).is_err());
+            assert_eq!(
+                std::fs::read_to_string(&outside).ok().as_deref(),
+                Some("untouched\n")
+            );
+
+            let link_dir = dir.join("link_dir");
+            let _ = std::os::unix::fs::symlink(&dir, &link_dir);
+            assert!(run_llm_kv_quant(Some("q8_0"), &link_dir.join("new.toml")).is_err());
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
