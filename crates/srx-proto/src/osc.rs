@@ -216,15 +216,22 @@ fn parse_osc_8(payload: &str) -> Result<OscEvent, ProtoError> {
         });
     }
 
-    if uri.bytes().any(|b| b.is_ascii_whitespace()) {
-        return Err(ProtoError::Codec("whitespace in OSC 8 URI".into()));
+    if uri.contains('\\')
+        || uri.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}' | '\u{2060}')
+        })
+    {
+        return Err(ProtoError::Codec(
+            "disallowed whitespace, invisible char, or backslash in OSC 8 URI".into(),
+        ));
     }
 
     let lower = uri.to_ascii_lowercase();
-    let scheme_ok = if let Some(rest) = lower.strip_prefix("https://") {
-        !rest.is_empty() && !rest.starts_with('/')
-    } else if let Some(rest) = lower.strip_prefix("http://") {
-        !rest.is_empty() && !rest.starts_with('/')
+    let scheme_ok = if let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    {
+        is_safe_http_authority(rest)
     } else if let Some(rest) = lower.strip_prefix("sharbh://v1/") {
         !rest.is_empty()
     } else if lower.starts_with("file://") {
@@ -243,18 +250,100 @@ fn parse_osc_8(payload: &str) -> Result<OscEvent, ProtoError> {
     })
 }
 
+fn is_safe_http_authority(rest: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ipv6.is_empty() || !ipv6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+            return false;
+        }
+        if tail.is_empty() {
+            return true;
+        }
+        return tail.strip_prefix(':').is_some_and(is_valid_port_digits);
+    }
+    let (host, port_opt) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if host.is_empty()
+        || host.starts_with('-')
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.ends_with('-')
+        || host.contains("..")
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return false;
+    }
+    port_opt.is_none_or(is_valid_port_digits)
+}
+
+fn is_valid_port_digits(port_str: &str) -> bool {
+    !port_str.is_empty()
+        && port_str.bytes().all(|b| b.is_ascii_digit())
+        && port_str.parse::<u16>().is_ok_and(|p| p > 0)
+}
+
 fn is_safe_local_file_uri(lower_uri: &str) -> bool {
     let Some(rest) = lower_uri.strip_prefix("file://") else {
         return false;
     };
-    if rest.contains('\\') || rest.contains("%5c") {
+    if rest.contains('\\') || rest.contains("%5c") || rest.contains("%00") {
         return false;
     }
-    if rest.starts_with('/') && !rest.starts_with("//") {
-        return true;
+    if let Some(after_slash) = rest.strip_prefix('/') {
+        return !after_slash.starts_with('/') && !after_slash.starts_with("%2f");
     }
     if let Some(after_host) = rest.strip_prefix("localhost/") {
-        return !after_host.starts_with('/');
+        return !after_host.starts_with('/') && !after_host.starts_with("%2f");
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn osc8_blocks_userinfo_backslash_unicode_ws_zero_width_and_encoded_unc() {
+        let valid = [
+            "\x1b]8;;https://sharbh.dev/docs\x07",
+            "\x1b]8;;http://[::1]:8080/ok\x07",
+            "\x1b]8;;file:///tmp/demo.rs\x07",
+            "\x1b]8;;file://localhost/tmp/demo.rs\x07",
+        ];
+        for case in valid {
+            assert!(
+                parse_osc_sequence(case.as_bytes()).is_ok(),
+                "expected valid OSC 8 URI: {case:?}"
+            );
+        }
+
+        let blocked = [
+            "\x1b]8;;https://trusted.example@evil.example/a\x07",
+            "\x1b]8;;https://evil.example\\@trusted.example/a\x07",
+            "\x1b]8;;https://?query\x07",
+            "\x1b]8;;https://sharbh.dev:0/a\x07",
+            "\x1b]8;;https://sharbh.dev:+443/a\x07",
+            "\x1b]8;;https://sharbh.dev/\u{00A0}x\x07",
+            "\x1b]8;;https://sharbh.dev/\u{200B}x\x07",
+            "\x1b]8;;file:///%2f/evil.example/share\x07",
+            "\x1b]8;;file://localhost/%2f/evil.example/share\x07",
+            "\x1b]8;;file:///tmp/a%00b\x07",
+        ];
+        for case in blocked {
+            assert!(
+                parse_osc_sequence(case.as_bytes()).is_err(),
+                "expected blocked OSC 8 URI: {case:?}"
+            );
+        }
+    }
 }
