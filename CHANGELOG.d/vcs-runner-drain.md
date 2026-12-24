@@ -1,0 +1,2 @@
+section: Fixed
+* Keep the real exit status of `git` commands whose stderr exceeds the `64 KiB` capture cap in `srx-vcs`. `HardenedGitRunner` now drains each pipe after the capped read, so `git` no longer receives `SIGPIPE` or `EPIPE`. A `git add` that prints many warnings now completes with exit status `0`. Before, the runner reported exit status `-1` and lost the index update. A command whose stdout exceeds the `32 MiB` cap now runs until it ends and then returns the same cap error. If it does not end within the `60 s` timeout, the runner returns the timeout error.

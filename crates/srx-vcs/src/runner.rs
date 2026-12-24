@@ -220,22 +220,14 @@ impl HardenedGitRunner {
             })?;
 
             let stdout_cap = self.max_stdout_bytes;
-            let stdout_handle = child.stdout.take().map(|mut pipe| {
+            let stdout_handle = child.stdout.take().map(|pipe| {
                 std::thread::spawn(move || {
-                    let mut buf = Vec::new();
-                    let _ = (&mut pipe)
-                        .take((stdout_cap as u64).saturating_add(1))
-                        .read_to_end(&mut buf);
-                    buf
+                    capture_capped_pipe(pipe, (stdout_cap as u64).saturating_add(1))
                 })
             });
-            let stderr_handle = child.stderr.take().map(|mut pipe| {
+            let stderr_handle = child.stderr.take().map(|pipe| {
                 std::thread::spawn(move || {
-                    let mut buf = Vec::new();
-                    let _ = (&mut pipe)
-                        .take(DEFAULT_MAX_STDERR_BYTES as u64)
-                        .read_to_end(&mut buf);
-                    buf
+                    capture_capped_pipe(pipe, DEFAULT_MAX_STDERR_BYTES as u64)
                 })
             });
 
@@ -871,6 +863,17 @@ fn is_retryable_error(err: &VcsError) -> bool {
         }
         _ => false,
     }
+}
+
+/// Reads at most `cap` bytes from a child pipe and then drains the rest to a sink.
+///
+/// The pipe stays open until `git` closes it. A child that writes more than `cap`
+/// bytes does not receive `SIGPIPE` or `EPIPE`, so its exit status stays correct.
+fn capture_capped_pipe<R: Read>(mut pipe: R, cap: u64) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let _ = pipe.by_ref().take(cap).read_to_end(&mut buf);
+    let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+    buf
 }
 
 fn is_sharing_or_lock_stderr(stderr: &[u8]) -> bool {

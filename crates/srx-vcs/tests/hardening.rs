@@ -562,3 +562,60 @@ fn hardened_git_runner_neutralizes_offline_bundle_hooks_and_filters()
     let _ = fs::remove_dir_all(&base);
     Ok(())
 }
+
+/// A `git` command that writes more than the stderr capture cap must keep its real exit status.
+#[cfg(unix)]
+#[test]
+fn runner_keeps_exit_status_when_stderr_exceeds_capture_cap() {
+    use srx_vcs::{DEFAULT_MAX_STDERR_BYTES, HardenedGitRunner};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let repo =
+        std::env::temp_dir().join(format!("srx-vcs-stderr-cap-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("mkdir repo: {e}"));
+
+    let runner = HardenedGitRunner::new();
+    runner
+        .run(&repo, &["init", "-q", "-b", "main"], &[])
+        .unwrap_or_else(|e| panic!("git init: {e}"));
+    fs::write(repo.join(".gitattributes"), "* text=auto\n")
+        .unwrap_or_else(|e| panic!("write attributes: {e}"));
+    // Each CRLF file makes `git add` print at least one warning line (more than 32 bytes).
+    let file_count = DEFAULT_MAX_STDERR_BYTES / 32 + 1;
+    for i in 0..file_count {
+        fs::write(repo.join(format!("crlf-{i:05}.txt")), b"a\r\nb\r\n")
+            .unwrap_or_else(|e| panic!("write file {i}: {e}"));
+    }
+
+    let (code, _stdout, stderr) = runner
+        .run_status(&repo, &["add", "-A", "--", "."], &[])
+        .unwrap_or_else(|e| panic!("git add: {e}"));
+    assert_eq!(
+        stderr.len(),
+        DEFAULT_MAX_STDERR_BYTES,
+        "git must write more than the cap and the capture must stop at the cap"
+    );
+    assert_eq!(
+        code, 0,
+        "git add must keep exit status 0 after the stderr cap"
+    );
+
+    let listed = runner
+        .run_utf8(&repo, &["ls-files"], &[])
+        .unwrap_or_else(|e| panic!("git ls-files: {e}"));
+    assert_eq!(listed.lines().count(), file_count + 1);
+
+    // The stdout cap still fails closed after the drain, with the same error as before.
+    let tiny = HardenedGitRunner::new().with_max_stdout_bytes(1);
+    match tiny.run_status(&repo, &["ls-files"], &[]) {
+        Err(srx_vcs::VcsError::Io(msg)) => assert!(msg.contains("git stdout exceeds 1 bytes")),
+        other => panic!("expected the stdout cap error, got {other:?}"),
+    }
+
+    let _ = fs::remove_dir_all(&repo);
+}
