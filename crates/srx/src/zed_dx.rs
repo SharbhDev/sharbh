@@ -98,14 +98,9 @@ fn resolve_zed_dir(dir: &Path) -> PathBuf {
 }
 
 fn read_regular_capped(path: &Path) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink()
-        || !meta.file_type().is_file()
-        || meta.len() > MAX_CLI_ZED_FILE_BYTES
-    {
-        return None;
-    }
-    fs::read_to_string(path).ok()
+    let bytes =
+        srx_sys::read_regular_file_capped(path, MAX_CLI_ZED_FILE_BYTES, "zed config").ok()?;
+    String::from_utf8(bytes).ok()
 }
 
 fn scan_zed_dir(base: &Path, scope: SettingScope) -> Result<ZedImportReport, String> {
@@ -339,5 +334,36 @@ pub fn run_delta(cmd: DeltaCommand) -> i32 {
             }
             0
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_regular_capped_enforces_size_limit_and_rejects_symlinks() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("srx-zed-dx-cap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+        let ok = dir.join("settings.json");
+        fs::write(&ok, "{}").map_err(|e| e.to_string())?;
+        assert_eq!(read_regular_capped(&ok).as_deref(), Some("{}"));
+
+        let big = dir.join("oversized.json");
+        fs::write(&big, vec![b' '; (MAX_CLI_ZED_FILE_BYTES as usize) + 1])
+            .map_err(|e| e.to_string())?;
+        assert!(read_regular_capped(&big).is_none());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.json");
+            std::os::unix::fs::symlink(&ok, &link).map_err(|e| e.to_string())?;
+            assert!(read_regular_capped(&link).is_none());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
