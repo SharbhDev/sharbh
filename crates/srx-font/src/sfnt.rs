@@ -195,6 +195,38 @@ pub fn sanitize_terminal_display(input: &str) -> String {
             }
             continue;
         }
+        if c == '\u{9B}' {
+            for next in chars.by_ref() {
+                if ('\x40'..='\x7E').contains(&next) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if c == '\u{9D}' {
+            while let Some(next) = chars.next() {
+                if next == '\x07' || next == '\u{9C}' {
+                    break;
+                }
+                if next == '\x1b' && chars.peek() == Some(&'\\') {
+                    let _ = chars.next();
+                    break;
+                }
+            }
+            continue;
+        }
+        if matches!(c, '\u{90}' | '\u{98}' | '\u{9E}' | '\u{9F}') {
+            while let Some(next) = chars.next() {
+                if next == '\u{9C}' {
+                    break;
+                }
+                if next == '\x1b' && chars.peek() == Some(&'\\') {
+                    let _ = chars.next();
+                    break;
+                }
+            }
+            continue;
+        }
         if c < '\u{20}' || c == '\u{7F}' || ('\u{80}'..='\u{9F}').contains(&c) || is_bidi_control(c)
         {
             continue;
@@ -2307,30 +2339,35 @@ pub fn verify_ttf(data: &[u8], strict_cleanroom_license: bool) -> Result<FontAud
         let head = table_slice(data, &tables, b"head")?;
         let hhea = table_slice(data, &tables, b"hhea")?;
         let os2 = table_slice(data, &tables, b"OS/2")?;
-        let head_y_min = i16::from_be_bytes([head[38], head[39]]);
-        let head_y_max = i16::from_be_bytes([head[42], head[43]]);
-        let hhea_asc = i16::from_be_bytes([hhea[4], hhea[5]]);
-        let hhea_desc = i16::from_be_bytes([hhea[6], hhea[7]]);
+        if os2.len() < 78 {
+            return Err("SFNT OS/2 table truncated (< 78 bytes).".to_owned());
+        }
+        let head_y_min = read_i16(head, 38)?;
+        let head_y_max = read_i16(head, 42)?;
+        let hhea_asc = read_i16(hhea, 4)?;
+        let hhea_desc = read_i16(hhea, 6)?;
         let fs_sel = read_u16(os2, 62)?;
-        let typo_asc = i16::from_be_bytes([os2[68], os2[69]]);
-        let typo_desc = i16::from_be_bytes([os2[70], os2[71]]);
+        let typo_asc = read_i16(os2, 68)?;
+        let typo_desc = read_i16(os2, 70)?;
         let win_asc = read_u16(os2, 74)?;
         let win_desc = read_u16(os2, 76)?;
         if (fs_sel & 0x0080) == 0 {
             return Err("OS/2 fsSelection must set USE_TYPO_METRICS (bit 7).".to_owned());
         }
-        if hhea_asc != typo_asc || typo_asc != win_asc as i16 {
+        if hhea_asc != typo_asc || i32::from(typo_asc) != i32::from(win_asc) {
             return Err(format!(
                 "Vertical ascender mismatch (hhea={hhea_asc}, sTypo={typo_asc}, usWin={win_asc})."
             ));
         }
-        if hhea_desc != typo_desc || typo_desc != -(win_desc as i16) {
+        if hhea_desc != typo_desc || i32::from(typo_desc) != -i32::from(win_desc) {
             return Err(format!(
                 "Vertical descender mismatch (hhea={hhea_desc}, sTypo={typo_desc}, usWin={win_desc})."
             ));
         }
         // Allow up to 32 UPEM deliberate sub-cell seam bleed on unhinted Box/Powerline glyphs.
-        if head_y_max > win_asc as i16 + 32 || head_y_min < -(win_desc as i16) - 32 {
+        if i32::from(head_y_max) > i32::from(win_asc) + 32
+            || i32::from(head_y_min) < -i32::from(win_desc) - 32
+        {
             return Err(format!(
                 "Glyph ink [{head_y_min}, {head_y_max}] exceeds OS/2 usWin clip box [-{win_desc}, {win_asc}]."
             ));
@@ -2774,7 +2811,11 @@ pub fn parse_cmap_codepoints(cmap: &[u8]) -> Result<BTreeSet<u32>, String> {
         let off = read_u32(cmap, rec + 4)? as usize;
         let fmt = read_u16(cmap, off)?;
         if fmt == 4 {
-            let seg_count_x2 = read_u16(cmap, off + 6)? as usize;
+            let seg_count_x2 = read_u16(
+                cmap,
+                off.checked_add(6)
+                    .ok_or_else(|| "SFNT cmap format 4 offset overflow.".to_owned())?,
+            )? as usize;
             if seg_count_x2 == 0 || !seg_count_x2.is_multiple_of(2) {
                 return Err(
                     "SFNT cmap format 4 segCountX2 must be a positive even value.".to_owned(),
@@ -2808,7 +2849,11 @@ pub fn parse_cmap_codepoints(cmap: &[u8]) -> Result<BTreeSet<u32>, String> {
                 }
             }
         } else if fmt == 12 {
-            let num_groups = read_u32(cmap, off + 12)? as usize;
+            let num_groups = read_u32(
+                cmap,
+                off.checked_add(12)
+                    .ok_or_else(|| "SFNT cmap format 12 offset overflow.".to_owned())?,
+            )? as usize;
             if num_groups > MAX_CMAP_CODEPOINTS {
                 return Err(format!(
                     "SFNT cmap format 12 group count {num_groups} exceeds limit {MAX_CMAP_CODEPOINTS}."
@@ -2858,7 +2903,11 @@ pub fn parse_cmap_map(cmap: &[u8]) -> Result<BTreeMap<u32, u16>, String> {
         let off = read_u32(cmap, rec + 4)? as usize;
         let fmt = read_u16(cmap, off)?;
         if fmt == 4 {
-            let seg_count_x2 = read_u16(cmap, off + 6)? as usize;
+            let seg_count_x2 = read_u16(
+                cmap,
+                off.checked_add(6)
+                    .ok_or_else(|| "SFNT cmap format 4 offset overflow.".to_owned())?,
+            )? as usize;
             if seg_count_x2 == 0 || !seg_count_x2.is_multiple_of(2) {
                 return Err(
                     "SFNT cmap format 4 segCountX2 must be a positive even value.".to_owned(),
@@ -2922,7 +2971,11 @@ pub fn parse_cmap_map(cmap: &[u8]) -> Result<BTreeMap<u32, u16>, String> {
                 }
             }
         } else if fmt == 12 {
-            let num_groups = read_u32(cmap, off + 12)? as usize;
+            let num_groups = read_u32(
+                cmap,
+                off.checked_add(12)
+                    .ok_or_else(|| "SFNT cmap format 12 offset overflow.".to_owned())?,
+            )? as usize;
             if num_groups > MAX_CMAP_CODEPOINTS {
                 return Err(format!(
                     "SFNT cmap format 12 group count {num_groups} exceeds limit {MAX_CMAP_CODEPOINTS}."
@@ -2986,15 +3039,104 @@ pub fn table_slice<'a>(
 }
 
 pub fn read_u16(data: &[u8], off: usize) -> Result<u16, String> {
+    let end = off
+        .checked_add(2)
+        .ok_or_else(|| format!("Offset overflow reading u16 at offset {off}."))?;
     let b = data
-        .get(off..off + 2)
+        .get(off..end)
         .ok_or_else(|| format!("Unexpected EOF reading u16 at offset {off}."))?;
     Ok(u16::from_be_bytes([b[0], b[1]]))
 }
 
+fn read_i16(data: &[u8], off: usize) -> Result<i16, String> {
+    Ok(i16::from_be_bytes(read_u16(data, off)?.to_be_bytes()))
+}
+
 pub fn read_u32(data: &[u8], off: usize) -> Result<u32, String> {
+    let end = off
+        .checked_add(4)
+        .ok_or_else(|| format!("Offset overflow reading u32 at offset {off}."))?;
     let b = data
-        .get(off..off + 4)
+        .get(off..end)
         .ok_or_else(|| format!("Unexpected EOF reading u32 at offset {off}."))?;
     Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+#[cfg(test)]
+mod hardening_unit_tests {
+    use super::*;
+    use crate::latin::{FontWeight, build_latin_and_symbols, build_notdef};
+    use crate::{FontStyle, GlyphMetricMode};
+
+    fn test_font() -> Vec<u8> {
+        let meta = FontMetadata {
+            family: "Test".to_owned(),
+            subfamily: "Regular".to_owned(),
+            full_name: "Test Regular".to_owned(),
+            postscript_name: "Test-Regular".to_owned(),
+            unique_id: "1.0;TEST;Test-Regular".to_owned(),
+            version_str: "Version 1.0".to_owned(),
+            weight_class: 400,
+            is_italic: false,
+            is_fixed_pitch: true,
+            panose_proportion: 9,
+            copyright: "Copyright Test".to_owned(),
+            manufacturer: "Test".to_owned(),
+            designer: "Test".to_owned(),
+            description: "Test".to_owned(),
+            vendor_url: "https://example.com".to_owned(),
+            license_desc: "Apache-2.0".to_owned(),
+            license_url: "https://www.apache.org/licenses/LICENSE-2.0".to_owned(),
+        };
+        let mut glyphs = vec![build_notdef(FontWeight::Regular)];
+        glyphs.extend(build_latin_and_symbols(
+            FontWeight::Regular,
+            FontStyle::Upright,
+            GlyphMetricMode::Mono,
+        ));
+        build_ttf(&meta, &glyphs, &[], &[]).unwrap_or_else(|e| panic!("build_ttf: {e}"))
+    }
+
+    fn mutate_table(base: &[u8], target: [u8; 4], f: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let map = parse_sfnt_tables(base).unwrap_or_else(|e| panic!("tables: {e}"));
+        let mut f = Some(f);
+        let mut tables = Vec::new();
+        for &tag in map.keys() {
+            let mut bytes = table_slice(base, &map, &tag)
+                .unwrap_or_else(|e| panic!("slice: {e}"))
+                .to_vec();
+            if tag == target
+                && let Some(cb) = f.take()
+            {
+                cb(&mut bytes);
+            }
+            tables.push((tag, bytes));
+        }
+        assemble_sfnt(&mut tables)
+    }
+
+    #[test]
+    fn read_u16_and_u32_reject_offset_overflow_without_panicking() {
+        assert!(read_u16(b"abcd", usize::MAX).is_err());
+        assert!(read_u32(b"abcd", usize::MAX - 2).is_err());
+    }
+
+    #[test]
+    fn verify_ttf_rejects_short_os2_and_extreme_win_metrics_without_panicking() {
+        let base = test_font();
+        let short_os2 = mutate_table(&base, *b"OS/2", |os2| os2.truncate(66));
+        assert!(verify_ttf(&short_os2, true).is_err());
+
+        let high_win_desc = mutate_table(&base, *b"OS/2", |os2| {
+            os2[74..76].copy_from_slice(&0x7FF0u16.to_be_bytes());
+            os2[76..78].copy_from_slice(&0x8000u16.to_be_bytes());
+        });
+        assert!(verify_ttf(&high_win_desc, true).is_err());
+    }
+
+    #[test]
+    fn sanitize_terminal_display_strips_c1_csi_osc_and_dcs_sequences() {
+        let raw = "ok\u{9B}31mRED\u{9D}0;title\u{9C}mid\u{90}dcs-payload\u{9C}end";
+        assert_eq!(sanitize_terminal_display(raw), "okREDmidend");
+    }
 }
