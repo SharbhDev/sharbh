@@ -8,10 +8,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const MAX_REMOVE_DEPTH: usize = 64;
+const MAX_REMOVE_ENTRIES: usize = 65_536;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const MAX_CLONE_DEPTH: usize = 64;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const MAX_CLONE_FILES: usize = 65_536;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const MAX_CLONE_ENTRIES: usize = 131_072;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const COW_CP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -51,14 +54,30 @@ impl CowStrategyBackend for NativeCowStrategyBackend {
         {
             check_root_not_symlink(src)?;
             let mut file_count = 0usize;
-            clone_dir_recursive(src, dst, 0, &mut file_count, copy_macos_clonefile)?;
+            let mut entry_count = 0usize;
+            clone_dir_recursive(
+                src,
+                dst,
+                0,
+                &mut file_count,
+                &mut entry_count,
+                copy_macos_clonefile,
+            )?;
             Ok(WorktreeStrategy::Clonefile)
         }
         #[cfg(target_os = "linux")]
         {
             check_root_not_symlink(src)?;
             let mut file_count = 0usize;
-            clone_dir_recursive(src, dst, 0, &mut file_count, copy_linux_reflink)?;
+            let mut entry_count = 0usize;
+            clone_dir_recursive(
+                src,
+                dst,
+                0,
+                &mut file_count,
+                &mut entry_count,
+                copy_linux_reflink,
+            )?;
             Ok(WorktreeStrategy::Ficlone)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -107,14 +126,16 @@ impl StagingCleanup {
                         .map_err(|e| VcsError::Io(format!("remove staging symlink failed: {e}")))?;
                     report.files_removed = report.files_removed.saturating_add(1);
                 } else if meta.is_dir() {
+                    let mut visited = 0usize;
                     for entry in fs::read_dir(staging_root)
                         .map_err(|e| VcsError::Io(format!("read staging root failed: {e}")))?
                     {
+                        bump_remove_entries(&mut visited)?;
                         let entry = entry.map_err(|e| {
                             VcsError::Io(format!("staging directory entry failed: {e}"))
                         })?;
                         let path = entry.path();
-                        remove_tree_clear_ro(&path, &mut report)?;
+                        remove_tree_clear_ro_depth(&path, 0, &mut visited, &mut report)?;
                     }
                 }
             }
@@ -134,17 +155,29 @@ impl StagingCleanup {
     }
 }
 
+fn bump_remove_entries(visited: &mut usize) -> Result<(), VcsError> {
+    if *visited >= MAX_REMOVE_ENTRIES {
+        return Err(VcsError::Io(format!(
+            "staging cleanup directory entry limit ({MAX_REMOVE_ENTRIES}) exceeded"
+        )));
+    }
+    *visited += 1;
+    Ok(())
+}
+
 /// Removes a path tree recursively after it clears read-only attributes (`VCS-08`).
 pub(crate) fn remove_tree_clear_ro(
     path: &Path,
     report: &mut StagingCleanupReport,
 ) -> Result<(), VcsError> {
-    remove_tree_clear_ro_depth(path, 0, report)
+    let mut visited = 0usize;
+    remove_tree_clear_ro_depth(path, 0, &mut visited, report)
 }
 
 fn remove_tree_clear_ro_depth(
     path: &Path,
     depth: usize,
+    visited: &mut usize,
     report: &mut StagingCleanupReport,
 ) -> Result<(), VcsError> {
     if depth > MAX_REMOVE_DEPTH {
@@ -178,8 +211,9 @@ fn remove_tree_clear_ro_depth(
         for entry in fs::read_dir(&target)
             .map_err(|e| VcsError::Io(format!("read directory {} failed: {e}", target.display())))?
         {
+            bump_remove_entries(visited)?;
             let entry = entry.map_err(|e| VcsError::Io(format!("directory entry failed: {e}")))?;
-            remove_tree_clear_ro_depth(&entry.path(), depth + 1, report)?;
+            remove_tree_clear_ro_depth(&entry.path(), depth + 1, visited, report)?;
         }
         fs::remove_dir(&target).map_err(|e| {
             VcsError::Io(format!("remove directory {} failed: {e}", target.display()))
@@ -208,14 +242,16 @@ pub(crate) fn clear_dir_except_git(dir: &Path) -> Result<(), VcsError> {
         )));
     }
     let mut report = StagingCleanupReport::default();
+    let mut visited = 0usize;
     for entry in fs::read_dir(dir)
         .map_err(|e| VcsError::Io(format!("read directory {} failed: {e}", dir.display())))?
     {
+        bump_remove_entries(&mut visited)?;
         let entry = entry.map_err(|e| VcsError::Io(format!("directory entry failed: {e}")))?;
         if entry.file_name() == ".git" {
             continue;
         }
-        remove_tree_clear_ro(&entry.path(), &mut report)?;
+        remove_tree_clear_ro_depth(&entry.path(), 0, &mut visited, &mut report)?;
     }
     Ok(())
 }
@@ -272,6 +308,7 @@ fn clone_dir_recursive<F>(
     dst: &Path,
     depth: usize,
     file_count: &mut usize,
+    entry_count: &mut usize,
     copy_file: F,
 ) -> Result<(), CowFailure>
 where
@@ -306,6 +343,15 @@ where
         detail: format!("read directory {} failed: {e}", src.display()),
     })?;
     for entry in entries {
+        if *entry_count >= MAX_CLONE_ENTRIES {
+            return Err(CowFailure {
+                kind: CowProbeError::Io,
+                detail: format!(
+                    "directory entry limit ({MAX_CLONE_ENTRIES}) exceeded during CoW clone"
+                ),
+            });
+        }
+        *entry_count += 1;
         let entry = entry.map_err(|e| CowFailure {
             kind: classify_io_error(&e),
             detail: format!("directory entry failed: {e}"),
@@ -327,7 +373,14 @@ where
         }
         let dst_path = dst.join(&name);
         if meta.is_dir() {
-            clone_dir_recursive(&src_path, &dst_path, depth + 1, file_count, copy_file)?;
+            clone_dir_recursive(
+                &src_path,
+                &dst_path,
+                depth + 1,
+                file_count,
+                entry_count,
+                copy_file,
+            )?;
         } else if meta.is_file() {
             *file_count = file_count.saturating_add(1);
             if *file_count > MAX_CLONE_FILES {
@@ -587,5 +640,13 @@ mod batch_ag_tests {
             elapsed < std::time::Duration::from_secs(5),
             "bounded cp timeout took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn bump_remove_entries_enforces_limit() {
+        let mut visited = MAX_REMOVE_ENTRIES - 1;
+        assert!(bump_remove_entries(&mut visited).is_ok());
+        assert_eq!(visited, MAX_REMOVE_ENTRIES);
+        assert!(bump_remove_entries(&mut visited).is_err());
     }
 }
