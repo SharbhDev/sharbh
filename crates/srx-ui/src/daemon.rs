@@ -743,30 +743,6 @@ pub fn desktop_plugin_approval_plan(
     )
 }
 
-#[cfg(test)]
-mod plugin_approval_tests {
-    use super::*;
-    use srx_kit::{PluginApprovalBuckets, PluginApprovalPrompt};
-    use srx_proto::{PluginCrlState, TrustRank};
-
-    #[test]
-    fn desktop_approval_plan_enforces_alt_a_and_voice_guard() {
-        let prompt = PluginApprovalPrompt {
-            plugin_id: "acme/lint".to_owned(),
-            bundle_cas_digest: "blake3:aa".to_owned(),
-            license_spdx: "MIT".to_owned(),
-            trust_rank: TrustRank::VerifiedArtifact,
-            crl_state: PluginCrlState::Fresh,
-            publisher_age_summary: "72h+".to_owned(),
-            buckets: PluginApprovalBuckets::default(),
-        };
-        let plan = desktop_plugin_approval_plan(&prompt, true);
-        assert!(plan.can_approve);
-        assert_eq!(plan.prompt_mode, "modal_alt_a");
-        assert!(plan.requires_non_voice_confirm);
-    }
-}
-
 /// Typed desktop action dispatched to a live `srxd` daemon.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DesktopLiveAction {
@@ -2518,5 +2494,29 @@ mod ipc_worker_tests {
         let sub = client.spawn_ui_pressure_subscriber();
         assert!(sub.try_recv().is_none());
         drop(sub);
+    }
+}
+
+#[cfg(test)]
+mod plugin_approval_tests {
+    use super::*;
+    use srx_kit::{PluginApprovalBuckets, PluginApprovalPrompt};
+    use srx_proto::{PluginCrlState, TrustRank};
+
+    #[test]
+    fn desktop_approval_plan_enforces_alt_a_and_voice_guard() {
+        let prompt = PluginApprovalPrompt {
+            plugin_id: "acme/lint".to_owned(),
+            bundle_cas_digest: "blake3:aa".to_owned(),
+            license_spdx: "MIT".to_owned(),
+            trust_rank: TrustRank::VerifiedArtifact,
+            crl_state: PluginCrlState::Fresh,
+            publisher_age_summary: "72h+".to_owned(),
+            buckets: PluginApprovalBuckets::default(),
+        };
+        let plan = desktop_plugin_approval_plan(&prompt, true);
+        assert!(plan.can_approve);
+        assert_eq!(plan.prompt_mode, "modal_alt_a");
+        assert!(plan.requires_non_voice_confirm);
     }
 }
