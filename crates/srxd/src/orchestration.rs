@@ -19,10 +19,11 @@ use srx_proto::{
 };
 use srx_sys::{CowClone, NativeCowClone, OsClock, SystemClock};
 use std::ffi::OsString;
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Maximum mailbox message body size in bytes (`256 KiB`).
 pub const MAX_MAILBOX_BODY_BYTES: usize = 256 * 1024;
@@ -30,6 +31,13 @@ pub const MAX_MAILBOX_BODY_BYTES: usize = 256 * 1024;
 pub const MAX_WORKTREE_DIFF_BYTES: usize = 256 * 1024;
 /// Maximum unified patch payload accepted by `worktree_apply_patch` (`2 MiB`).
 pub const MAX_WORKTREE_APPLY_PATCH_BYTES: usize = 2 * 1024 * 1024;
+/// Upper bound for read-only Git inspection commands (`status`, `rev-parse`, `diff`).
+const GIT_READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// Upper bound for mutating or network Git commands (`worktree`, `apply`, `commit`, `push`).
+const GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+const GIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const MAX_GIT_STDOUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_GIT_STDERR_BYTES: usize = 256 * 1024;
 
 fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {
     let mut os: OsString = base.as_os_str().to_owned();
@@ -97,6 +105,144 @@ fn hardened_git_command(cwd: &Path) -> Command {
         .env("GIT_CONFIG_GLOBAL", NULL_DEV)
         .env("GIT_TERMINAL_PROMPT", "0");
     cmd
+}
+
+struct BoundedCommandOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stdout_truncated: bool,
+}
+
+fn drain_bounded_stream<R: Read>(mut reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut truncated = false;
+    let mut chunk = [0u8; 4_096];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(out.len());
+                let keep = n.min(remaining);
+                if keep > 0 {
+                    out.extend_from_slice(&chunk[..keep]);
+                }
+                if keep < n {
+                    truncated = true;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    (out, truncated)
+}
+
+fn run_command_bounded(
+    cmd: &mut Command,
+    label: &str,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+) -> Result<BoundedCommandOutput, DaemonError> {
+    if stdin_bytes.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| DaemonError::Io(format!("{label} failed to start: {e}")))?;
+
+    let stdout_thread = child
+        .stdout
+        .take()
+        .map(|stdout| std::thread::spawn(move || drain_bounded_stream(stdout, max_stdout_bytes)));
+    let stderr_thread = child
+        .stderr
+        .take()
+        .map(|stderr| std::thread::spawn(move || drain_bounded_stream(stderr, max_stderr_bytes)));
+    let stdin_thread = match (stdin_bytes, child.stdin.take()) {
+        (Some(bytes), Some(mut stdin)) => {
+            let owned = bytes.to_vec();
+            Some(std::thread::spawn(move || stdin.write_all(&owned)))
+        }
+        _ => None,
+    };
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(handle) = stdout_thread {
+                        let _ = handle.join();
+                    }
+                    if let Some(handle) = stderr_thread {
+                        let _ = handle.join();
+                    }
+                    if let Some(handle) = stdin_thread {
+                        let _ = handle.join();
+                    }
+                    return Err(DaemonError::Io(format!(
+                        "{label} timed out after {}ms",
+                        timeout.as_millis()
+                    )));
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                std::thread::sleep(remaining.min(GIT_POLL_INTERVAL));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(handle) = stdout_thread {
+                    let _ = handle.join();
+                }
+                if let Some(handle) = stderr_thread {
+                    let _ = handle.join();
+                }
+                if let Some(handle) = stdin_thread {
+                    let _ = handle.join();
+                }
+                return Err(DaemonError::Io(format!("{label} wait failed: {e}")));
+            }
+        }
+    };
+
+    let (stdout, stdout_truncated) = stdout_thread
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let (stderr, _) = stderr_thread
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    if let Some(handle) = stdin_thread {
+        match handle.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::BrokenPipe && !status.success() => {}
+            Ok(Err(e)) => {
+                return Err(DaemonError::Io(format!("{label} stdin write failed: {e}")));
+            }
+            Err(_) => {
+                return Err(DaemonError::Io(format!(
+                    "{label} stdin writer thread panicked"
+                )));
+            }
+        }
+    }
+
+    Ok(BoundedCommandOutput {
+        status,
+        stdout,
+        stderr,
+        stdout_truncated,
+    })
 }
 
 const ORCH_SCHEMA_SQL: &str = r#"
@@ -345,16 +491,22 @@ impl OrchestrationStore {
         // Run real `git worktree add` when workspace_root is a Git repository.
         let is_git_repo = self.workspace_root.join(".git").exists();
         if is_git_repo {
-            let output = hardened_git_command(&self.workspace_root)
-                .arg("worktree")
+            let mut cmd = hardened_git_command(&self.workspace_root);
+            cmd.arg("worktree")
                 .arg("add")
                 .arg("-b")
                 .arg(&branch)
                 .arg("--")
                 .arg(&target_path)
-                .arg(&base_ref)
-                .output()
-                .map_err(|e| DaemonError::Io(format!("git worktree add failed: {e}")))?;
+                .arg(&base_ref);
+            let output = run_command_bounded(
+                &mut cmd,
+                "git worktree add",
+                None,
+                GIT_WRITE_TIMEOUT,
+                MAX_GIT_STDOUT_BYTES,
+                MAX_GIT_STDERR_BYTES,
+            )?;
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
                 return Err(DaemonError::Io(format!("git worktree add: {stderr}")));
@@ -405,13 +557,20 @@ impl OrchestrationStore {
         };
         if let Err(err) = insert_res {
             if is_git_repo {
-                let _ = hardened_git_command(&self.workspace_root)
-                    .arg("worktree")
+                let mut cmd = hardened_git_command(&self.workspace_root);
+                cmd.arg("worktree")
                     .arg("remove")
                     .arg("--force")
                     .arg("--")
-                    .arg(&target_path)
-                    .output();
+                    .arg(&target_path);
+                let _ = run_command_bounded(
+                    &mut cmd,
+                    "git worktree remove",
+                    None,
+                    GIT_WRITE_TIMEOUT,
+                    MAX_GIT_STDOUT_BYTES,
+                    MAX_GIT_STDERR_BYTES,
+                );
             }
             if target_path.exists() {
                 let _ = std::fs::remove_dir_all(&target_path);
@@ -471,27 +630,41 @@ impl OrchestrationStore {
         };
         let (dirty_files, head_oid) = if exists && path.join(".git").exists() {
             // Status runs beside serial-lane git writers; skip the optional index refresh lock.
-            let dirty = hardened_git_command(path)
+            let mut status_cmd = hardened_git_command(path);
+            status_cmd
                 .arg("--no-optional-locks")
                 .arg("status")
-                .arg("--porcelain")
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| {
-                    String::from_utf8_lossy(&o.stdout)
-                        .lines()
-                        .filter(|l| !l.trim().is_empty())
-                        .count() as u32
-                })
-                .unwrap_or(0);
-            let head = hardened_git_command(path)
-                .arg("rev-parse")
-                .arg("HEAD")
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+                .arg("--porcelain");
+            let dirty = run_command_bounded(
+                &mut status_cmd,
+                "git status",
+                None,
+                GIT_READ_TIMEOUT,
+                MAX_GIT_STDOUT_BYTES,
+                MAX_GIT_STDERR_BYTES,
+            )
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .count() as u32
+            })
+            .unwrap_or(0);
+            let mut head_cmd = hardened_git_command(path);
+            head_cmd.arg("rev-parse").arg("HEAD");
+            let head = run_command_bounded(
+                &mut head_cmd,
+                "git rev-parse",
+                None,
+                GIT_READ_TIMEOUT,
+                MAX_GIT_STDOUT_BYTES,
+                MAX_GIT_STDERR_BYTES,
+            )
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
             (dirty, head)
         } else {
             (0, None)
@@ -552,9 +725,14 @@ impl OrchestrationStore {
         if req.cached {
             cmd.arg("--cached");
         }
-        let output = cmd
-            .output()
-            .map_err(|e| DaemonError::Io(format!("git diff failed: {e}")))?;
+        let output = run_command_bounded(
+            &mut cmd,
+            "git diff",
+            None,
+            GIT_READ_TIMEOUT,
+            MAX_WORKTREE_DIFF_BYTES.saturating_add(4),
+            MAX_GIT_STDERR_BYTES,
+        )?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(DaemonError::Io(format!(
@@ -570,7 +748,7 @@ impl OrchestrationStore {
             }
             (text[..end].to_owned(), true)
         } else {
-            (text.into_owned(), false)
+            (text.into_owned(), output.stdout_truncated)
         };
         Ok(WorktreeDiffResp {
             worktree_id: record.id,
@@ -613,38 +791,15 @@ impl OrchestrationStore {
         if req.reverse {
             cmd.arg("--reverse");
         }
-        let mut child = cmd
-            .arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| DaemonError::Io(format!("git apply failed to start: {e}")))?;
-        let patch_bytes = req.patch_utf8.as_bytes().to_vec();
-        let writer = child
-            .stdin
-            .take()
-            .map(|mut stdin| std::thread::spawn(move || stdin.write_all(&patch_bytes)));
-        let output = child
-            .wait_with_output()
-            .map_err(|e| DaemonError::Io(format!("git apply wait failed: {e}")))?;
-        if let Some(handle) = writer {
-            match handle.join() {
-                Ok(Ok(())) => {}
-                Ok(Err(e))
-                    if e.kind() == std::io::ErrorKind::BrokenPipe && !output.status.success() => {}
-                Ok(Err(e)) => {
-                    return Err(DaemonError::Io(format!(
-                        "git apply stdin write failed: {e}"
-                    )));
-                }
-                Err(_) => {
-                    return Err(DaemonError::Io(
-                        "git apply stdin writer thread panicked".to_owned(),
-                    ));
-                }
-            }
-        }
+        cmd.arg("-");
+        let output = run_command_bounded(
+            &mut cmd,
+            "git apply",
+            Some(req.patch_utf8.as_bytes()),
+            GIT_WRITE_TIMEOUT,
+            MAX_GIT_STDOUT_BYTES,
+            MAX_GIT_STDERR_BYTES,
+        )?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(DaemonError::Io(format!(
@@ -704,11 +859,15 @@ impl OrchestrationStore {
                 if req.force {
                     cmd.arg("--force");
                 }
-                let output = cmd
-                    .arg("--")
-                    .arg(path)
-                    .output()
-                    .map_err(|e| DaemonError::Io(format!("git worktree remove failed: {e}")))?;
+                cmd.arg("--").arg(path);
+                let output = run_command_bounded(
+                    &mut cmd,
+                    "git worktree remove",
+                    None,
+                    GIT_WRITE_TIMEOUT,
+                    MAX_GIT_STDOUT_BYTES,
+                    MAX_GIT_STDERR_BYTES,
+                )?;
                 if !output.status.success() && !req.force {
                     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
                     return Err(DaemonError::Io(format!("git worktree remove: {stderr}")));
@@ -717,10 +876,16 @@ impl OrchestrationStore {
             if path.exists() {
                 std::fs::remove_dir_all(path).map_err(|e| DaemonError::Io(e.to_string()))?;
                 if is_git_wt {
-                    let _ = hardened_git_command(&self.workspace_root)
-                        .arg("worktree")
-                        .arg("prune")
-                        .output();
+                    let mut prune_cmd = hardened_git_command(&self.workspace_root);
+                    prune_cmd.arg("worktree").arg("prune");
+                    let _ = run_command_bounded(
+                        &mut prune_cmd,
+                        "git worktree prune",
+                        None,
+                        GIT_WRITE_TIMEOUT,
+                        MAX_GIT_STDOUT_BYTES,
+                        MAX_GIT_STDERR_BYTES,
+                    );
                 }
             }
         }
@@ -1859,10 +2024,16 @@ impl OrchestrationStore {
                     )));
                 }
             }
-            let out = hardened_git_command(&cwd)
-                .args(["read-tree", "--reset", "-u", &cp.tree_oid])
-                .output()
-                .map_err(|e| DaemonError::Io(format!("git read-tree: {e}")))?;
+            let mut cmd = hardened_git_command(&cwd);
+            cmd.args(["read-tree", "--reset", "-u", &cp.tree_oid]);
+            let out = run_command_bounded(
+                &mut cmd,
+                "git read-tree",
+                None,
+                GIT_WRITE_TIMEOUT,
+                MAX_GIT_STDOUT_BYTES,
+                MAX_GIT_STDERR_BYTES,
+            )?;
             if !out.status.success() {
                 return Err(DaemonError::Io(format!(
                     "git read-tree failed: {}",
@@ -1913,10 +2084,16 @@ impl OrchestrationStore {
         let wt = self.find_worktree(&req.worktree_id)?;
         let cwd = PathBuf::from(&wt.path);
         if req.stage_all {
-            let add = hardened_git_command(&cwd)
-                .args(["add", "-A"])
-                .output()
-                .map_err(|e| DaemonError::Io(format!("git add: {e}")))?;
+            let mut add_cmd = hardened_git_command(&cwd);
+            add_cmd.args(["add", "-A"]);
+            let add = run_command_bounded(
+                &mut add_cmd,
+                "git add",
+                None,
+                GIT_WRITE_TIMEOUT,
+                MAX_GIT_STDOUT_BYTES,
+                MAX_GIT_STDERR_BYTES,
+            )?;
             if !add.status.success() {
                 return Err(DaemonError::Io(format!(
                     "git add failed: {}",
@@ -1924,20 +2101,26 @@ impl OrchestrationStore {
                 )));
             }
         }
-        let commit = hardened_git_command(&cwd)
-            .args([
-                "-c",
-                "user.name=Sharbh Operator",
-                "-c",
-                "user.email=operator@sharbh.local",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-m",
-                msg,
-            ])
-            .output()
-            .map_err(|e| DaemonError::Io(format!("git commit: {e}")))?;
+        let mut commit_cmd = hardened_git_command(&cwd);
+        commit_cmd.args([
+            "-c",
+            "user.name=Sharbh Operator",
+            "-c",
+            "user.email=operator@sharbh.local",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            msg,
+        ]);
+        let commit = run_command_bounded(
+            &mut commit_cmd,
+            "git commit",
+            None,
+            GIT_WRITE_TIMEOUT,
+            MAX_GIT_STDOUT_BYTES,
+            MAX_GIT_STDERR_BYTES,
+        )?;
         if !commit.status.success() {
             return Err(DaemonError::BadRequest(format!(
                 "git commit failed: {}",
@@ -1982,9 +2165,14 @@ impl OrchestrationStore {
             cmd.arg("-u");
         }
         cmd.arg(remote).arg(&wt.branch);
-        let out = cmd
-            .output()
-            .map_err(|e| DaemonError::Io(format!("git push: {e}")))?;
+        let out = run_command_bounded(
+            &mut cmd,
+            "git push",
+            None,
+            GIT_WRITE_TIMEOUT,
+            MAX_GIT_STDOUT_BYTES,
+            MAX_GIT_STDERR_BYTES,
+        )?;
         if !out.status.success() {
             return Err(DaemonError::BadRequest(format!(
                 "git push failed: {}",
@@ -2456,14 +2644,20 @@ fn get_thread(conn: &Connection, id: &str) -> Result<ThreadRecord, DaemonError> 
 }
 
 fn run_git_stdout(cwd: &Path, args: &[&str]) -> Result<String, DaemonError> {
-    let out = hardened_git_command(cwd)
-        .args(args)
-        .output()
-        .map_err(|e| DaemonError::Io(format!("git {}: {e}", args.join(" "))))?;
+    let label = format!("git {}", args.join(" "));
+    let mut cmd = hardened_git_command(cwd);
+    cmd.args(args);
+    let out = run_command_bounded(
+        &mut cmd,
+        &label,
+        None,
+        GIT_READ_TIMEOUT,
+        MAX_GIT_STDOUT_BYTES,
+        MAX_GIT_STDERR_BYTES,
+    )?;
     if !out.status.success() {
         return Err(DaemonError::Io(format!(
-            "git {} failed: {}",
-            args.join(" "),
+            "{label} failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
@@ -2620,5 +2814,57 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn drain_bounded_stream_caps_bytes_and_marks_truncation() {
+        let payload = vec![b'a'; 10_000];
+        let (kept, truncated) = drain_bounded_stream(payload.as_slice(), 128);
+        assert_eq!(kept.len(), 128);
+        assert!(truncated);
+
+        let small = b"hello world";
+        let (kept_small, trunc_small) = drain_bounded_stream(small.as_slice(), 128);
+        assert_eq!(kept_small, small);
+        assert!(!trunc_small);
+    }
+
+    #[test]
+    fn run_command_bounded_kills_hanging_process_on_timeout() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            let mut c = Command::new(format!(r"{sys_root}\System32\ping.exe"));
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+
+        let started = Instant::now();
+        let err = run_command_bounded(
+            &mut cmd,
+            "hang-probe",
+            None,
+            Duration::from_millis(120),
+            1_024,
+            1_024,
+        )
+        .err()
+        .unwrap_or_else(|| panic!("hanging command must time out"));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "timeout took too long: {elapsed:?}"
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("timed out") && msg.contains("hang-probe"),
+            "unexpected timeout error: {msg}"
+        );
     }
 }
