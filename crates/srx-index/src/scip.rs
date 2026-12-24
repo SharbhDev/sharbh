@@ -23,6 +23,7 @@ pub const MAX_SCIP_EDGES_PER_FILE: usize = 2_048;
 const MAX_SCIP_SIGNATURE_BYTES: usize = 160;
 const MAX_SCIP_WALK_DEPTH: usize = 24;
 const MAX_SCIP_WALK_DIRS: usize = 32_768;
+const MAX_SCIP_WALK_ENTRIES: usize = 131_072;
 
 /// Canonical symbol category recorded inside `scip_symbols`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -654,6 +655,7 @@ pub fn scan_workspace_scip_documents(root: &Path) -> Result<(Vec<ScipDocument>, 
     let mut stack: Vec<(std::path::PathBuf, usize)> = vec![(canon_root.clone(), 0)];
     let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
     let mut dirs_visited = 0usize;
+    let mut entries_visited = 0usize;
     let mut truncated = false;
 
     while let Some((dir, depth)) = stack.pop() {
@@ -668,8 +670,20 @@ pub fn scan_workspace_scip_documents(root: &Path) -> Result<(Vec<ScipDocument>, 
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
-        let mut children: Vec<std::path::PathBuf> =
-            entries.filter_map(Result::ok).map(|e| e.path()).collect();
+        let mut children: Vec<std::path::PathBuf> = Vec::new();
+        for entry_res in entries {
+            entries_visited = entries_visited.saturating_add(1);
+            if entries_visited > MAX_SCIP_WALK_ENTRIES {
+                truncated = true;
+                break;
+            }
+            if let Ok(entry) = entry_res {
+                children.push(entry.path());
+            }
+        }
+        if truncated {
+            break;
+        }
         children.sort();
         for child in children {
             let Ok(meta) = fs::symlink_metadata(&child) else {
@@ -719,4 +733,35 @@ pub fn scan_workspace_scip_documents(root: &Path) -> Result<(Vec<ScipDocument>, 
         }
     }
     Ok((docs, truncated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_workspace_scip_documents_extracts_regular_files() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "srx-index-scip-scan-{}-{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(dir.join("src")) {
+            panic!("mkdir failed: {e}");
+        }
+        if let Err(e) = fs::write(dir.join("src/lib.rs"), b"pub fn hello() {}\n") {
+            panic!("write failed: {e}");
+        }
+        let (docs, truncated) = match scan_workspace_scip_documents(&dir) {
+            Ok(res) => res,
+            Err(e) => panic!("scan failed: {e}"),
+        };
+        assert!(!truncated);
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].file_id, "src/lib.rs");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
