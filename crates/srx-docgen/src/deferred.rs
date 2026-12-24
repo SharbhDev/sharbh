@@ -1,7 +1,123 @@
 use std::collections::HashSet;
 use std::fs;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+const MAX_GIT_STDOUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_GIT_STDERR_BYTES: usize = 64 * 1024;
+const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(15);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+struct BoundedCommandOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+}
+
+fn hardened_git_cmd(root: &Path) -> Command {
+    #[cfg(windows)]
+    const NULL_DEV: &str = "NUL";
+    #[cfg(not(windows))]
+    const NULL_DEV: &str = "/dev/null";
+
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(root)
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            &format!("core.hooksPath={NULL_DEV}"),
+            "-c",
+            "protocol.ext.allow=never",
+            "-c",
+            "protocol.file.allow=never",
+        ])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", NULL_DEV)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    cmd
+}
+
+fn drain_bounded_reader<R: Read>(
+    mut reader: R,
+    max_bytes: usize,
+) -> Result<Vec<u8>, std::io::Error> {
+    let mut out = Vec::with_capacity(max_bytes.min(8 * 1024));
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(out.len());
+                let take = n.min(remaining);
+                out.extend_from_slice(&chunk[..take]);
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+fn run_command_bounded(
+    cmd: &mut Command,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+) -> Option<BoundedCommandOutput> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().ok()?;
+    let Some(stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let Some(stderr_pipe) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+
+    let stdout_handle =
+        std::thread::spawn(move || drain_bounded_reader(stdout_pipe, max_stdout_bytes));
+    let stderr_handle =
+        std::thread::spawn(move || drain_bounded_reader(stderr_pipe, max_stderr_bytes));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return None;
+                }
+                let wait_for = POLL_INTERVAL.min(deadline.saturating_duration_since(now));
+                std::thread::sleep(wait_for);
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return None;
+            }
+        }
+    };
+
+    let stdout = stdout_handle.join().ok()?.ok()?;
+    let _ = stderr_handle.join();
+    Some(BoundedCommandOutput { status, stdout })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeferredReport {
@@ -243,12 +359,14 @@ fn git_show_file(root: &Path, git_ref: &str, rel_path: &str) -> Option<String> {
         return None;
     }
     let spec = format!("{git_ref}:{rel_path}");
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["show", &spec])
-        .output()
-        .ok()?;
+    let mut cmd = hardened_git_cmd(root);
+    cmd.args(["show", &spec]);
+    let out = run_command_bounded(
+        &mut cmd,
+        GIT_CMD_TIMEOUT,
+        MAX_GIT_STDOUT_BYTES,
+        MAX_GIT_STDERR_BYTES,
+    )?;
     if !out.status.success() {
         return None;
     }
@@ -260,22 +378,26 @@ fn has_adr_change(root: &Path, base_ref: &str) -> bool {
         return false;
     }
     let mut changed = Vec::new();
-    if let Ok(out) = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["diff", "--name-only", base_ref, "--", "adr/"])
-        .output()
-        && out.status.success()
+    let mut diff_cmd = hardened_git_cmd(root);
+    diff_cmd.args(["diff", "--name-only", base_ref, "--", "adr/"]);
+    if let Some(out) = run_command_bounded(
+        &mut diff_cmd,
+        GIT_CMD_TIMEOUT,
+        MAX_GIT_STDOUT_BYTES,
+        MAX_GIT_STDERR_BYTES,
+    ) && out.status.success()
         && let Ok(stdout) = String::from_utf8(out.stdout)
     {
         changed.extend(stdout.lines().map(str::to_owned));
     }
-    if let Ok(out) = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-files", "--others", "--exclude-standard", "--", "adr/"])
-        .output()
-        && out.status.success()
+    let mut ls_cmd = hardened_git_cmd(root);
+    ls_cmd.args(["ls-files", "--others", "--exclude-standard", "--", "adr/"]);
+    if let Some(out) = run_command_bounded(
+        &mut ls_cmd,
+        GIT_CMD_TIMEOUT,
+        MAX_GIT_STDOUT_BYTES,
+        MAX_GIT_STDERR_BYTES,
+    ) && out.status.success()
         && let Ok(stdout) = String::from_utf8(out.stdout)
     {
         changed.extend(stdout.lines().map(str::to_owned));
@@ -283,4 +405,46 @@ fn has_adr_change(root: &Path, base_ref: &str) -> bool {
     changed
         .iter()
         .any(|p| p.starts_with("adr/") && p.ends_with(".md") && p != "adr/README.md")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drain_bounded_reader_caps_oversized_output() {
+        let payload = vec![b'a'; 20_000];
+        let kept = drain_bounded_reader(payload.as_slice(), 256)
+            .unwrap_or_else(|e| panic!("drain failed: {e}"));
+        assert_eq!(kept.len(), 256);
+    }
+
+    #[test]
+    fn run_command_bounded_returns_none_on_timeout_and_reaps_child() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            let mut c = Command::new(format!(r"{sys_root}\System32\ping.exe"));
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+
+        let started = Instant::now();
+        let out = run_command_bounded(&mut cmd, Duration::from_millis(120), 1_024, 1_024);
+        let elapsed = started.elapsed();
+        assert!(
+            out.is_none(),
+            "hanging git helper must return None on timeout"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "bounded command timeout took too long: {elapsed:?}"
+        );
+    }
 }
