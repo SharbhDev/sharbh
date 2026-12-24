@@ -26,9 +26,94 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const GIT_SHOW_TIMEOUT: Duration = Duration::from_secs(15);
+const OCI_PULL_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_OCI_PULL_STDOUT_BYTES: usize = 1024 * 1024;
+const MAX_SUBPROCESS_STDERR_BYTES: usize = 64 * 1024;
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+struct BoundedCommandOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stdout_truncated: bool,
+}
+
+fn drain_bounded_stream<R: std::io::Read>(reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let cap = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    let _ = reader.take(cap).read_to_end(&mut buf);
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+        (buf, true)
+    } else {
+        (buf, false)
+    }
+}
+
+fn run_command_bounded(
+    cmd: &mut Command,
+    timeout: Duration,
+    max_stdout: usize,
+    max_stderr: usize,
+) -> Result<BoundedCommandOutput, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout pipe missing".to_owned())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "stderr pipe missing".to_owned())?;
+    let stdout_handle = std::thread::spawn(move || drain_bounded_stream(stdout_pipe, max_stdout));
+    let stderr_handle = std::thread::spawn(move || drain_bounded_stream(stderr_pipe, max_stderr));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!("command timed out after {}s", timeout.as_secs()));
+                }
+                std::thread::sleep(POLL_INTERVAL);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("wait failed: {e}"));
+            }
+        }
+    };
+    let (stdout, stdout_truncated) = stdout_handle
+        .join()
+        .map_err(|_| "stdout reader thread panicked".to_owned())?;
+    let (stderr, _) = stderr_handle
+        .join()
+        .map_err(|_| "stderr reader thread panicked".to_owned())?;
+    Ok(BoundedCommandOutput {
+        status,
+        stdout,
+        stderr,
+        stdout_truncated,
+    })
+}
 
 static NEXT_PLUGIN_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -1368,7 +1453,13 @@ fn load_repo_plugins_toml_trusted(
         let repo_str = repo
             .to_str()
             .ok_or_else(|| "repo path must be valid UTF-8".to_owned())?;
-        let output = Command::new("git")
+        let mut cmd = Command::new("git");
+        cmd.env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
             .args([
                 "-C",
                 repo_str,
@@ -1378,9 +1469,14 @@ fn load_repo_plugins_toml_trusted(
                 "core.hooksPath=/dev/null",
                 "show",
                 "HEAD:.srx/plugins.toml",
-            ])
-            .output()
-            .map_err(|e| format!("failed to run git show HEAD:.srx/plugins.toml: {e}"))?;
+            ]);
+        let output = run_command_bounded(
+            &mut cmd,
+            GIT_SHOW_TIMEOUT,
+            srx_mcp::MAX_PLUGIN_MANIFEST_BYTES,
+            MAX_SUBPROCESS_STDERR_BYTES,
+        )
+        .map_err(|e| format!("failed to run git show HEAD:.srx/plugins.toml: {e}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
@@ -1388,7 +1484,7 @@ fn load_repo_plugins_toml_trusted(
                 stderr.trim()
             ));
         }
-        if output.stdout.len() > srx_mcp::MAX_PLUGIN_MANIFEST_BYTES {
+        if output.stdout_truncated || output.stdout.len() > srx_mcp::MAX_PLUGIN_MANIFEST_BYTES {
             return Err(format!(
                 "HEAD:.srx/plugins.toml exceeds {} bytes",
                 srx_mcp::MAX_PLUGIN_MANIFEST_BYTES
@@ -3411,14 +3507,18 @@ fn run_plugin(action: PluginAction, safe_mode: bool) -> Result<(), String> {
                 serde_json::to_vec(&spec).map_err(|e| format!("encode OCI spec failed: {e}"))?;
             let spec_path = write_temp_oci_spec_0600(&spec_json)?;
             let proxy_path = resolve_proxy_bin(proxy_bin);
-            let output_res = Command::new(&proxy_path)
-                .arg("--oci-pull-json")
-                .arg(&spec_path)
-                .output();
+            let mut cmd = Command::new(&proxy_path);
+            cmd.arg("--oci-pull-json").arg(&spec_path);
+            let output_res = run_command_bounded(
+                &mut cmd,
+                OCI_PULL_TIMEOUT,
+                MAX_OCI_PULL_STDOUT_BYTES,
+                MAX_SUBPROCESS_STDERR_BYTES,
+            );
             let _ = fs::remove_file(&spec_path);
             let output = output_res.map_err(|e| {
                 format!(
-                    "failed to spawn '{}' for --oci-pull-json: {e}",
+                    "failed to run '{}' for --oci-pull-json: {e}",
                     proxy_path.display()
                 )
             })?;
@@ -3427,6 +3527,11 @@ fn run_plugin(action: PluginAction, safe_mode: bool) -> Result<(), String> {
                 return Err(format!(
                     "srx-proxy --oci-pull-json failed: {}",
                     stderr.trim()
+                ));
+            }
+            if output.stdout_truncated {
+                return Err(format!(
+                    "srx-proxy --oci-pull-json output exceeded {MAX_OCI_PULL_STDOUT_BYTES} bytes"
                 ));
             }
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -3920,8 +4025,20 @@ fn stage_hub_coordinate_bundle(
 #[cfg(test)]
 mod tests {
     use super::{
-        default_trinity_snapshot_url_for_tap, parse_hub_coordinate, resolve_crl_tap_trust_root,
+        default_trinity_snapshot_url_for_tap, drain_bounded_stream, parse_hub_coordinate,
+        resolve_crl_tap_trust_root,
     };
+
+    #[test]
+    fn drain_bounded_stream_caps_output_and_flags_truncation() {
+        let (exact, trunc_exact) = drain_bounded_stream(std::io::Cursor::new(b"hello"), 5);
+        assert_eq!(exact, b"hello");
+        assert!(!trunc_exact);
+
+        let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"hello world"), 5);
+        assert_eq!(capped, b"hello");
+        assert!(trunc_over);
+    }
 
     #[test]
     fn hub_coordinate_parser_accepts_trinity_and_rejects_invalid_inputs() {
