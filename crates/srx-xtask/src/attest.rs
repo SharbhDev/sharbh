@@ -1,9 +1,121 @@
 use crate::{dispatch, package};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const PROBE_CMD_TIMEOUT: Duration = Duration::from_secs(5);
+const METADATA_CMD_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_METADATA_STDOUT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CMD_STDERR_BYTES: usize = 256 * 1024;
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+struct BoundedCommandOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn drain_bounded_reader<R: Read>(
+    mut reader: R,
+    max_bytes: usize,
+) -> Result<Vec<u8>, std::io::Error> {
+    let mut out = Vec::with_capacity(max_bytes.min(8 * 1024));
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(out.len());
+                let take = n.min(remaining);
+                out.extend_from_slice(&chunk[..take]);
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+fn run_command_bounded(
+    cmd: &mut Command,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+) -> Result<BoundedCommandOutput, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("{e}"))?;
+    let Some(stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("stdout pipe missing".to_owned());
+    };
+    let Some(stderr_pipe) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("stderr pipe missing".to_owned());
+    };
+
+    let stdout_handle =
+        std::thread::spawn(move || drain_bounded_reader(stdout_pipe, max_stdout_bytes));
+    let stderr_handle =
+        std::thread::spawn(move || drain_bounded_reader(stderr_pipe, max_stderr_bytes));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err("command timed out".to_owned());
+                }
+                let wait_for = POLL_INTERVAL.min(deadline.saturating_duration_since(now));
+                std::thread::sleep(wait_for);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("{e}"));
+            }
+        }
+    };
+
+    let stdout_res = stdout_handle
+        .join()
+        .unwrap_or_else(|_| Err(std::io::Error::other("stdout reader panicked")));
+    let stderr = stderr_handle
+        .join()
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let stdout = stdout_res.map_err(|e| format!("{e}"))?;
+    Ok(BoundedCommandOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
 
 const ALLOWED_ABOUT_LICENSES: &[&str] = &[
     "MIT",
@@ -150,7 +262,9 @@ fn extract_quoted_items(slice: &str, out: &mut Vec<String>) {
 }
 
 fn command_on_path(bin: &str) -> bool {
-    Command::new(bin).arg("--version").output().is_ok()
+    let mut cmd = Command::new(bin);
+    cmd.arg("--version");
+    run_command_bounded(&mut cmd, PROBE_CMD_TIMEOUT, 4_096, 4_096).is_ok()
 }
 
 /// Runs `cargo xtask release attest` (`t-v10-sbom-release-attest`).
@@ -243,22 +357,36 @@ pub fn run_attest(repo_root: &Path, args: &[String]) -> Result<(), String> {
         .as_nanos();
     let meta_tmp: PathBuf =
         std::env::temp_dir().join(format!("srx-metadata-{}-{nanos}.json", std::process::id()));
-    let meta_out = Command::new("cargo")
+    let mut meta_cmd = Command::new("cargo");
+    meta_cmd
         .current_dir(repo_root)
-        .args(["metadata", "--format-version", "1", "--locked"])
-        .output()
-        .map_err(|e| format!("Failed to run cargo metadata: {e}"))?;
+        .args(["metadata", "--format-version", "1", "--locked"]);
+    let meta_out = run_command_bounded(
+        &mut meta_cmd,
+        METADATA_CMD_TIMEOUT,
+        MAX_METADATA_STDOUT_BYTES,
+        MAX_CMD_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed to run cargo metadata: {e}"))?;
     if !meta_out.status.success() {
         return Err(format!(
             "cargo metadata failed: {}",
             String::from_utf8_lossy(&meta_out.stderr)
         ));
     }
-    let mut tmp_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut tmp_file = opts
         .open(&meta_tmp)
         .map_err(|e| format!("Cannot create temp metadata {}: {e}", meta_tmp.display()))?;
+    let _tmp_guard = TempFileGuard {
+        path: meta_tmp.clone(),
+    };
     tmp_file
         .write_all(&meta_out.stdout)
         .map_err(|e| format!("Cannot write temp metadata: {e}"))?;
@@ -272,7 +400,7 @@ pub fn run_attest(repo_root: &Path, args: &[String]) -> Result<(), String> {
         .arg(&sbom_path)
         .status()
         .map_err(|e| format!("Failed to run srx-verify sbom: {e}"))?;
-    let _ = fs::remove_file(&meta_tmp);
+    drop(_tmp_guard);
     if !sbom_status.success() {
         return Err("srx-verify sbom failed.".to_owned());
     }
@@ -390,4 +518,53 @@ pub fn verify_release_attestation_in_dir(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temp_file_guard_removes_file_on_drop() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "srx-xtask-attest-guard-{}-{nanos}.tmp",
+            std::process::id()
+        ));
+        fs::write(&path, b"probe").unwrap_or_else(|e| panic!("write temp file: {e}"));
+        assert!(path.is_file());
+        {
+            let _guard = TempFileGuard { path: path.clone() };
+        }
+        assert!(!path.exists(), "TempFileGuard must drop temp file");
+    }
+
+    #[test]
+    fn run_command_bounded_enforces_timeout_and_reaps_child() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            let mut c = Command::new(format!(r"{sys_root}\System32\ping.exe"));
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+
+        let started = Instant::now();
+        let res = run_command_bounded(&mut cmd, Duration::from_millis(120), 1_024, 1_024);
+        let elapsed = started.elapsed();
+        assert!(res.is_err(), "hanging command must time out");
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "bounded command timeout took too long: {elapsed:?}"
+        );
+    }
 }
