@@ -154,18 +154,10 @@ fn tc_33_transactional_ssh_activation_downgrade_and_rollback()
 
 /// Minimal zero-dep poll helper for synchronous `Ready` futures in tests.
 fn pollster_block<F: std::future::Future>(fut: F) -> F::Output {
-    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-    fn clone(p: *const ()) -> RawWaker {
-        RawWaker::new(p, &VTABLE)
-    }
-    fn noop(_: *const ()) {}
-    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-    // Safety-free pinning via Box::pin is standard safe Rust.
-    let mut boxed = Box::pin(fut);
-    let waker = std::task::Waker::noop();
-    let mut cx = Context::from_waker(waker);
-    let _ = (Waker::noop, clone, noop, RawWaker::new);
-    match boxed.as_mut().poll(&mut cx) {
+    use std::task::{Context, Poll, Waker};
+    let mut pinned = std::pin::pin!(fut);
+    let mut cx = Context::from_waker(Waker::noop());
+    match pinned.as_mut().poll(&mut cx) {
         Poll::Ready(val) => val,
         Poll::Pending => panic!("expected immediate future completion"),
     }
