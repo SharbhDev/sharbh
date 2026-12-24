@@ -8382,10 +8382,16 @@ fn run_worker_json(
             Ok(buf)
         })
     });
-    let stderr_handle = child.stderr.take().map(|stderr| {
+    let stderr_handle = child.stderr.take().map(|mut stderr| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let _ = stderr.take(MAX_WORKER_STDERR).read_to_end(&mut buf);
+            let _ = stderr
+                .by_ref()
+                .take(MAX_WORKER_STDERR)
+                .read_to_end(&mut buf);
+            // Keep the pipe open until the worker closes it. A worker that writes more
+            // than the cap does not receive `SIGPIPE`, so its exit status stays real.
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
         })
     });
 
@@ -8441,6 +8447,29 @@ fn run_worker_json(
         )));
     }
     Ok(stdout)
+}
+
+#[cfg(all(test, unix))]
+mod worker_exec_tests {
+    use super::run_worker_json;
+    use std::path::Path;
+    use std::time::Duration;
+
+    /// A worker that writes more than the stderr capture cap must keep its real exit status.
+    #[test]
+    fn run_worker_json_keeps_exit_status_when_stderr_exceeds_cap() {
+        // `seq` writes about 575 KiB to stderr. That is more than the 64 KiB capture cap plus
+        // any pipe buffer, so the worker must write after a dropped reader has closed the pipe.
+        let script = "seq 1 100000 1>&2 && printf '{}'";
+        let out = run_worker_json(
+            Path::new("/bin/sh"),
+            &["-c".to_owned(), script.to_owned()],
+            None,
+            Duration::from_secs(30),
+        )
+        .unwrap_or_else(|e| panic!("worker must exit 0 after the stderr cap: {e}"));
+        assert_eq!(out, b"{}");
+    }
 }
 
 #[cfg(test)]
