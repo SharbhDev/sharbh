@@ -40,6 +40,20 @@ const SKIP_DIRS: &[&str] = &[
 ];
 
 const MAX_WALK_DEPTH: usize = 64;
+const MAX_WALK_ENTRIES: usize = 32_768;
+
+fn open_real_dir_entries(dir: &Path) -> io::Result<Option<fs::ReadDir>> {
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+        Ok(meta) if meta.file_type().is_symlink() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing symlinked directory '{}'", dir.display()),
+        )),
+        Ok(meta) if !meta.file_type().is_dir() => Ok(None),
+        Ok(_) => fs::read_dir(dir).map(Some),
+    }
+}
 
 const PUBLIC_DOCS: &[&str] = &[
     "README.md",
@@ -344,9 +358,9 @@ fn check_brand_tokens(root: &Path, facts: &RepoFacts, out: &mut Vec<Violation>) 
     // Scan brand/*.md (non-fenced, excluding YAML front matter) and brand/assets/*.svg for unknown #RRGGBB hexes.
     let known = tokens.all_known_hexes();
     let brand_dir = root.join("brand");
-    if brand_dir.is_dir() {
+    if let Some(entries) = open_real_dir_entries(&brand_dir)? {
         let mut md_files = Vec::new();
-        for entry in fs::read_dir(&brand_dir)? {
+        for entry in entries.take(MAX_WALK_ENTRIES) {
             let entry = entry?;
             let ft = entry.file_type()?;
             if ft.is_symlink() || !ft.is_file() {
@@ -374,9 +388,9 @@ fn check_brand_tokens(root: &Path, facts: &RepoFacts, out: &mut Vec<Violation>) 
     }
 
     let assets_dir = root.join("brand/assets");
-    if assets_dir.is_dir() {
+    if let Some(entries) = open_real_dir_entries(&assets_dir)? {
         let mut svgs = Vec::new();
-        for entry in fs::read_dir(&assets_dir)? {
+        for entry in entries.take(MAX_WALK_ENTRIES) {
             let entry = entry?;
             let ft = entry.file_type()?;
             if ft.is_symlink() || !ft.is_file() {
@@ -445,9 +459,9 @@ fn scan_line_hex_drift(
 
 fn check_design_index(root: &Path, out: &mut Vec<Violation>) -> io::Result<()> {
     let design_dir = root.join("design");
-    if !design_dir.is_dir() {
+    let Some(entries) = open_real_dir_entries(&design_dir)? else {
         return Ok(());
-    }
+    };
     let index_path = design_dir.join("README.md");
     let index_text = match crate::read_regular_utf8_capped(&index_path, crate::MAX_DOC_FILE_BYTES) {
         Ok(text) => text,
@@ -455,7 +469,7 @@ fn check_design_index(root: &Path, out: &mut Vec<Violation>) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     let mut files = Vec::new();
-    for entry in fs::read_dir(&design_dir)? {
+    for entry in entries.take(MAX_WALK_ENTRIES) {
         let entry = entry?;
         let ft = entry.file_type()?;
         if ft.is_symlink() || !ft.is_file() {
@@ -489,11 +503,11 @@ fn check_design_index(root: &Path, out: &mut Vec<Violation>) -> io::Result<()> {
 
 fn check_no_shell_scripts(root: &Path, out: &mut Vec<Violation>) -> io::Result<()> {
     let dir = root.join("scripts");
-    if !dir.is_dir() {
+    let Some(entries) = open_real_dir_entries(&dir)? else {
         return Ok(());
-    }
+    };
     let mut forbidden = Vec::new();
-    for entry in fs::read_dir(&dir)? {
+    for entry in entries.take(MAX_WALK_ENTRIES) {
         let entry = entry?;
         let ft = entry.file_type()?;
         if ft.is_symlink() || !ft.is_file() {
@@ -1078,11 +1092,11 @@ fn check_crate_versions(root: &Path, version: &str, out: &mut Vec<Violation>) ->
     }
 
     let crates_dir = root.join("crates");
-    if !crates_dir.is_dir() {
+    let Some(entries) = open_real_dir_entries(&crates_dir)? else {
         return Ok(());
-    }
+    };
     let mut manifests = Vec::new();
-    for entry in fs::read_dir(&crates_dir)? {
+    for entry in entries.take(MAX_WALK_ENTRIES) {
         let entry = entry?;
         let ft = entry.file_type()?;
         if ft.is_symlink() || !ft.is_dir() {
@@ -1134,12 +1148,19 @@ fn check_crate_versions(root: &Path, version: &str, out: &mut Vec<Violation>) ->
 
 pub fn collect_markdown_files(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
-    walk_dir(root, root, 0, &mut out)?;
+    let mut visited_entries = 0usize;
+    walk_dir(root, root, 0, &mut visited_entries, &mut out)?;
     out.sort();
     Ok(out)
 }
 
-fn walk_dir(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> io::Result<()> {
+fn walk_dir(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    visited_entries: &mut usize,
+    out: &mut Vec<PathBuf>,
+) -> io::Result<()> {
     if depth > MAX_WALK_DEPTH {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1150,6 +1171,16 @@ fn walk_dir(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> io
         ));
     }
     for entry in fs::read_dir(dir)? {
+        if *visited_entries >= MAX_WALK_ENTRIES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "directory entry traversal exceeded {MAX_WALK_ENTRIES} at '{}'",
+                    dir.display()
+                ),
+            ));
+        }
+        *visited_entries = visited_entries.saturating_add(1);
         let entry = entry?;
         let ft = entry.file_type()?;
         if ft.is_symlink() {
@@ -1162,7 +1193,7 @@ fn walk_dir(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> io
             if SKIP_DIRS.contains(&name_str.as_ref()) {
                 continue;
             }
-            walk_dir(root, &path, depth + 1, out)?;
+            walk_dir(root, &path, depth + 1, visited_entries, out)?;
         } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
             let _ = root;
             out.push(path);
@@ -2038,5 +2069,41 @@ fn collect_html_links(line: &str, out: &mut Vec<String>) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walk_dir_enforces_entry_cap_and_rejects_symlink_dir() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("srx-docgen-check-{}-{stamp}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(dir.join("empty-subdir")) {
+            panic!("mkdir failed: {e}");
+        }
+
+        let mut capped = MAX_WALK_ENTRIES;
+        let mut out = Vec::new();
+        assert!(walk_dir(&dir, &dir, 0, &mut capped, &mut out).is_err());
+
+        let missing = dir.join("missing");
+        assert!(matches!(open_real_dir_entries(&missing), Ok(None)));
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link-dir");
+            if let Err(e) = std::os::unix::fs::symlink(&dir, &link) {
+                panic!("symlink failed: {e}");
+            }
+            assert!(open_real_dir_entries(&link).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
