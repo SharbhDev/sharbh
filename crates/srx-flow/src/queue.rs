@@ -224,13 +224,22 @@ fn remove_stage_dir(repo: &Path, stage_path: &Path) {
     let _ = git_run(repo, &["worktree", "prune"]);
 }
 
+const MAX_QUEUE_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
 fn load_rows(common: &Path) -> Result<Vec<QueueRow>, String> {
     let path = common.join("srx-flow").join(QUEUE_FILE_NAME);
-    if !path.is_file() {
-        return Ok(Vec::new());
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("failed to stat {}: {e}", path.display())),
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            return Err(format!(
+                "refusing symlink or non-regular queue file: {}",
+                path.display()
+            ));
+        }
+        Ok(_) => {}
     }
-    let text =
-        fs::read_to_string(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let text = crate::lock::read_regular_utf8_capped(&path, MAX_QUEUE_FILE_BYTES)?;
     let mut out = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
@@ -977,4 +986,54 @@ pub fn promote_manifest(repo: &Path, json: bool) -> Result<String, String> {
     ));
     out.push_str("    git push origin \"$PROMOTED\":refs/heads/main\n");
     Ok(out.trim_end().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_tmp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!("srx-flow-queue-{label}-{}-{nanos}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn load_rows_reads_regular_queue_file() {
+        let dir = unique_tmp_dir("regular");
+        let qdir = dir.join("srx-flow");
+        let _ = fs::create_dir_all(&qdir);
+        let _ = fs::write(
+            qdir.join(QUEUE_FILE_NAME),
+            "1\tdemo\tdeadbeef\tmain\tqueued\t100\t200\tnote\n",
+        );
+
+        let rows = load_rows(&dir).unwrap_or_else(|e| panic!("load_rows failed: {e}"));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].slug, "demo");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_rows_rejects_symlink_queue_file() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_tmp_dir("symlink");
+        let qdir = dir.join("srx-flow");
+        let _ = fs::create_dir_all(&qdir);
+        let real = dir.join("real.tsv");
+        let _ = fs::write(&real, "1\tdemo\tdeadbeef\tmain\tqueued\t100\t200\tnote\n");
+        let _ = symlink(&real, qdir.join(QUEUE_FILE_NAME));
+
+        let res = load_rows(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "expected symlinked queue file to be rejected");
+    }
 }

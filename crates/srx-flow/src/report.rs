@@ -470,7 +470,7 @@ pub fn prepare_report(
         ));
     }
 
-    let version = fs::read_to_string(repo.join("VERSION"))
+    let version = crate::lock::read_regular_utf8_capped(&repo.join("VERSION"), 64 * 1024)
         .map(|s| s.trim().to_owned())
         .unwrap_or_else(|_| "unknown".to_owned());
     let git_head = git_output(repo, &["rev-parse", "--short=12", "HEAD"])
