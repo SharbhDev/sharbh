@@ -14,10 +14,13 @@ use srx_proto::{
 };
 use srx_sys::{ConfinedDir, NativeFs, OsFs};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::Read;
 use std::path::Path;
 use uuid::Uuid;
 
 const MAX_VERIFY_FILE_BYTES: u64 = 256 * 1024;
+/// Maximum size of one file in the tree digest. A larger file fails closed.
+pub const MAX_VERIFY_HASH_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// Maximum cached deterministic reports held inside [`VerifyCache`].
 pub const MAX_VERIFY_CACHE_ENTRIES: usize = 4_096;
 /// Maximum number of paths accepted by [`hash_confined_tree_sha384`].
@@ -156,6 +159,8 @@ impl VerifyCache {
 }
 
 /// Computes a deterministic SHA-384 digest over `rel_paths` strictly beneath `root`.
+///
+/// Streams every byte of each file. A file above [`MAX_VERIFY_HASH_FILE_BYTES`] returns `InvalidInput`.
 pub fn hash_confined_tree_sha384(
     root: &Path,
     rel_paths: &[String],
@@ -176,13 +181,31 @@ pub fn hash_confined_tree_sha384(
 
     let mut hasher = Sha384::new();
     for rel in &sorted {
-        let bytes = fs
-            .read_capped_under(&confined, rel, MAX_VERIFY_FILE_BYTES)
+        // Stream the whole file. A read cap lets two files that differ only after the cap
+        // share one tree digest and one verify cache key.
+        let file = fs
+            .open_read_nofollow_under(&confined, rel)
             .map_err(|e| VerifyError::SandboxViolation(e.to_string()))?;
+        let expected_len = file
+            .metadata()
+            .map_err(|e| VerifyError::Io(format!("stat `{rel}` failed: {e}")))?
+            .len();
+        if expected_len > MAX_VERIFY_HASH_FILE_BYTES {
+            return Err(VerifyError::InvalidInput(format!(
+                "`{rel}` is {expected_len} bytes and exceeds the hash cap {MAX_VERIFY_HASH_FILE_BYTES}"
+            )));
+        }
         hasher.update(rel.as_bytes());
         hasher.update([0u8]);
-        hasher.update((bytes.len() as u64).to_le_bytes());
-        hasher.update(&bytes);
+        hasher.update(expected_len.to_le_bytes());
+        // Bound the read by the stat length so a file that grows cannot stall the hash.
+        let hashed_len = std::io::copy(&mut file.take(expected_len), &mut hasher)
+            .map_err(|e| VerifyError::Io(format!("read `{rel}` failed: {e}")))?;
+        if hashed_len != expected_len {
+            return Err(VerifyError::Io(format!(
+                "`{rel}` shrank during the read: expected {expected_len} bytes, read {hashed_len}"
+            )));
+        }
         hasher.update([0u8]);
     }
     let digest = hasher.finalize();

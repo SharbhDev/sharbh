@@ -53,8 +53,8 @@ pub use dsse::{
     verify_release_attestation_bundle_json,
 };
 pub use engine::{
-    MAX_VERIFY_CACHE_ENTRIES, MAX_VERIFY_PATHS, SteLintBackend, VerifyCache, VerifyScheduler,
-    hash_confined_tree_sha384, is_valid_rfc3339_utc,
+    MAX_VERIFY_CACHE_ENTRIES, MAX_VERIFY_HASH_FILE_BYTES, MAX_VERIFY_PATHS, SteLintBackend,
+    VerifyCache, VerifyScheduler, hash_confined_tree_sha384, is_valid_rfc3339_utc,
 };
 pub use formal::{
     MAX_REPLAY_TOKEN_LEN, ReplayTokenRunSample, SmtOutcome, SmtPolicyProofSample, SmtSolverKind,

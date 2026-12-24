@@ -6,10 +6,11 @@ use srx_proto::{
 };
 use srx_verify::{
     AssertionBalanceGate, CacheKey, DiffScopeCeiling, FailureAttribution, FileAssertionDelta,
-    LivenessReport, RulePromotionTracker, SteLintBackend, SupplyChainError, TrustRoot,
-    TrustRootSigner, VerifierBackend, VerifyCache, VerifyError, VerifyReport, VerifyRequest,
-    VerifyScheduler, compute_disposition, evaluate_assertion_balance, evaluate_diff_scope,
-    gates::glob_matches, is_valid_rfc3339_utc, verify_override_allowed, verify_trust_root,
+    LivenessReport, MAX_VERIFY_HASH_FILE_BYTES, RulePromotionTracker, SteLintBackend,
+    SupplyChainError, TrustRoot, TrustRootSigner, VerifierBackend, VerifyCache, VerifyError,
+    VerifyReport, VerifyRequest, VerifyScheduler, compute_disposition, evaluate_assertion_balance,
+    evaluate_diff_scope, gates::glob_matches, hash_confined_tree_sha384, is_valid_rfc3339_utc,
+    verify_override_allowed, verify_trust_root,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -804,6 +805,58 @@ fn cli_run_cache_secret_deferred_sarif_and_self_test() {
     assert_eq!(vsa["findings_count"], 1);
     assert_eq!(vsa["assurance_cap"], "UnverifiedCandidate");
     assert!(!String::from_utf8_lossy(&sarif_out.stdout).contains("ghp_123456"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tree_hash_covers_every_byte_and_keeps_the_small_file_format() {
+    use sha2::{Digest, Sha384};
+
+    let dir = std::env::temp_dir().join(format!("srx-verify-hash-{}", Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    let rel = "large.bin".to_owned();
+    let path = dir.join(&rel);
+
+    // Two same-size files that differ only after 256 KiB must not share one tree digest.
+    let mut content = vec![0x41u8; 300 * 1024];
+    std::fs::write(&path, &content).unwrap_or_else(|e| panic!("write a: {e}"));
+    let first = hash_confined_tree_sha384(&dir, std::slice::from_ref(&rel))
+        .unwrap_or_else(|e| panic!("hash a: {e}"));
+    content[280 * 1024] = 0x42;
+    std::fs::write(&path, &content).unwrap_or_else(|e| panic!("write b: {e}"));
+    let second = hash_confined_tree_sha384(&dir, std::slice::from_ref(&rel))
+        .unwrap_or_else(|e| panic!("hash b: {e}"));
+    assert_ne!(
+        first.0, second.0,
+        "a change after 256 KiB must change the tree digest"
+    );
+
+    // The digest format for a small file stays `path 0 len_le bytes 0`.
+    let small = "small.txt".to_owned();
+    std::fs::write(dir.join(&small), b"abc").unwrap_or_else(|e| panic!("write small: {e}"));
+    let got = hash_confined_tree_sha384(&dir, std::slice::from_ref(&small))
+        .unwrap_or_else(|e| panic!("hash small: {e}"));
+    let mut want = Sha384::new();
+    want.update(small.as_bytes());
+    want.update([0u8]);
+    want.update(3u64.to_le_bytes());
+    want.update(b"abc");
+    want.update([0u8]);
+    assert_eq!(got.0.as_slice(), want.finalize().as_slice());
+
+    // A file above the hash cap fails closed instead of a truncated digest.
+    let huge = "huge.bin".to_owned();
+    let sparse =
+        std::fs::File::create(dir.join(&huge)).unwrap_or_else(|e| panic!("create huge: {e}"));
+    sparse
+        .set_len(MAX_VERIFY_HASH_FILE_BYTES + 1)
+        .unwrap_or_else(|e| panic!("set_len huge: {e}"));
+    drop(sparse);
+    assert!(matches!(
+        hash_confined_tree_sha384(&dir, std::slice::from_ref(&huge)),
+        Err(VerifyError::InvalidInput(_))
+    ));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
