@@ -539,12 +539,12 @@ fn write_file_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), String> {
     write_file_atomic_inner(path, bytes, true)
 }
 
-fn reject_if_symlink_or_dir(path: &Path) -> Result<(), String> {
+fn reject_if_symlink_or_non_regular(path: &Path) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(path)
-        && (meta.file_type().is_symlink() || meta.file_type().is_dir())
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
         return Err(format!(
-            "refusing symlink or directory path: {}",
+            "refusing symlink or non-regular path: {}",
             path.display()
         ));
     }
@@ -552,7 +552,7 @@ fn reject_if_symlink_or_dir(path: &Path) -> Result<(), String> {
 }
 
 fn write_file_atomic_inner(path: &Path, bytes: &[u8], mode_0600: bool) -> Result<(), String> {
-    reject_if_symlink_or_dir(path)?;
+    reject_if_symlink_or_non_regular(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -573,7 +573,7 @@ fn write_file_atomic_inner(path: &Path, bytes: &[u8], mode_0600: bool) -> Result
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
         if mode_0600 {
             opts.mode(0o600);
         }
@@ -583,13 +583,29 @@ fn write_file_atomic_inner(path: &Path, bytes: &[u8], mode_0600: bool) -> Result
     let mut file = opts
         .open(&tmp_path)
         .map_err(|e| format!("failed to create temp file {}: {e}", tmp_path.display()))?;
+    let tmp_meta = match file.metadata() {
+        Ok(m) => m,
+        Err(err) => {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("failed to stat {}: {err}", tmp_path.display()));
+        }
+    };
+    if !tmp_meta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "refusing non-regular temp file: {}",
+            tmp_path.display()
+        ));
+    }
     if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("failed to write {}: {err}", tmp_path.display()));
     }
     drop(file);
-    if let Err(err) = reject_if_symlink_or_dir(path) {
+    if let Err(err) = reject_if_symlink_or_non_regular(path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(err);
     }
@@ -937,5 +953,34 @@ mod tests {
             elapsed < Duration::from_secs(5),
             "bounded command timeout took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn write_file_atomic_inner_writes_regular_and_rejects_symlinks() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("srx-research-fetch-{}-{stamp}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            panic!("mkdir failed: {e}");
+        }
+        let target = dir.join("doc.md");
+        if let Err(e) = write_file_atomic_inner(&target, b"# ok\n", true) {
+            panic!("atomic write failed: {e}");
+        }
+        assert_eq!(fs::read(&target).ok().as_deref(), Some(&b"# ok\n"[..]));
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.md");
+            if let Err(e) = std::os::unix::fs::symlink(&target, &link) {
+                panic!("symlink failed: {e}");
+            }
+            assert!(write_file_atomic_inner(&link, b"x", true).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
