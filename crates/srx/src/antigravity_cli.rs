@@ -997,6 +997,8 @@ pub struct ImportAntigravitySummary {
 }
 
 fn read_regular_bounded(path: &Path) -> Result<Option<String>, String> {
+    use std::io::Read as _;
+
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1014,8 +1016,52 @@ fn read_regular_bounded(path: &Path) -> Result<Option<String>, String> {
             path.display()
         ));
     }
-    let text = std::fs::read_to_string(path)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
+    }
+    let file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot open {}: {e}", path.display())),
+    };
+    let opened_meta = file
+        .metadata()
+        .map_err(|e| format!("Cannot inspect opened {}: {e}", path.display()))?;
+    if !opened_meta.file_type().is_file() {
+        return Err(format!("Refusing non-regular file: {}", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (opened_meta.dev(), opened_meta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(format!(
+                "File {} changed between stat and open",
+                path.display()
+            ));
+        }
+    }
+    if opened_meta.len() > MAX_IMPORT_CONFIG_BYTES {
+        return Err(format!(
+            "File {} exceeds {MAX_IMPORT_CONFIG_BYTES} bytes limit",
+            path.display()
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_IMPORT_CONFIG_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_IMPORT_CONFIG_BYTES {
+        return Err(format!(
+            "File {} grew past {MAX_IMPORT_CONFIG_BYTES} bytes limit",
+            path.display()
+        ));
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|e| format!("File {} is not valid UTF-8: {e}", path.display()))?;
     Ok(Some(text))
 }
 
@@ -1305,6 +1351,14 @@ mod tests {
         std::fs::create_dir_all(&base)?;
         let real = base.join("settings.json");
         std::fs::write(&real, "{}")?;
+        assert_eq!(
+            read_regular_bounded(&real).ok().flatten().as_deref(),
+            Some("{}")
+        );
+        let oversized = base.join("oversized.json");
+        let big = vec![b'a'; (MAX_IMPORT_CONFIG_BYTES as usize) + 1];
+        std::fs::write(&oversized, big)?;
+        assert!(read_regular_bounded(&oversized).is_err());
         #[cfg(unix)]
         {
             let link = base.join("link.json");
