@@ -1,9 +1,13 @@
 //! First-party `srx icons` CLI subcommands backed by `srx-icons` (`0` added deps).
 
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ICONS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use clap::Subcommand;
 use serde_json::json;
@@ -256,9 +260,7 @@ fn cmd_preview(
     if html || out.is_some() {
         let doc = render_icons_preview_html();
         if let Some(dest) = out {
-            ensure_safe_output_path(dest)?;
-            fs::write(dest, doc.as_bytes())
-                .map_err(|e| format!("Failed to write '{}': {e}", dest.display()))?;
+            write_output_atomic_nofollow(dest, doc.as_bytes())?;
             println!(
                 "Wrote Sharbh icon preview ({} B) to {}",
                 doc.len(),
@@ -834,9 +836,7 @@ fn cmd_export(
     };
 
     if let Some(dest) = out {
-        ensure_safe_output_path(dest)?;
-        fs::write(dest, payload.as_bytes())
-            .map_err(|e| format!("Failed to write '{}': {e}", dest.display()))?;
+        write_output_atomic_nofollow(dest, payload.as_bytes())?;
         println!(
             "Wrote {canonical_id} ({} B) to {}",
             payload.len(),
@@ -847,4 +847,81 @@ fn cmd_export(
     }
 
     Ok(ExitCode::SUCCESS)
+}
+
+fn write_output_atomic_nofollow(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    ensure_safe_output_path(dest)?;
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fname = dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("srx-icons-out");
+    let seq = ICONS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{fname}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("Failed to create temporary '{}': {e}", tmp.display()))?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed to write '{}': {err}", dest.display()));
+    }
+    drop(file);
+    if let Ok(meta) = fs::symlink_metadata(dest)
+        && meta.file_type().is_symlink()
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Refusing to write through symlink '{}'.",
+            dest.display()
+        ));
+    }
+    if let Err(err) = fs::rename(&tmp, dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed to commit '{}': {err}", dest.display()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_output_atomic_nofollow_writes_cleanly_and_rejects_symlinks() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("srx-icons-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+        let dest = dir.join("preview.svg");
+        write_output_atomic_nofollow(&dest, b"<svg/>")?;
+        let read_back = fs::read_to_string(&dest).map_err(|e| e.to_string())?;
+        assert_eq!(read_back, "<svg/>");
+
+        let leftover = fs::read_dir(&dir)
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().contains(".tmp."));
+        assert!(!leftover);
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.svg");
+            std::os::unix::fs::symlink(&dest, &link).map_err(|e| e.to_string())?;
+            assert!(write_output_atomic_nofollow(&link, b"<svg/>").is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }
