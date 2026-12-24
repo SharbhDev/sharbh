@@ -1,7 +1,7 @@
 //! Typed `srx-wit` Codemode IPC client for `srx-agent` (zero `srx-wasm` or `wasmtime` linkage).
 
 use crate::prompt::cached_secret_matcher;
-use srx_policy::SecretMatcher;
+use srx_policy::{ScrubStatus, SecretMatcher};
 use srx_proto::SessionId;
 use srx_wit::{
     CodemodeIpcRequest, CodemodeIpcResponse, CodemodePlan, HARD_MAX_LINEAR_MEMORY_BYTES,
@@ -45,10 +45,25 @@ fn validate_ptc_limits(limits: &PtcLimits) -> Result<(), WitError> {
     Ok(())
 }
 
+const fn is_bidi_or_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
 fn check_clean_field(field: &str, value: &str) -> Result<(), WitError> {
-    if value.chars().any(char::is_control) {
+    if value
+        .chars()
+        .any(|c| c.is_control() || is_bidi_or_invisible(c))
+    {
         return Err(WitError::InvalidCodemodePlan(format!(
-            "{field} contains control character"
+            "{field} contains control or BiDi character"
         )));
     }
     let (_, hits) = cached_secret_matcher().redact(value);
@@ -142,13 +157,13 @@ impl AgentCodemodeClient {
             });
         }
         let matcher = cached_secret_matcher();
-        if let Ok(cp_text) = std::str::from_utf8(&checkpoint_bytes) {
-            let (_, hits) = matcher.redact(cp_text);
-            if hits > 0 {
-                return Err(WitError::InvalidCodemodePlan(
-                    "checkpoint_bytes rejected by secret matcher".to_owned(),
-                ));
-            }
+        if matches!(
+            matcher.scan(&checkpoint_bytes),
+            ScrubStatus::SecretFound { .. }
+        ) {
+            return Err(WitError::InvalidCodemodePlan(
+                "checkpoint_bytes rejected by secret matcher".to_owned(),
+            ));
         }
         let reply_str = std::str::from_utf8(&host_reply_json).map_err(|_| {
             WitError::InvalidCodemodePlan("host_reply_json must be UTF-8".to_owned())
@@ -205,7 +220,15 @@ impl AgentCodemodeClient {
                     }
                     let scrubbed = match String::from_utf8(output_json) {
                         Ok(text) => matcher.redact(&text).0.into_bytes(),
-                        Err(e) => e.into_bytes(),
+                        Err(e) => {
+                            let bytes = e.into_bytes();
+                            if matches!(matcher.scan(&bytes), ScrubStatus::SecretFound { .. }) {
+                                let lossy = String::from_utf8_lossy(&bytes);
+                                matcher.redact(&lossy).0.into_bytes()
+                            } else {
+                                bytes
+                            }
+                        }
                     };
                     Ok(PtcOutcome::Completed {
                         output_json: scrubbed,
@@ -227,6 +250,14 @@ impl AgentCodemodeClient {
                             limit: MAX_CODEMODE_PAYLOAD_BYTES,
                         });
                     }
+                    if matches!(
+                        matcher.scan(&checkpoint_bytes),
+                        ScrubStatus::SecretFound { .. }
+                    ) {
+                        return Err(WitError::InvalidCodemodePlan(
+                            "suspended checkpoint_bytes rejected by secret matcher".to_owned(),
+                        ));
+                    }
                     let (clean_id, _) = matcher.redact(&pending_call_id);
                     Ok(PtcOutcome::Suspended {
                         checkpoint_bytes,
@@ -244,5 +275,56 @@ impl AgentCodemodeClient {
                 Err(WitError::InvalidCodemodePlan(matcher.redact(&message).0))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_utf8_secrets_in_checkpoints_and_outputs_are_blocked_or_scrubbed() {
+        let client = AgentCodemodeClient::new();
+        let fake_gh = format!("{}{}", "ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
+        let mut tainted = vec![0xFFu8, b' '];
+        tainted.extend_from_slice(fake_gh.as_bytes());
+
+        assert!(
+            client
+                .encode_resume_checkpoint(
+                    SessionId([1u8; 16]),
+                    tainted.clone(),
+                    b"{}".to_vec(),
+                    PtcLimits::default(),
+                )
+                .is_err()
+        );
+
+        let completed_resp = serde_json::to_vec(&CodemodeIpcResponse::Ok {
+            outcome: PtcOutcome::Completed {
+                output_json: tainted.clone(),
+                steps_used: 1,
+            },
+        })
+        .unwrap_or_default();
+        let decoded = client.decode_response(&completed_resp);
+        match decoded {
+            Ok(PtcOutcome::Completed { output_json, .. }) => {
+                let text = String::from_utf8_lossy(&output_json);
+                assert!(!text.contains(&fake_gh), "raw secret leaked in output_json");
+            }
+            other => panic!("unexpected decode_response outcome: {other:?}"),
+        }
+
+        let suspended_resp = serde_json::to_vec(&CodemodeIpcResponse::Ok {
+            outcome: PtcOutcome::Suspended {
+                checkpoint_bytes: tainted,
+                pending_call_id: "call-1".to_owned(),
+            },
+        })
+        .unwrap_or_default();
+        assert!(client.decode_response(&suspended_resp).is_err());
+
+        assert!(check_clean_field("plan_id", "plan\u{202E}1").is_err());
     }
 }
