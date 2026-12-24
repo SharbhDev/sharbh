@@ -6,7 +6,8 @@ use crate::report::{
     ALLOWED_SYMPTOMS, MAX_BODY_BYTES, allowed_surfaces_for_profile, scan_secret_residue,
 };
 use crate::worktree::{
-    common_git_dir, git_output, is_bidi_override, is_valid_git_hex_oid, validate_git_ref,
+    GH_CMD_TIMEOUT, MAX_CMD_STDERR_BYTES, MAX_CMD_STDOUT_BYTES, common_git_dir, git_output,
+    is_bidi_override, is_valid_git_hex_oid, run_command_bounded, validate_git_ref,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -179,7 +180,16 @@ pub fn resolve_target_repo(repo: &Path, explicit: Option<&str>) -> Result<String
 }
 
 pub(crate) fn run_gh(args: &[String]) -> Result<String, String> {
-    let out = Command::new("gh").args(args).output().map_err(|e| {
+    let mut cmd = Command::new("gh");
+    cmd.args(args);
+    let out = run_command_bounded(
+        &mut cmd,
+        None,
+        GH_CMD_TIMEOUT,
+        MAX_CMD_STDOUT_BYTES,
+        MAX_CMD_STDERR_BYTES,
+    )
+    .map_err(|e| {
         format!("failed to run 'gh' CLI: {e}. Install GitHub CLI (gh) and run `gh auth login`.")
     })?;
     if !out.status.success() {

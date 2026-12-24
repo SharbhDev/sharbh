@@ -1,5 +1,8 @@
 use crate::lock::now_epoch_secs;
-use crate::worktree::{git_output, primary_worktree_path, read_meta_field};
+use crate::worktree::{
+    GH_CMD_TIMEOUT, GIT_CMD_TIMEOUT, MAX_CMD_STDERR_BYTES, MAX_CMD_STDOUT_BYTES, PROBE_CMD_TIMEOUT,
+    git_output, hardened_git_cmd, primary_worktree_path, read_meta_field, run_command_bounded,
+};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -460,13 +463,17 @@ pub fn check_pre_push(repo: &Path, stdin_text: &str) -> Result<(), String> {
             return Err("Deletion of refs/heads/main is blocked by pre-push guard.".to_owned());
         }
         if !is_zero_oid(remote_oid) {
-            let ff_ok = Command::new("git")
-                .arg("-C")
-                .arg(repo)
-                .args(["merge-base", "--is-ancestor", remote_oid, local_oid])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
+            let mut ff_cmd = hardened_git_cmd(repo);
+            ff_cmd.args(["merge-base", "--is-ancestor", remote_oid, local_oid]);
+            let ff_ok = run_command_bounded(
+                &mut ff_cmd,
+                None,
+                GIT_CMD_TIMEOUT,
+                4_096,
+                MAX_CMD_STDERR_BYTES,
+            )
+            .map(|o| o.status.success())
+            .unwrap_or(false);
             if !ff_ok {
                 return Err(
                     "Non-fast-forward push to refs/heads/main is blocked. Rebase onto origin/main first."
@@ -572,9 +579,9 @@ pub fn run_doctor_checked(repo: &Path) -> (String, bool) {
 
     let mut gh_available = false;
     for tool in ["git", "cargo", "sccache", "gh"] {
-        let status = Command::new(tool)
-            .arg("--version")
-            .output()
+        let mut ver_cmd = Command::new(tool);
+        ver_cmd.arg("--version");
+        let status = run_command_bounded(&mut ver_cmd, None, PROBE_CMD_TIMEOUT, 4_096, 4_096)
             .ok()
             .filter(|o| o.status.success())
             .map(|o| {
@@ -619,19 +626,30 @@ pub fn run_doctor_checked(repo: &Path) -> (String, bool) {
     }
 
     if gh_available {
-        let auth_ok = Command::new("gh")
-            .args(["auth", "status"])
-            .output()
-            .is_ok_and(|o| o.status.success());
+        let mut auth_cmd = Command::new("gh");
+        auth_cmd.args(["auth", "status"]);
+        let auth_ok = run_command_bounded(
+            &mut auth_cmd,
+            None,
+            PROBE_CMD_TIMEOUT,
+            MAX_CMD_STDERR_BYTES,
+            MAX_CMD_STDERR_BYTES,
+        )
+        .is_ok_and(|o| o.status.success());
         if !auth_ok {
             lines.push("  [warn] gh auth: unauthenticated or offline (AirgapLocal)".to_owned());
         } else if let Ok(target) = crate::issue::resolve_target_repo(repo, None) {
-            match Command::new("gh")
-                .args([
-                    "label", "list", "--repo", &target, "--json", "name", "--limit", "100",
-                ])
-                .output()
-            {
+            let mut label_cmd = Command::new("gh");
+            label_cmd.args([
+                "label", "list", "--repo", &target, "--json", "name", "--limit", "100",
+            ]);
+            match run_command_bounded(
+                &mut label_cmd,
+                None,
+                GH_CMD_TIMEOUT,
+                MAX_CMD_STDOUT_BYTES,
+                MAX_CMD_STDERR_BYTES,
+            ) {
                 Ok(out) if out.status.success() => {
                     let raw = String::from_utf8_lossy(&out.stdout);
                     if let Ok(crate::json::JsonValue::Array(arr)) = crate::json::parse_json(&raw) {
@@ -668,7 +686,15 @@ pub fn run_doctor_checked(repo: &Path) -> (String, bool) {
             }
             if let Some((owner, _)) = target.split_once('/') {
                 let ep = format!("/orgs/{owner}/issue-types");
-                match Command::new("gh").args(["api", &ep]).output() {
+                let mut types_cmd = Command::new("gh");
+                types_cmd.args(["api", &ep]);
+                match run_command_bounded(
+                    &mut types_cmd,
+                    None,
+                    GH_CMD_TIMEOUT,
+                    MAX_CMD_STDOUT_BYTES,
+                    MAX_CMD_STDERR_BYTES,
+                ) {
                     Ok(out) if out.status.success() => {
                         let raw = String::from_utf8_lossy(&out.stdout);
                         if let Ok(crate::json::JsonValue::Array(arr)) =

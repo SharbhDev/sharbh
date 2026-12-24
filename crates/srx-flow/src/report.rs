@@ -1,7 +1,9 @@
 use crate::issue::resolve_target_repo;
 use crate::json::{JsonValue, parse_json};
 use crate::lock::{now_epoch_secs, reject_if_symlink_or_nonfile};
-use crate::worktree::git_output;
+use crate::worktree::{
+    GH_CMD_TIMEOUT, MAX_CMD_STDERR_BYTES, MAX_CMD_STDOUT_BYTES, git_output, run_command_bounded,
+};
 use std::env;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -907,23 +909,28 @@ pub fn file_report(
     let target = resolve_target_repo(repo, target_repo)?;
 
     // Check open duplicates before creating a new issue.
-    if let Ok(dup_out) = Command::new("gh")
-        .args([
-            "issue",
-            "list",
-            "--repo",
-            &target,
-            "--state",
-            "open",
-            "--search",
-            &report.title,
-            "--json",
-            "number,title,url",
-            "--limit",
-            "5",
-        ])
-        .output()
-        && dup_out.status.success()
+    let mut dup_cmd = Command::new("gh");
+    dup_cmd.args([
+        "issue",
+        "list",
+        "--repo",
+        &target,
+        "--state",
+        "open",
+        "--search",
+        &report.title,
+        "--json",
+        "number,title,url",
+        "--limit",
+        "5",
+    ]);
+    if let Ok(dup_out) = run_command_bounded(
+        &mut dup_cmd,
+        None,
+        GH_CMD_TIMEOUT,
+        MAX_CMD_STDOUT_BYTES,
+        MAX_CMD_STDERR_BYTES,
+    ) && dup_out.status.success()
     {
         let raw_dups = String::from_utf8_lossy(&dup_out.stdout);
         if let Ok(JsonValue::Array(items)) = parse_json(&raw_dups) {
@@ -997,7 +1004,15 @@ pub fn file_report(
         args.push(label.clone());
     }
 
-    let result = Command::new("gh").args(&args).output();
+    let mut create_cmd = Command::new("gh");
+    create_cmd.args(&args);
+    let result = run_command_bounded(
+        &mut create_cmd,
+        None,
+        GH_CMD_TIMEOUT,
+        MAX_CMD_STDOUT_BYTES,
+        MAX_CMD_STDERR_BYTES,
+    );
     let _ = fs::remove_file(&body_file);
 
     let out = result.map_err(|e| {

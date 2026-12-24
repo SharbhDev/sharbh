@@ -2,15 +2,16 @@ use crate::fragment::fold_changelog_fragments;
 use crate::guard::{escape_json_str, redact_secrets};
 use crate::lock::{FlowLock, now_epoch_secs};
 use crate::worktree::{
-    common_git_dir, git_output, git_run, repo_prefix_for, resolve_worktree_root, validate_slug,
-    worktree_path_for_repo,
+    BUILD_VERIFY_TIMEOUT, GIT_CMD_TIMEOUT, MAX_CMD_STDERR_BYTES, MAX_CMD_STDOUT_BYTES,
+    PROBE_CMD_TIMEOUT, common_git_dir, git_output, git_run, hardened_git_cmd, repo_prefix_for,
+    resolve_worktree_root, run_command_bounded, validate_slug, worktree_path_for_repo,
 };
 use std::env;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 pub const QUEUE_FILE_NAME: &str = "queue.tsv";
 pub const EVENTS_FILE_NAME: &str = "events.jsonl";
@@ -286,12 +287,10 @@ fn save_rows(common: &Path, rows: &[QueueRow]) -> Result<(), String> {
 
 /// Probe whether `sccache` is available on PATH.
 pub fn sccache_available() -> bool {
-    Command::new("sccache")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
+    let mut cmd = Command::new("sccache");
+    cmd.arg("--version");
+    run_command_bounded(&mut cmd, None, PROBE_CMD_TIMEOUT, 4_096, 4_096)
+        .map(|o| o.status.success())
         .unwrap_or(false)
 }
 
@@ -345,24 +344,30 @@ pub fn check_dependency_lane(
     if !repo.join("deny.toml").is_file() || !repo.join("Cargo.toml").is_file() {
         return Ok("skipped: no workspace deny.toml".to_owned());
     }
-    let deny_present = Command::new("cargo")
-        .args(["deny", "--version"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    let mut deny_ver_cmd = Command::new("cargo");
+    deny_ver_cmd.args(["deny", "--version"]);
+    let deny_present =
+        run_command_bounded(&mut deny_ver_cmd, None, PROBE_CMD_TIMEOUT, 4_096, 4_096)
+            .map(|o| o.status.success())
+            .unwrap_or(false);
     if !deny_present {
         if require_deny {
             return Err(FailureAttribution::AvailabilityHold);
         }
         return Ok("advisory: cargo-deny unavailable (AvailabilityHold)".to_owned());
     }
-    let out = Command::new("cargo")
+    let mut deny_cmd = Command::new("cargo");
+    deny_cmd
         .args(["deny", "check", "--config", "deny.toml"])
-        .current_dir(repo)
-        .output()
-        .map_err(|_| FailureAttribution::ToolchainFault)?;
+        .current_dir(repo);
+    let out = run_command_bounded(
+        &mut deny_cmd,
+        None,
+        BUILD_VERIFY_TIMEOUT,
+        MAX_CMD_STDOUT_BYTES,
+        MAX_CMD_STDERR_BYTES,
+    )
+    .map_err(|_| FailureAttribution::ToolchainFault)?;
     if out.status.success() {
         Ok("ok: cargo-deny passed".to_owned())
     } else {
@@ -374,24 +379,17 @@ pub fn check_dependency_lane(
 pub fn sha256_bytes_via_os(data: &[u8]) -> Result<String, String> {
     let candidates: &[(&str, &[&str])] = &[("shasum", &["-a", "256"]), ("sha256sum", &[])];
     for &(bin, args) in candidates {
-        let mut child = match Command::new(bin)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(_) => continue,
+        let mut cmd = Command::new(bin);
+        cmd.args(args);
+        let Ok(out) = run_command_bounded(
+            &mut cmd,
+            Some(data),
+            GIT_CMD_TIMEOUT,
+            4_096,
+            MAX_CMD_STDERR_BYTES,
+        ) else {
+            continue;
         };
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(data)
-                .map_err(|e| format!("failed to write stdin to {bin}: {e}"))?;
-        }
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("failed to wait for {bin}: {e}"))?;
         if !out.status.success() {
             continue;
         }
@@ -523,12 +521,10 @@ pub fn status_summary(repo: &Path, max_batch: usize) -> Result<String, String> {
 }
 
 fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> bool {
-    Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["merge-base", "--is-ancestor", ancestor, descendant])
-        .status()
-        .map(|s| s.success())
+    let mut cmd = hardened_git_cmd(repo);
+    cmd.args(["merge-base", "--is-ancestor", ancestor, descendant]);
+    run_command_bounded(&mut cmd, None, GIT_CMD_TIMEOUT, 4_096, MAX_CMD_STDERR_BYTES)
+        .map(|o| o.status.success())
         .unwrap_or(false)
 }
 
@@ -577,9 +573,8 @@ fn eval_subset(
             }
             continue;
         }
-        let cp_status = Command::new("git")
-            .arg("-C")
-            .arg(stage)
+        let mut cp_cmd = hardened_git_cmd(stage);
+        cp_cmd
             .args([
                 "-c",
                 "commit.gpgsign=false",
@@ -591,9 +586,15 @@ fn eval_subset(
                 "--no-edit",
                 &row.head_oid,
             ])
-            .env("SRX_WORKER", "1")
-            .output()
-            .map_err(|_| FailureAttribution::ToolchainFault)?;
+            .env("SRX_WORKER", "1");
+        let cp_status = run_command_bounded(
+            &mut cp_cmd,
+            None,
+            GIT_CMD_TIMEOUT,
+            MAX_CMD_STDOUT_BYTES,
+            MAX_CMD_STDERR_BYTES,
+        )
+        .map_err(|_| FailureAttribution::ToolchainFault)?;
         if !cp_status.status.success() {
             let _ = git_run(stage, &["cherry-pick", "--abort"]);
             return Err(FailureAttribution::CodeDefect);
@@ -606,19 +607,31 @@ fn eval_subset(
     if (fold_report.fragments_folded > 0 || should_sync_docs(stage, base_oid))
         && stage.join("crates/srx-xtask/Cargo.toml").is_file()
     {
-        let sync_out = Command::new("cargo")
-            .args(["xtask", "docs", "sync"])
-            .current_dir(stage)
-            .output()
-            .map_err(|_| FailureAttribution::ToolchainFault)?;
+        let mut sync_cmd = Command::new("cargo");
+        sync_cmd.args(["xtask", "docs", "sync"]).current_dir(stage);
+        let sync_out = run_command_bounded(
+            &mut sync_cmd,
+            None,
+            BUILD_VERIFY_TIMEOUT,
+            MAX_CMD_STDOUT_BYTES,
+            MAX_CMD_STDERR_BYTES,
+        )
+        .map_err(|_| FailureAttribution::ToolchainFault)?;
         if !sync_out.status.success() {
             return Err(FailureAttribution::CodeDefect);
         }
-        let check_out = Command::new("cargo")
+        let mut check_cmd = Command::new("cargo");
+        check_cmd
             .args(["xtask", "docs", "check"])
-            .current_dir(stage)
-            .output()
-            .map_err(|_| FailureAttribution::ToolchainFault)?;
+            .current_dir(stage);
+        let check_out = run_command_bounded(
+            &mut check_cmd,
+            None,
+            BUILD_VERIFY_TIMEOUT,
+            MAX_CMD_STDOUT_BYTES,
+            MAX_CMD_STDERR_BYTES,
+        )
+        .map_err(|_| FailureAttribution::ToolchainFault)?;
         if !check_out.status.success() {
             return Err(FailureAttribution::CodeDefect);
         }
@@ -632,12 +645,16 @@ fn eval_subset(
     if let Some(cmd) = verify_cmd {
         let wt_root = stage_path.parent().unwrap_or(repo);
         let env_vars = build_env_for_stage(wt_root, stage);
-        let out = Command::new("sh")
-            .args(["-c", cmd])
-            .current_dir(stage)
-            .envs(env_vars)
-            .output()
-            .map_err(|_| FailureAttribution::ToolchainFault)?;
+        let mut verify = Command::new("sh");
+        verify.args(["-c", cmd]).current_dir(stage).envs(env_vars);
+        let out = run_command_bounded(
+            &mut verify,
+            None,
+            BUILD_VERIFY_TIMEOUT,
+            MAX_CMD_STDOUT_BYTES,
+            MAX_CMD_STDERR_BYTES,
+        )
+        .map_err(|_| FailureAttribution::ToolchainFault)?;
         if !out.status.success() {
             return Err(FailureAttribution::CodeDefect);
         }
@@ -645,9 +662,8 @@ fn eval_subset(
 
     if stage_is_dirty(stage) {
         git_run(stage, &["add", "-A"]).map_err(|_| FailureAttribution::ToolchainFault)?;
-        let commit_out = Command::new("git")
-            .arg("-C")
-            .arg(stage)
+        let mut commit_cmd = hardened_git_cmd(stage);
+        commit_cmd
             .args([
                 "-c",
                 "commit.gpgsign=false",
@@ -659,9 +675,15 @@ fn eval_subset(
                 "-m",
                 "chore(refinery): fold changelog and sync docs",
             ])
-            .env("SRX_WORKER", "1")
-            .output()
-            .map_err(|_| FailureAttribution::ToolchainFault)?;
+            .env("SRX_WORKER", "1");
+        let commit_out = run_command_bounded(
+            &mut commit_cmd,
+            None,
+            GIT_CMD_TIMEOUT,
+            MAX_CMD_STDOUT_BYTES,
+            MAX_CMD_STDERR_BYTES,
+        )
+        .map_err(|_| FailureAttribution::ToolchainFault)?;
         if !commit_out.status.success() {
             return Err(FailureAttribution::CodeDefect);
         }
