@@ -1290,6 +1290,9 @@ fn parse_color(raw: &str) -> Option<[u8; 4]> {
         return None;
     }
     let hex = s.strip_prefix('#')?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     match hex.len() {
         3 => {
             let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
@@ -1512,5 +1515,18 @@ pub fn glyph_5x7(ch: char) -> [u8; 7] {
         _ => [
             0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000,
         ],
+    }
+}
+
+#[cfg(test)]
+mod color_utf8_tests {
+    use super::parse_color;
+
+    #[test]
+    fn parse_color_rejects_non_ascii_without_utf8_panic() {
+        assert_eq!(parse_color("#\u{00e9}a"), None);
+        assert_eq!(parse_color("#\u{1f600}aa"), None);
+        assert_eq!(parse_color("#0f8"), Some([0x00, 0xff, 0x88, 255]));
+        assert_eq!(parse_color("#123456"), Some([0x12, 0x34, 0x56, 255]));
     }
 }
