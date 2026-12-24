@@ -1122,7 +1122,7 @@ fn run_bench_pipe(args: &[String]) -> Result<(), String> {
                 .0
                 .take()
                 .and_then(|p| {
-                    let txt = std::fs::read_to_string(&p).ok();
+                    let txt = read_regular_utf8_capped(&p, 64 * 1024);
                     let _ = std::fs::remove_file(&p);
                     txt
                 })
@@ -3620,5 +3620,143 @@ async fn main() -> ExitCode {
             print_help();
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn read_regular_utf8_capped(path: &std::path::Path, max_bytes: u64) -> Option<String> {
+    use std::io::Read as _;
+    let pre_meta = std::fs::symlink_metadata(path).ok()?;
+    if pre_meta.file_type().is_symlink()
+        || !pre_meta.file_type().is_file()
+        || pre_meta.len() > max_bytes
+    {
+        return None;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path).ok()?;
+    let open_meta = file.metadata().ok()?;
+    if !open_meta.file_type().is_file() || open_meta.len() > max_bytes {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (open_meta.dev(), open_meta.ino()) != (pre_meta.dev(), pre_meta.ino()) {
+            return None;
+        }
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if (buf.len() as u64) > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
+#[cfg(test)]
+mod rss_temp_tests {
+    use super::read_regular_utf8_capped;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn read_regular_utf8_capped_enforces_limit_and_rejects_symlinks() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-llm-rss-{}-{nanos}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("rss.txt");
+        let _ = fs::write(&file, "1048576 maximum resident set size\n");
+        assert!(read_regular_utf8_capped(&file, 128).is_some());
+        assert!(read_regular_utf8_capped(&file, 8).is_none());
+        assert!(read_regular_utf8_capped(&dir, 128).is_none());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.txt");
+            let _ = std::os::unix::fs::symlink(&file, &link);
+            assert!(read_regular_utf8_capped(&link, 128).is_none());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
