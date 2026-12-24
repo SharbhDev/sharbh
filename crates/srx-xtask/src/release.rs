@@ -1,8 +1,97 @@
 use crate::{backlog, dispatch, package, validate};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const ARCHIVE_LIST_TIMEOUT: Duration = Duration::from_secs(60);
+const CARGO_METADATA_TIMEOUT: Duration = Duration::from_secs(120);
+const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_ARCHIVE_LIST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_METADATA_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_GIT_STDOUT_BYTES: usize = 64 * 1024;
+const MAX_SUBPROCESS_STDERR_BYTES: usize = 256 * 1024;
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+struct BoundedCommandOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stdout_truncated: bool,
+}
+
+fn drain_bounded_stream<R: Read>(reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let cap = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    let _ = reader.take(cap).read_to_end(&mut buf);
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+        (buf, true)
+    } else {
+        (buf, false)
+    }
+}
+
+fn run_command_bounded(
+    cmd: &mut Command,
+    timeout: Duration,
+    max_stdout: usize,
+    max_stderr: usize,
+) -> Result<BoundedCommandOutput, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout pipe missing".to_owned())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "stderr pipe missing".to_owned())?;
+    let stdout_handle = std::thread::spawn(move || drain_bounded_stream(stdout_pipe, max_stdout));
+    let stderr_handle = std::thread::spawn(move || drain_bounded_stream(stderr_pipe, max_stderr));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!("command timed out after {}s", timeout.as_secs()));
+                }
+                std::thread::sleep(POLL_INTERVAL);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("wait failed: {e}"));
+            }
+        }
+    };
+    let (stdout, stdout_truncated) = stdout_handle
+        .join()
+        .map_err(|_| "stdout reader thread panicked".to_owned())?;
+    let (stderr, _) = stderr_handle
+        .join()
+        .map_err(|_| "stderr reader thread panicked".to_owned())?;
+    Ok(BoundedCommandOutput {
+        status,
+        stdout,
+        stderr,
+        stdout_truncated,
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreKind {
@@ -2367,16 +2456,26 @@ fn smoke_extract_archive(archive: &Path, extract_dir: &Path) -> Result<(), Strin
         .and_then(|n| n.to_str())
         .unwrap_or_default();
     if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-        let list = Command::new("tar")
-            .args(["-tzf"])
-            .arg(archive)
-            .output()
-            .map_err(|e| format!("Failed to list tar archive {}: {e}", archive.display()))?;
+        let mut list_cmd = Command::new("tar");
+        list_cmd.args(["-tzf"]).arg(archive);
+        let list = run_command_bounded(
+            &mut list_cmd,
+            ARCHIVE_LIST_TIMEOUT,
+            MAX_ARCHIVE_LIST_BYTES,
+            MAX_SUBPROCESS_STDERR_BYTES,
+        )
+        .map_err(|e| format!("Failed to list tar archive {}: {e}", archive.display()))?;
         if !list.status.success() {
             return Err(format!(
                 "tar -tzf failed for {}: {}",
                 archive.display(),
                 String::from_utf8_lossy(&list.stderr).trim()
+            ));
+        }
+        if list.stdout_truncated {
+            return Err(format!(
+                "tar -tzf listing for {} exceeded {MAX_ARCHIVE_LIST_BYTES} bytes",
+                archive.display()
             ));
         }
         package::macos::validate_tar_listing(&String::from_utf8_lossy(&list.stdout))?;
@@ -2389,16 +2488,26 @@ fn smoke_extract_archive(archive: &Path, extract_dir: &Path) -> Result<(), Strin
         package::run_cmd(extract, "tar -xzf")?;
         Ok(())
     } else if name.ends_with(".tar.zst") {
-        let list = Command::new("tar")
-            .args(["--zstd", "-tf"])
-            .arg(archive)
-            .output()
-            .map_err(|e| format!("Failed to list tar.zst archive {}: {e}", archive.display()))?;
+        let mut list_cmd = Command::new("tar");
+        list_cmd.args(["--zstd", "-tf"]).arg(archive);
+        let list = run_command_bounded(
+            &mut list_cmd,
+            ARCHIVE_LIST_TIMEOUT,
+            MAX_ARCHIVE_LIST_BYTES,
+            MAX_SUBPROCESS_STDERR_BYTES,
+        )
+        .map_err(|e| format!("Failed to list tar.zst archive {}: {e}", archive.display()))?;
         if !list.status.success() {
             return Err(format!(
                 "tar --zstd -tf failed for {}: {}",
                 archive.display(),
                 String::from_utf8_lossy(&list.stderr).trim()
+            ));
+        }
+        if list.stdout_truncated {
+            return Err(format!(
+                "tar --zstd -tf listing for {} exceeded {MAX_ARCHIVE_LIST_BYTES} bytes",
+                archive.display()
             ));
         }
         package::macos::validate_tar_listing(&String::from_utf8_lossy(&list.stdout))?;
@@ -2413,6 +2522,29 @@ fn smoke_extract_archive(archive: &Path, extract_dir: &Path) -> Result<(), Strin
     } else if name.ends_with(".zip") {
         #[cfg(unix)]
         {
+            let mut list_cmd = Command::new("unzip");
+            list_cmd.args(["-Z1"]).arg(archive);
+            let list = run_command_bounded(
+                &mut list_cmd,
+                ARCHIVE_LIST_TIMEOUT,
+                MAX_ARCHIVE_LIST_BYTES,
+                MAX_SUBPROCESS_STDERR_BYTES,
+            )
+            .map_err(|e| format!("Failed to list zip archive {}: {e}", archive.display()))?;
+            if !list.status.success() {
+                return Err(format!(
+                    "unzip -Z1 failed for {}: {}",
+                    archive.display(),
+                    String::from_utf8_lossy(&list.stderr).trim()
+                ));
+            }
+            if list.stdout_truncated {
+                return Err(format!(
+                    "unzip -Z1 listing for {} exceeded {MAX_ARCHIVE_LIST_BYTES} bytes",
+                    archive.display()
+                ));
+            }
+            package::macos::validate_tar_listing(&String::from_utf8_lossy(&list.stdout))?;
             let mut unzip = Command::new("unzip");
             unzip.args(["-q"]).arg(archive).arg("-d").arg(extract_dir);
             package::run_cmd(unzip, "unzip")?;
@@ -2420,13 +2552,26 @@ fn smoke_extract_archive(archive: &Path, extract_dir: &Path) -> Result<(), Strin
         #[cfg(windows)]
         {
             let tar_bin = package::windows_bsdtar_path();
-            let listed = Command::new(&tar_bin).arg("-tf").arg(archive).output();
+            let mut list_cmd = Command::new(&tar_bin);
+            list_cmd.arg("-tf").arg(archive);
+            let listed = run_command_bounded(
+                &mut list_cmd,
+                ARCHIVE_LIST_TIMEOUT,
+                MAX_ARCHIVE_LIST_BYTES,
+                MAX_SUBPROCESS_STDERR_BYTES,
+            );
             match listed {
-                Ok(list) if list.status.success() => {
+                Ok(list) if list.status.success() && !list.stdout_truncated => {
                     package::macos::validate_tar_listing(&String::from_utf8_lossy(&list.stdout))?;
                     let mut extract = Command::new(&tar_bin);
                     extract.arg("-xf").arg(archive).arg("-C").arg(extract_dir);
                     package::run_cmd(extract, "tar -xf")?;
+                }
+                Ok(list) if list.stdout_truncated => {
+                    return Err(format!(
+                        "zip listing for {} exceeded {MAX_ARCHIVE_LIST_BYTES} bytes",
+                        archive.display()
+                    ));
                 }
                 _ => {
                     let src = archive.to_string_lossy().replace('\'', "''");
@@ -3316,33 +3461,44 @@ pub fn cut_changelog_release(text: &str, version: &str, date: &str) -> Result<St
 }
 
 fn refresh_lockfile(repo_root: &Path, manifest: &Path) -> Result<(), String> {
-    let offline_output = Command::new("cargo")
+    let mut offline_cmd = Command::new("cargo");
+    offline_cmd
         .args(["metadata", "--offline", "--manifest-path"])
         .arg(manifest)
         .args(["--format-version", "1"])
-        .current_dir(repo_root)
-        .output()
-        .map_err(|e| {
-            format!(
-                "Failed to run cargo metadata for {}: {e}",
-                manifest.display()
-            )
-        })?;
+        .current_dir(repo_root);
+    let offline_output = run_command_bounded(
+        &mut offline_cmd,
+        CARGO_METADATA_TIMEOUT,
+        MAX_METADATA_STDOUT_BYTES,
+        MAX_SUBPROCESS_STDERR_BYTES,
+    )
+    .map_err(|e| {
+        format!(
+            "Failed to run cargo metadata for {}: {e}",
+            manifest.display()
+        )
+    })?;
     if offline_output.status.success() {
         return Ok(());
     }
-    let output = Command::new("cargo")
-        .args(["metadata", "--manifest-path"])
+    let mut cmd = Command::new("cargo");
+    cmd.args(["metadata", "--manifest-path"])
         .arg(manifest)
         .args(["--format-version", "1"])
-        .current_dir(repo_root)
-        .output()
-        .map_err(|e| {
-            format!(
-                "Failed to run cargo metadata for {}: {e}",
-                manifest.display()
-            )
-        })?;
+        .current_dir(repo_root);
+    let output = run_command_bounded(
+        &mut cmd,
+        CARGO_METADATA_TIMEOUT,
+        MAX_METADATA_STDOUT_BYTES,
+        MAX_SUBPROCESS_STDERR_BYTES,
+    )
+    .map_err(|e| {
+        format!(
+            "Failed to run cargo metadata for {}: {e}",
+            manifest.display()
+        )
+    })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
@@ -3355,12 +3511,31 @@ fn refresh_lockfile(repo_root: &Path, manifest: &Path) -> Result<(), String> {
 }
 
 fn latest_git_tag(repo_root: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .args(["describe", "--tags", "--abbrev=0"])
-        .current_dir(repo_root)
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "describe",
+            "--tags",
+            "--abbrev=0",
+        ])
+        .current_dir(repo_root);
+    let out = run_command_bounded(
+        &mut cmd,
+        GIT_PROBE_TIMEOUT,
+        MAX_GIT_STDOUT_BYTES,
+        MAX_SUBPROCESS_STDERR_BYTES,
+    )
+    .ok()?;
+    if !out.status.success() || out.stdout_truncated {
         return None;
     }
     let tag = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -3368,15 +3543,30 @@ fn latest_git_tag(repo_root: &Path) -> Option<String> {
 }
 
 fn git_tag_exists(repo_root: &Path, tag: &str) -> bool {
-    let out = Command::new("git")
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
         .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
             "rev-parse",
             "--verify",
             "--quiet",
             &format!("refs/tags/{tag}"),
         ])
-        .current_dir(repo_root)
-        .output();
+        .current_dir(repo_root);
+    let out = run_command_bounded(
+        &mut cmd,
+        GIT_PROBE_TIMEOUT,
+        MAX_GIT_STDOUT_BYTES,
+        MAX_SUBPROCESS_STDERR_BYTES,
+    );
     matches!(out, Ok(o) if o.status.success())
 }
 
@@ -3583,5 +3773,16 @@ mod attack_proof_tests {
             "unexpected error: {err}"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drain_bounded_stream_caps_output_and_flags_truncation() {
+        let (exact, trunc_exact) = drain_bounded_stream(std::io::Cursor::new(b"v0.1.0\n"), 7);
+        assert_eq!(exact, b"v0.1.0\n");
+        assert!(!trunc_exact);
+
+        let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"v0.1.0-extra"), 6);
+        assert_eq!(capped, b"v0.1.0");
+        assert!(trunc_over);
     }
 }
