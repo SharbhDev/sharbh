@@ -17,12 +17,151 @@ use srx_proto::{
 };
 use srx_verify::{CacheKey, FailureAttribution, VerifyReport};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+const MAX_SELF_TEST_LEDGER_BYTES: u64 = 64 * 1024;
+
+#[cfg(unix)]
+const fn unix_o_nofollow_flag() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock_flag() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn write_new_regular_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600)
+            .custom_flags(unix_o_nofollow_flag() | unix_o_nonblock_flag());
+    }
+    let mut file = opts
+        .open(path)
+        .map_err(|e| format!("create {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("fstat {}: {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    file.write_all(bytes)
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
+    file.sync_all()
+        .map_err(|e| format!("sync {}: {e}", path.display()))
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let link_meta =
+        fs::symlink_metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+        return Err(format!(
+            "{} must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(unix_o_nofollow_flag() | unix_o_nonblock_flag());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    let file_meta = file
+        .metadata()
+        .map_err(|e| format!("fstat {}: {e}", path.display()))?;
+    if !file_meta.file_type().is_file() {
+        return Err(format!("opened {} is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (file_meta.dev(), file_meta.ino()) != (link_meta.dev(), link_meta.ino()) {
+            return Err(format!("{} changed between stat and open", path.display()));
+        }
+    }
+    let cap = max_bytes.saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!("{} exceeds {max_bytes} byte limit", path.display()));
+    }
+    String::from_utf8(buf).map_err(|e| format!("decode {}: {e}", path.display()))
+}
 
 fn print_help() {
     println!("srx-dream - Offline self-refine worker for Sharbh");
@@ -163,7 +302,7 @@ fn run_self_test() -> Result<(), String> {
     fs::create_dir(&dir).map_err(|e| format!("mkdir self-test dir: {e}"))?;
     let tree = dir.join("workspace");
     fs::create_dir(&tree).map_err(|e| format!("mkdir workspace: {e}"))?;
-    fs::write(tree.join("lib.rs"), "pub fn ok() -> bool { true }\n")
+    write_new_regular_nofollow(&tree.join("lib.rs"), b"pub fn ok() -> bool { true }\n")
         .map_err(|e| format!("write lib.rs: {e}"))?;
 
     let result = (|| -> Result<(), String> {
@@ -202,8 +341,8 @@ fn run_self_test() -> Result<(), String> {
             return Err(format!("unexpected stop reason: {:?}", summary.stop_reason));
         }
 
-        let ledger_text =
-            fs::read_to_string(&ledger_path).map_err(|e| format!("read ledger: {e}"))?;
+        let ledger_text = read_regular_utf8_capped(&ledger_path, MAX_SELF_TEST_LEDGER_BYTES)
+            .map_err(|e| format!("read ledger: {e}"))?;
         if ledger_text.contains("private raw prompt") {
             return Err("raw prompt leaked into dream ledger".to_owned());
         }
@@ -247,5 +386,42 @@ fn main() -> ExitCode {
             print_help();
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_test_file_helpers_enforce_cap_and_reject_symlinks() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-dream-cli-helpers-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let sample = dir.join("sample.txt");
+        write_new_regular_nofollow(&sample, b"hello\n").unwrap_or_else(|e| panic!("write: {e}"));
+        assert!(write_new_regular_nofollow(&sample, b"dup").is_err());
+
+        let text = read_regular_utf8_capped(&sample, 64).unwrap_or_else(|e| panic!("read: {e}"));
+        assert_eq!(text, "hello\n");
+        assert!(read_regular_utf8_capped(&sample, 3).is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.txt");
+            std::os::unix::fs::symlink(&sample, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(read_regular_utf8_capped(&link, 64).is_err());
+            assert!(write_new_regular_nofollow(&link, b"nope").is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
