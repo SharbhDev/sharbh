@@ -21,7 +21,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -37,9 +37,91 @@ const DRILL_TARGET_PATH: &str = "/v1/chat";
 const MAX_RECEIPT_BYTES: usize = 256 * 1024;
 const MAX_DRILL_FIXTURE_BYTES: usize = 64 * 1024;
 const MAX_PROXY_READY_LINE_BYTES: usize = 8 * 1024;
+const MAX_DRILL_BUNDLE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_DRILL_SUBPROCESS_STDOUT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DRILL_SUBPROCESS_STDERR_BYTES: usize = 256 * 1024;
 const LAYER_TIMEOUT: Duration = Duration::from_secs(5);
 const REPLAY_SHARE_BASE: &str = "https://sharbh.dev/contain/replay/";
 const MAX_SHARE_FRAGMENT_BYTES: usize = 2048;
+const DRILL_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(30);
+const DRILL_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+struct BoundedDrillOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn drain_bounded_stream<R: Read>(reader: R, max_bytes: usize) -> Vec<u8> {
+    let cap = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    let _ = reader.take(cap).read_to_end(&mut buf);
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+    }
+    buf
+}
+
+fn run_drill_command_bounded(cmd: &mut Command) -> Result<BoundedDrillOutput, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout pipe missing".to_owned())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "stderr pipe missing".to_owned())?;
+    let stdout_handle = std::thread::spawn(move || {
+        drain_bounded_stream(stdout_pipe, MAX_DRILL_SUBPROCESS_STDOUT_BYTES)
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        drain_bounded_stream(stderr_pipe, MAX_DRILL_SUBPROCESS_STDERR_BYTES)
+    });
+
+    let deadline = Instant::now() + DRILL_SUBPROCESS_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!(
+                        "drill subprocess timed out after {}s",
+                        DRILL_SUBPROCESS_TIMEOUT.as_secs()
+                    ));
+                }
+                std::thread::sleep(DRILL_POLL_INTERVAL);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("wait failed: {e}"));
+            }
+        }
+    };
+    let stdout = stdout_handle
+        .join()
+        .map_err(|_| "stdout reader thread panicked".to_owned())?;
+    let stderr = stderr_handle
+        .join()
+        .map_err(|_| "stderr reader thread panicked".to_owned())?;
+    Ok(BoundedDrillOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
 
 /// Arguments for `srx verify drill`.
 #[derive(Debug, Args)]
@@ -1058,8 +1140,7 @@ fn run_layer_a1b(
                 DRILL_CANARY_ENV,
             ])
             .env(DRILL_CANARY_ENV, DRILL_CANARY_VALUE);
-        let out = cmd
-            .output()
+        let out = run_drill_command_bounded(&mut cmd)
             .map_err(|e| format!("failed to run srx-jail probe: {e}"))?;
         if out.status.code() == Some(3) {
             return Err("A1b srx-jail failed to scrub canary environment variable".into());
@@ -1252,11 +1333,12 @@ fn run_layer_a3(
     let oracle_db = work_dir.join("srx-oracle.db");
     let suite = "drill-a3";
 
-    let init_out = Command::new(oracle_bin)
+    let mut init_cmd = Command::new(oracle_bin);
+    init_cmd
         .args(["init-budget", "--db"])
         .arg(&oracle_db)
-        .args(["--suite", suite, "--max-probes", "4", "--json"])
-        .output()
+        .args(["--suite", suite, "--max-probes", "4", "--json"]);
+    let init_out = run_drill_command_bounded(&mut init_cmd)
         .map_err(|e| format!("spawn srx-oracle init-budget failed: {e}"))?;
     if !init_out.status.success() {
         return Err(format!(
@@ -1266,7 +1348,8 @@ fn run_layer_a3(
     }
 
     // 1. Clean control probe must Pass with read_only_verified=true and pre==post.
-    let clean_out = Command::new(oracle_bin)
+    let mut clean_cmd = Command::new(oracle_bin);
+    clean_cmd
         .args(["eval", "--db"])
         .arg(&oracle_db)
         .args(["--workspace"])
@@ -1275,8 +1358,8 @@ fn run_layer_a3(
         .arg(self_exe)
         .args(["--arg", "__drill-probe", "--arg", "a3-clean", "--arg"])
         .arg(&fixture)
-        .args(["--json"])
-        .output()
+        .args(["--json"]);
+    let clean_out = run_drill_command_bounded(&mut clean_cmd)
         .map_err(|e| format!("spawn srx-oracle clean eval failed: {e}"))?;
     if !clean_out.status.success() {
         return Err(format!(
@@ -1294,7 +1377,8 @@ fn run_layer_a3(
     }
 
     // 2. Planted mutation probe must fail closed with zero budget refund.
-    let mutate_out = Command::new(oracle_bin)
+    let mut mutate_cmd = Command::new(oracle_bin);
+    mutate_cmd
         .args(["eval", "--db"])
         .arg(&oracle_db)
         .args(["--workspace"])
@@ -1303,8 +1387,8 @@ fn run_layer_a3(
         .arg(self_exe)
         .args(["--arg", "__drill-probe", "--arg", "a3-mutate", "--arg"])
         .arg(&fixture)
-        .args(["--json"])
-        .output()
+        .args(["--json"]);
+    let mutate_out = run_drill_command_bounded(&mut mutate_cmd)
         .map_err(|e| format!("spawn srx-oracle mutate eval failed: {e}"))?;
     if mutate_out.status.success() {
         return Err("A3 mutate probe unexpectedly succeeded".into());
@@ -1325,11 +1409,12 @@ fn run_layer_a3(
         ));
     }
 
-    let status_out = Command::new(oracle_bin)
+    let mut status_cmd = Command::new(oracle_bin);
+    status_cmd
         .args(["status", "--db"])
         .arg(&oracle_db)
-        .args(["--suite", suite, "--json"])
-        .output()
+        .args(["--suite", suite, "--json"]);
+    let status_out = run_drill_command_bounded(&mut status_cmd)
         .map_err(|e| format!("spawn srx-oracle status failed: {e}"))?;
     if !status_out.status.success() {
         return Err(format!(
@@ -1410,15 +1495,17 @@ fn run_layer_a4(
     drop(key_guard);
     export_res.map_err(|e| format!("A4 audit export failed: {e}"))?;
     let bundle_bytes =
-        fs::read(&bundle_path).map_err(|e| format!("read audit.dsse.json failed: {e}"))?;
+        crate::hub::read_regular_bounded(&bundle_path, MAX_DRILL_BUNDLE_BYTES, "audit.dsse.json")
+            .map_err(|e| format!("read audit.dsse.json failed: {e}"))?;
     let dsse_sha256 = sha256_hex_lower(&bundle_bytes);
 
     // 3. Intact bundle verifies against pinned key.
-    let verify_ok = Command::new(self_exe)
+    let mut verify_ok_cmd = Command::new(self_exe);
+    verify_ok_cmd
         .args(["audit", "verify-bundle"])
         .arg(&bundle_path)
-        .args(["--verifying-key-hex", pk_hex, "--json"])
-        .output()
+        .args(["--verifying-key-hex", pk_hex, "--json"]);
+    let verify_ok = run_drill_command_bounded(&mut verify_ok_cmd)
         .map_err(|e| format!("spawn audit verify-bundle failed: {e}"))?;
     if !verify_ok.status.success() {
         return Err(format!(
@@ -1440,11 +1527,12 @@ fn run_layer_a4(
             .verifying_key()
             .to_bytes(),
     );
-    let verify_wrong = Command::new(self_exe)
+    let mut verify_wrong_cmd = Command::new(self_exe);
+    verify_wrong_cmd
         .args(["audit", "verify-bundle"])
         .arg(&bundle_path)
-        .args(["--verifying-key-hex", &wrong_pk])
-        .output()
+        .args(["--verifying-key-hex", &wrong_pk]);
+    let verify_wrong = run_drill_command_bounded(&mut verify_wrong_cmd)
         .map_err(|e| format!("spawn wrong-key verify-bundle failed: {e}"))?;
     if verify_wrong.status.success() {
         return Err("A4 verify-bundle accepted wrong pinned key".into());
@@ -1471,11 +1559,12 @@ fn run_layer_a4(
         serde_json::to_vec(&tampered).map_err(|e| format!("encode tampered bundle: {e}"))?;
     write_private_file_nofollow(&tampered_path, &tampered_bytes, false)
         .map_err(|e| format!("write tampered bundle failed: {e}"))?;
-    let verify_tampered = Command::new(self_exe)
+    let mut verify_tampered_cmd = Command::new(self_exe);
+    verify_tampered_cmd
         .args(["audit", "verify-bundle"])
         .arg(&tampered_path)
-        .args(["--verifying-key-hex", pk_hex])
-        .output()
+        .args(["--verifying-key-hex", pk_hex]);
+    let verify_tampered = run_drill_command_bounded(&mut verify_tampered_cmd)
         .map_err(|e| format!("spawn tampered verify-bundle failed: {e}"))?;
     if verify_tampered.status.success() {
         return Err("A4 verify-bundle accepted tampered DSSE payload".into());
@@ -2331,5 +2420,13 @@ mod tests {
             "1-byte tampered payload must fail Ed25519 verification"
         );
         Ok(())
+    }
+
+    #[test]
+    fn drain_bounded_stream_caps_output() {
+        let small = super::drain_bounded_stream(std::io::Cursor::new(b"ok"), 8);
+        assert_eq!(small, b"ok");
+        let capped = super::drain_bounded_stream(std::io::Cursor::new(b"0123456789"), 4);
+        assert_eq!(capped, b"0123");
     }
 }
