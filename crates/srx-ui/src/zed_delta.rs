@@ -15,7 +15,8 @@ use srx_kit::{
     import_zed_snippets_jsonc, merge_zed_settings,
 };
 use std::collections::{BTreeMap, VecDeque};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::path::Path;
 
 /// Maximum causal provenance operations retained in the UI ring.
@@ -72,15 +73,110 @@ fn scrub_text(raw: &str, max_bytes: usize) -> String {
     toks.join(" ")
 }
 
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
 fn read_regular_file_capped(path: &Path) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink()
-        || !meta.file_type().is_file()
-        || meta.len() > MAX_ZED_FILE_BYTES
+    let pre_meta = fs::symlink_metadata(path).ok()?;
+    if pre_meta.file_type().is_symlink()
+        || !pre_meta.file_type().is_file()
+        || pre_meta.len() > MAX_ZED_FILE_BYTES
     {
         return None;
     }
-    fs::read_to_string(path).ok()
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path).ok()?;
+    let opened_meta = file.metadata().ok()?;
+    if !opened_meta.file_type().is_file() || opened_meta.len() > MAX_ZED_FILE_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened_meta.dev(), opened_meta.ino()) != (pre_meta.dev(), pre_meta.ino()) {
+            return None;
+        }
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_ZED_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > MAX_ZED_FILE_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 /// Author identity recorded on a [`UiDeltaOp`].
@@ -744,4 +840,35 @@ fn parse_passive_zed_tasks(raw: &str) -> Result<Vec<UiZedTaskRecord>, SurfaceErr
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_regular_file_capped_enforces_limit_and_rejects_symlinks() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("srx-ui-zed-delta-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+        let ok = dir.join("settings.json");
+        fs::write(&ok, "{}").map_err(|e| e.to_string())?;
+        assert_eq!(read_regular_file_capped(&ok).as_deref(), Some("{}"));
+
+        let big = dir.join("big.json");
+        fs::write(&big, vec![b' '; (MAX_ZED_FILE_BYTES as usize) + 1])
+            .map_err(|e| e.to_string())?;
+        assert!(read_regular_file_capped(&big).is_none());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.json");
+            std::os::unix::fs::symlink(&ok, &link).map_err(|e| e.to_string())?;
+            assert!(read_regular_file_capped(&link).is_none());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }
