@@ -9,9 +9,129 @@ use srx_research::sha256::sha256_hex;
 use srx_track::yaml::parse_yaml;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::path::Path;
 use std::process::Command;
+
+const MAX_RELEASE_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_SHA256SUMS_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_RELEASE_ARTIFACT_BYTES: u64 = 128 * 1024 * 1024;
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const UNIX_O_NOFOLLOW: i32 = 0o100000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0o400000;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0o4000;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, PitchError> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(PitchError::ComplianceViolation(format!(
+            "Path '{}' must be a regular non-symlink file.",
+            path.display()
+        )));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts.open(path)?;
+    let fmeta = file.metadata()?;
+    if !fmeta.file_type().is_file() {
+        return Err(PitchError::ComplianceViolation(format!(
+            "Opened path '{}' is not a regular file.",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (fmeta.dev(), fmeta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(PitchError::ComplianceViolation(format!(
+                "Path '{}' changed between stat and open.",
+                path.display()
+            )));
+        }
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(PitchError::BudgetExceeded(format!(
+            "File '{}' exceeds {max_bytes} byte cap.",
+            path.display()
+        )));
+    }
+    Ok(buf)
+}
+
+fn check_optional_regular_file(path: &Path) -> Result<bool, PitchError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(PitchError::ComplianceViolation(format!(
+                    "Path '{}' must be a regular non-symlink file.",
+                    path.display()
+                )));
+            }
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(PitchError::Io(e)),
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct PackageReport {
@@ -33,10 +153,10 @@ pub fn validate_revision_monotonic(
         ));
     }
     let rel_path = repo_root.join("pitch/release.yaml");
-    if !rel_path.is_file() {
+    if !check_optional_regular_file(&rel_path)? {
         return Ok(());
     }
-    let raw = fs::read_to_string(&rel_path)?;
+    let raw = crate::read_regular_utf8_capped(&rel_path, MAX_RELEASE_MANIFEST_BYTES)?;
     let val = parse_yaml(&raw)
         .map_err(|e| PitchError::InvalidSpec(format!("pitch/release.yaml: {e}")))?;
     let prev_ver = val.get_str("version").unwrap_or("");
@@ -114,12 +234,7 @@ pub fn package_release(
             audio_opus = Some(opus);
         }
         for name in names {
-            let bytes = fs::read(out_dir.join(&name))?;
-            if (bytes.len() as u64) > MAX_PAGES_MEDIA_BYTES {
-                return Err(PitchError::BudgetExceeded(format!(
-                    "Pages media '{name}' exceeds 8 MiB ({MAX_PAGES_MEDIA_BYTES} bytes)."
-                )));
-            }
+            let bytes = read_regular_bytes_capped(&out_dir.join(&name), MAX_PAGES_MEDIA_BYTES)?;
             sums_map.insert(name.clone(), sha256_hex(&bytes));
             media_files.push(name);
         }
@@ -179,8 +294,15 @@ pub fn package_release(
 
 pub fn verify_release(repo_root: &Path, dir: &Path) -> Result<String, PitchError> {
     let sums_path = dir.join("SHA256SUMS");
-    let sums_bytes = fs::read(&sums_path)
-        .map_err(|e| PitchError::VerificationFailed(format!("Missing SHA256SUMS: {e}")))?;
+    let sums_bytes = match read_regular_bytes_capped(&sums_path, MAX_SHA256SUMS_BYTES) {
+        Ok(bytes) => bytes,
+        Err(PitchError::Io(e)) => {
+            return Err(PitchError::VerificationFailed(format!(
+                "Missing SHA256SUMS: {e}"
+            )));
+        }
+        Err(other) => return Err(other),
+    };
     let sums_text = String::from_utf8(sums_bytes.clone())
         .map_err(|_| PitchError::VerificationFailed("SHA256SUMS is not valid UTF-8.".to_owned()))?;
     let digest = sha256_hex(&sums_bytes);
@@ -201,24 +323,23 @@ pub fn verify_release(repo_root: &Path, dir: &Path) -> Result<String, PitchError
                 "Unsafe filename in SHA256SUMS: '{name}'."
             )));
         }
-        let file_path = dir.join(name);
-        let bytes = fs::read(&file_path)?;
-        let actual_sha = sha256_hex(&bytes);
-        if actual_sha != expected_sha {
-            return Err(PitchError::VerificationFailed(format!(
-                "SHA-256 mismatch for '{name}': expected {expected_sha}, got {actual_sha}."
-            )));
-        }
         let ext = Path::new(name)
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if matches!(ext.as_str(), "mp4" | "m4a" | "opus" | "vtt" | "png")
-            && (bytes.len() as u64) > MAX_PAGES_MEDIA_BYTES
-        {
-            return Err(PitchError::BudgetExceeded(format!(
-                "Pages media '{name}' exceeds 8 MiB ({MAX_PAGES_MEDIA_BYTES} bytes)."
+        let is_media = matches!(ext.as_str(), "mp4" | "m4a" | "opus" | "vtt" | "png");
+        let cap = if is_media {
+            MAX_PAGES_MEDIA_BYTES
+        } else {
+            MAX_RELEASE_ARTIFACT_BYTES
+        };
+        let file_path = dir.join(name);
+        let bytes = read_regular_bytes_capped(&file_path, cap)?;
+        let actual_sha = sha256_hex(&bytes);
+        if actual_sha != expected_sha {
+            return Err(PitchError::VerificationFailed(format!(
+                "SHA-256 mismatch for '{name}': expected {expected_sha}, got {actual_sha}."
             )));
         }
         entries += 1;
@@ -231,8 +352,7 @@ pub fn verify_release(repo_root: &Path, dir: &Path) -> Result<String, PitchError
 
     let sig_path = dir.join("SHA256SUMS.sig");
     let signers_path = repo_root.join(".srx/allowed_signers");
-    if sig_path.is_file() && signers_path.is_file() {
-        let sums_text = crate::read_regular_utf8_capped(&sums_path, 4 * 1024 * 1024)?;
+    if check_optional_regular_file(&sig_path)? && check_optional_regular_file(&signers_path)? {
         let mut cmd = Command::new("ssh-keygen");
         cmd.args([
             "-Y",
@@ -248,7 +368,7 @@ pub fn verify_release(repo_root: &Path, dir: &Path) -> Result<String, PitchError
         ]);
         let status = crate::run_command_bounded(
             &mut cmd,
-            Some(sums_text.as_bytes()),
+            Some(&sums_bytes),
             crate::VERIFY_CMD_TIMEOUT,
             crate::MAX_CMD_STDOUT_BYTES,
             crate::MAX_CMD_STDERR_BYTES,
@@ -263,4 +383,83 @@ pub fn verify_release(repo_root: &Path, dir: &Path) -> Result<String, PitchError
     }
 
     Ok(digest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_tmp_dir(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-pitch-release-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn verify_release_accepts_regular_artifacts() {
+        let dir = unique_tmp_dir("valid");
+        let payload = b"pitch-deck-bytes";
+        let _ = fs::write(dir.join("deck.pdf"), payload);
+        let sums = format!("{}  deck.pdf\n", sha256_hex(payload));
+        let _ = fs::write(dir.join("SHA256SUMS"), &sums);
+
+        let res = verify_release(&dir, &dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(res.is_ok(), "expected valid release to verify: {res:?}");
+    }
+
+    #[test]
+    fn read_regular_bytes_capped_rejects_oversized_file() {
+        let dir = unique_tmp_dir("cap");
+        let p = dir.join("big.bin");
+        let _ = fs::write(&p, vec![b'x'; 64]);
+
+        let res = read_regular_bytes_capped(&p, 32);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            matches!(res, Err(PitchError::BudgetExceeded(_))),
+            "expected BudgetExceeded, got {res:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_release_rejects_symlinked_artifact_and_manifest() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_tmp_dir("symlink");
+        let real = dir.join("real.pdf");
+        let payload = b"secret-bytes";
+        let _ = fs::write(&real, payload);
+        let link = dir.join("deck.pdf");
+        let _ = symlink(&real, &link);
+        let sums = format!("{}  deck.pdf\n", sha256_hex(payload));
+        let _ = fs::write(dir.join("SHA256SUMS"), &sums);
+
+        let res_artifact = verify_release(&dir, &dir);
+        assert!(
+            matches!(res_artifact, Err(PitchError::ComplianceViolation(_))),
+            "expected symlinked artifact rejection, got {res_artifact:?}"
+        );
+
+        let sums_real = dir.join("real_sums");
+        let _ = fs::write(&sums_real, &sums);
+        let _ = fs::remove_file(dir.join("SHA256SUMS"));
+        let _ = symlink(&sums_real, dir.join("SHA256SUMS"));
+
+        let res_manifest = verify_release(&dir, &dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            matches!(res_manifest, Err(PitchError::ComplianceViolation(_))),
+            "expected symlinked SHA256SUMS rejection, got {res_manifest:?}"
+        );
+    }
 }
