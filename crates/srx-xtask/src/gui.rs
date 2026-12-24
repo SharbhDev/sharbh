@@ -1,6 +1,6 @@
 //! Zero-dependency pure-Rust GUI verification runner (`K-INV-15`, swatches, workloads).
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -10,7 +10,114 @@ const CARGO_TREE_TIMEOUT: Duration = Duration::from_secs(60);
 const SMOKE_RUN_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_SUBPROCESS_STDOUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SUBPROCESS_STDERR_BYTES: usize = 256 * 1024;
+const MAX_GUI_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_WALK_DEPTH: usize = 64;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const UNIX_O_NOFOLLOW: i32 = 0o100000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0o400000;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0o4000;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "Refusing to read symlink or non-regular file {}",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| format!("Failed stating {}: {e}", path.display()))?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!(
+            "Opened path {} is not a regular file",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (fmeta.dev(), fmeta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(format!(
+                "Path {} changed between stat and open",
+                path.display()
+            ));
+        }
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "File {} exceeds {max_bytes} byte cap",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("File {} is not valid UTF-8: {e}", path.display()))
+}
 
 struct BoundedCommandOutput {
     status: ExitStatus,
@@ -513,20 +620,35 @@ pub fn check_deny_toml_bans(deny_text: &str) -> Result<(), String> {
 
 /// Recursively verifies `srx-kit/src` contains no wall-clock calls (`Instant::now`, `SystemTime::now`).
 pub fn check_kit_clock_hygiene(kit_src_dir: &Path) -> Result<(), String> {
+    check_kit_clock_hygiene_at(kit_src_dir, 0)
+}
+
+fn check_kit_clock_hygiene_at(kit_src_dir: &Path, depth: usize) -> Result<(), String> {
+    if depth > MAX_WALK_DEPTH {
+        return Err(format!(
+            "Directory walk depth exceeded {MAX_WALK_DEPTH} at {}",
+            kit_src_dir.display()
+        ));
+    }
     let entries = fs::read_dir(kit_src_dir)
         .map_err(|e| format!("Failed reading {}: {e}", kit_src_dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("Failed reading dir entry: {e}"))?;
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("Failed reading file type: {e}"))?;
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
-            check_kit_clock_hygiene(&path)?;
+        if ft.is_dir() {
+            check_kit_clock_hygiene_at(&path, depth + 1)?;
             continue;
         }
-        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+        if !ft.is_file() || path.extension().and_then(|s| s.to_str()) != Some("rs") {
             continue;
         }
-        let text = fs::read_to_string(&path)
-            .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+        let text = read_regular_utf8_capped(&path, MAX_GUI_SOURCE_BYTES)?;
         for forbidden in ["Instant::now", "SystemTime::now"] {
             if text.contains(forbidden) {
                 return Err(format!(
@@ -541,20 +663,35 @@ pub fn check_kit_clock_hygiene(kit_src_dir: &Path) -> Result<(), String> {
 
 /// Recursively verifies `srx-web/src` contains no persistent browser storage tokens (`INV-SURF-06`).
 pub fn check_web_storage_hygiene(web_src_dir: &Path) -> Result<(), String> {
+    check_web_storage_hygiene_at(web_src_dir, 0)
+}
+
+fn check_web_storage_hygiene_at(web_src_dir: &Path, depth: usize) -> Result<(), String> {
+    if depth > MAX_WALK_DEPTH {
+        return Err(format!(
+            "Directory walk depth exceeded {MAX_WALK_DEPTH} at {}",
+            web_src_dir.display()
+        ));
+    }
     let entries = fs::read_dir(web_src_dir)
         .map_err(|e| format!("Failed reading {}: {e}", web_src_dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("Failed reading dir entry: {e}"))?;
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("Failed reading file type: {e}"))?;
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
-            check_web_storage_hygiene(&path)?;
+        if ft.is_dir() {
+            check_web_storage_hygiene_at(&path, depth + 1)?;
             continue;
         }
-        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+        if !ft.is_file() || path.extension().and_then(|s| s.to_str()) != Some("rs") {
             continue;
         }
-        let text = fs::read_to_string(&path)
-            .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+        let text = read_regular_utf8_capped(&path, MAX_GUI_SOURCE_BYTES)?;
         for forbidden in FORBIDDEN_WEB_STORAGE_TOKENS {
             if text.contains(forbidden) {
                 return Err(format!(
@@ -669,8 +806,7 @@ pub fn check_binary_linked_libs(repo_root: &Path, binary_rel: &str) -> Result<()
 /// Runs Tier-0 GUI hygiene gates: `deny.toml` bans, `srx-kit` clock hygiene, `srx-web` storage hygiene, `srx-ui` state/srxcap round-trip, dynamic-link audit, and web/tv dry-runs.
 pub fn run_tier0(repo_root: &Path) -> Result<(), String> {
     let deny_path = repo_root.join("deny.toml");
-    let deny_text = fs::read_to_string(&deny_path)
-        .map_err(|e| format!("Failed reading {}: {e}", deny_path.display()))?;
+    let deny_text = read_regular_utf8_capped(&deny_path, MAX_GUI_SOURCE_BYTES)?;
     check_deny_toml_bans(&deny_text)?;
 
     check_kit_clock_hygiene(&repo_root.join("crates/srx-kit/src"))?;
@@ -864,5 +1000,31 @@ mod tests {
         assert!(check_gpui_native_features_text(dirty).is_err());
         let clean = "srx-ui v0.0.1 gpui-native\ngpui v0.3.0 font-kit,wayland,x11\n";
         assert!(check_gpui_native_features_text(clean).is_ok());
+    }
+
+    #[test]
+    fn hygiene_walkers_enforce_depth_and_skip_symlink_cycles() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!("srx-xtask-gui-hygiene-{}-{nanos}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(dir.join("clean.rs"), "pub fn ok() -> bool { true }\n");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let _ = symlink(&dir, dir.join("self_loop"));
+        }
+
+        assert!(check_kit_clock_hygiene(&dir).is_ok());
+        assert!(check_web_storage_hygiene(&dir).is_ok());
+        assert!(check_kit_clock_hygiene_at(&dir, MAX_WALK_DEPTH + 1).is_err());
+        assert!(check_web_storage_hygiene_at(&dir, MAX_WALK_DEPTH + 1).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
