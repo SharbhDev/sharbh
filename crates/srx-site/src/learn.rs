@@ -203,13 +203,15 @@ fn validate_repo_ref(repo_root: &Path, raw_ref: &str, ctx: &str) -> Result<(), S
         None => (raw_ref, None),
     };
     let path = repo_root.join(file_part);
-    if !path.is_file() {
+    let is_regular = fs::symlink_metadata(&path)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file());
+    if !is_regular {
         return Err(SiteError::BrokenLink(format!(
             "{ctx}: missing repository file '{file_part}'."
         )));
     }
     if let Some(anchor) = anchor_opt {
-        let text = fs::read_to_string(&path)?;
+        let text = crate::read_regular_utf8_capped(&path, crate::MAX_SITE_TEXT_FILE_BYTES)?;
         let headings = collect_heading_slugs(&text);
         if !headings.contains(anchor) {
             return Err(SiteError::BrokenLink(format!(
@@ -1019,4 +1021,52 @@ pub fn render_drill(
     }
     html.push_str("</div>\n");
     html
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_tmp_dir(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!("srx-site-learn-{label}-{}-{nanos}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn validate_repo_ref_accepts_regular_markdown_with_heading() {
+        let dir = unique_tmp_dir("regular");
+        let _ = fs::write(dir.join("guide.md"), "# Overview\nBody\n");
+
+        let res = validate_repo_ref(&dir, "guide.md#overview", "test");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            res.is_ok(),
+            "expected regular guide.md#overview ok: {res:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_repo_ref_rejects_symlinked_repo_file() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_tmp_dir("symlink");
+        let real = dir.join("real.md");
+        let _ = fs::write(&real, "# Overview\nBody\n");
+        let _ = symlink(&real, dir.join("link.md"));
+
+        let res = validate_repo_ref(&dir, "link.md#overview", "test");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            matches!(res, Err(SiteError::BrokenLink(_))),
+            "expected symlinked ref rejection, got {res:?}"
+        );
+    }
 }
