@@ -1,6 +1,75 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::path::Path;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
 
 const MAX_BINARY_BYTES: u64 = 512 * 1024 * 1024;
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
@@ -413,6 +482,10 @@ pub fn normalize_binary_bytes(bytes: &[u8]) -> Result<NormalizedBinary, String> 
 }
 
 fn read_regular_binary_capped(path: &Path) -> Result<Vec<u8>, String> {
+    read_regular_binary_capped_with_limit(path, MAX_BINARY_BYTES)
+}
+
+fn read_regular_binary_capped_with_limit(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     let meta = fs::symlink_metadata(path)
         .map_err(|e| format!("failed to stat '{}': {e}", path.display()))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -421,21 +494,45 @@ fn read_regular_binary_capped(path: &Path) -> Result<Vec<u8>, String> {
             path.display()
         ));
     }
-    if meta.len() > MAX_BINARY_BYTES {
+    if meta.len() > max_bytes {
         return Err(format!(
-            "'{}' exceeds {MAX_BINARY_BYTES} byte limit",
+            "'{}' exceeds {max_bytes} byte limit",
             path.display()
         ));
     }
-    let file =
-        fs::File::open(path).map_err(|e| format!("failed to open '{}': {e}", path.display()))?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("failed to open '{}': {e}", path.display()))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| format!("failed to inspect '{}': {e}", path.display()))?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!("opened '{}' is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (fmeta.dev(), fmeta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(format!(
+                "'{}' changed between stat and open",
+                path.display()
+            ));
+        }
+    }
     let mut bytes = Vec::new();
-    file.take(MAX_BINARY_BYTES.saturating_add(1))
+    file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
-    if bytes.len() as u64 > MAX_BINARY_BYTES {
+    if bytes.len() as u64 > max_bytes {
         return Err(format!(
-            "'{}' exceeds {MAX_BINARY_BYTES} byte limit",
+            "'{}' exceeds {max_bytes} byte limit",
             path.display()
         ));
     }
@@ -697,6 +794,21 @@ mod tests {
             assert!(compare_binaries(&link, &right).is_err());
         }
 
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn read_regular_binary_enforces_cap_and_rejects_directories() -> Result<(), String> {
+        let dir = unique_temp_dir("cap")?;
+        let bin = dir.join("sample.bin");
+        fs::write(&bin, b"0123456789abcdef").map_err(|e| e.to_string())?;
+        assert_eq!(
+            read_regular_binary_capped_with_limit(&bin, 16)?,
+            b"0123456789abcdef"
+        );
+        assert!(read_regular_binary_capped_with_limit(&bin, 8).is_err());
+        assert!(read_regular_binary_capped_with_limit(&dir, 64).is_err());
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
