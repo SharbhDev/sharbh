@@ -47,6 +47,31 @@ const UNIX_O_NOFOLLOW: i32 = 0x20000;
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0;
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x0800;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
 pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> io::Result<String> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -63,7 +88,7 @@ pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> io::Resul
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
     }
     let file = opts.open(path)?;
     let fmeta = file.metadata()?;
@@ -115,10 +140,35 @@ pub(crate) fn write_regular_atomic(path: &Path, content: &str) -> io::Result<()>
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    let parent_meta = fs::symlink_metadata(parent)?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "refusing symlink or non-directory parent '{}'",
+                parent.display()
+            ),
+        ));
+    }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("doc");
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let mut file = opts.open(&tmp)?;
+    if !file.metadata()?.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("temp path '{}' is not a regular file", tmp.display()),
+        ));
+    }
     if let Err(e) = file
         .write_all(content.as_bytes())
         .and_then(|()| file.sync_all())
@@ -218,4 +268,47 @@ pub fn check_all(root: &Path) -> io::Result<(RepoFacts, Vec<Violation>)> {
     let facts = scan_repo(root)?;
     let violations = check::check_repo(root, &facts)?;
     Ok((facts, violations))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regular_io_helpers_enforce_cap_and_reject_symlinks() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-docgen-lib-io-{}-{nanos}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let file = dir.join("doc.md");
+        write_regular_atomic(&file, "# Hello\n").unwrap_or_else(|e| panic!("write: {e}"));
+        let got = read_regular_utf8_capped(&file, 64).unwrap_or_else(|e| panic!("read: {e}"));
+        assert_eq!(got, "# Hello\n");
+        assert!(read_regular_utf8_capped(&file, 4).is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.md");
+            std::os::unix::fs::symlink(&file, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(read_regular_utf8_capped(&link, 64).is_err());
+            assert!(write_regular_atomic(&link, "nope").is_err());
+
+            let link_dir = std::env::temp_dir().join(format!(
+                "srx-docgen-lib-linkdir-{}-{nanos}",
+                std::process::id()
+            ));
+            let _ = fs::remove_file(&link_dir);
+            std::os::unix::fs::symlink(&dir, &link_dir)
+                .unwrap_or_else(|e| panic!("symlink dir: {e}"));
+            assert!(write_regular_atomic(&link_dir.join("out.md"), "nope").is_err());
+            let _ = fs::remove_file(&link_dir);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
