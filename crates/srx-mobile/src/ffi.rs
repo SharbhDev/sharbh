@@ -25,6 +25,26 @@ pub const MAX_MOBILE_SESSIONS: usize = 256;
 const MAX_PENDING_EVENTS: usize = 1_024;
 const MAX_LAST_ERROR_BYTES: usize = 512;
 
+const MAX_APPROVAL_FIELD_BYTES: usize = 256;
+
+fn validate_approval_payload_field(field: &str, value: &str) -> Result<(), MobileError> {
+    if value.trim().is_empty() || value.len() > MAX_APPROVAL_FIELD_BYTES {
+        return Err(MobileError::Codec(format!(
+            "{field} must be 1..={MAX_APPROVAL_FIELD_BYTES} bytes"
+        )));
+    }
+    if value.contains('|')
+        || value
+            .chars()
+            .any(|c| c.is_control() || crate::security::is_bidi_or_invisible_control(c))
+    {
+        return Err(MobileError::Codec(format!(
+            "{field} must not contain '|', control, or invisible characters"
+        )));
+    }
+    Ok(())
+}
+
 fn sanitize_last_error(raw: String) -> String {
     let cleaned: String = raw
         .chars()
@@ -381,10 +401,15 @@ pub unsafe extern "C" fn srx_mobile_send_frame(
                 allow,
                 device_id,
                 nonce,
-            } => Ok(MobileResponse::CanonicalApprovalPayload {
-                bytes_to_sign: format!("srx-approve-v1|{approval_id}|{allow}|{device_id}|{nonce}")
+            } => validate_approval_payload_field("approval_id", &approval_id)
+                .and_then(|()| validate_approval_payload_field("device_id", &device_id))
+                .and_then(|()| validate_approval_payload_field("nonce", &nonce))
+                .map(|()| MobileResponse::CanonicalApprovalPayload {
+                    bytes_to_sign: format!(
+                        "srx-approve-v1|{approval_id}|{allow}|{device_id}|{nonce}"
+                    )
                     .into_bytes(),
-            }),
+                }),
             MobileRequest::LoadVerifiedMarketplaceSnapshot {
                 snapshot_json,
                 root_json,
@@ -1668,5 +1693,33 @@ mod tests {
 
         assert_eq!(srx_mobile_destroy(handle), SRX_MOBILE_OK);
         Ok(())
+    }
+
+    #[test]
+    fn ffi_rejects_approval_payload_delimiter_and_control_injection() {
+        let handle = srx_mobile_create();
+        assert_ne!(handle, 0);
+        for (aid, did, nonce) in [
+            ("a-1|true", "d-1", "n-1"),
+            ("a-1", "d-1|extra", "n-1"),
+            ("a-1", "d-1", "n-1\n"),
+            ("", "d-1", "n-1"),
+            ("a-1\u{202E}", "d-1", "n-1"),
+        ] {
+            let res = call_frame(
+                handle,
+                &MobileRequest::BuildApprovalPayload {
+                    approval_id: aid.to_owned(),
+                    allow: false,
+                    device_id: did.to_owned(),
+                    nonce: nonce.to_owned(),
+                },
+            );
+            assert!(
+                res.is_err(),
+                "expected rejection for ({aid:?}, {did:?}, {nonce:?})"
+            );
+        }
+        assert_eq!(srx_mobile_destroy(handle), SRX_MOBILE_OK);
     }
 }
