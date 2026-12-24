@@ -9,6 +9,27 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+const MAX_JNI_SCAN_ENTRIES: usize = 1_024;
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+}
+
+fn is_real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn bump_jni_scan_entries(scanned: &mut usize, dir: &Path) -> Result<(), String> {
+    if *scanned >= MAX_JNI_SCAN_ENTRIES {
+        return Err(format!(
+            "JNI directory scan exceeded {MAX_JNI_SCAN_ENTRIES} entries under {}",
+            dir.display()
+        ));
+    }
+    *scanned += 1;
+    Ok(())
+}
+
 fn load_segment_is_16k(line: &str) -> bool {
     if let Some(idx) = line.find("align 2**") {
         let digits: String = line[idx + 9..]
@@ -90,8 +111,17 @@ pub fn run(repo_root: &Path, version: &str, opts: &PackageOpts) -> Result<(), St
             &["-p", "srx-mobile"],
         )?;
         let xcf = opts.out_dir.join("SrxMobile.xcframework");
-        if xcf.exists() {
-            let _ = fs::remove_dir_all(&xcf);
+        match fs::symlink_metadata(&xcf) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!("Refusing to remove symlink {}", xcf.display()));
+            }
+            Ok(meta) if meta.file_type().is_dir() => {
+                let _ = fs::remove_dir_all(&xcf);
+            }
+            Ok(_) => {
+                let _ = fs::remove_file(&xcf);
+            }
+            Err(_) => {}
         }
         let mut xb = Command::new("xcodebuild");
         xb.arg("-create-xcframework")
@@ -132,20 +162,25 @@ pub fn run(repo_root: &Path, version: &str, opts: &PackageOpts) -> Result<(), St
         run_cmd(ndk, "cargo ndk")?;
 
         if command_exists("llvm-readelf") {
+            let mut scanned = 0usize;
             for abi_entry in fs::read_dir(&jni_dir)
                 .map_err(|e| format!("Cannot read {}: {e}", jni_dir.display()))?
-                .flatten()
             {
+                bump_jni_scan_entries(&mut scanned, &jni_dir)?;
+                let abi_entry = abi_entry
+                    .map_err(|e| format!("Cannot read {} entry: {e}", jni_dir.display()))?;
                 let abi_path = abi_entry.path();
-                if !abi_path.is_dir() {
+                if !is_real_dir(&abi_path) {
                     continue;
                 }
                 for entry in fs::read_dir(&abi_path)
                     .map_err(|e| format!("Cannot read {}: {e}", abi_path.display()))?
-                    .flatten()
                 {
+                    bump_jni_scan_entries(&mut scanned, &abi_path)?;
+                    let entry = entry
+                        .map_err(|e| format!("Cannot read {} entry: {e}", abi_path.display()))?;
                     let so = entry.path();
-                    if so.extension().and_then(|e| e.to_str()) == Some("so") {
+                    if is_real_file(&so) && so.extension().and_then(|e| e.to_str()) == Some("so") {
                         let mut readelf = Command::new("llvm-readelf");
                         readelf.arg("-l").arg(&so);
                         let out = run_cmd_bounded(
@@ -195,7 +230,7 @@ pub fn run(repo_root: &Path, version: &str, opts: &PackageOpts) -> Result<(), St
         );
     }
 
-    if repo_root.join("crates/srx-font/Cargo.toml").is_file() {
+    if is_real_file(&repo_root.join("crates/srx-font/Cargo.toml")) {
         let icons_stage = opts.out_dir.join("stage-mobile-icons");
         super::icons::stage_mobile_icons(repo_root, &icons_stage)?;
         create_tar_gz(
@@ -207,4 +242,17 @@ pub fn run(repo_root: &Path, version: &str, opts: &PackageOpts) -> Result<(), St
         let _ = fs::remove_dir_all(&icons_stage);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bump_jni_scan_entries_enforces_limit() {
+        let mut scanned = MAX_JNI_SCAN_ENTRIES - 1;
+        assert!(bump_jni_scan_entries(&mut scanned, Path::new(".")).is_ok());
+        assert_eq!(scanned, MAX_JNI_SCAN_ENTRIES);
+        assert!(bump_jni_scan_entries(&mut scanned, Path::new(".")).is_err());
+    }
 }
