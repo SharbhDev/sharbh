@@ -2,6 +2,39 @@
 
 use crate::SysError;
 
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const MAX_SYSFS_STATE_BYTES: u64 = 4 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_PROC_MEMINFO_BYTES: u64 = 128 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_PROC_PRESSURE_BYTES: u64 = 16 * 1024;
+#[cfg(target_os = "linux")]
+pub(crate) const MAX_PROC_NET_TCP_BYTES: u64 = 2 * 1024 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_PROC_PID_ENTRIES: usize = 65_536;
+#[cfg(target_os = "linux")]
+const MAX_PROC_FD_ENTRIES: usize = 4_096;
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn read_bounded_proc_text(
+    path: &std::path::Path,
+    max_bytes: u64,
+) -> std::io::Result<String> {
+    use std::io::Read as _;
+
+    let file = std::fs::File::open(path)?;
+    let cap = max_bytes.saturating_add(1);
+    let mut buf = Vec::with_capacity(usize::try_from(max_bytes.min(8 * 1024)).unwrap_or(0));
+    file.take(cap).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{} exceeds {max_bytes} byte cap", path.display()),
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// Raw host/cgroup memory-pressure sample with zero `serde` dependency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RawMemorySample {
@@ -79,8 +112,11 @@ pub fn exe_path_for_pid(pid: u32) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn read_meminfo_field_bytes(prefix: &str) -> Result<u64, SysError> {
-    let raw = std::fs::read_to_string("/proc/meminfo")
-        .map_err(|e| SysError::Io(format!("read /proc/meminfo: {e}")))?;
+    let raw = read_bounded_proc_text(
+        std::path::Path::new("/proc/meminfo"),
+        MAX_PROC_MEMINFO_BYTES,
+    )
+    .map_err(|e| SysError::Io(format!("read /proc/meminfo: {e}")))?;
     for line in raw.lines() {
         if let Some(rest) = line.strip_prefix(prefix) {
             let kib: u64 = rest
@@ -97,20 +133,31 @@ fn read_meminfo_field_bytes(prefix: &str) -> Result<u64, SysError> {
 
 #[cfg(target_os = "linux")]
 fn read_cgroup_v2_memory() -> Option<(u64, u64)> {
-    let max_raw = std::fs::read_to_string("/sys/fs/cgroup/memory.max").ok()?;
+    let max_raw = read_bounded_proc_text(
+        std::path::Path::new("/sys/fs/cgroup/memory.max"),
+        MAX_SYSFS_STATE_BYTES,
+    )
+    .ok()?;
     let max_trim = max_raw.trim();
     if max_trim == "max" {
         return None;
     }
     let max_bytes: u64 = max_trim.parse().ok()?;
-    let cur_raw = std::fs::read_to_string("/sys/fs/cgroup/memory.current").ok()?;
+    let cur_raw = read_bounded_proc_text(
+        std::path::Path::new("/sys/fs/cgroup/memory.current"),
+        MAX_SYSFS_STATE_BYTES,
+    )
+    .ok()?;
     let cur_bytes: u64 = cur_raw.trim().parse().ok()?;
     Some((cur_bytes, max_bytes))
 }
 
 #[cfg(target_os = "linux")]
 fn read_psi_some_avg10_bps() -> u16 {
-    let Ok(raw) = std::fs::read_to_string("/proc/pressure/memory") else {
+    let Ok(raw) = read_bounded_proc_text(
+        std::path::Path::new("/proc/pressure/memory"),
+        MAX_PROC_PRESSURE_BYTES,
+    ) else {
         return 0;
     };
     for line in raw.lines() {
@@ -161,7 +208,9 @@ fn find_linux_listen_inode(port: u16) -> Option<u64> {
             "00000000000000000000000000000000",
         ),
     ] {
-        let Ok(content) = std::fs::read_to_string(path) else {
+        let Ok(content) =
+            read_bounded_proc_text(std::path::Path::new(path), MAX_PROC_NET_TCP_BYTES)
+        else {
             continue;
         };
         for line in content.lines().skip(1) {
@@ -193,7 +242,7 @@ fn find_linux_listen_inode(port: u16) -> Option<u64> {
 fn find_pid_by_socket_inode(inode: u64) -> Option<u32> {
     let needle = format!("socket:[{inode}]");
     let entries = std::fs::read_dir("/proc").ok()?;
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(MAX_PROC_PID_ENTRIES) {
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
             continue;
@@ -204,7 +253,7 @@ fn find_pid_by_socket_inode(inode: u64) -> Option<u32> {
         let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else {
             continue;
         };
-        for fd in fds.flatten() {
+        for fd in fds.flatten().take(MAX_PROC_FD_ENTRIES) {
             if let Ok(target) = std::fs::read_link(fd.path())
                 && target.to_string_lossy() == needle
             {
@@ -213,4 +262,35 @@ fn find_pid_by_socket_inode(inode: u64) -> Option<u32> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_bounded_proc_text_enforces_size_cap() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-sys-memory-bounded-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let ok_file = dir.join("ok.txt");
+        let big_file = dir.join("big.txt");
+        std::fs::write(&ok_file, "MemTotal: 1024 kB\n")
+            .unwrap_or_else(|e| panic!("write ok file: {e}"));
+        std::fs::write(&big_file, "x".repeat((MAX_SYSFS_STATE_BYTES as usize) + 32))
+            .unwrap_or_else(|e| panic!("write big file: {e}"));
+
+        let text = read_bounded_proc_text(&ok_file, MAX_SYSFS_STATE_BYTES)
+            .unwrap_or_else(|e| panic!("read ok file: {e}"));
+        assert_eq!(text, "MemTotal: 1024 kB\n");
+        assert!(read_bounded_proc_text(&big_file, MAX_SYSFS_STATE_BYTES).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
