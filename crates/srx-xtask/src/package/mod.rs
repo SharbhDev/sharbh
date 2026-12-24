@@ -23,34 +23,115 @@ use std::time::{Duration, Instant};
 
 const PACKAGE_PROBE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-pub struct BoundedCmdOutput {
-    pub status: ExitStatus,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-    pub stdout_truncated: bool,
-}
-
-fn drain_bounded_stream<R: Read>(reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
-    let cap = u64::try_from(max_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1);
-    let mut buf = Vec::new();
-    let _ = reader.take(cap).read_to_end(&mut buf);
-    if buf.len() > max_bytes {
-        buf.truncate(max_bytes);
-        (buf, true)
-    } else {
-        (buf, false)
+#[cfg(unix)]
+const UNIX_O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
     }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+#[cfg(unix)]
+const UNIX_O_NONBLOCK: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+fn open_regular_nofollow_checked(path: &Path, label: &str) -> Result<fs::File, String> {
+    let pre = fs::symlink_metadata(path)
+        .map_err(|e| format!("Cannot inspect {label} {}: {e}", path.display()))?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(format!("{label} must be a regular file (not a symlink)."));
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    let post = file
+        .metadata()
+        .map_err(|e| format!("Cannot stat opened {}: {e}", path.display()))?;
+    if !post.file_type().is_file() {
+        return Err(format!("Opened {label} is not a regular file."));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (pre.dev(), pre.ino()) != (post.dev(), post.ino()) {
+            return Err(format!("{label} changed between stat and open."));
+        }
+    }
+    Ok(file)
 }
 
-pub fn run_cmd_bounded(
+fn run_cmd_bounded_with_stdin(
     cmd: &mut Command,
+    stdin: Stdio,
     timeout: Duration,
     max_stdout: usize,
     max_stderr: usize,
 ) -> Result<BoundedCmdOutput, String> {
-    cmd.stdin(Stdio::null())
+    cmd.stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
@@ -100,6 +181,36 @@ pub fn run_cmd_bounded(
         stderr,
         stdout_truncated,
     })
+}
+
+pub struct BoundedCmdOutput {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stdout_truncated: bool,
+}
+
+fn drain_bounded_stream<R: Read>(reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let cap = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    let _ = reader.take(cap).read_to_end(&mut buf);
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+        (buf, true)
+    } else {
+        (buf, false)
+    }
+}
+
+pub fn run_cmd_bounded(
+    cmd: &mut Command,
+    timeout: Duration,
+    max_stdout: usize,
+    max_stderr: usize,
+) -> Result<BoundedCmdOutput, String> {
+    run_cmd_bounded_with_stdin(cmd, Stdio::null(), timeout, max_stdout, max_stderr)
 }
 
 pub const SUPPORTED_TRIPLES: &[&str] = &[
@@ -431,8 +542,11 @@ pub fn host_triple() -> String {
         ("aarch64", "windows") => return "aarch64-pc-windows-msvc".to_owned(),
         _ => {}
     }
-    if let Ok(out) = Command::new("rustc").arg("-vV").output()
+    let mut rustc = Command::new("rustc");
+    rustc.arg("-vV");
+    if let Ok(out) = run_cmd_bounded(&mut rustc, Duration::from_secs(15), 64 * 1024, 64 * 1024)
         && out.status.success()
+        && !out.stdout_truncated
     {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in text.lines() {
@@ -448,13 +562,13 @@ pub fn host_triple() -> String {
 }
 
 pub fn installed_rustup_targets() -> Vec<String> {
-    let Ok(out) = Command::new("rustup")
-        .args(["target", "list", "--installed"])
-        .output()
+    let mut rustup = Command::new("rustup");
+    rustup.args(["target", "list", "--installed"]);
+    let Ok(out) = run_cmd_bounded(&mut rustup, Duration::from_secs(15), 256 * 1024, 64 * 1024)
     else {
         return Vec::new();
     };
-    if !out.status.success() {
+    if !out.status.success() || out.stdout_truncated {
         return Vec::new();
     }
     String::from_utf8_lossy(&out.stdout)
@@ -713,13 +827,18 @@ pub fn sign_sha256sums_if_configured(out_dir: &Path) -> Result<(), String> {
         }
         let sums_path = out_dir.join("SHA256SUMS");
         ensure_regular_safe_path(&sums_path, "SHA256SUMS")?;
-        let status = Command::new("ssh-keygen")
+        let mut sign_cmd = Command::new("ssh-keygen");
+        sign_cmd
             .args(["-Y", "sign", "-f", &key, "-n", "file"])
-            .arg(&sums_path)
-            .status()
+            .arg(&sums_path);
+        let out = run_cmd_bounded(&mut sign_cmd, Duration::from_secs(60), 64 * 1024, 64 * 1024)
             .map_err(|e| format!("Failed to execute ssh-keygen: {e}"))?;
-        if !status.success() {
-            return Err("ssh-keygen signing failed for SHA256SUMS.".to_owned());
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(format!(
+                "ssh-keygen signing failed for SHA256SUMS: {}",
+                stderr.trim()
+            ));
         }
         println!("==> Signed {}.sig", sums_path.display());
     }
@@ -744,23 +863,36 @@ pub fn verify_sha256sums_sig(
     ensure_regular_safe_path(&sums_path, "SHA256SUMS")?;
     ensure_regular_safe_path(&sig_path, "SHA256SUMS.sig")?;
     ensure_regular_safe_path(allowed_signers, "allowed_signers")?;
-    let sums_file = fs::File::open(&sums_path)
-        .map_err(|e| format!("Cannot open {}: {e}", sums_path.display()))?;
-    let status = Command::new("ssh-keygen")
+    let sums_file = open_regular_nofollow_checked(&sums_path, "SHA256SUMS")?;
+    let mut verify_cmd = Command::new("ssh-keygen");
+    verify_cmd
         .args(["-Y", "verify", "-f"])
         .arg(allowed_signers)
         .args(["-I", principal, "-n", "file", "-s"])
-        .arg(&sig_path)
-        .stdin(Stdio::from(sums_file))
-        .status()
-        .map_err(|e| format!("Failed to execute ssh-keygen: {e}"))?;
-    if !status.success() {
+        .arg(&sig_path);
+    let out = run_cmd_bounded_with_stdin(
+        &mut verify_cmd,
+        Stdio::from(sums_file),
+        Duration::from_secs(60),
+        64 * 1024,
+        64 * 1024,
+    )
+    .map_err(|e| format!("Failed to execute ssh-keygen: {e}"))?;
+    if !out.status.success() {
         return Err("ssh-keygen signature verification failed for SHA256SUMS.".to_owned());
     }
     Ok(())
 }
 
 pub fn write_sha256sums(out_dir: &Path) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(out_dir)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(format!(
+            "Refusing to write SHA256SUMS in symlink or non-directory {}",
+            out_dir.display()
+        ));
+    }
     fs::create_dir_all(out_dir).map_err(|e| format!("Cannot create {}: {e}", out_dir.display()))?;
     let mut files = Vec::new();
     let entries =
@@ -810,9 +942,14 @@ pub fn write_sha256sums(out_dir: &Path) -> Result<(), String> {
     static SUMS_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SUMS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp_path = out_dir.join(format!(".SHA256SUMS.tmp.{}.{seq}", std::process::id()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW);
+    }
+    let mut file = opts
         .open(&tmp_path)
         .map_err(|e| format!("Cannot create {}: {e}", tmp_path.display()))?;
     if let Err(e) =
@@ -1095,22 +1232,40 @@ pub fn create_tar_zst(stage: &Path, out_archive: &Path) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
     }
+    if let Ok(meta) = fs::symlink_metadata(&abs_out)
+        && (meta.file_type().is_symlink() || meta.file_type().is_dir())
+    {
+        return Err(format!(
+            "Refusing to overwrite symlink or directory {}.",
+            abs_out.display()
+        ));
+    }
     let mut tar = Command::new("tar")
         .arg("-C")
         .arg(&abs_stage)
         .args(["-cf", "-", "."])
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to start tar: {e}"))?;
     let Some(tar_stdout) = tar.stdout.take() else {
+        let _ = tar.kill();
+        let _ = tar.wait();
         return Err("Failed to capture tar stdout.".to_owned());
     };
-    let zstd_status = Command::new("zstd")
+    let zstd_status = match Command::new("zstd")
         .args(["-19", "-f", "-q", "-o"])
         .arg(&abs_out)
         .stdin(Stdio::from(tar_stdout))
         .status()
-        .map_err(|e| format!("Failed to start zstd: {e}"))?;
+    {
+        Ok(st) => st,
+        Err(e) => {
+            let _ = tar.kill();
+            let _ = tar.wait();
+            return Err(format!("Failed to start zstd: {e}"));
+        }
+    };
     let tar_status = tar
         .wait()
         .map_err(|e| format!("Failed waiting for tar: {e}"))?;
@@ -1253,6 +1408,8 @@ pub fn set_executable_if_unix(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod bounded_cmd_tests {
     use super::drain_bounded_stream;
+    #[cfg(unix)]
+    use super::{open_regular_nofollow_checked, write_sha256sums};
 
     #[test]
     fn drain_bounded_stream_caps_output_and_flags_truncation() {
@@ -1263,5 +1420,35 @@ mod bounded_cmd_tests {
         let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"pkg-overflow"), 3);
         assert_eq!(capped, b"pkg");
         assert!(trunc_over);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_regular_nofollow_and_write_sha256sums_reject_symlinks() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("srx-pkg-mod-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dir = base.join("dist");
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let real = base.join("real.txt");
+        fs::write(&real, b"hello").unwrap_or_else(|e| panic!("write: {e}"));
+        let link_file = dir.join("link.txt");
+        symlink(&real, &link_file).unwrap_or_else(|e| panic!("symlink file: {e}"));
+
+        let open_err = open_regular_nofollow_checked(&link_file, "SHA256SUMS")
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink rejection"));
+        assert!(open_err.contains("symlink"));
+
+        let link_dir = base.join("dist-link");
+        symlink(&dir, &link_dir).unwrap_or_else(|e| panic!("symlink dir: {e}"));
+        let dir_err = write_sha256sums(&link_dir)
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink out_dir rejection"));
+        assert!(dir_err.contains("symlink"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
