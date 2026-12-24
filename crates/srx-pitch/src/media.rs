@@ -5,12 +5,36 @@ use crate::error::PitchError;
 use crate::svg_render::render_slide_frame_png;
 use srx_research::sha256::sha256_hex;
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Hard raw byte ceiling per Cloudflare Pages pitch media file (`8 MiB`).
 pub const MAX_PAGES_MEDIA_BYTES: u64 = 8 * 1024 * 1024;
+static MEDIA_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn read_temp_media_capped(path: &Path, label: &str) -> Result<Vec<u8>, PitchError> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(PitchError::ComplianceViolation(format!(
+            "Rendered media '{label}' at '{}' must be a regular non-symlink file.",
+            path.display()
+        )));
+    }
+    let file = OpenOptions::new().read(true).open(path)?;
+    let mut buf = Vec::new();
+    file.take(MAX_PAGES_MEDIA_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > MAX_PAGES_MEDIA_BYTES {
+        return Err(PitchError::BudgetExceeded(format!(
+            "Media artifact '{label}' exceeds 8 MiB ({MAX_PAGES_MEDIA_BYTES} bytes) cap."
+        )));
+    }
+    Ok(buf)
+}
 const SOFT_VIDEO_CAP_BYTES: u64 = 7_800_000;
 const VIDEO_FPS: u32 = 12;
 const XFADE_DUR: f64 = 0.40;
@@ -419,17 +443,20 @@ fn render_media_inner(
         ])?;
         encode_xfade_mp4_within_cap(&frame_paths, &actual_durations, Some(&tmp_m4a), &tmp_mp4)?;
 
+        let m4a_bytes = read_temp_media_capped(&tmp_m4a, "sharbh-pitch.m4a")?;
         audio_m4a_name = Some(write_content_addressed(
             out_dir,
             "sharbh-pitch.m4a",
-            &fs::read(&tmp_m4a)?,
+            &m4a_bytes,
         )?);
+        let opus_bytes = read_temp_media_capped(&tmp_opus, "sharbh-pitch.opus")?;
         audio_opus_name = Some(write_content_addressed(
             out_dir,
             "sharbh-pitch.opus",
-            &fs::read(&tmp_opus)?,
+            &opus_bytes,
         )?);
-        let video_mp4 = write_content_addressed(out_dir, "sharbh-pitch.mp4", &fs::read(&tmp_mp4)?)?;
+        let mp4_bytes = read_temp_media_capped(&tmp_mp4, "sharbh-pitch.mp4")?;
+        let video_mp4 = write_content_addressed(out_dir, "sharbh-pitch.mp4", &mp4_bytes)?;
         let vtt = generate_webvtt_scaled(loaded, &actual_durations);
         let captions_vtt = write_content_addressed(out_dir, "captions.vtt", vtt.as_bytes())?;
         let poster_png = write_content_addressed(out_dir, "poster.png", &poster_bytes)?;
@@ -447,7 +474,8 @@ fn render_media_inner(
     let frame_paths = write_slide_frames(loaded, work_dir, &mut poster_bytes)?;
     encode_xfade_mp4_within_cap(&frame_paths, &actual_durations, None, &tmp_mp4)?;
 
-    let video_mp4 = write_content_addressed(out_dir, "sharbh-pitch.mp4", &fs::read(&tmp_mp4)?)?;
+    let mp4_bytes = read_temp_media_capped(&tmp_mp4, "sharbh-pitch.mp4")?;
+    let video_mp4 = write_content_addressed(out_dir, "sharbh-pitch.mp4", &mp4_bytes)?;
     let vtt = generate_webvtt_scaled(loaded, &actual_durations);
     let captions_vtt = write_content_addressed(out_dir, "captions.vtt", vtt.as_bytes())?;
     let poster_png = write_content_addressed(out_dir, "poster.png", &poster_bytes)?;
@@ -625,9 +653,48 @@ pub fn write_content_addressed(
             bytes.len()
         )));
     }
+    let dir_meta = fs::symlink_metadata(out_dir)?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(PitchError::ComplianceViolation(format!(
+            "Media output dir '{}' must be a regular non-symlink directory.",
+            out_dir.display()
+        )));
+    }
     let sha = sha256_hex(bytes);
     let filename = format!("{sha}-{suffix}");
-    fs::write(out_dir.join(&filename), bytes)?;
+    let dst = out_dir.join(&filename);
+    match fs::symlink_metadata(&dst) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            return Err(PitchError::ComplianceViolation(format!(
+                "Refusing to overwrite symlink or non-regular media file '{}'.",
+                dst.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(PitchError::Io(e)),
+    }
+    let seq = MEDIA_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_name = format!(".srx-pitch-media-{}-{nanos}-{seq}", std::process::id());
+    let tmp_path = out_dir.join(tmp_name);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)?;
+    if let Err(e) = file.write_all(bytes) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(PitchError::Io(e));
+    }
+    drop(file);
+    if let Err(e) = fs::rename(&tmp_path, &dst) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(PitchError::Io(e));
+    }
     Ok(filename)
 }
 
@@ -666,4 +733,62 @@ fn run_ffmpeg(args: &[&str]) -> Result<(), PitchError> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_tmp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!("srx-pitch-media-{label}-{}-{nanos}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn write_content_addressed_and_read_temp_media_enforce_cap() {
+        let dir = unique_tmp_dir("cap");
+        let name = write_content_addressed(&dir, "captions.vtt", b"WEBVTT\n")
+            .unwrap_or_else(|e| panic!("write failed: {e}"));
+        let read_back = read_temp_media_capped(&dir.join(&name), "captions.vtt")
+            .unwrap_or_else(|e| panic!("read failed: {e}"));
+        assert_eq!(read_back, b"WEBVTT\n");
+
+        let oversized = dir.join("oversized.mp4");
+        let _ = fs::write(&oversized, vec![0u8; (MAX_PAGES_MEDIA_BYTES as usize) + 16]);
+        let res = read_temp_media_capped(&oversized, "oversized.mp4");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            matches!(res, Err(PitchError::BudgetExceeded(_))),
+            "expected BudgetExceeded for >8 MiB temp media, got {res:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_content_addressed_rejects_symlink_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_tmp_dir("symlink");
+        let payload = b"WEBVTT\n";
+        let sha = sha256_hex(payload);
+        let dst = dir.join(format!("{sha}-captions.vtt"));
+        let real = dir.join("real.vtt");
+        let _ = fs::write(&real, b"original");
+        let _ = symlink(&real, &dst);
+
+        let res = write_content_addressed(&dir, "captions.vtt", payload);
+        let preserved = fs::read(&real).ok();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            matches!(res, Err(PitchError::ComplianceViolation(_))),
+            "expected symlink target rejection, got {res:?}"
+        );
+        assert_eq!(preserved.as_deref(), Some(b"original".as_slice()));
+    }
 }
