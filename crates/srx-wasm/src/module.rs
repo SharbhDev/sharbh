@@ -68,6 +68,7 @@ pub struct ParsedWasmModule {
     func_type_indices: Vec<u32>,
     exports: BTreeMap<String, u32>,
     bodies: Vec<FuncBody>,
+    has_memory: bool,
     initial_memory_pages: u32,
     max_memory_pages: Option<u32>,
     table_elements: u32,
@@ -319,6 +320,7 @@ impl ParsedWasmModule {
         let mut func_type_indices = Vec::new();
         let mut exports = BTreeMap::new();
         let mut bodies = Vec::new();
+        let mut has_memory = false;
         let mut initial_memory_pages = 0u32;
         let mut max_memory_pages = None;
         let mut table_elements = 0u32;
@@ -481,6 +483,7 @@ impl ParsedWasmModule {
                         {
                             return Err(WasmError::MemoryLimitExceeded);
                         }
+                        has_memory = true;
                         initial_memory_pages = min;
                         max_memory_pages = max;
                     }
@@ -493,14 +496,23 @@ impl ParsedWasmModule {
                             "export count {count} exceeds {MAX_WASM_EXPORTS}"
                         )));
                     }
+                    let mut seen_export_names = BTreeSet::new();
                     for _ in 0..count {
                         let name = sr.read_string()?;
                         let desc = sr.read_u8()?;
+                        if desc > 0x03 {
+                            return Err(WasmError::InvalidModule(format!(
+                                "invalid export descriptor 0x{desc:02x}"
+                            )));
+                        }
                         let index = sr.read_leb_u32()?;
-                        if desc == 0x00 && exports.insert(name.clone(), index).is_some() {
+                        if !seen_export_names.insert(name.clone()) {
                             return Err(WasmError::InvalidModule(format!(
                                 "duplicate export name '{name}'"
                             )));
+                        }
+                        if desc == 0x00 {
+                            exports.insert(name, index);
                         }
                     }
                 }
@@ -597,6 +609,7 @@ impl ParsedWasmModule {
             func_type_indices,
             exports,
             bodies,
+            has_memory,
             initial_memory_pages,
             max_memory_pages,
             table_elements,
@@ -640,6 +653,9 @@ impl ParsedWasmModule {
         limits
             .validate()
             .map_err(|e| WasmError::InvalidModule(e.to_string()))?;
+        if self.table_elements > limits.max_table_elements {
+            return Err(WasmError::MemoryLimitExceeded);
+        }
         let func_idx = *self
             .exports
             .get(export_name)
@@ -827,8 +843,8 @@ impl ParsedWasmModule {
                     }
                 }
                 0x05 => {
-                    // else -> jump to matching end
-                    if let Some((_, _, Some(end_pc))) = blocks.pop() {
+                    // else -> jump to matching end (valid only inside an `if` block)
+                    if let Some((0x04, _, Some(end_pc))) = blocks.pop() {
                         pc = end_pc;
                     } else {
                         return Err(WasmError::InvalidModule("unmatched else".to_owned()));
@@ -923,6 +939,11 @@ impl ParsedWasmModule {
                 }
                 0x28 => {
                     // i32.load align offset
+                    if !self.has_memory {
+                        return Err(WasmError::InvalidModule(
+                            "memory load without declared memory".to_owned(),
+                        ));
+                    }
                     let mut r = Reader::new(&code[pc..]);
                     let _align = r.read_leb_u32()?;
                     let offset = r.read_leb_u32()? as usize;
@@ -942,6 +963,11 @@ impl ParsedWasmModule {
                 }
                 0x36 => {
                     // i32.store align offset
+                    if !self.has_memory {
+                        return Err(WasmError::InvalidModule(
+                            "memory store without declared memory".to_owned(),
+                        ));
+                    }
                     let mut r = Reader::new(&code[pc..]);
                     let _align = r.read_leb_u32()?;
                     let offset = r.read_leb_u32()? as usize;
@@ -961,6 +987,11 @@ impl ParsedWasmModule {
                 }
                 0x3f => {
                     // memory.size
+                    if !self.has_memory {
+                        return Err(WasmError::InvalidModule(
+                            "memory.size without declared memory".to_owned(),
+                        ));
+                    }
                     let mem_idx = *code.get(pc).ok_or_else(|| {
                         WasmError::InvalidModule("truncated memory.size".to_owned())
                     })?;
@@ -975,6 +1006,11 @@ impl ParsedWasmModule {
                 }
                 0x40 => {
                     // memory.grow
+                    if !self.has_memory {
+                        return Err(WasmError::InvalidModule(
+                            "memory.grow without declared memory".to_owned(),
+                        ));
+                    }
                     let mem_idx = *code.get(pc).ok_or_else(|| {
                         WasmError::InvalidModule("truncated memory.grow".to_owned())
                     })?;
@@ -990,6 +1026,9 @@ impl ParsedWasmModule {
                     }
                     let current_pages = memory.len() as u64 / WASM_PAGE_BYTES;
                     let next_pages = current_pages.saturating_add(delta as u64);
+                    if next_pages > u64::from(MAX_WASM_MEMORY_PAGES) {
+                        return Err(WasmError::MemoryLimitExceeded);
+                    }
                     if let Some(max_p) = self.max_memory_pages
                         && next_pages > u64::from(max_p)
                     {
@@ -1135,6 +1174,11 @@ fn find_if_targets(code: &[u8], start_pc: usize) -> Result<(Option<usize>, usize
                 skip_immediates(code, op, &mut pc)?;
             }
             0x05 if depth == 1 => {
+                if else_pc.is_some() {
+                    return Err(WasmError::InvalidModule(
+                        "duplicate else in if block".to_owned(),
+                    ));
+                }
                 else_pc = Some(pc);
             }
             0x0b => {
@@ -1341,5 +1385,72 @@ mod tests {
             WitCapability::Custom(id) if id.as_str() == "sharbh:core/ui-slot-host@2.0.0"
         ));
         Ok(())
+    }
+
+    #[test]
+    fn rejects_undeclared_memory_ops_unmatched_else_duplicate_else_and_table_overflow() {
+        // Oversized table rejected during execute_export too.
+        let tbl_mod = ParsedWasmModule::parse(&asm_fixture::oversized_table_module(99_999));
+        assert!(tbl_mod.is_ok());
+        if let Ok(m) = tbl_mod {
+            let limits = ExtensionLimits::default();
+            let mut host = NullHostDispatcher;
+            assert!(matches!(
+                m.execute_export("noop", &[], &limits, &mut host),
+                Err(WasmError::MemoryLimitExceeded)
+            ));
+        }
+
+        // Duplicate export name across distinct export kinds rejected.
+        let mut dup_exp = WASM_MAGIC.to_vec();
+        dup_exp.extend_from_slice(&[1, 4, 1, 0x60, 0, 0]); // type 0: () -> ()
+        dup_exp.extend_from_slice(&[3, 2, 1, 0]); // func 0
+        dup_exp.extend_from_slice(&[5, 3, 1, 0x00, 1]); // memory 0
+        // exports: "x" func 0, "x" memory 0
+        dup_exp.extend_from_slice(&[7, 9, 2, 1, b'x', 0x00, 0, 1, b'x', 0x02, 0]);
+        dup_exp.extend_from_slice(&[10, 4, 1, 2, 0, 0x0b]);
+        assert!(matches!(
+            ParsedWasmModule::parse(&dup_exp),
+            Err(WasmError::InvalidModule(_))
+        ));
+
+        // memory.grow without a declared memory section is rejected.
+        let mut no_mem = WASM_MAGIC.to_vec();
+        no_mem.extend_from_slice(&[1, 5, 1, 0x60, 0, 1, 0x7f]);
+        no_mem.extend_from_slice(&[3, 2, 1, 0]);
+        no_mem.extend_from_slice(&[7, 5, 1, 1, b'g', 0x00, 0]);
+        // i32.const 1; memory.grow 0; end
+        no_mem.extend_from_slice(&[10, 8, 1, 6, 0, 0x41, 1, 0x40, 0x00, 0x0b]);
+        if let Ok(m) = ParsedWasmModule::parse(&no_mem) {
+            let limits = ExtensionLimits::default();
+            let mut host = NullHostDispatcher;
+            assert!(matches!(
+                m.execute_export("g", &[], &limits, &mut host),
+                Err(WasmError::InvalidModule(_))
+            ));
+        }
+
+        // Duplicate `else` in `if` block rejected.
+        let dup_else = [0x01, 0x05, 0x01, 0x05, 0x01, 0x0b];
+        assert!(matches!(
+            find_if_targets(&dup_else, 0),
+            Err(WasmError::InvalidModule(_))
+        ));
+
+        // `else` inside a `block` (not `if`) rejected.
+        let mut bad_else = WASM_MAGIC.to_vec();
+        bad_else.extend_from_slice(&[1, 4, 1, 0x60, 0, 0]);
+        bad_else.extend_from_slice(&[3, 2, 1, 0]);
+        bad_else.extend_from_slice(&[7, 5, 1, 1, b'b', 0x00, 0]);
+        // block void; else; end; end
+        bad_else.extend_from_slice(&[10, 8, 1, 6, 0, 0x02, 0x40, 0x05, 0x0b, 0x0b]);
+        if let Ok(m) = ParsedWasmModule::parse(&bad_else) {
+            let limits = ExtensionLimits::default();
+            let mut host = NullHostDispatcher;
+            assert!(matches!(
+                m.execute_export("b", &[], &limits, &mut host),
+                Err(WasmError::InvalidModule(_))
+            ));
+        }
     }
 }
