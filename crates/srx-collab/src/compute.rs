@@ -780,6 +780,11 @@ impl DaemonBridgeMeshFrameHandler {
         }
     }
 
+    /// Returns the configured local worker UDS socket path.
+    pub fn worker_sock(&self) -> &Path {
+        &self.worker_sock
+    }
+
     #[cfg(unix)]
     fn forward_worker_rpc(&self, kind: u16, payload: Vec<u8>) -> Result<Vec<u8>, CollabError> {
         validate_worker_sock_path(&self.worker_sock)?;
@@ -1738,6 +1743,11 @@ impl StageWorkerBridgeTensorFrameHandler {
     /// Creates a bridge handler targeting a local `SRXT` stage-worker Unix domain socket.
     pub fn new(tensor_sock: PathBuf) -> Self {
         Self { tensor_sock }
+    }
+
+    /// Returns the configured local tensor stage-worker UDS socket path.
+    pub fn tensor_sock(&self) -> &Path {
+        &self.tensor_sock
     }
 
     #[cfg(unix)]
