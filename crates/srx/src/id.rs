@@ -13,7 +13,7 @@ use srx_proto::{
     IdLogKind, SignerRole, SurfaceKind, VAULT_MASK_ALL_V020, VAULT_MASK_DISPLAY, VaultId,
 };
 use srx_store::{IdentityRootRow, IdentityStore};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -230,33 +230,65 @@ fn fill_random_32() -> Result<Zeroizing<[u8; 32]>, String> {
 }
 
 fn load_or_create_admin_key(state_dir: &Path) -> Result<SigningKey, String> {
+    let dir_meta = fs::symlink_metadata(state_dir).map_err(|e| {
+        ste_err(
+            "Cannot inspect state directory",
+            &format!("Metadata lookup failed with {e}"),
+            "Pass a valid --state-dir path",
+        )
+    })?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(ste_err(
+            "Invalid state directory",
+            "The state directory must be a non-symlink directory",
+            "Pass a non-symlink --state-dir path",
+        ));
+    }
+
     let path = admin_seed_path(state_dir);
-    if path.is_file() {
-        let bytes = fs::read(&path).map_err(|e| {
-            ste_err(
-                "Cannot read admin key",
-                &format!("Read failed with {e}"),
+    match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(ste_err(
+                    "Cannot read admin key",
+                    "The admin seed path must be a regular non-symlink file",
+                    "Remove the invalid file and run srx id init again",
+                ));
+            }
+            let bytes = Zeroizing::new(
+                srx_sys::read_regular_file_capped(&path, 32, "identity admin seed").map_err(
+                    |e| {
+                        ste_err(
+                            "Cannot read admin key",
+                            &format!("Read failed with {e}"),
+                            "Check file permissions on state directory",
+                        )
+                    },
+                )?,
+            );
+            if bytes.len() != 32 {
+                return Err(ste_err(
+                    "Admin key corrupt",
+                    "The stored seed length is not 32 bytes",
+                    "Run srx id unlink and initialize a new SrxId",
+                ));
+            }
+            let mut arr = Zeroizing::new([0u8; 32]);
+            arr.copy_from_slice(&bytes);
+            return Ok(SigningKey::from_bytes(&arr));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(ste_err(
+                "Cannot inspect admin key",
+                &format!("Metadata lookup failed with {err}"),
                 "Check file permissions on state directory",
-            )
-        })?;
-        let arr: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
-            ste_err(
-                "Admin key corrupt",
-                "The stored seed length is not 32 bytes",
-                "Run srx id unlink and initialize a new SrxId",
-            )
-        })?;
-        return Ok(SigningKey::from_bytes(&arr));
+            ));
+        }
     }
+
     let seed = fill_random_32()?;
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(&path).map_err(|e| {
+    let mut file = srx_sys::open_new_private_file(&path, "identity admin seed").map_err(|e| {
         ste_err(
             "Cannot write admin key",
             &format!("File create failed with {e}"),
@@ -268,6 +300,13 @@ fn load_or_create_admin_key(state_dir: &Path) -> Result<SigningKey, String> {
             "Cannot write admin key",
             &format!("Write failed with {e}"),
             "Free disk space and retry",
+        )
+    })?;
+    file.sync_all().map_err(|e| {
+        ste_err(
+            "Cannot sync admin key",
+            &format!("Disk sync failed with {e}"),
+            "Verify disk health and retry",
         )
     })?;
     Ok(SigningKey::from_bytes(&seed))
@@ -726,4 +765,55 @@ fn revoke_device(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_or_create_admin_key_roundtrips_and_rejects_oversize_and_symlinks() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-id-admin-seed-test-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let first =
+            load_or_create_admin_key(&dir).unwrap_or_else(|e| panic!("create admin key: {e}"));
+        let second =
+            load_or_create_admin_key(&dir).unwrap_or_else(|e| panic!("reload admin key: {e}"));
+        assert_eq!(first.verifying_key(), second.verifying_key());
+
+        let seed_path = admin_seed_path(&dir);
+        fs::write(&seed_path, [0xABu8; 64]).unwrap_or_else(|e| panic!("write oversize: {e}"));
+        assert!(load_or_create_admin_key(&dir).is_err());
+
+        #[cfg(unix)]
+        {
+            let outside = dir.join("outside.seed");
+            fs::write(&outside, [0x42u8; 32]).unwrap_or_else(|e| panic!("write outside: {e}"));
+            let _ = fs::remove_file(&seed_path);
+            std::os::unix::fs::symlink(&outside, &seed_path)
+                .unwrap_or_else(|e| panic!("symlink seed: {e}"));
+            assert!(load_or_create_admin_key(&dir).is_err());
+
+            let link_dir = std::env::temp_dir().join(format!(
+                "srx-id-admin-seed-link-{}-{nanos}",
+                std::process::id()
+            ));
+            let _ = fs::remove_file(&link_dir);
+            std::os::unix::fs::symlink(&dir, &link_dir)
+                .unwrap_or_else(|e| panic!("symlink dir: {e}"));
+            assert!(load_or_create_admin_key(&link_dir).is_err());
+            let _ = fs::remove_file(&link_dir);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
