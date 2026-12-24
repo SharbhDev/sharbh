@@ -1,16 +1,22 @@
-use srx_track::extract::{collect_dossier_paths, sanitize_cell};
+use srx_track::extract::sanitize_cell;
 use srx_track::json::JsonValue;
 use srx_track::model::{
     ItemKind, ItemOrigin, ItemStatus, LEDGER_REL_PATH, Ledger, PollTier, SourceEntry, TrackedItem,
-    UNIFIED_REL_PATH,
 };
 use srx_track::poll::{PollOptions, poll_into_ledger};
 use srx_track::render::render_unified_markdown;
 use srx_track::yaml::{parse_yaml, to_yaml_pretty};
-use srx_track::{add_manual_item, render_repo, scan_repo, update_item_status};
+use srx_track::{add_manual_item, update_item_status};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+
+#[cfg(unix)]
+use srx_track::extract::collect_dossier_paths;
+#[cfg(unix)]
+use srx_track::model::UNIFIED_REL_PATH;
+#[cfg(unix)]
+use srx_track::{render_repo, scan_repo};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
