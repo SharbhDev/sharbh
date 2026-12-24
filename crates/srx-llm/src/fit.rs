@@ -1445,6 +1445,23 @@ fn run_cmd_stdout_bounded(
     String::from_utf8(stdout).ok()
 }
 
+#[cfg(any(target_os = "linux", test))]
+const MAX_PROC_MEMINFO_BYTES: u64 = 128 * 1024;
+
+#[cfg(any(target_os = "linux", test))]
+fn read_bounded_proc_text(path: &Path, max_bytes: u64) -> Option<String> {
+    use std::io::Read as _;
+
+    let file = File::open(path).ok()?;
+    let cap = max_bytes.saturating_add(1);
+    let mut buf = Vec::with_capacity(usize::try_from(max_bytes.min(8 * 1024)).unwrap_or(0));
+    file.take(cap).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
 fn run_cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
     run_cmd_stdout_bounded(bin, args, PROBE_CMD_TIMEOUT, MAX_PROBE_STDOUT_BYTES)
 }
@@ -1524,8 +1541,7 @@ pub fn detect_hardware() -> HardwareProfile {
     {
         let total_ram_mib = probed_total_ram_mib
             .or_else(|| {
-                std::fs::read_to_string("/proc/meminfo")
-                    .ok()
+                read_bounded_proc_text(Path::new("/proc/meminfo"), MAX_PROC_MEMINFO_BYTES)
                     .and_then(|s| parse_proc_meminfo_total_mib(&s))
             })
             .unwrap_or(fallback_total_ram_mib);
@@ -3426,5 +3442,26 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn read_bounded_proc_text_enforces_size_cap() {
+        let small = tmp_path("meminfo-ok");
+        let big = tmp_path("meminfo-big");
+        std::fs::write(&small, "MemTotal: 16384 kB\n")
+            .unwrap_or_else(|e| panic!("write small meminfo: {e}"));
+        std::fs::write(
+            &big,
+            "x".repeat((super::MAX_PROC_MEMINFO_BYTES as usize) + 64),
+        )
+        .unwrap_or_else(|e| panic!("write big meminfo: {e}"));
+
+        let text = super::read_bounded_proc_text(&small, super::MAX_PROC_MEMINFO_BYTES)
+            .unwrap_or_else(|| panic!("expected bounded meminfo"));
+        assert_eq!(parse_proc_meminfo_total_mib(&text), Some(16));
+        assert!(super::read_bounded_proc_text(&big, super::MAX_PROC_MEMINFO_BYTES).is_none());
+
+        let _ = std::fs::remove_file(&small);
+        let _ = std::fs::remove_file(&big);
     }
 }
