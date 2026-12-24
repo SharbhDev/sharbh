@@ -142,6 +142,19 @@ pub fn validate_cli_path(label: &str, path: &Path) -> Result<(), SiteError> {
     Ok(())
 }
 
+fn validate_cli_token(label: &str, value: &str) -> Result<(), SiteError> {
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_bidi_override(c))
+    {
+        return Err(SiteError::CliUsage(format!(
+            "Invalid value for '{label}': must be non-empty without whitespace, control, or BiDi chars."
+        )));
+    }
+    Ok(())
+}
+
 pub fn validate_origin(origin: &str) -> Result<(), SiteError> {
     if origin.is_empty()
         || origin.len() > 256
@@ -207,6 +220,11 @@ pub fn validate_origin(origin: &str) -> Result<(), SiteError> {
         )));
     }
     if let Some(port_str) = port_opt {
+        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(SiteError::CliUsage(format!(
+                "Origin has invalid port '{port_str}': '{origin}'."
+            )));
+        }
         let Ok(port) = port_str.parse::<u16>() else {
             return Err(SiteError::CliUsage(format!(
                 "Origin has invalid port '{port_str}': '{origin}'."
@@ -225,6 +243,7 @@ pub fn validate_base_path(base_path: &str) -> Result<(), SiteError> {
     if base_path.is_empty()
         || base_path.len() > 128
         || !base_path.starts_with('/')
+        || base_path.starts_with("//")
         || base_path.contains("..")
         || base_path.contains(['\\', '?', '#'])
         || base_path
@@ -335,6 +354,7 @@ fn parse_build(args: &[String]) -> Result<Command, SiteError> {
     validate_origin(&resolved_origin)?;
     validate_base_path(&resolved_base_path)?;
     validate_cli_path("--repo", &repo)?;
+    validate_cli_path("--out", &resolved_out)?;
     if let Some(ref p) = release_manifest {
         validate_cli_path("--release-manifest", p)?;
     }
@@ -514,6 +534,14 @@ fn parse_deploy(args: &[String]) -> Result<Command, SiteError> {
     let resolved_project = project
         .filter(|p| !p.trim().is_empty())
         .ok_or_else(|| SiteError::CliUsage("deploy requires '--project <name>'.".to_owned()))?;
+    validate_cli_token("--project", &resolved_project)?;
+    validate_cli_token("--branch", &branch)?;
+    if let Some(ref acc) = account_id {
+        validate_cli_token("--account-id", acc)?;
+    }
+    if let Some(ref sha) = commit_hash {
+        validate_cli_token("--commit-hash", sha)?;
+    }
 
     Ok(Command::Deploy(DeployOptions {
         dir: resolved_dir,
@@ -523,4 +551,45 @@ fn parse_deploy(args: &[String]) -> Result<Command, SiteError> {
         commit_hash,
         dry_run,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_validation_blocks_protocol_relative_signed_port_and_deploy_injection() {
+        assert!(validate_base_path("//evil.example").is_err());
+        assert!(validate_origin("https://sharbh.dev:+80").is_err());
+        assert!(validate_origin("https://sharbh.dev:443").is_ok());
+
+        let bad_out = vec![
+            "build".to_owned(),
+            "--target".to_owned(),
+            "website".to_owned(),
+            "--out".to_owned(),
+            "dist\u{202E}x".to_owned(),
+        ];
+        assert!(parse_args(&bad_out).is_err());
+
+        let bad_deploy_project = vec![
+            "deploy".to_owned(),
+            "--dir".to_owned(),
+            "dist".to_owned(),
+            "--project".to_owned(),
+            "sharbh\r\nX-Injected: 1".to_owned(),
+        ];
+        assert!(parse_args(&bad_deploy_project).is_err());
+
+        let bad_deploy_branch = vec![
+            "deploy".to_owned(),
+            "--dir".to_owned(),
+            "dist".to_owned(),
+            "--project".to_owned(),
+            "sharbh-site".to_owned(),
+            "--branch".to_owned(),
+            "main\u{202E}evil".to_owned(),
+        ];
+        assert!(parse_args(&bad_deploy_branch).is_err());
+    }
 }
