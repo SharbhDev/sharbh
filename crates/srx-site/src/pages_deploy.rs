@@ -4,7 +4,7 @@ use std::env;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command as ProcessCommand, Stdio};
+use std::process::Command as ProcessCommand;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -732,40 +732,39 @@ fn validate_secret_token(token: &str, label: &str) -> Result<(), SiteError> {
 
 fn run_curl(token: &str, args: &[String], context: &str) -> Result<String, SiteError> {
     validate_secret_token(token, "authorization token")?;
-    let mut child = ProcessCommand::new("curl")
-        .args([
-            "-fsS",
-            "--retry",
-            "4",
-            "--retry-delay",
-            "2",
-            "--retry-all-errors",
-            "--connect-timeout",
-            "15",
-            "--max-time",
-            "120",
-            "-K",
-            "-",
-        ])
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| SiteError::DeployFailure(format!("Failed to execute curl: {err}")))?;
+    let mut cmd = ProcessCommand::new("curl");
+    cmd.args([
+        "-q",
+        "-fsS",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--retry",
+        "4",
+        "--retry-delay",
+        "2",
+        "--retry-all-errors",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "120",
+        "-K",
+        "-",
+    ])
+    .args(args);
 
-    if let Some(mut stdin) = child.stdin.take() {
-        let cfg = format!("header = \"Authorization: Bearer {token}\"\n");
-        stdin.write_all(cfg.as_bytes()).map_err(|err| {
-            SiteError::DeployFailure(format!("Failed to send curl config: {err}"))
-        })?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .map_err(|err| SiteError::DeployFailure(format!("Failed waiting for curl: {err}")))?;
+    let cfg = format!("header = \"Authorization: Bearer {token}\"\n");
+    let output = crate::run_command_bounded(
+        &mut cmd,
+        Some(cfg.as_bytes()),
+        crate::CURL_CMD_TIMEOUT,
+        crate::MAX_CMD_STDOUT_BYTES,
+        crate::MAX_CMD_STDERR_BYTES,
+    )
+    .map_err(|err| SiteError::DeployFailure(format!("Failed to execute curl: {err}")))?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = String::from_utf8_lossy(&output.stderr).replace(token, "[REDACTED]");
         let snippet: String = stderr.chars().take(MAX_ERROR_BODY_CHARS).collect();
         return Err(SiteError::DeployFailure(format!(
             "{context} failed ({}): {snippet}",

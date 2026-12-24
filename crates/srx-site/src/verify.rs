@@ -952,14 +952,20 @@ fn verify_arcade_script_tag(
 }
 
 fn count_repo_js_files(repo_root: &Path) -> Result<usize, SiteError> {
-    if repo_root.join(".git").exists()
-        && let Ok(out) = crate::hardened_git_cmd(repo_root)
-            .args(["ls-files", "*.js"])
-            .output()
-        && out.status.success()
-    {
-        let text = String::from_utf8_lossy(&out.stdout);
-        return Ok(text.lines().filter(|l| !l.trim().is_empty()).count());
+    if repo_root.join(".git").exists() {
+        let mut cmd = crate::hardened_git_cmd(repo_root);
+        cmd.args(["ls-files", "*.js"]);
+        if let Ok(out) = crate::run_command_bounded(
+            &mut cmd,
+            None,
+            crate::GIT_CMD_TIMEOUT,
+            crate::MAX_CMD_STDOUT_BYTES,
+            crate::MAX_CMD_STDERR_BYTES,
+        ) && out.status.success()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            return Ok(text.lines().filter(|l| !l.trim().is_empty()).count());
+        }
     }
     Ok(0)
 }

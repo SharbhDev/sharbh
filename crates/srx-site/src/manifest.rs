@@ -134,10 +134,15 @@ pub fn resolve_git_sha(repo_root: &Path) -> String {
             return trimmed.to_owned();
         }
     }
-    if let Ok(output) = crate::hardened_git_cmd(repo_root)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        && output.status.success()
+    let mut cmd = crate::hardened_git_cmd(repo_root);
+    cmd.args(["rev-parse", "HEAD"]);
+    if let Ok(output) = crate::run_command_bounded(
+        &mut cmd,
+        None,
+        crate::GIT_CMD_TIMEOUT,
+        4_096,
+        crate::MAX_CMD_STDERR_BYTES,
+    ) && output.status.success()
         && let Ok(text) = String::from_utf8(output.stdout)
     {
         let trimmed = text.trim();
