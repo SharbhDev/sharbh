@@ -84,6 +84,29 @@ const UNIX_O_NOFOLLOW: i32 = 0o400000;
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0;
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0o4000;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
 /// Owner-only JSON entry read from `<state_dir>/mcp-servers.json`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -421,12 +444,19 @@ fn load_mcp_entries(state_dir: &std::path::Path) -> Result<Vec<McpServerConfigEn
     if !check_regular_non_symlink(&path, MCP_CONFIG_FILENAME)? {
         return Ok(Vec::new());
     }
+    let pre_meta = std::fs::symlink_metadata(&path)
+        .map_err(|e| DaemonError::Io(format!("stat {MCP_CONFIG_FILENAME}: {e}")))?;
+    if pre_meta.file_type().is_symlink() || !pre_meta.file_type().is_file() {
+        return Err(DaemonError::BadRequest(format!(
+            "{MCP_CONFIG_FILENAME} must be a regular non-symlink file"
+        )));
+    }
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
     }
     let mut file = opts
         .open(&path)
@@ -441,7 +471,12 @@ fn load_mcp_entries(state_dir: &std::path::Path) -> Result<Vec<McpServerConfigEn
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (meta.dev(), meta.ino()) != (pre_meta.dev(), pre_meta.ino()) {
+            return Err(DaemonError::BadRequest(format!(
+                "{MCP_CONFIG_FILENAME} changed between stat and open"
+            )));
+        }
         if (meta.permissions().mode() & 0o022) != 0 {
             return Err(DaemonError::BadRequest(format!(
                 "{MCP_CONFIG_FILENAME} must not be group- or world-writable"
@@ -1502,5 +1537,48 @@ impl DaemonRuntime {
             error: error_msg,
             stderr_tail,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_mcp_entries_handles_missing_valid_and_symlink_config() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("srxd-mcp-diag-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            panic!("mkdir failed: {e}");
+        }
+        assert!(matches!(load_mcp_entries(&dir), Ok(v) if v.is_empty()));
+
+        let cfg = dir.join(MCP_CONFIG_FILENAME);
+        if let Err(e) = std::fs::write(&cfg, b"[]") {
+            panic!("write failed: {e}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o600));
+        }
+        assert!(matches!(load_mcp_entries(&dir), Ok(v) if v.is_empty()));
+
+        #[cfg(unix)]
+        {
+            let target = dir.join("real.json");
+            let _ = std::fs::write(&target, b"[]");
+            let _ = std::fs::remove_file(&cfg);
+            if let Err(e) = std::os::unix::fs::symlink(&target, &cfg) {
+                panic!("symlink failed: {e}");
+            }
+            assert!(load_mcp_entries(&dir).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
