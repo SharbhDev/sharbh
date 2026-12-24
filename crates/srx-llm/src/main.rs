@@ -3436,7 +3436,7 @@ mod serve_impl {
     }
 }
 
-#[cfg(any(all(feature = "local-infer", unix), test))]
+#[cfg(all(unix, any(feature = "local-infer", test)))]
 fn parse_strict_kv_quant_flag(args: &[String]) -> Result<Option<srx_llm::KvQuantMode>, String> {
     match parse_flag_val(args, "--kv-quant")? {
         Some(raw) => {
