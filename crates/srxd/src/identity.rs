@@ -127,17 +127,143 @@ fn fill_csprng_32() -> Result<Zeroizing<[u8; 32]>, DaemonError> {
     Ok(buf)
 }
 
+#[cfg(unix)]
+const fn unix_o_nofollow_flag() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock_flag() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn read_private_seed(path: &Path) -> Result<Zeroizing<[u8; 32]>, DaemonError> {
+    use std::io::Read;
+
+    let link_meta = std::fs::symlink_metadata(path)
+        .map_err(|e| DaemonError::Io(format!("stat admin seed: {e}")))?;
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+        return Err(DaemonError::Io(
+            "admin seed path must be a regular non-symlink file".to_owned(),
+        ));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow_flag() | unix_o_nonblock_flag());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| DaemonError::Io(format!("open admin seed: {e}")))?;
+    let file_meta = file
+        .metadata()
+        .map_err(|e| DaemonError::Io(format!("fstat admin seed: {e}")))?;
+    if !file_meta.file_type().is_file() {
+        return Err(DaemonError::Io(
+            "opened admin seed is not a regular file".to_owned(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (file_meta.dev(), file_meta.ino()) != (link_meta.dev(), link_meta.ino()) {
+            return Err(DaemonError::Io(
+                "admin seed changed between stat and open".to_owned(),
+            ));
+        }
+    }
+    let mut raw = Zeroizing::new(Vec::with_capacity(33));
+    file.take(33)
+        .read_to_end(&mut raw)
+        .map_err(|e| DaemonError::Io(format!("read admin seed: {e}")))?;
+    if raw.len() != 32 {
+        return Err(DaemonError::Store("corrupt admin seed length".to_owned()));
+    }
+    let mut arr = Zeroizing::new([0u8; 32]);
+    arr.copy_from_slice(&raw);
+    Ok(arr)
+}
+
 /// Loads or deterministically derives the local daemon delegated DeviceAdmin signing key.
 fn host_admin_key(state_dir: &Path) -> Result<SigningKey, DaemonError> {
+    let dir_meta = std::fs::symlink_metadata(state_dir)
+        .map_err(|e| DaemonError::Io(format!("stat identity state dir: {e}")))?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(DaemonError::Io(
+            "identity state dir must be a non-symlink directory".to_owned(),
+        ));
+    }
     let key_path = state_dir.join(".identity-admin.seed");
-    if key_path.is_file() {
-        let raw = std::fs::read(&key_path)
-            .map_err(|e| DaemonError::Io(format!("read admin seed: {e}")))?;
-        let arr: [u8; 32] = raw
-            .as_slice()
-            .try_into()
-            .map_err(|_| DaemonError::Store("corrupt admin seed length".to_owned()))?;
-        return Ok(SigningKey::from_bytes(&arr));
+    match std::fs::symlink_metadata(&key_path) {
+        Ok(_) => {
+            let seed = read_private_seed(&key_path)?;
+            return Ok(SigningKey::from_bytes(&seed));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(DaemonError::Io(format!("stat admin seed: {err}")));
+        }
     }
     let seed = fill_csprng_32()?;
     write_private_seed(&key_path, &seed)?;
@@ -151,11 +277,20 @@ fn write_private_seed(path: &Path, bytes: &[u8; 32]) -> Result<(), DaemonError> 
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600)
+            .custom_flags(unix_o_nofollow_flag() | unix_o_nonblock_flag());
     }
     let mut file = opts
         .open(path)
         .map_err(|e| DaemonError::Io(format!("create private seed failed: {e}")))?;
+    let file_meta = file
+        .metadata()
+        .map_err(|e| DaemonError::Io(format!("fstat private seed failed: {e}")))?;
+    if !file_meta.file_type().is_file() {
+        return Err(DaemonError::Io(
+            "created private seed is not a regular file".to_owned(),
+        ));
+    }
     file.write_all(bytes)
         .map_err(|e| DaemonError::Io(format!("write private seed failed: {e}")))?;
     file.sync_all()
@@ -756,5 +891,54 @@ impl DaemonRuntime {
             synced_vaults,
             failure_code: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_admin_key_roundtrips_and_rejects_oversize_and_symlinks() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srxd-identity-admin-seed-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let first = host_admin_key(&dir).unwrap_or_else(|e| panic!("create admin key: {e}"));
+        let second = host_admin_key(&dir).unwrap_or_else(|e| panic!("reload admin key: {e}"));
+        assert_eq!(first.verifying_key(), second.verifying_key());
+
+        let seed_path = dir.join(".identity-admin.seed");
+        std::fs::write(&seed_path, [0x5Au8; 64]).unwrap_or_else(|e| panic!("write oversize: {e}"));
+        assert!(host_admin_key(&dir).is_err());
+
+        #[cfg(unix)]
+        {
+            let outside = dir.join("outside.seed");
+            std::fs::write(&outside, [0x24u8; 32]).unwrap_or_else(|e| panic!("write outside: {e}"));
+            let _ = std::fs::remove_file(&seed_path);
+            std::os::unix::fs::symlink(&outside, &seed_path)
+                .unwrap_or_else(|e| panic!("symlink seed: {e}"));
+            assert!(host_admin_key(&dir).is_err());
+
+            let link_dir = std::env::temp_dir().join(format!(
+                "srxd-identity-admin-seed-link-{}-{nanos}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&link_dir);
+            std::os::unix::fs::symlink(&dir, &link_dir)
+                .unwrap_or_else(|e| panic!("symlink dir: {e}"));
+            assert!(host_admin_key(&link_dir).is_err());
+            let _ = std::fs::remove_file(&link_dir);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
