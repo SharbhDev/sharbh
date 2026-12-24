@@ -44,6 +44,22 @@ const REQUIRED_RECEIPT_FIELDS: &[&str] = &[
 
 pub const RECENT_CUTOFF_YEAR: u16 = 2025;
 const MAX_WALK_DEPTH: usize = 64;
+const MAX_WALK_ENTRIES: usize = 16_384;
+
+fn open_real_dir_entries(dir: &Path) -> Result<Option<fs::ReadDir>, String> {
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("failed to stat {}: {e}", dir.display())),
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "refusing symlinked research directory: {}",
+            dir.display()
+        )),
+        Ok(meta) if !meta.file_type().is_dir() => Ok(None),
+        Ok(_) => fs::read_dir(dir)
+            .map(Some)
+            .map_err(|e| format!("failed to read {}: {e}", dir.display())),
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ResearchCheckOptions {
@@ -605,13 +621,12 @@ fn check_research_dir(
     violations: &mut Vec<Violation>,
 ) -> Result<(), String> {
     let dir = root.join("research");
-    if !dir.is_dir() {
+    let Some(entries) = open_real_dir_entries(&dir)? else {
         return Ok(());
-    }
-    walk_for_pdfs(&dir, root, 0, violations)?;
-    let entries =
-        fs::read_dir(&dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
-    for entry in entries {
+    };
+    let mut visited_entries = 0usize;
+    walk_for_pdfs(&dir, root, 0, &mut visited_entries, violations)?;
+    for entry in entries.take(MAX_WALK_ENTRIES) {
         let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
         let ft = entry
             .file_type()
@@ -641,6 +656,7 @@ fn walk_for_pdfs(
     dir: &Path,
     root: &Path,
     depth: usize,
+    visited_entries: &mut usize,
     violations: &mut Vec<Violation>,
 ) -> Result<(), String> {
     if depth > MAX_WALK_DEPTH {
@@ -652,6 +668,13 @@ fn walk_for_pdfs(
     let entries =
         fs::read_dir(dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
     for entry in entries {
+        if *visited_entries >= MAX_WALK_ENTRIES {
+            return Err(format!(
+                "directory entry traversal exceeded {MAX_WALK_ENTRIES} at {}",
+                dir.display()
+            ));
+        }
+        *visited_entries = visited_entries.saturating_add(1);
         let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
         let ft = entry
             .file_type()
@@ -661,7 +684,7 @@ fn walk_for_pdfs(
         }
         let path = entry.path();
         if ft.is_dir() {
-            walk_for_pdfs(&path, root, depth + 1, violations)?;
+            walk_for_pdfs(&path, root, depth + 1, visited_entries, violations)?;
         } else if ft.is_file()
             && path
                 .extension()
@@ -725,12 +748,10 @@ fn check_bare_arxiv_in_research(
     violations: &mut Vec<Violation>,
 ) -> Result<(), String> {
     let dir = root.join("research");
-    if !dir.is_dir() {
+    let Some(entries) = open_real_dir_entries(&dir)? else {
         return Ok(());
-    }
-    let entries =
-        fs::read_dir(&dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
-    for entry in entries {
+    };
+    for entry in entries.take(MAX_WALK_ENTRIES) {
         let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
         let ft = entry
             .file_type()
@@ -859,13 +880,11 @@ pub fn audit_repo_citations(root: &Path) -> Result<(usize, Vec<Violation>), Stri
 
     for dir_name in ["adr", "specs", "features", "principles", "design"] {
         let dir = root.join(dir_name);
-        if !dir.is_dir() {
+        let Some(entries) = open_real_dir_entries(&dir)? else {
             continue;
-        }
-        let entries =
-            fs::read_dir(&dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
+        };
         let mut dir_files = Vec::new();
-        for entry in entries {
+        for entry in entries.take(MAX_WALK_ENTRIES) {
             let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
             let ft = entry
                 .file_type()
@@ -1111,13 +1130,11 @@ pub fn audit_repo_coverage_with_options(
 
     for dir_name in ["adr", "specs", "features", "principles", "design"] {
         let dir = root.join(dir_name);
-        if !dir.is_dir() {
+        let Some(entries) = open_real_dir_entries(&dir)? else {
             continue;
-        }
-        let entries =
-            fs::read_dir(&dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
+        };
         let mut dir_files = Vec::new();
-        for entry in entries {
+        for entry in entries.take(MAX_WALK_ENTRIES) {
             let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
             let ft = entry
                 .file_type()
@@ -1315,4 +1332,42 @@ fn scan_doi_end(after: &str) -> usize {
         }
     }
     after.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walk_for_pdfs_enforces_entry_cap_and_rejects_symlink_dir() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "srx-research-check-cap-{}-{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(dir.join("empty-subdir")) {
+            panic!("mkdir failed: {e}");
+        }
+
+        let mut visited = MAX_WALK_ENTRIES;
+        let mut violations = Vec::new();
+        assert!(walk_for_pdfs(&dir, &dir, 0, &mut visited, &mut violations).is_err());
+
+        let missing = dir.join("does-not-exist");
+        assert!(matches!(open_real_dir_entries(&missing), Ok(None)));
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("symlink-research");
+            if let Err(e) = std::os::unix::fs::symlink(&dir, &link) {
+                panic!("symlink failed: {e}");
+            }
+            assert!(open_real_dir_entries(&link).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
