@@ -8,6 +8,26 @@ const PROBE_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3)
 const MAX_PROBE_STDOUT_BYTES: usize = 64 * 1024;
 #[cfg(any(target_os = "macos", test))]
 const PROBE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+#[cfg(any(target_os = "linux", test))]
+const MAX_SYSFS_STATE_BYTES: u64 = 4 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_PROC_ROUTE_BYTES: u64 = 512 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_SYSFS_DIR_ENTRIES: usize = 1_024;
+
+#[cfg(any(target_os = "linux", test))]
+fn read_bounded_sys_text(path: &std::path::Path, max_bytes: u64) -> Option<String> {
+    use std::io::Read as _;
+
+    let file = std::fs::File::open(path).ok()?;
+    let cap = max_bytes.saturating_add(1);
+    let mut buf = Vec::with_capacity(usize::try_from(max_bytes.min(8 * 1024)).unwrap_or(0));
+    file.take(cap).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
 
 #[cfg(any(target_os = "macos", test))]
 fn drain_bounded_stdout<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
@@ -169,9 +189,9 @@ pub fn probe_host_radio_advisory() -> HostRadioProbe {
             return HostRadioProbe::Partial;
         };
         let mut saw_any = false;
-        for entry in entries.flatten() {
+        for entry in entries.flatten().take(MAX_SYSFS_DIR_ENTRIES) {
             let state_path = entry.path().join("state");
-            if let Ok(raw) = std::fs::read_to_string(state_path) {
+            if let Some(raw) = read_bounded_sys_text(&state_path, MAX_SYSFS_STATE_BYTES) {
                 saw_any = true;
                 if raw.trim() == "1" {
                     return HostRadioProbe::Active;
@@ -196,12 +216,14 @@ pub fn has_active_non_loopback_iface() -> bool {
     let Ok(entries) = std::fs::read_dir("/sys/class/net") else {
         return false;
     };
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(MAX_SYSFS_DIR_ENTRIES) {
         let name = entry.file_name();
         if name == "lo" {
             continue;
         }
-        if let Ok(state) = std::fs::read_to_string(entry.path().join("operstate")) {
+        if let Some(state) =
+            read_bounded_sys_text(&entry.path().join("operstate"), MAX_SYSFS_STATE_BYTES)
+        {
             let trimmed = state.trim();
             if trimmed == "up" || trimmed == "unknown" {
                 return true;
@@ -214,7 +236,10 @@ pub fn has_active_non_loopback_iface() -> bool {
 /// Checks Linux IPv4 routing table for non-loopback default routes (`0.0.0.0/0`).
 #[cfg(target_os = "linux")]
 pub fn has_default_ipv4_route() -> bool {
-    let Ok(contents) = std::fs::read_to_string("/proc/net/route") else {
+    let Some(contents) = read_bounded_sys_text(
+        std::path::Path::new("/proc/net/route"),
+        MAX_PROC_ROUTE_BYTES,
+    ) else {
         return false;
     };
     contents.lines().skip(1).any(|line| {
@@ -226,7 +251,10 @@ pub fn has_default_ipv4_route() -> bool {
 /// Checks Linux IPv6 routing table for non-loopback default routes (`::/0`).
 #[cfg(target_os = "linux")]
 pub fn has_default_ipv6_route() -> bool {
-    let Ok(contents) = std::fs::read_to_string("/proc/net/ipv6_route") else {
+    let Some(contents) = read_bounded_sys_text(
+        std::path::Path::new("/proc/net/ipv6_route"),
+        MAX_PROC_ROUTE_BYTES,
+    ) else {
         return false;
     };
     contents.lines().any(|line| {
@@ -275,9 +303,9 @@ fn macos_route_has_non_loopback_default(args: &[&str]) -> bool {
 
 #[cfg(target_os = "linux")]
 fn probe_linux() -> HostSandboxProbe {
-    let kernel_version = std::fs::read_to_string("/proc/version")
-        .ok()
-        .map(|s| s.trim().to_owned());
+    let kernel_version =
+        read_bounded_sys_text(std::path::Path::new("/proc/version"), MAX_SYSFS_STATE_BYTES)
+            .map(|s| s.trim().to_owned());
     let has_kvm = std::path::Path::new("/dev/kvm").exists()
         && std::fs::OpenOptions::new()
             .read(true)
@@ -286,9 +314,11 @@ fn probe_linux() -> HostSandboxProbe {
             .is_ok();
     let landlock_abi = detect_landlock_abi();
     let has_bwrap = fixed_system_executable(&["/usr/bin/bwrap"]);
-    let ptrace_scope = std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok());
+    let ptrace_scope = read_bounded_sys_text(
+        std::path::Path::new("/proc/sys/kernel/yama/ptrace_scope"),
+        MAX_SYSFS_STATE_BYTES,
+    )
+    .and_then(|s| s.trim().parse::<u32>().ok());
     let has_cgroup_v2 = std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").exists();
     let can_enforce_airgap_alone = has_kvm || landlock_abi.is_some_and(|v| v >= 4);
     let same_uid_ptrace_isolated = ptrace_scope.is_some_and(|s| s >= 1);
@@ -473,5 +503,31 @@ mod tests {
             elapsed < std::time::Duration::from_secs(5),
             "probe timeout took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn read_bounded_sys_text_enforces_size_cap() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-sandbox-probe-bounded-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let small = dir.join("small.txt");
+        let large = dir.join("large.txt");
+        std::fs::write(&small, "up\n").unwrap_or_else(|e| panic!("write small: {e}"));
+        std::fs::write(&large, "x".repeat((MAX_SYSFS_STATE_BYTES as usize) + 16))
+            .unwrap_or_else(|e| panic!("write large: {e}"));
+
+        assert_eq!(
+            read_bounded_sys_text(&small, MAX_SYSFS_STATE_BYTES).as_deref(),
+            Some("up\n")
+        );
+        assert!(read_bounded_sys_text(&large, MAX_SYSFS_STATE_BYTES).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
