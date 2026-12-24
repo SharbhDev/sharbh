@@ -19,17 +19,17 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-srx-proto.workspace = true
+srx-proto = { workspace = true, features = ["std"] }
 srx-policy.workspace = true
 srx-sys.workspace = true
 srx-kernel.workspace = true
 srx-mcp.workspace = true
 srx-store.workspace = true
 srx-pty-sys.workspace = true
-srx-collab = { workspace = true, default-features = false }
+srx-collab.workspace = true
 srx-remote.workspace = true
 srx-sandbox-sys.workspace = true
-srx-sandbox = { workspace = true, default-features = false }
+srx-sandbox.workspace = true
 blake3 = { workspace = true, features = ["std"] }
 sha2 = { workspace = true, features = ["std"] }
 rusqlite.workspace = true

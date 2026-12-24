@@ -12,7 +12,7 @@ description = "Managed remote srxd SSH activation, WSL 2 vsock guest relay guard
 workspace = true
 
 [dependencies]
-srx-proto.workspace = true
+srx-proto = { workspace = true, features = ["std"] }
 srx-policy.workspace = true
 srx-kernel.workspace = true
 srx-store.workspace = true

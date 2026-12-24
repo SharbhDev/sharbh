@@ -15,10 +15,10 @@ crate-type = ["rlib", "cdylib"]
 workspace = true
 
 [dependencies]
-srx-proto = { workspace = true, default-features = false }
-srx-kit = { workspace = true, default-features = false, features = ["editor"] }
-srx-editor = { workspace = true, default-features = false }
-srx-icons = { workspace = true, default-features = false }
+srx-proto.workspace = true
+srx-kit = { workspace = true, features = ["editor"] }
+srx-editor.workspace = true
+srx-icons.workspace = true
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 thiserror.workspace = true

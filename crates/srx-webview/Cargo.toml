@@ -21,7 +21,7 @@ workspace = true
 [dependencies]
 srx-proto = { workspace = true, features = ["std"] }
 srx-policy.workspace = true
-srx-kit.workspace = true
+srx-kit = { workspace = true, features = ["std", "editor"] }
 srx-sandbox.workspace = true
 async-trait.workspace = true
 blake3.workspace = true

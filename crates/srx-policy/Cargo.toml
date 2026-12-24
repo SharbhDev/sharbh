@@ -12,7 +12,7 @@ description = "Cedar policy engine, receipt verification, protected-path guards,
 workspace = true
 
 [dependencies]
-srx-proto.workspace = true
+srx-proto = { workspace = true, features = ["std"] }
 cedar-policy.workspace = true
 aho-corasick.workspace = true
 ed25519-dalek.workspace = true

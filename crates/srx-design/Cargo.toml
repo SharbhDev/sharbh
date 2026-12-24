@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 srx-webview.workspace = true
-srx-editor.workspace = true
+srx-editor = { workspace = true, features = ["native-ts"] }
 srx-policy.workspace = true
 srx-proto = { workspace = true, features = ["std"] }
 serde = { workspace = true, features = ["std"] }

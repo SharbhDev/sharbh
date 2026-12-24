@@ -16,7 +16,7 @@ native-ts = ["dep:tree-sitter"]
 workspace = true
 
 [dependencies]
-srx-proto = { workspace = true, default-features = false }
+srx-proto.workspace = true
 ropey.workspace = true
 unicode-segmentation.workspace = true
 regex.workspace = true

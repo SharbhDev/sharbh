@@ -90,7 +90,7 @@ undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
 srx-proto-sys = { path = "crates/srx-proto-sys", version = "0.0.1" }
-srx-proto = { path = "crates/srx-proto", version = "0.0.1" }
+srx-proto = { path = "crates/srx-proto", version = "0.0.1", default-features = false }
 srx-policy = { path = "crates/srx-policy", version = "0.0.1" }
 srx-sys = { path = "crates/srx-sys", version = "0.0.1" }
 srx-kernel = { path = "crates/srx-kernel", version = "0.0.1" }
@@ -98,15 +98,15 @@ srx-store = { path = "crates/srx-store", version = "0.0.1" }
 srx-sandbox-sys = { path = "crates/srx-sandbox-sys", version = "0.0.1" }
 srx-sandbox = { path = "crates/srx-sandbox", version = "0.0.1", default-features = false }
 srx-pty-sys = { path = "crates/srx-pty-sys", version = "0.0.1" }
-srx-icons = { path = "crates/srx-icons", version = "0.0.1" }
-srx-editor = { path = "crates/srx-editor", version = "0.0.1" }
+srx-icons = { path = "crates/srx-icons", version = "0.0.1", default-features = false }
+srx-editor = { path = "crates/srx-editor", version = "0.0.1", default-features = false }
 srx-lint = { path = "crates/srx-lint", version = "0.0.1" }
 srx-mcp = { path = "crates/srx-mcp", version = "0.0.1" }
 srx-tui = { path = "crates/srx-tui", version = "0.0.1" }
 srx-relay = { path = "crates/srx-relay", version = "0.0.1" }
 srx-collab = { path = "crates/srx-collab", version = "0.0.1", default-features = false }
 srx-remote = { path = "crates/srx-remote", version = "0.0.1" }
-srx-kit = { path = "crates/srx-kit", version = "0.0.1" }
+srx-kit = { path = "crates/srx-kit", version = "0.0.1", default-features = false }
 srx-ui = { path = "crates/srx-ui", version = "0.0.1" }
 srx-verify = { path = "crates/srx-verify", version = "0.0.1" }
 srx-oracle = { path = "crates/srx-oracle", version = "0.0.1" }

@@ -35,11 +35,11 @@ required-features = ["proximity-ble"]
 workspace = true
 
 [dependencies]
-srx-proto.workspace = true
+srx-proto = { workspace = true, features = ["std"] }
 srx-policy.workspace = true
 srx-kernel.workspace = true
 srx-store.workspace = true
-srx-sandbox = { workspace = true, optional = true, default-features = false }
+srx-sandbox = { workspace = true, optional = true }
 srx-sandbox-sys = { workspace = true, optional = true }
 blake3 = { workspace = true, features = ["std"] }
 rusqlite.workspace = true

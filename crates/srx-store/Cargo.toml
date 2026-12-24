@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 srx-kernel.workspace = true
-srx-proto.workspace = true
+srx-proto = { workspace = true, features = ["std"] }
 rusqlite.workspace = true
 sha2.workspace = true
 subtle.workspace = true

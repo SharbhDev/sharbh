@@ -16,7 +16,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-srx-proto.workspace = true
+srx-proto = { workspace = true, features = ["std"] }
 srx-policy.workspace = true
 srx-sys.workspace = true
 srx-lint.workspace = true

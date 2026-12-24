@@ -27,9 +27,9 @@ gpui-headless = ["dep:gpui", "gpui/test-support"]
 [dependencies]
 srx-proto = { workspace = true, features = ["std"] }
 srx-policy = { workspace = true }
-srx-icons = { workspace = true }
-srx-editor = { workspace = true, default-features = false }
-srx-kit = { workspace = true }
+srx-icons = { workspace = true, features = ["svg-assets"] }
+srx-editor = { workspace = true }
+srx-kit = { workspace = true, features = ["std", "editor"] }
 srx-sys = { workspace = true }
 blake3 = { workspace = true, features = ["std"] }
 serde = { workspace = true, features = ["std"] }

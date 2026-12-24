@@ -12,10 +12,10 @@ description = "Pure-Rust MCP JSON-RPC 2.0 router, scope and launcher guard, ui:/
 workspace = true
 
 [dependencies]
-srx-proto.workspace = true
+srx-proto = { workspace = true, features = ["std"] }
 srx-policy.workspace = true
 srx-sys.workspace = true
-srx-sandbox = { workspace = true, default-features = false }
+srx-sandbox.workspace = true
 async-trait.workspace = true
 blake3.workspace = true
 serde = { workspace = true, features = ["std"] }

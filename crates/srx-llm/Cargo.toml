@@ -39,7 +39,7 @@ required-features = ["local-infer"]
 workspace = true
 
 [dependencies]
-srx-proto.workspace = true
+srx-proto = { workspace = true, features = ["std"] }
 srx-sys.workspace = true
 srx-sandbox = { workspace = true, optional = true }
 llguidance = { version = "1.11.0", default-features = false, features = ["lark"], optional = true }

@@ -20,7 +20,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-srx-proto.workspace = true
+srx-proto = { workspace = true, features = ["std"] }
 async-trait.workspace = true
 ed25519-dalek.workspace = true
 ring = "0.17"

@@ -21,7 +21,7 @@ workspace = true
 [dependencies]
 srx-proto = { workspace = true, features = ["std"] }
 srx-policy.workspace = true
-srx-kit.workspace = true
+srx-kit = { workspace = true, features = ["std", "editor"] }
 srx-sys.workspace = true
 async-trait.workspace = true
 ed25519-dalek.workspace = true

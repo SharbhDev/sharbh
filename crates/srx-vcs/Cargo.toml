@@ -12,7 +12,7 @@ description = "Lock-free gix reads, hardened git writes, CoW worktrees, PlainFol
 workspace = true
 
 [dependencies]
-srx-proto.workspace = true
+srx-proto = { workspace = true, features = ["std"] }
 srx-sys.workspace = true
 srx-policy.workspace = true
 # gix 0.90 (MSRV 1.88) resolves all 15 gix/gix-* Dependabot advisories

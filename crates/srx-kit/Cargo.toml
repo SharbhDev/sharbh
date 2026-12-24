@@ -17,9 +17,9 @@ editor = ["dep:srx-editor"]
 workspace = true
 
 [dependencies]
-srx-proto = { workspace = true, default-features = false }
-srx-icons = { workspace = true, default-features = false }
-srx-editor = { workspace = true, default-features = false, optional = true }
+srx-proto.workspace = true
+srx-icons.workspace = true
+srx-editor = { workspace = true, optional = true }
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 sha2 = { workspace = true, features = ["std"] }

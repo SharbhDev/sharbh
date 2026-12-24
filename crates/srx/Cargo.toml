@@ -17,19 +17,19 @@ workspace = true
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-srx-proto.workspace = true
+srx-proto = { workspace = true, features = ["std"] }
 srx-policy.workspace = true
 srx-sys = { workspace = true, features = ["depot"] }
 srx-kernel.workspace = true
-srx-kit.workspace = true
+srx-kit = { workspace = true, features = ["std", "editor"] }
 srx-mcp.workspace = true
 srx-wit.workspace = true
 srx-web.workspace = true
 srx-store.workspace = true
-srx-collab = { workspace = true, default-features = false }
+srx-collab.workspace = true
 blake3 = { workspace = true, features = ["std"] }
-srx-icons = { workspace = true, default-features = false }
-srx-sandbox = { workspace = true, default-features = false }
+srx-icons.workspace = true
+srx-sandbox.workspace = true
 srx-sandbox-sys = { workspace = true, features = ["pqc-compsig"] }
 srx-bots.workspace = true
 srx-tui.workspace = true
