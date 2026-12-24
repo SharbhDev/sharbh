@@ -6,9 +6,107 @@ use super::{
 };
 use crate::dispatch::command_exists;
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_PKG_ARTIFACT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(unix)]
+const UNIX_O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+pub(super) fn write_atomic_nofollow_artifact(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent_meta = fs::symlink_metadata(parent)
+        .map_err(|e| format!("Cannot stat {}: {e}", parent.display()))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err(format!(
+            "Output directory '{}' must be a non-symlink directory.",
+            parent.display()
+        ));
+    }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(format!(
+            "Refusing to overwrite symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("Invalid output file name: {}", path.display()))?;
+    let seq = NEXT_PKG_ARTIFACT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW);
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("Cannot create temp file {}: {e}", tmp.display()))?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Cannot write {}: {err}", path.display()));
+    }
+    drop(file);
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Refusing to overwrite symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Cannot install {}: {err}", path.display()));
+    }
+    Ok(())
+}
 
 fn selected_targets(arch: &str) -> Vec<&'static str> {
     match arch {
@@ -186,8 +284,13 @@ pub fn package_triple(
             repo_root.join("scripts/sharbh.wxs")
         } else {
             // Stage CLI-only WiX manifest outside scripts/ to keep repo layout clean.
-            let tmp_wxs = opts.out_dir.join(format!(".tmp-sharbh-cli-{triple}.wxs"));
-            fs::write(&tmp_wxs, render_cli_wxs(bins)?)
+            let seq = NEXT_PKG_ARTIFACT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp_wxs = opts.out_dir.join(format!(
+                ".tmp-sharbh-cli-{triple}.{}.{seq}.wxs",
+                std::process::id()
+            ));
+            let wxs_body = render_cli_wxs(bins)?;
+            write_atomic_nofollow_artifact(&tmp_wxs, wxs_body.as_bytes())
                 .map_err(|e| format!("Cannot write {}: {e}", tmp_wxs.display()))?;
             tmp_wxs
         };
@@ -400,5 +503,30 @@ mod tests {
         }
         assert_eq!(component_count, 6);
         assert_eq!(hkcu_keypath_count, component_count);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_nofollow_artifact_rejects_symlinks() {
+        use super::write_atomic_nofollow_artifact;
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("srx-pkg-win-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dir = base.join("out");
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let sentinel = base.join("sentinel.plist");
+        fs::write(&sentinel, "original").unwrap_or_else(|e| panic!("write sentinel: {e}"));
+        let link = dir.join("Info.plist");
+        symlink(&sentinel, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+
+        let err = write_atomic_nofollow_artifact(&link, b"tampered")
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink rejection"));
+        assert!(err.contains("symlink"));
+        let after = fs::read_to_string(&sentinel).unwrap_or_else(|e| panic!("read sentinel: {e}"));
+        assert_eq!(after, "original");
+        let _ = fs::remove_dir_all(&base);
     }
 }

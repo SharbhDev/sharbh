@@ -488,8 +488,11 @@ fn assemble_desktop_app_bundle(
     let plist = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>CFBundleName</key><string>Sharbh</string>\n  <key>CFBundleIdentifier</key><string>dev.sharbh.srx</string>\n  <key>CFBundleExecutable</key><string>srx-ui</string>\n  <key>CFBundleIconFile</key><string>Sharbh</string>\n  <key>CFBundleShortVersionString</key><string>{version}</string>\n  <key>CFBundleVersion</key><string>{version}</string>\n  <key>CFBundlePackageType</key><string>APPL</string>\n  <key>ATSApplicationFontsPath</key><string>Fonts</string>\n  <key>NSHighResolutionCapable</key><true/>\n</dict>\n</plist>\n"
     );
-    fs::write(app_dir.join("Contents/Info.plist"), plist)
-        .map_err(|e| format!("Cannot write Info.plist: {e}"))?;
+    super::windows::write_atomic_nofollow_artifact(
+        &app_dir.join("Contents/Info.plist"),
+        plist.as_bytes(),
+    )
+    .map_err(|e| format!("Cannot write Info.plist: {e}"))?;
 
     sign_binaries_if_configured(&macos_dir)?;
     if let Ok(identity) = env::var("APPLE_SIGN_IDENTITY")
