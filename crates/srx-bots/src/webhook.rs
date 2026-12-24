@@ -195,10 +195,6 @@ impl WebhookVerifier {
                 -age
             )));
         }
-        if self.seen.contains_key(nonce) {
-            return Err(BotError::WebhookReplayed(nonce.to_owned()));
-        }
-
         let provided = hex_decode(signature_hex)?;
         let expected = self.compute_mac(timestamp_secs, nonce, body)?;
         if provided.len() != expected.len() || !bool::from(provided.as_slice().ct_eq(&expected)) {
@@ -208,6 +204,9 @@ impl WebhookVerifier {
         }
 
         self.seen.retain(|_, exp| *exp >= now_secs);
+        if self.seen.contains_key(nonce) {
+            return Err(BotError::WebhookReplayed(nonce.to_owned()));
+        }
         if self.seen.len() >= self.cfg.max_seen_nonces {
             return Err(BotError::RateLimited(
                 "webhook replay cache full of unexpired nonces".to_owned(),
@@ -251,5 +250,43 @@ impl WebhookVerifier {
                 BotError::SignatureInvalid("missing sha256= or v0= signature prefix".to_owned())
             })?;
         self.verify(timestamp_secs, nonce, hex_part, body, now_secs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_checks_hmac_before_replay_cache_and_prunes_expired_nonces() {
+        let Ok(cfg) = WebhookConfig::new(b"secret-key".to_vec()) else {
+            panic!("failed to create WebhookConfig");
+        };
+        let mut verifier = WebhookVerifier::new(cfg);
+
+        let Ok(sig1) = verifier.compute_signature_hex(1_000, "n1", b"body1") else {
+            panic!("failed to sign webhook");
+        };
+        assert!(verifier.verify(1_000, "n1", &sig1, b"body1", 1_000).is_ok());
+
+        let forged = "00".repeat(32);
+        assert!(matches!(
+            verifier.verify(1_000, "n1", &forged, b"body1", 1_010),
+            Err(BotError::SignatureInvalid(_))
+        ));
+
+        assert!(matches!(
+            verifier.verify(1_000, "n1", &sig1, b"body1", 1_010),
+            Err(BotError::WebhookReplayed(_))
+        ));
+
+        let Ok(sig_reused) = verifier.compute_signature_hex(1_400, "n1", b"body2") else {
+            panic!("failed to sign reused nonce");
+        };
+        assert!(
+            verifier
+                .verify(1_400, "n1", &sig_reused, b"body2", 1_400)
+                .is_ok()
+        );
     }
 }
