@@ -214,6 +214,7 @@ fn bucket_label(bucket: SpanBucket) -> &'static str {
         SpanBucket::OfflineTransferIo => "offline_transfer_io",
         SpanBucket::ProximityRadio => "proximity_radio",
         SpanBucket::MeshOffload => "mesh_offload",
+        SpanBucket::IdentitySync => "identity_sync",
     }
 }
 
@@ -477,5 +478,15 @@ impl TelemetrySink for LocalTelemetryStore {
 
     fn dropped_spans_total(&self) -> u64 {
         self.dropped_total.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bucket_label_handles_identity_sync() {
+        assert_eq!(bucket_label(SpanBucket::IdentitySync), "identity_sync");
     }
 }
