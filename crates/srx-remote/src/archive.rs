@@ -3,8 +3,155 @@
 use crate::{RemoteError, sha256_bytes};
 use srx_proto::{HoldReason, TransferCaps};
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::path::Path;
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const fn unix_o_nofollow() -> i32 {
+    0x0100
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )),
+    any(target_arch = "aarch64", target_arch = "arm")
+))]
+const fn unix_o_nofollow() -> i32 {
+    0o100000
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )),
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const fn unix_o_nofollow() -> i32 {
+    0o400000
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const fn unix_o_nonblock() -> i32 {
+    0x0004
+}
+
+#[cfg(target_os = "linux")]
+const fn unix_o_nonblock() -> i32 {
+    0o4000
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const fn unix_o_nonblock() -> i32 {
+    0
+}
+
+fn read_archive_file_checked(
+    path: &Path,
+    rel_str: &str,
+    pre_meta: &fs::Metadata,
+    max_bytes: u64,
+) -> Result<(Vec<u8>, bool), RemoteError> {
+    #[cfg(not(unix))]
+    let _ = pre_meta;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| RemoteError::Io(format!("open {}: {e}", path.display())))?;
+    let opened_meta = file
+        .metadata()
+        .map_err(|e| RemoteError::Io(format!("fstat {}: {e}", path.display())))?;
+    if !opened_meta.file_type().is_file() {
+        return Err(RemoteError::InvalidInput(format!(
+            "non-regular file rejected in DeterministicTarArchive: {}",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (opened_meta.dev(), opened_meta.ino()) != (pre_meta.dev(), pre_meta.ino()) {
+            return Err(RemoteError::InvalidInput(format!(
+                "file changed between stat and open in DeterministicTarArchive: {}",
+                path.display()
+            )));
+        }
+        if opened_meta.nlink() > 1 {
+            return Err(RemoteError::InvalidInput(format!(
+                "hardlink rejected in DeterministicTarArchive: {}",
+                path.display()
+            )));
+        }
+        (opened_meta.permissions().mode() & 0o111) != 0
+    };
+    #[cfg(not(unix))]
+    let executable = false;
+
+    if opened_meta.len() > max_bytes {
+        return Err(RemoteError::Hold {
+            reason: HoldReason::TransferCapExceeded,
+            detail: format!(
+                "file '{rel_str}' size {} exceeds cap {max_bytes}",
+                opened_meta.len()
+            ),
+        });
+    }
+    let mut contents = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut contents)
+        .map_err(|e| RemoteError::Io(format!("read {}: {e}", path.display())))?;
+    if u64::try_from(contents.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(RemoteError::Hold {
+            reason: HoldReason::TransferCapExceeded,
+            detail: format!("file '{rel_str}' grew past cap {max_bytes} during read"),
+        });
+    }
+    Ok((contents, executable))
+}
 
 const TAR_BLOCK_SIZE: usize = 512;
 const USTAR_MAGIC: &[u8; 6] = b"ustar\0";
@@ -270,15 +417,8 @@ fn collect_dir_entries(
                 ),
             });
         }
-        let contents = fs::read(&path)
-            .map_err(|e| RemoteError::Io(format!("read {}: {e}", path.display())))?;
-        #[cfg(unix)]
-        let executable = {
-            use std::os::unix::fs::PermissionsExt;
-            (meta.permissions().mode() & 0o111) != 0
-        };
-        #[cfg(not(unix))]
-        let executable = false;
+        let (contents, executable) =
+            read_archive_file_checked(&path, &rel_str, &meta, caps.max_single_file_bytes)?;
         out.push(ArchiveEntry {
             rel_path: rel_str,
             contents,
@@ -545,5 +685,60 @@ impl DeterministicTarArchive {
             }
         }
         Ok(entries)
+    }
+}
+
+#[cfg(test)]
+mod archive_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn read_archive_file_checked_enforces_cap_and_identity() {
+        let dir =
+            std::env::temp_dir().join(format!("srx-remote-archive-cap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let file = dir.join("payload.bin");
+        fs::write(&file, vec![b'x'; 256]).unwrap_or_else(|e| panic!("write: {e}"));
+        let meta = fs::symlink_metadata(&file).unwrap_or_else(|e| panic!("stat: {e}"));
+        let err = read_archive_file_checked(&file, "payload.bin", &meta, 64);
+        assert!(matches!(
+            err,
+            Err(RemoteError::Hold {
+                reason: HoldReason::TransferCapExceeded,
+                ..
+            })
+        ));
+
+        let ok = read_archive_file_checked(&file, "payload.bin", &meta, 512)
+            .unwrap_or_else(|e| panic!("read ok: {e}"));
+        assert_eq!(ok.0.len(), 256);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let other = dir.join("other.bin");
+            fs::write(&other, b"other").unwrap_or_else(|e| panic!("write other: {e}"));
+            let other_meta =
+                fs::symlink_metadata(&other).unwrap_or_else(|e| panic!("stat other: {e}"));
+            let swap_err = read_archive_file_checked(&file, "payload.bin", &other_meta, 512);
+            assert!(matches!(swap_err, Err(RemoteError::InvalidInput(_))));
+
+            let link = dir.join("sym.bin");
+            symlink(&file, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+            let sym_err = read_archive_file_checked(&link, "sym.bin", &meta, 512);
+            assert!(matches!(sym_err, Err(RemoteError::Io(_))));
+
+            let hard = dir.join("hard.bin");
+            fs::hard_link(&file, &hard).unwrap_or_else(|e| panic!("hard_link: {e}"));
+            let hard_meta =
+                fs::symlink_metadata(&hard).unwrap_or_else(|e| panic!("stat hard: {e}"));
+            let hard_err = read_archive_file_checked(&hard, "hard.bin", &hard_meta, 512);
+            assert!(matches!(hard_err, Err(RemoteError::InvalidInput(_))));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
