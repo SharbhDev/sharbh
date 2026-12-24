@@ -10,9 +10,177 @@ use srx_kit::{
     WebGpuFailoverState, WebRenderBackend,
 };
 use srx_ui::{DesktopShell, HeadlessDesktopBackend, select_default_backend};
-use std::io::Write;
-use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::io::{ErrorKind, Read, Write};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "macos")]
+const RSS_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const GZIP_CMD_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_CMD_STDERR_BYTES: usize = 64 * 1024;
+const CMD_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+struct BoundedCommandOutput {
+    status: ExitStatus,
+    #[cfg(target_os = "macos")]
+    stdout: Vec<u8>,
+    stdout_total_bytes: usize,
+    stderr: Vec<u8>,
+}
+
+enum BoundedCommandError {
+    Spawn(std::io::Error),
+    StdinWrite(std::io::Error),
+    TimedOut,
+    Io(String),
+}
+
+impl std::fmt::Display for BoundedCommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spawn(e) => write!(f, "{e}"),
+            Self::StdinWrite(e) => write!(f, "stdin write failed: {e}"),
+            Self::TimedOut => write!(f, "command timed out"),
+            Self::Io(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+fn drain_bounded_reader<R: Read>(
+    mut reader: R,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, usize), std::io::Error> {
+    let mut out = Vec::with_capacity(max_bytes.min(8 * 1024));
+    let mut total = 0usize;
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                total = total.saturating_add(n);
+                let remaining = max_bytes.saturating_sub(out.len());
+                let take = n.min(remaining);
+                out.extend_from_slice(&chunk[..take]);
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((out, total))
+}
+
+fn run_command_bounded(
+    cmd: &mut Command,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+) -> Result<BoundedCommandOutput, BoundedCommandError> {
+    cmd.stdin(if stdin_bytes.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(BoundedCommandError::Spawn)?;
+    let Some(stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(BoundedCommandError::Io("stdout pipe missing".to_owned()));
+    };
+    let Some(stderr_pipe) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(BoundedCommandError::Io("stderr pipe missing".to_owned()));
+    };
+
+    let stdin_handle = match (stdin_bytes, child.stdin.take()) {
+        (Some(bytes), Some(mut stdin_pipe)) => {
+            let owned = bytes.to_vec();
+            Some(std::thread::spawn(move || {
+                let res = stdin_pipe.write_all(&owned);
+                drop(stdin_pipe);
+                res
+            }))
+        }
+        (Some(_), None) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(BoundedCommandError::Io("stdin pipe missing".to_owned()));
+        }
+        (None, _) => None,
+    };
+
+    let stdout_handle =
+        std::thread::spawn(move || drain_bounded_reader(stdout_pipe, max_stdout_bytes));
+    let stderr_handle =
+        std::thread::spawn(move || drain_bounded_reader(stderr_pipe, max_stderr_bytes));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(h) = stdin_handle {
+                        let _ = h.join();
+                    }
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(BoundedCommandError::TimedOut);
+                }
+                let wait_for = CMD_POLL_INTERVAL.min(deadline.saturating_duration_since(now));
+                std::thread::sleep(wait_for);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stdin_handle {
+                    let _ = h.join();
+                }
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(BoundedCommandError::Io(e.to_string()));
+            }
+        }
+    };
+
+    let stdin_res = match stdin_handle {
+        Some(h) => h
+            .join()
+            .unwrap_or_else(|_| Err(std::io::Error::other("stdin writer panicked"))),
+        None => Ok(()),
+    };
+    let stdout_res = stdout_handle
+        .join()
+        .unwrap_or_else(|_| Err(std::io::Error::other("stdout reader panicked")));
+    let stderr_buf = stderr_handle
+        .join()
+        .ok()
+        .and_then(Result::ok)
+        .map(|(buf, _)| buf)
+        .unwrap_or_default();
+
+    if let Err(e) = stdin_res {
+        return Err(BoundedCommandError::StdinWrite(e));
+    }
+    let (stdout_buf, stdout_total_bytes) =
+        stdout_res.map_err(|e| BoundedCommandError::Io(e.to_string()))?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = stdout_buf;
+    Ok(BoundedCommandOutput {
+        status,
+        #[cfg(target_os = "macos")]
+        stdout: stdout_buf,
+        stdout_total_bytes,
+        stderr: stderr_buf,
+    })
+}
 
 /// Hard fail idle `VmRSS` limit at `1440p` (`250 MiB`, `design/renderer.md`).
 pub const MAX_IDLE_RSS_BYTES: u64 = 250 * 1024 * 1024;
@@ -286,10 +454,16 @@ pub fn sample_process_rss_bytes() -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
         let pid = std::process::id().to_string();
-        let output = Command::new("/bin/ps")
-            .args(["-o", "rss=", "-p", &pid])
-            .output()
-            .ok()?;
+        let mut cmd = Command::new("/bin/ps");
+        cmd.args(["-o", "rss=", "-p", &pid]);
+        let output = run_command_bounded(
+            &mut cmd,
+            None,
+            RSS_PROBE_TIMEOUT,
+            4_096,
+            MAX_CMD_STDERR_BYTES,
+        )
+        .ok()?;
         if !output.status.success() {
             return None;
         }
@@ -448,26 +622,16 @@ pub fn measure_gzip_bytes_for_payload(payload: &[u8]) -> Result<usize, DriveErro
             "W5 gzip payload exceeds {MAX_W5_RAW_PAYLOAD_BYTES} B cap"
         )));
     }
-    let mut child = Command::new("gzip")
-        .env_remove("GZIP")
-        .arg("-c")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| DriveError::Surface(format!("failed to spawn gzip: {e}")))?;
-    let Some(mut stdin) = child.stdin.take() else {
-        return Err(DriveError::Surface("gzip stdin unavailable".to_owned()));
-    };
-    let owned = payload.to_vec();
-    let writer = std::thread::spawn(move || stdin.write_all(&owned));
-    let output = child
-        .wait_with_output()
-        .map_err(|e| DriveError::Surface(format!("failed waiting on gzip: {e}")))?;
-    let write_res = writer
-        .join()
-        .map_err(|_| DriveError::Surface("gzip writer thread panicked".to_owned()))?;
-    write_res.map_err(|e| DriveError::Surface(format!("failed writing to gzip: {e}")))?;
+    let mut cmd = Command::new("gzip");
+    cmd.env_remove("GZIP").arg("-c");
+    let output = run_command_bounded(
+        &mut cmd,
+        Some(payload),
+        GZIP_CMD_TIMEOUT,
+        0,
+        MAX_CMD_STDERR_BYTES,
+    )
+    .map_err(|e| DriveError::Surface(format!("gzip command failed: {e}")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(DriveError::Surface(format!(
@@ -475,7 +639,7 @@ pub fn measure_gzip_bytes_for_payload(payload: &[u8]) -> Result<usize, DriveErro
             crate::protocol::sanitize_drive_error(&stderr)
         )));
     }
-    Ok(output.stdout.len())
+    Ok(output.stdout_total_bytes)
 }
 
 /// Evaluates `W5` gzip cap, DOM/`Canvas2D` fallback markers, banned tokens, and WebGPU failover.
@@ -1201,5 +1365,43 @@ mod morph_gate_tests {
                 id.slug()
             );
         }
+    }
+
+    #[test]
+    fn drain_bounded_reader_caps_buffer_and_tracks_total_bytes() {
+        let payload = vec![b'z'; 20_000];
+        let (kept, total) = drain_bounded_reader(payload.as_slice(), 128)
+            .unwrap_or_else(|e| panic!("drain failed: {e}"));
+        assert_eq!(kept.len(), 128);
+        assert_eq!(total, 20_000);
+    }
+
+    #[test]
+    fn run_command_bounded_enforces_timeout_and_reaps_child() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            let mut c = Command::new(format!(r"{sys_root}\System32\ping.exe"));
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+
+        let started = Instant::now();
+        let res = run_command_bounded(&mut cmd, None, Duration::from_millis(120), 1_024, 1_024);
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(res, Err(BoundedCommandError::TimedOut)),
+            "hanging command must time out"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "bounded command timeout took too long: {elapsed:?}"
+        );
     }
 }
