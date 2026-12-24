@@ -52,6 +52,100 @@ pub const MAX_HOPS_PER_JOB: usize = 64;
 
 const BLOB_HASH_BUF_BYTES: usize = 64 * 1024;
 const MAX_JOB_ID_BYTES: usize = 128;
+#[cfg(any(target_os = "linux", test))]
+const MAX_SYS_HEALTH_PROBE_BYTES: u64 = 4_096;
+#[cfg(any(target_os = "macos", test))]
+const DONOR_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(any(target_os = "macos", test))]
+const MAX_DONOR_PROBE_STDOUT_BYTES: usize = 64 * 1024;
+#[cfg(any(target_os = "macos", test))]
+const MAX_DONOR_PROBE_STDERR_BYTES: usize = 8 * 1024;
+#[cfg(any(target_os = "macos", test))]
+const DONOR_PROBE_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+#[cfg(any(target_os = "linux", test))]
+fn read_bounded_sys_text(path: &Path, max_bytes: u64) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(max_bytes).read_to_end(&mut buf).ok()?;
+    String::from_utf8(buf).ok()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn drain_bounded_probe_stream<R: Read>(reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let cap = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    let _ = reader.take(cap).read_to_end(&mut buf);
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+        (buf, true)
+    } else {
+        (buf, false)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn run_donor_probe_bounded(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    max_stdout: usize,
+) -> Option<String> {
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    let Some(stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let Some(stderr_pipe) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let stdout_handle =
+        std::thread::spawn(move || drain_bounded_probe_stream(stdout_pipe, max_stdout));
+    let stderr_handle = std::thread::spawn(move || {
+        drain_bounded_probe_stream(stderr_pipe, MAX_DONOR_PROBE_STDERR_BYTES)
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return None;
+                }
+                std::thread::sleep(DONOR_PROBE_POLL_INTERVAL);
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return None;
+            }
+        }
+    };
+    let (stdout, stdout_truncated) = stdout_handle.join().ok()?;
+    let _ = stderr_handle.join();
+    if !status.success() || stdout_truncated {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&stdout).into_owned())
+}
 
 /// Safe-Rust snapshot of donor host battery, thermal, and memory pressure headroom.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,37 +163,38 @@ pub fn probe_donor_health() -> DonorHostHealth {
         .map(|b| b / (1024 * 1024));
     #[cfg(target_os = "linux")]
     let (on_battery, memory_pressure_elevated) = {
-        let on_batt = fs::read_to_string("/sys/class/power_supply/AC/online")
-            .ok()
-            .map(|s| s.trim() == "0");
-        let psi_high = fs::read_to_string("/proc/pressure/memory")
-            .ok()
-            .is_some_and(|s| s.contains("some avg10=") && !s.contains("avg10=0.00"));
+        let on_batt = read_bounded_sys_text(
+            Path::new("/sys/class/power_supply/AC/online"),
+            MAX_SYS_HEALTH_PROBE_BYTES,
+        )
+        .map(|s| s.trim() == "0");
+        let psi_high = read_bounded_sys_text(
+            Path::new("/proc/pressure/memory"),
+            MAX_SYS_HEALTH_PROBE_BYTES,
+        )
+        .is_some_and(|s| s.contains("some avg10=") && !s.contains("avg10=0.00"));
         (on_batt, psi_high)
     };
     #[cfg(target_os = "macos")]
     let total_ram_mib = total_ram_mib.or_else(|| {
-        std::process::Command::new("sysctl")
-            .args(["-n", "hw.memsize"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .trim()
-                    .parse::<u64>()
-                    .ok()
-            })
-            .map(|b| b / (1024 * 1024))
+        run_donor_probe_bounded(
+            "sysctl",
+            &["-n", "hw.memsize"],
+            DONOR_PROBE_TIMEOUT,
+            MAX_DONOR_PROBE_STDOUT_BYTES,
+        )
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|b| b / (1024 * 1024))
     });
     #[cfg(target_os = "macos")]
     let (on_battery, memory_pressure_elevated) = {
-        let on_batt = std::process::Command::new("pmset")
-            .args(["-g", "batt"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains("Battery Power"));
+        let on_batt = run_donor_probe_bounded(
+            "pmset",
+            &["-g", "batt"],
+            DONOR_PROBE_TIMEOUT,
+            MAX_DONOR_PROBE_STDOUT_BYTES,
+        )
+        .map(|s| s.contains("Battery Power"));
         (on_batt, false)
     };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -1183,5 +1278,47 @@ impl MeshSupervisor {
 impl Drop for MeshSupervisor {
     fn drop(&mut self) {
         self.stop_worker();
+    }
+}
+
+#[cfg(test)]
+mod donor_probe_tests {
+    use super::*;
+
+    #[test]
+    fn read_bounded_sys_text_caps_input_length() {
+        let dir = std::env::temp_dir().join(format!("srxd-mesh-probe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let p = dir.join("sys.txt");
+        fs::write(&p, "0123456789").unwrap_or_else(|e| panic!("write: {e}"));
+        assert_eq!(read_bounded_sys_text(&p, 4).as_deref(), Some("0123"));
+        assert_eq!(
+            read_bounded_sys_text(&p, MAX_SYS_HEALTH_PROBE_BYTES).as_deref(),
+            Some("0123456789")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn donor_probe_stream_and_missing_binary_are_bounded() {
+        let (exact, trunc_exact) = drain_bounded_probe_stream(std::io::Cursor::new(b"batt"), 4);
+        assert_eq!(exact, b"batt");
+        assert!(!trunc_exact);
+
+        let (capped, trunc_over) =
+            drain_bounded_probe_stream(std::io::Cursor::new(b"batt-overflow"), 4);
+        assert_eq!(capped, b"batt");
+        assert!(trunc_over);
+
+        assert!(
+            run_donor_probe_bounded(
+                "srx-nonexistent-donor-probe-binary",
+                &[],
+                DONOR_PROBE_TIMEOUT,
+                MAX_DONOR_PROBE_STDOUT_BYTES,
+            )
+            .is_none()
+        );
     }
 }
