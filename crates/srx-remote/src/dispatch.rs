@@ -516,8 +516,16 @@ pub struct CargoOffloadPlan {
 impl CargoOffloadPlan {
     /// Builds a two-phase offline Cargo offload descriptor (`cargo fetch --locked`, then `--offline`).
     pub fn new(mut build_args: Vec<String>, isolated_target_dir: String) -> Self {
-        if !build_args.iter().any(|a| a == "--offline") {
-            build_args.push("--offline".to_owned());
+        let sep = build_args.iter().position(|a| a == "--");
+        let cargo_slice = match sep {
+            Some(idx) => &build_args[..idx],
+            None => build_args.as_slice(),
+        };
+        if !cargo_slice.iter().any(|a| a == "--offline") {
+            match sep {
+                Some(idx) => build_args.insert(idx, "--offline".to_owned()),
+                None => build_args.push("--offline".to_owned()),
+            }
         }
         Self {
             phase1_fetch_args: vec!["fetch".to_owned(), "--locked".to_owned()],
@@ -545,12 +553,20 @@ impl CargoOffloadPlan {
                 "phase1_fetch_args must be ['fetch', '--locked']".to_owned(),
             ));
         }
-        if self.phase2_offline_args.is_empty()
-            || !self.phase2_offline_args.iter().any(|a| a == "--offline")
-        {
+        let cargo_args = match self.phase2_offline_args.iter().position(|a| a == "--") {
+            Some(idx) => &self.phase2_offline_args[..idx],
+            None => self.phase2_offline_args.as_slice(),
+        };
+        if cargo_args.is_empty() || !cargo_args.iter().any(|a| a == "--offline") {
             return Err(RemoteError::InvalidInput(
-                "phase2_offline_args must be non-empty and contain '--offline'".to_owned(),
+                "phase2_offline_args must contain '--offline' before '--'".to_owned(),
             ));
+        }
+        if cargo_args[0].starts_with('+') {
+            return Err(RemoteError::InvalidInput(format!(
+                "forbidden Cargo toolchain override '{}'",
+                cargo_args[0]
+            )));
         }
         for arg in &self.phase2_offline_args {
             if arg.is_empty()
@@ -562,12 +578,20 @@ impl CargoOffloadPlan {
                     "phase2_offline_args contains empty, control, or BiDi characters".to_owned(),
                 ));
             }
+        }
+        for arg in cargo_args {
             if arg == "--config"
                 || arg.starts_with("--config=")
                 || arg == "-Z"
                 || arg.starts_with("-Z")
                 || arg == "--target-dir"
                 || arg.starts_with("--target-dir=")
+                || arg == "--manifest-path"
+                || arg.starts_with("--manifest-path=")
+                || arg == "-C"
+                || arg.starts_with("-C")
+                || arg == "--directory"
+                || arg.starts_with("--directory=")
             {
                 return Err(RemoteError::InvalidInput(format!(
                     "forbidden Cargo offload flag '{arg}'"
@@ -576,6 +600,7 @@ impl CargoOffloadPlan {
         }
         if self.isolated_target_dir.is_empty()
             || self.isolated_target_dir.len() > 4_096
+            || self.isolated_target_dir.starts_with('-')
             || self.isolated_target_dir.contains("..")
             || self
                 .isolated_target_dir
@@ -1038,5 +1063,41 @@ impl PipelineGangCoordinator {
             .filter(|s| s.granted)
             .map(|s| (s.peer_id.clone(), s.lease_id))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod cargo_offload_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn cargo_offload_rejects_post_separator_offline_manifest_escape_and_flag_target_dir() {
+        let mut plan = CargoOffloadPlan::new(
+            vec!["test".to_owned(), "--".to_owned(), "--nocapture".to_owned()],
+            "/tmp/srx-target".to_owned(),
+        );
+        assert_eq!(
+            plan.phase2_offline_args,
+            vec!["test", "--offline", "--", "--nocapture"]
+        );
+        assert!(plan.validate().is_ok());
+
+        plan.phase2_offline_args = vec!["test".to_owned(), "--".to_owned(), "--offline".to_owned()];
+        assert!(plan.validate().is_err());
+
+        for bad_args in [
+            vec!["+nightly", "test", "--offline"],
+            vec!["test", "--offline", "--manifest-path=/etc/Cargo.toml"],
+            vec!["test", "--offline", "--manifest-path", "/etc/Cargo.toml"],
+            vec!["-C", "/etc", "test", "--offline"],
+            vec!["test", "--offline", "--directory=/etc"],
+        ] {
+            let mut bad = CargoOffloadPlan::new(vec!["test".to_owned()], "/tmp/srx".to_owned());
+            bad.phase2_offline_args = bad_args.into_iter().map(str::to_owned).collect();
+            assert!(bad.validate().is_err());
+        }
+
+        let bad_dir = CargoOffloadPlan::new(vec!["test".to_owned()], "--evil".to_owned());
+        assert!(bad_dir.validate().is_err());
     }
 }
