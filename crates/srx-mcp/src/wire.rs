@@ -429,7 +429,7 @@ pub fn decode_response_frame(frame: &[u8]) -> Result<JsonRpcResponse, McpError> 
             reason: "response jsonrpc version must be 2.0".to_owned(),
         });
     }
-    let resp: JsonRpcResponse =
+    let mut resp: JsonRpcResponse =
         serde_json::from_value(raw).map_err(|e| McpError::FrameInvalid {
             reason: format!("invalid JSON-RPC response shape: {e}"),
         })?;
@@ -437,6 +437,9 @@ pub fn decode_response_frame(frame: &[u8]) -> Result<JsonRpcResponse, McpError> 
         return Err(McpError::FrameInvalid {
             reason: "response error field must be an object".to_owned(),
         });
+    }
+    if has_result && resp.result.is_none() {
+        resp.result = Some(Value::Null);
     }
     Ok(resp)
 }
@@ -512,19 +515,24 @@ pub fn build_remote_mcp_headers(
     let mut seen_lower = BTreeSet::new();
     let mut pairs: Vec<(String, String)> = Vec::new();
     for (k, v) in incoming {
-        let name = k.trim();
-        let val = v.trim();
-        if name.len() > MAX_REMOTE_HEADER_LEN || val.len() > MAX_REMOTE_HEADER_LEN {
+        if k.len() > MAX_REMOTE_HEADER_LEN || v.len() > MAX_REMOTE_HEADER_LEN {
             return Err(McpError::FrameInvalid {
                 reason: format!("header name or value exceeds {MAX_REMOTE_HEADER_LEN} bytes"),
             });
         }
-        if !is_valid_header_value(val) {
+        if !is_valid_header_value(k) || !is_valid_header_value(v) {
             return Err(McpError::FrameInvalid {
                 reason: "header name or value contains invalid characters".to_owned(),
             });
         }
-        if name.starts_with(':') {
+        let name = k.trim_matches([' ', '\t']);
+        let val = v.trim_matches([' ', '\t']);
+        if let Some(pseudo) = name.strip_prefix(':') {
+            if !is_valid_header_name(pseudo) {
+                return Err(McpError::FrameInvalid {
+                    reason: "header name or value contains invalid characters".to_owned(),
+                });
+            }
             continue;
         }
         if !is_valid_header_name(name) {
@@ -594,4 +602,39 @@ pub fn build_remote_mcp_headers(
     }
     out.insert(HEADER_POLICY_APPLIED.to_owned(), "true".to_owned());
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_response_frame_preserves_null_result_invariant() {
+        let resp = decode_response_frame(br#"{"jsonrpc":"2.0","id":7,"result":null}"#)
+            .unwrap_or_else(|e| panic!("decode null result: {e}"));
+        assert_eq!(resp.result, Some(Value::Null));
+        assert!(resp.validate());
+        assert!(encode_response_frame(&resp).is_ok());
+    }
+
+    #[test]
+    fn build_remote_mcp_headers_rejects_trimmed_crlf_and_bad_pseudo_names() {
+        for (k, v) in [
+            ("X-Custom\r\n", "ok"),
+            ("X-Custom", "ok\r\n"),
+            ("X-Custom\u{0085}", "ok"),
+            (":path\r\n", "/ok"),
+            (":bad name", "/ok"),
+            (":", "/ok"),
+        ] {
+            let hdrs = BTreeMap::from([(k.to_owned(), v.to_owned())]);
+            assert!(
+                matches!(
+                    build_remote_mcp_headers(&hdrs, &PolicyVerdict::Permit),
+                    Err(McpError::FrameInvalid { .. })
+                ),
+                "expected rejection for header ({k:?}, {v:?})"
+            );
+        }
+    }
 }
