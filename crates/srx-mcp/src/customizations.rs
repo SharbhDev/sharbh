@@ -200,6 +200,9 @@ fn is_non_symlink_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
 }
 
+/// Maximum raw directory entries inspected per customization folder scan.
+const MAX_CUSTOMIZATION_DIR_SCAN_ENTRIES: usize = 4_096;
+
 fn sorted_child_paths(dir: &Path, limit: usize) -> Vec<PathBuf> {
     if !is_non_symlink_dir(dir) {
         return Vec::new();
@@ -209,6 +212,7 @@ fn sorted_child_paths(dir: &Path, limit: usize) -> Vec<PathBuf> {
     };
     let mut paths: Vec<PathBuf> = entries
         .flatten()
+        .take(MAX_CUSTOMIZATION_DIR_SCAN_ENTRIES)
         .filter_map(|e| {
             let p = e.path();
             let meta = fs::symlink_metadata(&p).ok()?;
@@ -1122,5 +1126,34 @@ mod tests {
         assert!(names.contains(&"JsonOnly"));
         let _ = fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn sorted_child_paths_respects_limit_and_skips_symlinks() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "srx-mcp-custom-scan-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let a = dir.join("a.md");
+        let b = dir.join("b.md");
+        let c = dir.join("c.md");
+        fs::write(&a, "a").unwrap_or_else(|e| panic!("write a: {e}"));
+        fs::write(&b, "b").unwrap_or_else(|e| panic!("write b: {e}"));
+        fs::write(&c, "c").unwrap_or_else(|e| panic!("write c: {e}"));
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("0-link.md");
+            std::os::unix::fs::symlink(&a, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+        }
+
+        let got = sorted_child_paths(&dir, 2);
+        assert_eq!(got, vec![a, b]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
