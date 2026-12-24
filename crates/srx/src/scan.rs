@@ -13,7 +13,7 @@ use clap::Args;
 use serde::Serialize;
 use srx_sandbox::{EgressEnforcement, run_doctor_probes};
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
@@ -184,10 +184,31 @@ fn read_regular_file_capped(path: &Path, max_bytes: u64) -> Option<String> {
     if meta.len() > max_bytes {
         return None;
     }
-    let file = File::open(path).ok()?;
-    let mut limited = file.take(max_bytes);
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
+    }
+    let file = opts.open(path).ok()?;
+    let fmeta = file.metadata().ok()?;
+    if !fmeta.file_type().is_file() || fmeta.len() > max_bytes {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (fmeta.dev(), fmeta.ino()) != (meta.dev(), meta.ino()) {
+            return None;
+        }
+    }
+    let mut limited = file.take(max_bytes.saturating_add(1));
     let mut buf = Vec::new();
     limited.read_to_end(&mut buf).ok()?;
+    if (buf.len() as u64) > max_bytes {
+        return None;
+    }
     String::from_utf8(buf).ok()
 }
 
@@ -764,6 +785,28 @@ mod tests {
                 .iter()
                 .any(|f| f.rule_id == "SRX-SCAN-REPO-001")
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_regular_file_capped_enforces_limit_and_rejects_non_regular() {
+        let dir = temp_dir("capped");
+        let ok_file = dir.join("ok.toml");
+        let _ = fs::write(&ok_file, "key = 1\n");
+        assert_eq!(
+            read_regular_file_capped(&ok_file, 16).as_deref(),
+            Some("key = 1\n")
+        );
+        assert!(read_regular_file_capped(&ok_file, 4).is_none());
+        assert!(read_regular_file_capped(&dir, 64).is_none());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.toml");
+            let _ = std::os::unix::fs::symlink(&ok_file, &link);
+            assert!(read_regular_file_capped(&link, 64).is_none());
+        }
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
