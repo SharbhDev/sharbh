@@ -2,6 +2,87 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "macos")]
+const PROBE_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg(target_os = "macos")]
+const MAX_PROBE_STDOUT_BYTES: usize = 64 * 1024;
+#[cfg(any(target_os = "macos", test))]
+const PROBE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
+#[cfg(any(target_os = "macos", test))]
+fn drain_bounded_stdout<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(max_bytes.min(8 * 1024));
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(out.len());
+                let take = n.min(remaining);
+                out.extend_from_slice(&chunk[..take]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn run_cmd_stdout_bounded(
+    bin: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+    max_bytes: usize,
+) -> Option<String> {
+    let mut child = std::process::Command::new(bin)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let Some(stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let reader = std::thread::spawn(move || drain_bounded_stdout(stdout_pipe, max_bytes));
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return None;
+                }
+                let wait_for = PROBE_POLL_INTERVAL.min(deadline.saturating_duration_since(now));
+                std::thread::sleep(wait_for);
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return None;
+            }
+        }
+    };
+    let stdout = reader.join().ok()?;
+    if !status.success() {
+        return None;
+    }
+    String::from_utf8(stdout).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn run_macos_probe_stdout(bin: &str, args: &[&str]) -> Option<String> {
+    run_cmd_stdout_bounded(bin, args, PROBE_CMD_TIMEOUT, MAX_PROBE_STDOUT_BYTES)
+}
+
 /// Detected host OS confinement capabilities for `srx doctor`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -180,16 +261,7 @@ pub fn has_active_network_route_or_iface() -> bool {
 
 #[cfg(target_os = "macos")]
 fn macos_route_has_non_loopback_default(args: &[&str]) -> bool {
-    let Ok(output) = std::process::Command::new("/sbin/route")
-        .args(args)
-        .output()
-    else {
-        return false;
-    };
-    if !output.status.success() {
-        return false;
-    }
-    let Ok(text) = std::str::from_utf8(&output.stdout) else {
+    let Some(text) = run_macos_probe_stdout("/sbin/route", args) else {
         return false;
     };
     text.lines().any(|line| {
@@ -273,36 +345,16 @@ fn detect_landlock_abi() -> Option<u32> {
 
 #[cfg(target_os = "macos")]
 fn probe_macos() -> HostSandboxProbe {
-    let kernel_version = std::process::Command::new("/usr/bin/uname")
-        .arg("-r")
-        .output()
-        .ok()
-        .and_then(|o| {
-            if o.status.success() {
-                String::from_utf8(o.stdout)
-                    .ok()
-                    .map(|s| s.trim().to_owned())
-            } else {
-                None
-            }
-        });
-    let macos_major = std::process::Command::new("/usr/bin/sw_vers")
-        .arg("-productVersion")
-        .output()
-        .ok()
-        .and_then(|o| {
-            if o.status.success() {
-                let text = String::from_utf8(o.stdout).ok()?;
-                text.trim().split('.').next()?.parse::<u32>().ok()
-            } else {
-                None
-            }
-        });
+    let kernel_version =
+        run_macos_probe_stdout("/usr/bin/uname", &["-r"]).map(|s| s.trim().to_owned());
+    let macos_major = run_macos_probe_stdout("/usr/bin/sw_vers", &["-productVersion"])
+        .and_then(|text| text.trim().split('.').next()?.parse::<u32>().ok());
     let has_seatbelt = std::path::Path::new("/usr/bin/sandbox-exec").is_file()
-        && std::process::Command::new("/usr/bin/sandbox-exec")
-            .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
-            .status()
-            .is_ok_and(|s| s.success());
+        && run_macos_probe_stdout(
+            "/usr/bin/sandbox-exec",
+            &["-p", "(version 1)(allow default)", "/usr/bin/true"],
+        )
+        .is_some();
     let has_apple_container = cfg!(target_arch = "aarch64")
         && macos_major.is_some_and(|v| v >= 26)
         && fixed_system_executable(&["/usr/local/bin/container", "/usr/bin/container"]);
@@ -387,4 +439,39 @@ fn probe_windows_job_object() -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drain_bounded_stdout_caps_oversized_probe_output() {
+        let payload = vec![b'a'; 16_384];
+        let kept = drain_bounded_stdout(payload.as_slice(), 128);
+        assert_eq!(kept.len(), 128);
+    }
+
+    #[test]
+    fn run_cmd_stdout_bounded_returns_none_on_timeout_and_reaps_child() {
+        #[cfg(windows)]
+        let (bin, args): (String, [&str; 3]) = {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            (
+                format!(r"{sys_root}\System32\ping.exe"),
+                ["-n", "30", "127.0.0.1"],
+            )
+        };
+        #[cfg(not(windows))]
+        let (bin, args): (String, [&str; 1]) = ("sleep".to_owned(), ["30"]);
+
+        let started = std::time::Instant::now();
+        let out = run_cmd_stdout_bounded(&bin, &args, std::time::Duration::from_millis(120), 1_024);
+        let elapsed = started.elapsed();
+        assert!(out.is_none(), "hanging probe must return None on timeout");
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "probe timeout took too long: {elapsed:?}"
+        );
+    }
 }
