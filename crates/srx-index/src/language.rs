@@ -412,6 +412,10 @@ impl ToolchainSelector {
 }
 
 fn read_capped_text(path: &Path, max_bytes: u64) -> Option<String> {
+    let pre = fs::symlink_metadata(path).ok()?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() || pre.len() > max_bytes {
+        return None;
+    }
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -437,6 +441,13 @@ fn read_capped_text(path: &Path, max_bytes: u64) -> Option<String> {
     let meta = file.metadata().ok()?;
     if !meta.file_type().is_file() || meta.len() > max_bytes {
         return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.dev(), meta.ino()) != (pre.dev(), pre.ino()) {
+            return None;
+        }
     }
     let mut buf = String::new();
     file.take(max_bytes.saturating_add(1))
@@ -489,5 +500,42 @@ fn extract_version_hint(file_name: &str, text: &str) -> Option<String> {
             sanitize_version_hint(val, 64)
         }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_capped_text_enforces_cap_and_rejects_symlinks() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "srx-index-lang-read-{}-{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            panic!("mkdir failed: {e}");
+        }
+        let ok = dir.join(".python-version");
+        if let Err(e) = fs::write(&ok, "3.12.2\n") {
+            panic!("write failed: {e}");
+        }
+        assert_eq!(read_capped_text(&ok, 64).as_deref(), Some("3.12.2\n"));
+        assert_eq!(read_capped_text(&ok, 3), None);
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link-version");
+            if let Err(e) = std::os::unix::fs::symlink(&ok, &link) {
+                panic!("symlink failed: {e}");
+            }
+            assert_eq!(read_capped_text(&link, 64), None);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
