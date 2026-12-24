@@ -11,6 +11,8 @@ const CHUNK_BYTES: usize = 64 * 1024;
 pub const MAX_CUSTODY_DEPTH: usize = 64;
 /// Maximum regular file count permitted during custody walk.
 pub const MAX_CUSTODY_FILES: usize = 65_536;
+/// Maximum total directory entries visited during custody walk.
+pub const MAX_CUSTODY_VISITED_ENTRIES: usize = MAX_CUSTODY_FILES * 4;
 /// Maximum byte size permitted for a single regular file during custody walk.
 pub const MAX_CUSTODY_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum aggregate byte size permitted across a custody walk.
@@ -32,7 +34,8 @@ pub fn walk_tree_custody(root: &Path) -> Result<(Sha384Digest, Vec<CustodyEntry>
     }
     let mut entries = Vec::new();
     let mut total_bytes = 0u64;
-    imp::walk_root(root, &mut entries, &mut total_bytes)?;
+    let mut visited_entries = 0usize;
+    imp::walk_root(root, &mut entries, &mut total_bytes, &mut visited_entries)?;
     entries.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
 
     let mut agg = Sha384::new();
@@ -117,6 +120,7 @@ mod imp {
         root: &Path,
         out: &mut Vec<CustodyEntry>,
         total_bytes: &mut u64,
+        visited_entries: &mut usize,
     ) -> Result<(), OracleError> {
         let root_fd = openat(
             rustix::fs::CWD,
@@ -125,7 +129,7 @@ mod imp {
             Mode::empty(),
         )
         .map_err(|e| map_open_err(e, ".".to_owned()))?;
-        walk_dir_fd(&root_fd, "", 0, out, total_bytes)
+        walk_dir_fd(&root_fd, "", 0, out, total_bytes, visited_entries)
     }
 
     fn walk_dir_fd(
@@ -134,6 +138,7 @@ mod imp {
         depth: usize,
         out: &mut Vec<CustodyEntry>,
         total_bytes: &mut u64,
+        visited_entries: &mut usize,
     ) -> Result<(), OracleError> {
         if depth > MAX_CUSTODY_DEPTH {
             return Err(OracleError::IsolationCheckFailed {
@@ -157,6 +162,14 @@ mod imp {
             if raw == b"." || raw == b".." {
                 continue;
             }
+            if *visited_entries >= MAX_CUSTODY_VISITED_ENTRIES {
+                return Err(OracleError::IsolationCheckFailed {
+                    reason: format!(
+                        "custody visited directory entries exceed {MAX_CUSTODY_VISITED_ENTRIES}"
+                    ),
+                });
+            }
+            *visited_entries = visited_entries.saturating_add(1);
             let name =
                 std::str::from_utf8(raw).map_err(|_| OracleError::CustodySymlinkRejected {
                     rel_path: format!("{prefix}<non-utf8>"),
@@ -195,7 +208,7 @@ mod imp {
             })?;
             match FileType::from_raw_mode(st.st_mode) {
                 FileType::Directory => {
-                    walk_dir_fd(&fd, &rel_path, depth + 1, out, total_bytes)?;
+                    walk_dir_fd(&fd, &rel_path, depth + 1, out, total_bytes, visited_entries)?;
                 }
                 FileType::RegularFile => {
                     if out.len() >= MAX_CUSTODY_FILES {
@@ -236,6 +249,7 @@ mod imp {
         root: &Path,
         out: &mut Vec<CustodyEntry>,
         total_bytes: &mut u64,
+        visited_entries: &mut usize,
     ) -> Result<(), OracleError> {
         let meta = fs::symlink_metadata(root).map_err(|_| OracleError::CustodySymlinkRejected {
             rel_path: ".".to_owned(),
@@ -245,7 +259,7 @@ mod imp {
                 rel_path: ".".to_owned(),
             });
         }
-        walk_dir(root, "", 0, out, total_bytes)
+        walk_dir(root, "", 0, out, total_bytes, visited_entries)
     }
 
     fn walk_dir(
@@ -254,6 +268,7 @@ mod imp {
         depth: usize,
         out: &mut Vec<CustodyEntry>,
         total_bytes: &mut u64,
+        visited_entries: &mut usize,
     ) -> Result<(), OracleError> {
         if depth > MAX_CUSTODY_DEPTH {
             return Err(OracleError::IsolationCheckFailed {
@@ -264,6 +279,14 @@ mod imp {
         for res in fs::read_dir(dir).map_err(|e| OracleError::IsolationCheckFailed {
             reason: format!("read_dir failed: {e}"),
         })? {
+            if *visited_entries >= MAX_CUSTODY_VISITED_ENTRIES {
+                return Err(OracleError::IsolationCheckFailed {
+                    reason: format!(
+                        "custody visited directory entries exceed {MAX_CUSTODY_VISITED_ENTRIES}"
+                    ),
+                });
+            }
+            *visited_entries = visited_entries.saturating_add(1);
             let entry = res.map_err(|e| OracleError::IsolationCheckFailed {
                 reason: format!("dir entry failed: {e}"),
             })?;
@@ -304,7 +327,14 @@ mod imp {
                 return Err(OracleError::CustodySymlinkRejected { rel_path });
             }
             if meta.file_type().is_dir() {
-                walk_dir(&path, &rel_path, depth + 1, out, total_bytes)?;
+                walk_dir(
+                    &path,
+                    &rel_path,
+                    depth + 1,
+                    out,
+                    total_bytes,
+                    visited_entries,
+                )?;
             } else if meta.file_type().is_file() {
                 if out.len() >= MAX_CUSTODY_FILES {
                     return Err(OracleError::IsolationCheckFailed {
@@ -343,5 +373,33 @@ mod imp {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custody_walk_enforces_visited_entry_cap() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "srx-oracle-custody-cap-{}-{stamp}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = std::fs::create_dir_all(dir.join("empty-subdir")) {
+            panic!("mkdir failed: {e}");
+        }
+
+        let mut entries = Vec::new();
+        let mut total_bytes = 0u64;
+        let mut visited = MAX_CUSTODY_VISITED_ENTRIES;
+        let res = imp::walk_root(&dir, &mut entries, &mut total_bytes, &mut visited);
+        assert!(matches!(res, Err(OracleError::IsolationCheckFailed { .. })));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
