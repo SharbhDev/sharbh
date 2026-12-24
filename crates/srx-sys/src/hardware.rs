@@ -3,6 +3,87 @@
 //! Keeps `srx-sys` free of `wgpu` and unsafe FFI (`K-INV-15`). Unprobed OS APIs report
 //! [`RawProbeStatus::Unsupported`] so callers fail closed.
 
+#[cfg(target_os = "macos")]
+const PROBE_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg(target_os = "macos")]
+const MAX_PROBE_STDOUT_BYTES: usize = 256 * 1024;
+#[cfg(any(target_os = "macos", test))]
+const PROBE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
+#[cfg(any(target_os = "macos", test))]
+fn drain_bounded_stdout<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(max_bytes.min(8 * 1024));
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(out.len());
+                let take = n.min(remaining);
+                out.extend_from_slice(&chunk[..take]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn run_cmd_stdout_bounded(
+    bin: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+    max_bytes: usize,
+) -> Option<String> {
+    let mut child = std::process::Command::new(bin)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let Some(stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let reader = std::thread::spawn(move || drain_bounded_stdout(stdout_pipe, max_bytes));
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return None;
+                }
+                let wait_for = PROBE_POLL_INTERVAL.min(deadline.saturating_duration_since(now));
+                std::thread::sleep(wait_for);
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return None;
+            }
+        }
+    };
+    let stdout = reader.join().ok()?;
+    if !status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn run_macos_probe_stdout(bin: &str, args: &[&str]) -> Option<String> {
+    run_cmd_stdout_bounded(bin, args, PROBE_CMD_TIMEOUT, MAX_PROBE_STDOUT_BYTES)
+}
+
 /// Per-signal probe availability status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RawProbeStatus {
@@ -258,24 +339,10 @@ pub fn detect_host_probes() -> RawHostProbes {
         thermal_status,
         has_display,
     ) = {
-        let total = std::process::Command::new("/usr/sbin/sysctl")
-            .args(["-n", "hw.memsize"])
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .and_then(|out| {
-                String::from_utf8_lossy(&out.stdout)
-                    .trim()
-                    .parse::<u64>()
-                    .ok()
-            });
-        let avail = std::process::Command::new("/usr/bin/vm_stat")
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .and_then(|out| {
-                parse_macos_vm_stat_available_bytes(&String::from_utf8_lossy(&out.stdout))
-            })
+        let total = run_macos_probe_stdout("/usr/sbin/sysctl", &["-n", "hw.memsize"])
+            .and_then(|out| out.trim().parse::<u64>().ok());
+        let avail = run_macos_probe_stdout("/usr/bin/vm_stat", &[])
+            .and_then(|out| parse_macos_vm_stat_available_bytes(&out))
             .map(|a| match total {
                 Some(t) => a.min(t),
                 None => a,
@@ -285,28 +352,13 @@ pub fn detect_host_probes() -> RawHostProbes {
             (Some(_), None) | (None, Some(_)) => RawProbeStatus::Degraded,
             (None, None) => RawProbeStatus::Unsupported,
         };
-        let batt_out = std::process::Command::new("/usr/bin/pmset")
-            .args(["-g", "batt"])
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-            .unwrap_or_default();
-        let settings_out = std::process::Command::new("/usr/bin/pmset")
-            .args(["-g"])
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+        let batt_out =
+            run_macos_probe_stdout("/usr/bin/pmset", &["-g", "batt"]).unwrap_or_default();
+        let settings_out = run_macos_probe_stdout("/usr/bin/pmset", &["-g"]);
         let (power_state, power_status) =
             parse_macos_pmset_power(&batt_out, settings_out.as_deref());
-        let therm_out = std::process::Command::new("/usr/bin/pmset")
-            .args(["-g", "therm"])
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-            .unwrap_or_default();
+        let therm_out =
+            run_macos_probe_stdout("/usr/bin/pmset", &["-g", "therm"]).unwrap_or_default();
         let (thermal_state, thermal_status) = parse_macos_pmset_thermal(&therm_out);
         (
             total,
@@ -547,6 +599,36 @@ Pages purgeable:                                 240.
                 "Error:Failed to get thermal warning level with error code 0xe00002bc"
             ),
             (RawThermalState::Unknown, RawProbeStatus::Unsupported)
+        );
+    }
+
+    #[test]
+    fn drain_bounded_stdout_caps_oversized_probe_output() {
+        let payload = vec![b'a'; 16_384];
+        let kept = drain_bounded_stdout(payload.as_slice(), 128);
+        assert_eq!(kept.len(), 128);
+    }
+
+    #[test]
+    fn run_cmd_stdout_bounded_returns_none_on_timeout_and_reaps_child() {
+        #[cfg(windows)]
+        let (bin, args): (String, [&str; 3]) = {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            (
+                format!(r"{sys_root}\System32\ping.exe"),
+                ["-n", "30", "127.0.0.1"],
+            )
+        };
+        #[cfg(not(windows))]
+        let (bin, args): (String, [&str; 1]) = ("sleep".to_owned(), ["30"]);
+
+        let started = std::time::Instant::now();
+        let out = run_cmd_stdout_bounded(&bin, &args, std::time::Duration::from_millis(120), 1_024);
+        let elapsed = started.elapsed();
+        assert!(out.is_none(), "hanging probe must return None on timeout");
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "probe timeout took too long: {elapsed:?}"
         );
     }
 }
