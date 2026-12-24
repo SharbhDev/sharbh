@@ -16,7 +16,9 @@ use srx_remote::{
     verify_toolchain_parity,
 };
 use srx_store::{CacheLedgerRecord, KernelStore};
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn sample_toolchain(os: &str, arch: &str, target: &str) -> ToolchainCapabilityManifest {

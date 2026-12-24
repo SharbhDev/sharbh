@@ -381,29 +381,25 @@ pub fn parse_usage_log_file(
     Ok(parse_usage_log_str(source, &text))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod batch_ag_tests {
     use super::*;
 
     #[test]
     fn parse_usage_log_file_rejects_symlinks() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let dir = std::env::temp_dir()
-                .join(format!("srx-agent-usage-{}-{nanos}", std::process::id()));
-            std::fs::create_dir_all(&dir)
-                .unwrap_or_else(|e| panic!("mkdir {}: {e}", dir.display()));
-            let real = dir.join("usage.jsonl");
-            std::fs::write(&real, b"").unwrap_or_else(|e| panic!("write usage: {e}"));
-            let link = dir.join("usage-link.jsonl");
-            symlink(&real, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
-            assert!(parse_usage_log_file(UsageSourceTool::Claude, &link).is_err());
-            let _ = std::fs::remove_dir_all(&dir);
-        }
+        use std::os::unix::fs::symlink;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-agent-usage-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir {}: {e}", dir.display()));
+        let real = dir.join("usage.jsonl");
+        std::fs::write(&real, b"").unwrap_or_else(|e| panic!("write usage: {e}"));
+        let link = dir.join("usage-link.jsonl");
+        symlink(&real, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+        assert!(parse_usage_log_file(UsageSourceTool::Claude, &link).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

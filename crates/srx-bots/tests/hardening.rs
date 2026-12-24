@@ -7,12 +7,14 @@ use ed25519_dalek::SigningKey;
 use srx_bots::{
     AutomationTriggerGate, BotError, BotEvalCase, BotEvalCaseKind, BotEvalSuite, BotFileOrigin,
     BotIdentity, BotTemplateView, BrokerTokenRef, GroupRoom, IMessageInteropConfig,
-    IMessageTransport, ImportFormat, ImportReport, LookAroundRequest, MAX_EVAL_CASES,
-    MAX_LOOK_AROUND_TOOLS, MAX_UPKEEP_ENTRY_BYTES, MAX_UPKEEP_INPUT_ENTRIES, MemoryEntry,
-    MemoryUpkeepConfig, RefusedImportFile, WebhookConfig, WebhookVerifier, import_bot_dir,
-    load_bot_markdown, load_eval_suite, run_look_around, run_memory_upkeep, scrub_bot_secrets,
-    sign_room_message, validate_imessage_access, validate_import_file, verify_room_message,
+    IMessageTransport, ImportReport, LookAroundRequest, MAX_EVAL_CASES, MAX_LOOK_AROUND_TOOLS,
+    MAX_UPKEEP_ENTRY_BYTES, MAX_UPKEEP_INPUT_ENTRIES, MemoryEntry, MemoryUpkeepConfig,
+    RefusedImportFile, WebhookConfig, WebhookVerifier, load_eval_suite, run_look_around,
+    run_memory_upkeep, scrub_bot_secrets, sign_room_message, validate_imessage_access,
+    validate_import_file, verify_room_message,
 };
+#[cfg(unix)]
+use srx_bots::{ImportFormat, import_bot_dir, load_bot_markdown};
 use srx_policy::LinearSecretMatcher;
 use srx_proto::{EgressTier, TrustRank};
 use srx_store::{KernelStore, LocalAutomationRecord};

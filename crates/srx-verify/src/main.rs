@@ -241,6 +241,7 @@ fn to_hex(bytes: &[u8]) -> String {
 
 fn read_capped_file(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>, String> {
     ensure_existing_regular_file(path, label)?;
+    #[cfg(unix)]
     let pre_meta = fs::symlink_metadata(path).map_err(|e| format!("cannot stat '{label}': {e}"))?;
     #[cfg(unix)]
     let file = {
