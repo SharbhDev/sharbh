@@ -404,18 +404,37 @@ pub fn content_type_for_path(rel_path: &str) -> &'static str {
     }
 }
 
+const MAX_DEPLOY_WALK_DEPTH: usize = 64;
+
 fn walk_bundle_files(
     root: &Path,
     dir: &Path,
+    depth: usize,
     files: &mut Vec<(String, PathBuf)>,
 ) -> Result<(), SiteError> {
+    if depth > MAX_DEPLOY_WALK_DEPTH {
+        return Err(SiteError::DeployFailure(format!(
+            "Deploy bundle nesting exceeded {MAX_DEPLOY_WALK_DEPTH} under '{}'.",
+            dir.display()
+        )));
+    }
+    let dir_meta = fs::symlink_metadata(dir)?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Ok(());
+    }
     let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(Result::ok).collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
-            walk_bundle_files(root, &path, files)?;
-        } else if path.is_file() {
+        if ft.is_dir() {
+            walk_bundle_files(root, &path, depth + 1, files)?;
+        } else if ft.is_file() {
             let rel = path
                 .strip_prefix(root)
                 .map_err(|_| SiteError::DeployFailure("Failed to strip bundle root.".to_owned()))?
@@ -428,14 +447,20 @@ fn walk_bundle_files(
 }
 
 pub fn collect_deploy_bundle(dir: &Path) -> Result<DeployBundle, SiteError> {
-    if !dir.is_dir() {
-        return Err(SiteError::InvalidManifest(format!(
+    let dir_meta = fs::symlink_metadata(dir).map_err(|_| {
+        SiteError::InvalidManifest(format!(
             "Deploy directory '{}' does not exist.",
+            dir.display()
+        ))
+    })?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(SiteError::InvalidManifest(format!(
+            "Deploy directory '{}' must be a regular non-symlink directory.",
             dir.display()
         )));
     }
     let mut files = Vec::new();
-    walk_bundle_files(dir, dir, &mut files)?;
+    walk_bundle_files(dir, dir, 0, &mut files)?;
 
     let mut manifest = BTreeMap::new();
     let mut assets = BTreeMap::new();
@@ -1028,5 +1053,37 @@ mod tests {
         assert!(validate_secret_token("bad\"token", "tok").is_err());
         assert!(validate_secret_token("bad\ntoken", "tok").is_err());
         assert!(validate_secret_token("bad\\token", "tok").is_err());
+    }
+
+    #[test]
+    fn walk_bundle_files_skips_symlink_cycles_and_enforces_depth() -> Result<(), SiteError> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-walk-{}-{nanos}", std::process::id()));
+        let sub = dir.join("assets");
+        let _ = fs::create_dir_all(&sub);
+        let _ = fs::write(dir.join("index.html"), b"<html></html>");
+        let _ = fs::write(sub.join("app.css"), b"body{}");
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(&dir, sub.join("loop"));
+            let outside = dir.join("outside.txt");
+            let _ = fs::write(&outside, b"secret");
+            let _ = std::os::unix::fs::symlink(&outside, sub.join("leak.txt"));
+        }
+
+        let mut files = Vec::new();
+        walk_bundle_files(&dir, &dir, 0, &mut files)?;
+        assert!(files.iter().any(|(r, _)| r == "index.html"));
+        assert!(files.iter().any(|(r, _)| r == "assets/app.css"));
+        assert!(!files.iter().any(|(r, _)| r.contains("leak.txt")));
+
+        let mut over = Vec::new();
+        assert!(walk_bundle_files(&dir, &dir, MAX_DEPLOY_WALK_DEPTH + 1, &mut over).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
