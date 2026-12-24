@@ -2,11 +2,11 @@ use async_trait::async_trait;
 use srx_agent::{
     AccountHandle, AgentError, AgentLoopConfig, AgentLoopRunner, AgentSessionSnapshot,
     AgentTurnEvent, BuiltinWorkspaceTools, CacheRetention, CancelToken, CheckpointLedger,
-    CommandRunner, CompactionGuard, EditFallbackMode, GoalHaltReason, GoalStartRequest, LlmError,
-    LlmRequest, LlmTransport, LlmUsage, MemoryCasStore, ModeTransitionAuthority,
-    OVERFLOW_RETRY_FACTORS, PreCompressHook, PreCompressSnapshot, StreamChunk, TaintLane,
-    TaintTracker, ToolExecJournal, ToolExecState, V01_GOAL_MAX_ROUNDS, compute_line_anchor,
-    sha256_blob,
+    CommandRunner, CompactionGuard, DEFAULT_MAX_CAS_BLOBS, EditFallbackMode, GoalHaltReason,
+    GoalStartRequest, LlmError, LlmRequest, LlmTransport, LlmUsage, MemoryCasStore,
+    ModeTransitionAuthority, OVERFLOW_RETRY_FACTORS, PreCompressHook, PreCompressSnapshot,
+    StreamChunk, TaintLane, TaintTracker, ToolExecJournal, ToolExecState, V01_GOAL_MAX_ROUNDS,
+    compute_line_anchor, sha256_blob,
 };
 use srx_kernel::{
     AuditCategory, AuditEvent, AuditLedger, AuditOutboxEntry, BreakerKind, BreakerLedger,
@@ -974,6 +974,54 @@ async fn ff026_v_agt_12_v_agt_15_compaction_trigger_spiral_zone0_and_overflow_re
         Err(e) => panic!("compact: {e}"),
     };
     assert_eq!(rep.cache_retention, CacheRetention::None);
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[tokio::test]
+async fn ff026_compaction_keeps_transcript_when_a_cas_step_fails() {
+    let ws = temp_dir("compact-keep");
+    // With target 1, a reply longer than 256 bytes makes the compaction spill the newest entry.
+    let reply = "r".repeat(400);
+    let mut runner = match AgentLoopRunner::new(
+        MockLlmTransport::with_replies(vec![chunk_reply(&reply, 0), chunk_reply(&reply, 0)]),
+        AgentLoopConfig::for_workspace(ws.clone(), "mock"),
+    ) {
+        Ok(r) => r,
+        Err(e) => panic!("runner: {e}"),
+    };
+    let _ = runner
+        .run_prompt("alpha message", CancelToken::new(), |_| {})
+        .await;
+    let _ = runner
+        .run_prompt("beta message", CancelToken::new(), |_| {})
+        .await;
+    let before = runner.transcript().to_vec();
+    assert_eq!(before.len(), 5, "system, user, assistant, user, assistant");
+
+    // Exhaust the CAS blob quota so the compaction tail spill must fail.
+    let quota = u64::try_from(DEFAULT_MAX_CAS_BLOBS).unwrap_or(u64::MAX);
+    let mut seed = 0u64;
+    while runner.tools().cas.put_sync(&seed.to_le_bytes()).is_ok() {
+        seed += 1;
+        assert!(seed <= quota, "cas blob quota must be finite");
+    }
+
+    let err = match runner
+        .compact_context(Some(1), Some(0), CancelToken::new())
+        .await
+    {
+        Ok(_) => panic!("compaction must fail when the CAS rejects the tail spill"),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(&err, AgentError::PolicyDenied { reason } if reason.contains("blob count quota")),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        runner.transcript(),
+        before.as_slice(),
+        "a failed compaction must keep the transcript"
+    );
     let _ = std::fs::remove_dir_all(&ws);
 }
 

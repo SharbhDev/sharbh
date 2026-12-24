@@ -2228,6 +2228,8 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
     }
 
     /// Compacts evictable transcript entries and keeps Zone 0 and three-lane taint isolation (`FF-026`).
+    ///
+    /// On error the transcript is unchanged.
     pub async fn compact_context(
         &mut self,
         target_tokens: Option<u32>,
@@ -2265,9 +2267,11 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             }
         };
 
+        // Work on a copy. The live transcript changes only after all fallible steps succeed,
+        // so a CAS or summary failure does not drop the session history.
         let mut pinned: Vec<TranscriptEntry> = Vec::new();
         let mut evictable: Vec<TranscriptEntry> = Vec::new();
-        for entry in self.transcript.drain(..) {
+        for entry in self.transcript.iter().cloned() {
             if entry.pinned_zone0 {
                 pinned.push(entry);
             } else {
