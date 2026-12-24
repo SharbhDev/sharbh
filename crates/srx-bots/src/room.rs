@@ -289,18 +289,18 @@ impl GroupRoom {
         if msg.room_id != self.room_id {
             return Err(BotError::InvalidInput("room_id mismatch".to_owned()));
         }
-        if self.seen_set.contains(&msg.message_id) {
-            return Err(BotError::WebhookReplayed(format!(
-                "duplicate room message_id {}",
-                msg.message_id
-            )));
-        }
         let key = (msg.sender_bot_id.clone(), msg.sender_host_id.clone());
         let identity = self
             .members
             .get(&key)
             .ok_or_else(|| BotError::SignatureInvalid("unknown room sender".to_owned()))?;
         verify_room_message(identity, &msg, now_ns, max_skew_ns)?;
+        if self.seen_set.contains(&msg.message_id) {
+            return Err(BotError::WebhookReplayed(format!(
+                "duplicate room message_id {}",
+                msg.message_id
+            )));
+        }
 
         if self.seen_order.len() >= MAX_ROOM_SEEN_IDS
             && let Some(evicted) = self.seen_order.pop_front()
@@ -317,5 +317,56 @@ impl GroupRoom {
         }
         self.messages.push_back(msg);
         Ok(next_rank)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+    use uuid::Uuid;
+
+    #[test]
+    fn post_signed_message_verifies_signature_before_replay_cache() {
+        let sk = SigningKey::from_bytes(&[0x42; 32]);
+        let identity = BotIdentity {
+            bot_id: "bot-a".to_owned(),
+            host_id: "host-1".to_owned(),
+            verifying_key: sk.verifying_key().to_bytes(),
+        };
+        let Ok(mut room) = GroupRoom::new("ops-room", TrustRank::ToolOutput) else {
+            panic!("failed to create GroupRoom");
+        };
+        assert!(room.add_member(identity).is_ok());
+
+        let msg_id = Uuid::now_v7();
+        let Ok(msg) = sign_room_message(
+            &sk,
+            msg_id,
+            "ops-room",
+            "bot-a",
+            "host-1",
+            "hello",
+            TrustRank::ToolOutput,
+            1_000_000,
+        ) else {
+            panic!("failed to sign room message");
+        };
+        assert!(
+            room.post_signed_message(msg.clone(), 1_000_000, 60_000_000_000)
+                .is_ok()
+        );
+
+        let mut forged = msg.clone();
+        forged.body = "tampered".to_owned();
+        assert!(matches!(
+            room.post_signed_message(forged, 1_000_000, 60_000_000_000),
+            Err(BotError::SignatureInvalid(_))
+        ));
+
+        assert!(matches!(
+            room.post_signed_message(msg, 1_000_000, 60_000_000_000),
+            Err(BotError::WebhookReplayed(_))
+        ));
     }
 }
