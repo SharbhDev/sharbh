@@ -565,21 +565,63 @@ pub fn build_site_with_replay(
     Ok(manifest)
 }
 
+const MAX_ASSET_HASH_DEPTH: usize = 32;
+const MAX_ASSET_HASH_ENTRIES: usize = 16_384;
+
 fn compute_asset_versions(assets_dir: &Path) -> Result<BTreeMap<String, String>, SiteError> {
     let mut out = BTreeMap::new();
-    collect_asset_hashes(assets_dir, assets_dir, &mut out)?;
+    let mut visited_entries = 0usize;
+    collect_asset_hashes(assets_dir, assets_dir, 0, &mut visited_entries, &mut out)?;
     Ok(out)
 }
 
 fn collect_asset_hashes(
     root: &Path,
     dir: &Path,
+    depth: usize,
+    visited_entries: &mut usize,
     out: &mut BTreeMap<String, String>,
 ) -> Result<(), SiteError> {
-    if !dir.is_dir() {
-        return Ok(());
+    if depth > MAX_ASSET_HASH_DEPTH {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "asset directory recursion depth exceeded {MAX_ASSET_HASH_DEPTH} at {}",
+                dir.display()
+            ),
+        )
+        .into());
     }
-    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(Result::ok).collect();
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing symlinked asset directory: {}", dir.display()),
+            )
+            .into());
+        }
+        Ok(meta) if !meta.file_type().is_dir() => return Ok(()),
+        Ok(_) => {}
+    }
+    let mut entries = Vec::new();
+    for entry_res in fs::read_dir(dir)? {
+        if *visited_entries >= MAX_ASSET_HASH_ENTRIES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "asset directory entry traversal exceeded {MAX_ASSET_HASH_ENTRIES} at {}",
+                    dir.display()
+                ),
+            )
+            .into());
+        }
+        *visited_entries = visited_entries.saturating_add(1);
+        if let Ok(entry) = entry_res {
+            entries.push(entry);
+        }
+    }
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let Ok(ft) = entry.file_type() else {
@@ -590,7 +632,7 @@ fn collect_asset_hashes(
         }
         let path = entry.path();
         if ft.is_dir() {
-            collect_asset_hashes(root, &path, out)?;
+            collect_asset_hashes(root, &path, depth + 1, visited_entries, out)?;
         } else if ft.is_file()
             && let Ok(rel) = path.strip_prefix(root)
         {
@@ -706,5 +748,42 @@ mod tests {
             elapsed < Duration::from_secs(5),
             "bounded command timeout took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn collect_asset_hashes_enforces_entry_cap_and_rejects_symlink_dir() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("srx-site-assets-{}-{stamp}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(dir.join("sub")) {
+            panic!("mkdir failed: {e}");
+        }
+        if let Err(e) = fs::write(dir.join("sub/site.css"), b"body{}\n") {
+            panic!("write failed: {e}");
+        }
+
+        let versions = match compute_asset_versions(&dir) {
+            Ok(v) => v,
+            Err(e) => panic!("asset versions failed: {e}"),
+        };
+        assert!(versions.contains_key("sub/site.css"));
+
+        let mut capped = MAX_ASSET_HASH_ENTRIES;
+        let mut out = BTreeMap::new();
+        assert!(collect_asset_hashes(&dir, &dir, 0, &mut capped, &mut out).is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link-dir");
+            if let Err(e) = std::os::unix::fs::symlink(&dir, &link) {
+                panic!("symlink failed: {e}");
+            }
+            assert!(compute_asset_versions(&link).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
