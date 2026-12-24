@@ -120,6 +120,13 @@ fn is_regular_non_symlink_dir(path: &Path) -> bool {
 }
 
 fn read_regular_text_bounded(path: &Path, max_bytes: u64) -> Option<String> {
+    let pre_meta = fs::symlink_metadata(path).ok()?;
+    if pre_meta.file_type().is_symlink()
+        || !pre_meta.file_type().is_file()
+        || pre_meta.len() > max_bytes
+    {
+        return None;
+    }
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -131,6 +138,13 @@ fn read_regular_text_bounded(path: &Path, max_bytes: u64) -> Option<String> {
     let meta = file.metadata().ok()?;
     if !meta.file_type().is_file() || meta.len() > max_bytes {
         return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.dev(), meta.ino()) != (pre_meta.dev(), pre_meta.ino()) {
+            return None;
+        }
     }
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1))
@@ -2169,22 +2183,9 @@ fn scan_declared_json_manifest(
 }
 
 fn parse_hook_events(path: &Path) -> Vec<String> {
-    let Ok(meta) = fs::symlink_metadata(path) else {
+    let Some(raw) = read_regular_text_bounded(path, MAX_CUSTOMIZATION_MANIFEST_BYTES) else {
         return Vec::new();
     };
-    if meta.file_type().is_symlink()
-        || !meta.is_file()
-        || meta.len() > MAX_CUSTOMIZATION_MANIFEST_BYTES
-    {
-        return Vec::new();
-    }
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
-    let mut raw = String::new();
-    let _ = file
-        .take(MAX_CUSTOMIZATION_MANIFEST_BYTES)
-        .read_to_string(&mut raw);
     let mut events = BTreeSet::new();
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     if ext == "json"
@@ -3494,5 +3495,32 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn parse_hook_events_enforces_cap_and_rejects_symlinks() {
+        let base = std::env::temp_dir().join(format!(
+            "srxd-antigravity-hooks-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let good = base.join("hooks.json");
+        let _ = std::fs::write(&good, r#"{"hooks":{"pre_tool_use":[]}}"#);
+        assert_eq!(parse_hook_events(&good), vec!["pre_tool_use".to_owned()]);
+        assert!(parse_hook_events(&base).is_empty());
+
+        let oversized = base.join("big.json");
+        let pad = " ".repeat(MAX_CUSTOMIZATION_MANIFEST_BYTES as usize + 16);
+        let _ = std::fs::write(&oversized, format!("{{\"hooks\":{{\"ev\":[]}}{pad}}}"));
+        assert!(parse_hook_events(&oversized).is_empty());
+
+        #[cfg(unix)]
+        {
+            let link = base.join("link.json");
+            let _ = std::os::unix::fs::symlink(&good, &link);
+            assert!(parse_hook_events(&link).is_empty());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
