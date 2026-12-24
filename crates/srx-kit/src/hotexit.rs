@@ -8,9 +8,10 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use srx_policy::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
 /// On-disk hot-exit schema version.
@@ -29,6 +30,160 @@ pub const HOT_EXIT_MAX_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 pub const HOT_EXIT_MAX_QUARANTINE_FILES: usize = 16;
 
 const MANIFEST_FILENAME: &str = "manifest.bin";
+const HOT_EXIT_MAX_MANIFEST_FILE_BYTES: u64 = (HOT_EXIT_MAX_TOTAL_BYTES as u64) + 1024 * 1024;
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const fn unix_o_nofollow() -> i32 {
+    0x0100
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )),
+    any(target_arch = "aarch64", target_arch = "arm")
+))]
+const fn unix_o_nofollow() -> i32 {
+    0o100000
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )),
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const fn unix_o_nofollow() -> i32 {
+    0o400000
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const fn unix_o_nonblock() -> i32 {
+    0x0004
+}
+
+#[cfg(target_os = "linux")]
+const fn unix_o_nonblock() -> i32 {
+    0o4000
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const fn unix_o_nonblock() -> i32 {
+    0
+}
+
+fn reject_symlink_dir(path: &Path) -> Result<(), HotExitError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+            Err(HotExitError::Io(format!(
+                "refusing symlink or non-directory path: {}",
+                path.display()
+            )))
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(HotExitError::Io(e.to_string())),
+    }
+}
+
+fn read_regular_file_capped(path: &Path, max_bytes: u64) -> Result<Option<Vec<u8>>, HotExitError> {
+    let pre_meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(HotExitError::Io(e.to_string())),
+    };
+    if pre_meta.file_type().is_symlink() || !pre_meta.file_type().is_file() {
+        return Err(HotExitError::Io(format!(
+            "refusing symlink or non-regular hot-exit file: {}",
+            path.display()
+        )));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| HotExitError::Io(e.to_string()))?;
+    let opened_meta = file
+        .metadata()
+        .map_err(|e| HotExitError::Io(e.to_string()))?;
+    if !opened_meta.file_type().is_file() {
+        return Err(HotExitError::Io(format!(
+            "opened hot-exit path is not a regular file: {}",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened_meta.dev(), opened_meta.ino()) != (pre_meta.dev(), pre_meta.ino()) {
+            return Err(HotExitError::Io(format!(
+                "hot-exit file changed between stat and open: {}",
+                path.display()
+            )));
+        }
+    }
+    if opened_meta.len() > max_bytes {
+        let bytes = usize::try_from(opened_meta.len()).unwrap_or(usize::MAX);
+        return Err(HotExitError::TotalCapExceeded {
+            bytes,
+            limit: HOT_EXIT_MAX_TOTAL_BYTES,
+        });
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| HotExitError::Io(e.to_string()))?;
+    if (bytes.len() as u64) > max_bytes {
+        return Err(HotExitError::TotalCapExceeded {
+            bytes: bytes.len(),
+            limit: HOT_EXIT_MAX_TOTAL_BYTES,
+        });
+    }
+    Ok(Some(bytes))
+}
 
 /// Single dirty-buffer delta entry stored inside [`HotExitManifest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,27 +295,49 @@ pub fn write_manifest_atomic(
     max_buf_bytes: usize,
 ) -> Result<PathBuf, HotExitError> {
     let encoded = encode_manifest_checked(manifest, max_buf_bytes)?;
+    reject_symlink_dir(dir)?;
     fs::create_dir_all(dir).map_err(|e| HotExitError::Io(e.to_string()))?;
+    reject_symlink_dir(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
 
-    let tmp_path = dir.join("manifest.bin.tmp");
     let final_path = dir.join(MANIFEST_FILENAME);
-    let mut file = File::create(&tmp_path).map_err(|e| HotExitError::Io(e.to_string()))?;
+    if let Ok(meta) = fs::symlink_metadata(&final_path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(HotExitError::Io(format!(
+            "refusing symlink destination: {}",
+            final_path.display()
+        )));
+    }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!(
+        ".{MANIFEST_FILENAME}.tmp.{}.{seq}",
+        std::process::id()
+    ));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(unix_o_nofollow());
     }
-    file.write_all(&encoded)
+    let mut file = opts
+        .open(&tmp_path)
         .map_err(|e| HotExitError::Io(e.to_string()))?;
-    file.sync_all()
-        .map_err(|e| HotExitError::Io(e.to_string()))?;
+    if let Err(e) = file.write_all(&encoded).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(HotExitError::Io(e.to_string()));
+    }
     drop(file);
-    fs::rename(&tmp_path, &final_path).map_err(|e| HotExitError::Io(e.to_string()))?;
+    if let Err(e) = fs::rename(&tmp_path, &final_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(HotExitError::Io(e.to_string()));
+    }
     Ok(final_path)
 }
 
@@ -169,11 +346,11 @@ pub fn read_manifest_or_quarantine(
     dir: &Path,
     now_unix_secs: u64,
 ) -> Result<Option<HotExitManifest>, HotExitError> {
+    reject_symlink_dir(dir)?;
     let path = dir.join(MANIFEST_FILENAME);
-    if !path.exists() {
+    let Some(bytes) = read_regular_file_capped(&path, HOT_EXIT_MAX_MANIFEST_FILE_BYTES)? else {
         return Ok(None);
-    }
-    let bytes = fs::read(&path).map_err(|e| HotExitError::Io(e.to_string()))?;
+    };
     match decode_manifest(&bytes) {
         Ok(m) => Ok(Some(m)),
         Err(_) => {
@@ -185,8 +362,12 @@ pub fn read_manifest_or_quarantine(
 
 fn quarantine_file(dir: &Path, bad_file: &Path, now_unix_secs: u64) -> Result<(), HotExitError> {
     let quarantine_root = dir.join("corrupt");
+    reject_symlink_dir(&quarantine_root)?;
     let bucket = quarantine_root.join(now_unix_secs.to_string());
+    reject_symlink_dir(&bucket)?;
     fs::create_dir_all(&bucket).map_err(|e| HotExitError::Io(e.to_string()))?;
+    reject_symlink_dir(&quarantine_root)?;
+    reject_symlink_dir(&bucket)?;
     let dest = bucket.join(MANIFEST_FILENAME);
     fs::rename(bad_file, &dest).map_err(|e| HotExitError::Io(e.to_string()))?;
 
@@ -196,7 +377,9 @@ fn quarantine_file(dir: &Path, bad_file: &Path, now_unix_secs: u64) -> Result<()
         names.sort();
         while names.len() > HOT_EXIT_MAX_QUARANTINE_FILES {
             let oldest = names.remove(0);
-            let _ = fs::remove_dir_all(oldest);
+            if fs::symlink_metadata(&oldest).is_ok_and(|m| !m.file_type().is_symlink()) {
+                let _ = fs::remove_dir_all(oldest);
+            }
         }
     }
     Ok(())
@@ -256,6 +439,30 @@ mod tests {
         let after = read_manifest_or_quarantine(&dir, 200);
         assert_eq!(after.ok().flatten(), None);
         assert!(dir.join("corrupt/200/manifest.bin").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_regular_file_capped_enforces_size_limit_and_rejects_symlinks() {
+        let dir = std::env::temp_dir().join(format!("srx-hotexit-cap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let oversized = dir.join("big.bin");
+        fs::write(&oversized, vec![b'a'; 512]).unwrap_or_else(|e| panic!("write big: {e}"));
+        let err = read_regular_file_capped(&oversized, 128);
+        assert!(matches!(err, Err(HotExitError::TotalCapExceeded { .. })));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let target = dir.join("real.bin");
+            fs::write(&target, b"real").unwrap_or_else(|e| panic!("write real: {e}"));
+            let link = dir.join(MANIFEST_FILENAME);
+            symlink(&target, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(read_manifest_or_quarantine(&dir, 300).is_err());
+        }
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
