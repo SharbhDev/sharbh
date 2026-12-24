@@ -1,18 +1,202 @@
 use crate::{backlog, dispatch, package, validate};
-use std::fs;
-use std::io::Read;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const ARCHIVE_LIST_TIMEOUT: Duration = Duration::from_secs(60);
 const CARGO_METADATA_TIMEOUT: Duration = Duration::from_secs(120);
 const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const GH_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ARCHIVE_LIST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_METADATA_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_GIT_STDOUT_BYTES: usize = 64 * 1024;
 const MAX_SUBPROCESS_STDERR_BYTES: usize = 256 * 1024;
+const MAX_RELEASE_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+static NEXT_RELEASE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(unix)]
+const UNIX_O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+#[cfg(unix)]
+const UNIX_O_NONBLOCK: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+fn read_regular_utf8_nofollow_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let pre = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(format!(
+            "refusing to read symlink or non-regular file '{}'",
+            path.display()
+        ));
+    }
+    if pre.len() > max_bytes {
+        return Err(format!(
+            "file '{}' ({} B) exceeds {max_bytes} B cap",
+            path.display(),
+            pre.len()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let post = file.metadata().map_err(|e| e.to_string())?;
+    if !post.file_type().is_file() {
+        return Err(format!("opened '{}' is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (pre.dev(), pre.ino()) != (post.dev(), post.ino()) {
+            return Err(format!(
+                "file '{}' changed between stat and open",
+                path.display()
+            ));
+        }
+    }
+    if post.len() > max_bytes {
+        return Err(format!(
+            "file '{}' ({} B) exceeds {max_bytes} B cap",
+            path.display(),
+            post.len()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "file '{}' exceeded {max_bytes} B cap during read",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8: {e}"))
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent_meta = fs::symlink_metadata(parent).map_err(|e| e.to_string())?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err(format!(
+            "output directory '{}' must be a non-symlink directory",
+            parent.display()
+        ));
+    }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(format!(
+            "refusing to overwrite symlink or non-regular file '{}'",
+            path.display()
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("invalid output file name '{}'", path.display()))?;
+    let seq = NEXT_RELEASE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW);
+    }
+    let mut file = opts.open(&tmp).map_err(|e| e.to_string())?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    drop(file);
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "refusing to overwrite symlink or non-regular file '{}'",
+            path.display()
+        ));
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
 
 struct BoundedCommandOutput {
     status: ExitStatus,
@@ -326,7 +510,7 @@ pub fn evaluate_usable_ade_gate(
     let mut missing_crates = Vec::new();
     let root_manifest = repo_root.join("Cargo.toml");
     let ws_members = if root_manifest.is_file() {
-        fs::read_to_string(&root_manifest)
+        read_regular_utf8_nofollow_capped(&root_manifest, MAX_RELEASE_TEXT_BYTES)
             .ok()
             .map(|text| parse_workspace_members_from_toml(&text))
     } else {
@@ -669,20 +853,21 @@ fn cmd_version_sync(repo_root: &Path, args: &[String]) -> Result<(), String> {
     }
 
     if root_manifest.is_file() {
-        let old = fs::read_to_string(&root_manifest)
+        let old = read_regular_utf8_nofollow_capped(&root_manifest, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read Cargo.toml: {e}"))?;
         let new = update_root_cargo_toml(&old, &version)?;
         if new != old {
-            fs::write(&root_manifest, new).map_err(|e| format!("Cannot write Cargo.toml: {e}"))?;
+            write_atomic_nofollow(&root_manifest, new.as_bytes())
+                .map_err(|e| format!("Cannot write Cargo.toml: {e}"))?;
         }
     }
 
     for manifest in &standalone_manifests {
-        let old = fs::read_to_string(manifest)
+        let old = read_regular_utf8_nofollow_capped(manifest, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read {}: {e}", manifest.display()))?;
         let new = update_standalone_cargo_toml(&old, &version)?;
         if new != old {
-            fs::write(manifest, new)
+            write_atomic_nofollow(manifest, new.as_bytes())
                 .map_err(|e| format!("Cannot write {}: {e}", manifest.display()))?;
         }
     }
@@ -717,7 +902,7 @@ pub fn check_version_consistency(repo_root: &Path) -> Result<Vec<String>, String
         errors.push("Missing VERSION file.".to_owned());
         return Ok(errors);
     }
-    let raw = fs::read_to_string(&version_path)
+    let raw = read_regular_utf8_nofollow_capped(&version_path, MAX_RELEASE_TEXT_BYTES)
         .map_err(|e| format!("Cannot read VERSION: {e}"))?
         .trim()
         .to_owned();
@@ -732,19 +917,19 @@ pub fn check_version_consistency(repo_root: &Path) -> Result<Vec<String>, String
 
     let root_manifest = repo_root.join("Cargo.toml");
     if root_manifest.is_file() {
-        let text = fs::read_to_string(&root_manifest)
+        let text = read_regular_utf8_nofollow_capped(&root_manifest, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read Cargo.toml: {e}"))?;
         let ws_members = parse_workspace_members_from_toml(&text);
         check_root_cargo_toml_versions(&text, &expected, &mut errors);
 
         let root_lock = repo_root.join("Cargo.lock");
         if !ws_members.is_empty() && root_lock.is_file() {
-            let lock_text = fs::read_to_string(&root_lock)
+            let lock_text = read_regular_utf8_nofollow_capped(&root_lock, MAX_RELEASE_TEXT_BYTES)
                 .map_err(|e| format!("Cannot read Cargo.lock: {e}"))?;
             let lock_versions = parse_lockfile_package_versions(&lock_text);
             for member in &ws_members {
                 let m_path = repo_root.join(member).join("Cargo.toml");
-                let pkg_name = fs::read_to_string(&m_path)
+                let pkg_name = read_regular_utf8_nofollow_capped(&m_path, MAX_RELEASE_TEXT_BYTES)
                     .ok()
                     .and_then(|t| parse_package_field(&t, "name"))
                     .unwrap_or_else(|| {
@@ -771,7 +956,8 @@ pub fn check_version_consistency(repo_root: &Path) -> Result<Vec<String>, String
             .unwrap_or(&manifest)
             .to_string_lossy()
             .replace('\\', "/");
-        let text = fs::read_to_string(&manifest).map_err(|e| format!("Cannot read {rel}: {e}"))?;
+        let text = read_regular_utf8_nofollow_capped(&manifest, MAX_RELEASE_TEXT_BYTES)
+            .map_err(|e| format!("Cannot read {rel}: {e}"))?;
         if let Some(found) = parse_package_field(&text, "version")
             && found != expected
         {
@@ -789,8 +975,9 @@ pub fn check_version_consistency(repo_root: &Path) -> Result<Vec<String>, String
                     .unwrap_or(&lock_path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                let lock_text = fs::read_to_string(&lock_path)
-                    .map_err(|e| format!("Cannot read {lock_rel}: {e}"))?;
+                let lock_text =
+                    read_regular_utf8_nofollow_capped(&lock_path, MAX_RELEASE_TEXT_BYTES)
+                        .map_err(|e| format!("Cannot read {lock_rel}: {e}"))?;
                 for (name, ver) in parse_lockfile_package_versions(&lock_text) {
                     if name == pkg_name && ver != expected {
                         errors.push(format!(
@@ -804,7 +991,7 @@ pub fn check_version_consistency(repo_root: &Path) -> Result<Vec<String>, String
 
     let plan_readme = repo_root.join("plan/README.md");
     if plan_readme.is_file() {
-        let text = fs::read_to_string(&plan_readme)
+        let text = read_regular_utf8_nofollow_capped(&plan_readme, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read plan/README.md: {e}"))?;
         let expected_line = format!("* **Version:** `{expected}`");
         let has_matching = text
@@ -821,7 +1008,8 @@ pub fn check_version_consistency(repo_root: &Path) -> Result<Vec<String>, String
     for rel in ["app/apple/Info.plist", "app/apple/NSEInfo.plist"] {
         let plist = repo_root.join(rel);
         if plist.is_file() {
-            let text = fs::read_to_string(&plist).map_err(|e| format!("Cannot read {rel}: {e}"))?;
+            let text = read_regular_utf8_nofollow_capped(&plist, MAX_RELEASE_TEXT_BYTES)
+                .map_err(|e| format!("Cannot read {rel}: {e}"))?;
             match parse_plist_short_version(&text) {
                 Some(found) if found == expected => {}
                 Some(found) => errors.push(format!(
@@ -834,7 +1022,7 @@ pub fn check_version_consistency(repo_root: &Path) -> Result<Vec<String>, String
 
     let gradle = repo_root.join("app/android/app/build.gradle.kts");
     if gradle.is_file() {
-        let text = fs::read_to_string(&gradle)
+        let text = read_regular_utf8_nofollow_capped(&gradle, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read app/android/app/build.gradle.kts: {e}"))?;
         match parse_gradle_version_name(&text) {
             Some(found) if found == expected => {}
@@ -849,14 +1037,15 @@ pub fn check_version_consistency(repo_root: &Path) -> Result<Vec<String>, String
 
     let sn_lint_c = repo_root.join("shulni/crates/srx-sn/wave1/lint/runtime.c");
     if sn_lint_c.is_file() {
-        let text = fs::read_to_string(&sn_lint_c)
+        let text = read_regular_utf8_nofollow_capped(&sn_lint_c, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read shulni/crates/srx-sn/wave1/lint/runtime.c: {e}"))?;
         let shulni_ver_path = repo_root.join("shulni/VERSION");
         let (ver_label, ver_expected) = if shulni_ver_path.is_file() {
-            let shulni_raw = fs::read_to_string(&shulni_ver_path)
-                .map_err(|e| format!("Cannot read shulni/VERSION: {e}"))?
-                .trim()
-                .to_owned();
+            let shulni_raw =
+                read_regular_utf8_nofollow_capped(&shulni_ver_path, MAX_RELEASE_TEXT_BYTES)
+                    .map_err(|e| format!("Cannot read shulni/VERSION: {e}"))?
+                    .trim()
+                    .to_owned();
             let shulni_ver = parse_semver(&shulni_raw)?;
             ("shulni/VERSION", shulni_ver.to_string())
         } else {
@@ -925,32 +1114,34 @@ fn sync_extra_version_files(repo_root: &Path, version: &str) -> Result<(), Strin
     for rel in ["app/apple/Info.plist", "app/apple/NSEInfo.plist"] {
         let plist = repo_root.join(rel);
         if plist.is_file() {
-            let old = fs::read_to_string(&plist).map_err(|e| format!("Cannot read {rel}: {e}"))?;
+            let old = read_regular_utf8_nofollow_capped(&plist, MAX_RELEASE_TEXT_BYTES)
+                .map_err(|e| format!("Cannot read {rel}: {e}"))?;
             let new = update_plist_short_version(&old, version)?;
             if new != old {
-                fs::write(&plist, new).map_err(|e| format!("Cannot write {rel}: {e}"))?;
+                write_atomic_nofollow(&plist, new.as_bytes())
+                    .map_err(|e| format!("Cannot write {rel}: {e}"))?;
             }
         }
     }
 
     let gradle = repo_root.join("app/android/app/build.gradle.kts");
     if gradle.is_file() {
-        let old = fs::read_to_string(&gradle)
+        let old = read_regular_utf8_nofollow_capped(&gradle, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read app/android/app/build.gradle.kts: {e}"))?;
         let new = update_gradle_version_name(&old, version)?;
         if new != old {
-            fs::write(&gradle, new)
+            write_atomic_nofollow(&gradle, new.as_bytes())
                 .map_err(|e| format!("Cannot write app/android/app/build.gradle.kts: {e}"))?;
         }
     }
 
     let sn_lint_c = repo_root.join("shulni/crates/srx-sn/wave1/lint/runtime.c");
     if sn_lint_c.is_file() && !repo_root.join("shulni/VERSION").is_file() {
-        let old = fs::read_to_string(&sn_lint_c)
+        let old = read_regular_utf8_nofollow_capped(&sn_lint_c, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read shulni/crates/srx-sn/wave1/lint/runtime.c: {e}"))?;
         let new = update_c_version_macro(&old, "SRX_LINT_VERSION", version)?;
         if new != old {
-            fs::write(&sn_lint_c, new).map_err(|e| {
+            write_atomic_nofollow(&sn_lint_c, new.as_bytes()).map_err(|e| {
                 format!("Cannot write shulni/crates/srx-sn/wave1/lint/runtime.c: {e}")
             })?;
         }
@@ -1691,7 +1882,7 @@ pub fn check_deferred_zero_open_for_ga(repo_root: &Path, target: &SemVer) -> Res
     if !deferred_path.is_file() {
         return Ok(());
     }
-    let text = fs::read_to_string(&deferred_path)
+    let text = read_regular_utf8_nofollow_capped(&deferred_path, MAX_RELEASE_TEXT_BYTES)
         .map_err(|e| format!("Cannot read {}: {e}", deferred_path.display()))?;
     let open = open_deferred_ids(&text);
     if open.is_empty() {
@@ -1897,7 +2088,9 @@ fn publish_release_dir(
 ) -> Result<(), String> {
     let tag = format!("v{version}");
     let prerelease = is_prerelease(version);
-    let changelog_text = fs::read_to_string(repo_root.join("CHANGELOG.md")).unwrap_or_default();
+    let changelog_text =
+        read_regular_utf8_nofollow_capped(&repo_root.join("CHANGELOG.md"), MAX_RELEASE_TEXT_BYTES)
+            .unwrap_or_default();
     let notes = extract_changelog_notes(&changelog_text, version);
 
     if dry_run {
@@ -1975,7 +2168,10 @@ fn publish_release_dir(
         .flatten()
     {
         let path = entry.path();
-        if path.is_file() {
+        if fs::symlink_metadata(&path)
+            .map(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+            .unwrap_or(false)
+        {
             assets.push(path);
         }
     }
@@ -1984,18 +2180,28 @@ fn publish_release_dir(
         return Err(format!("No release assets found in {}.", out_dir.display()));
     }
 
-    let notes_path = out_dir.join(".tmp-release-notes.md");
-    fs::write(&notes_path, &notes)
+    let notes_seq = NEXT_RELEASE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let notes_path = out_dir.join(format!(
+        ".tmp-release-notes.{}.{notes_seq}.md",
+        std::process::id()
+    ));
+    write_atomic_nofollow(&notes_path, notes.as_bytes())
         .map_err(|e| format!("Cannot write {}: {e}", notes_path.display()))?;
     // Remove temp notes file from assets list before uploading.
     assets.retain(|p| p != &notes_path);
 
-    let exists = Command::new("gh")
+    let mut view_cmd = Command::new("gh");
+    view_cmd
         .args(["release", "view", &tag])
-        .current_dir(repo_root)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+        .current_dir(repo_root);
+    let exists = run_command_bounded(
+        &mut view_cmd,
+        GH_PROBE_TIMEOUT,
+        MAX_GIT_STDOUT_BYTES,
+        MAX_SUBPROCESS_STDERR_BYTES,
+    )
+    .map(|out| out.status.success())
+    .unwrap_or(false);
 
     let mut cmd = Command::new("gh");
     cmd.current_dir(repo_root);
@@ -2167,7 +2373,7 @@ pub fn merge_attack_proofs_in_dir(
     let mut merged_entries: std::collections::BTreeMap<String, crate::bench::JsonVal> =
         std::collections::BTreeMap::new();
     for src in &sources {
-        let text = fs::read_to_string(src)
+        let text = read_regular_utf8_nofollow_capped(src, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read attack-proof {}: {e}", src.display()))?;
         if json_has_float_literal(&text) {
             return Err(format!(
@@ -3867,5 +4073,46 @@ mod attack_proof_tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn release_nofollow_helpers_enforce_size_cap() {
+        let dir = temp_test_dir("release-cap");
+        let file = dir.join("VERSION");
+        write_atomic_nofollow(&file, b"0.0.1\n")
+            .unwrap_or_else(|e| panic!("write_atomic_nofollow failed: {e}"));
+        let ok = read_regular_utf8_nofollow_capped(&file, 6)
+            .unwrap_or_else(|e| panic!("read failed: {e}"));
+        assert_eq!(ok, "0.0.1\n");
+        let err = read_regular_utf8_nofollow_capped(&file, 3)
+            .err()
+            .unwrap_or_else(|| panic!("expected cap error"));
+        assert!(err.contains("exceeds 3 B cap"), "unexpected: {err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn release_nofollow_helpers_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_test_dir("release-sym");
+        let real = dir.join("real.txt");
+        let link = dir.join("link.txt");
+        fs::write(&real, "original").unwrap_or_else(|e| panic!("write real: {e}"));
+        symlink(&real, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+
+        let read_err = read_regular_utf8_nofollow_capped(&link, MAX_RELEASE_TEXT_BYTES)
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink read rejection"));
+        assert!(read_err.contains("symlink"), "unexpected: {read_err}");
+
+        let write_err = write_atomic_nofollow(&link, b"tampered")
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink write rejection"));
+        assert!(write_err.contains("symlink"), "unexpected: {write_err}");
+        let after = fs::read_to_string(&real).unwrap_or_else(|e| panic!("read real: {e}"));
+        assert_eq!(after, "original");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
