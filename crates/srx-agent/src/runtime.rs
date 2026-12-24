@@ -410,18 +410,54 @@ impl ForgeOriginPolicy {
     }
 }
 
-const fn is_bidi_override(c: char) -> bool {
+const fn is_bidi_or_invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
     )
+}
+
+fn parse_strict_origin_port(port_str: &str) -> Option<u16> {
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = port_str.parse::<u16>().ok()?;
+    (port != 0).then_some(port)
+}
+
+fn is_valid_origin_host(host: &str) -> bool {
+    if host.is_empty()
+        || host.len() > 253
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || host.contains('[')
+        || host.contains(']')
+        || host.contains(':')
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
 }
 
 fn parse_origin(url: &str) -> Option<(String, String, u16)> {
     if url.is_empty()
         || url
             .chars()
-            .any(|c| c == '\0' || c.is_whitespace() || c.is_control() || is_bidi_override(c))
+            .any(|c| c == '\0' || c.is_whitespace() || c.is_control() || is_bidi_or_invisible(c))
     {
         return None;
     }
@@ -439,35 +475,26 @@ fn parse_origin(url: &str) -> Option<(String, String, u16)> {
     }
     let (host_raw, port) = if let Some(after_open) = authority.strip_prefix('[') {
         let (ipv6, tail) = after_open.split_once(']')?;
-        if ipv6.is_empty() {
-            return None;
-        }
+        let ip = ipv6.parse::<std::net::Ipv6Addr>().ok()?;
         let port = if tail.is_empty() {
             default_port
         } else {
             let port_str = tail.strip_prefix(':')?;
-            let p = port_str.parse::<u16>().ok()?;
-            if p == 0 {
-                return None;
-            }
-            p
+            parse_strict_origin_port(port_str)?
         };
-        (format!("[{ipv6}]"), port)
+        (format!("[{ip}]"), port)
     } else if let Some((h, port_str)) = authority.rsplit_once(':') {
-        if h.is_empty() || h.contains(':') {
+        if !is_valid_origin_host(h) {
             return None;
         }
-        let p = port_str.parse::<u16>().ok()?;
-        if p == 0 {
-            return None;
-        }
+        let p = parse_strict_origin_port(port_str)?;
         (h.to_owned(), p)
     } else {
+        if !is_valid_origin_host(authority) {
+            return None;
+        }
         (authority.to_owned(), default_port)
     };
-    if host_raw.is_empty() {
-        return None;
-    }
     Some((scheme, host_raw.to_ascii_lowercase(), port))
 }
 
@@ -2189,4 +2216,52 @@ pub fn execute_loop_tick_worker(
         handoff: last_handoff,
         error: error_msg,
     })
+}
+
+#[cfg(test)]
+mod origin_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn check_redirect_rejects_signed_ports_invalid_brackets_and_invisible_chars() {
+        let policy = ForgeOriginPolicy {
+            kind: ForgeKind::GitLab,
+            pinned_origin: "https://gitlab.example.com".to_owned(),
+            api_version: "v4".to_owned(),
+        };
+        for bad in [
+            "https://gitlab.example.com:+443/api/v4",
+            "https://gitlab.example.com/\u{200B}api",
+            "https://gitlab.example.com/\u{FEFF}api",
+            "https://[gitlab.example.com]/api",
+            "https://..gitlab.example.com/api",
+        ] {
+            assert!(
+                policy.check_redirect(bad).is_err(),
+                "expected redirect rejected: {bad}"
+            );
+        }
+        assert!(
+            policy
+                .check_redirect("https://gitlab.example.com:443/api/v4")
+                .is_ok()
+        );
+
+        let v6_policy = ForgeOriginPolicy {
+            kind: ForgeKind::GitLab,
+            pinned_origin: "https://[::1]:8443".to_owned(),
+            api_version: "v4".to_owned(),
+        };
+        assert!(v6_policy.check_redirect("https://[::1]:+8443/api").is_err());
+        assert!(
+            v6_policy
+                .check_redirect("https://[not-ipv6]:8443/api")
+                .is_err()
+        );
+        assert!(
+            v6_policy
+                .check_redirect("https://[0:0:0:0:0:0:0:1]:8443/api")
+                .is_ok()
+        );
+    }
 }
