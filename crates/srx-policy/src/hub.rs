@@ -929,20 +929,68 @@ fn validate_https_mirror_url(url: &str) -> Result<String, HubTrustError> {
         validate_hostname_labels(url, h)?;
         h
     };
+    let host_lower = host.to_ascii_lowercase();
+    if is_forbidden_mirror_host(&host_lower) {
+        return Err(HubTrustError::InvalidMirrorUrl {
+            url: url.to_owned(),
+            detail: "loopback, private, link-local, or metadata mirror host rejected".to_owned(),
+        });
+    }
+    let clean_path = path_part.split(['?', '#']).next().unwrap_or("");
+    let lower_path = clean_path.to_ascii_lowercase();
     if path_part.contains('\\')
-        || path_part
-            .split(['?', '#'])
-            .next()
-            .unwrap_or("")
-            .split('/')
-            .any(|s| s == "..")
+        || clean_path.split('/').any(|s| s == ".." || s == ".")
+        || lower_path.contains("%2e")
+        || lower_path.contains("%2f")
+        || lower_path.contains("%5c")
+        || lower_path.contains("%00")
     {
         return Err(HubTrustError::InvalidMirrorUrl {
             url: url.to_owned(),
             detail: "path traversal rejected".to_owned(),
         });
     }
-    Ok(host.to_ascii_lowercase())
+    Ok(host_lower)
+}
+
+fn is_forbidden_mirror_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let o = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_multicast()
+        || v4.is_broadcast()
+        || v4.is_documentation()
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+}
+
+fn is_forbidden_mirror_host(host_lower: &str) -> bool {
+    if host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower == "metadata.google.internal"
+        || host_lower == "metadata.goog"
+    {
+        return true;
+    }
+    if let Ok(v4) = host_lower.parse::<std::net::Ipv4Addr>() {
+        return is_forbidden_mirror_ipv4(v4);
+    }
+    if let Ok(v6) = host_lower.parse::<std::net::Ipv6Addr>() {
+        let seg0 = v6.segments()[0];
+        let is_ula = (seg0 & 0xfe00) == 0xfc00;
+        let is_ll = (seg0 & 0xffc0) == 0xfe80;
+        let mapped_bad = v6.to_ipv4_mapped().is_some_and(is_forbidden_mirror_ipv4);
+        let compat_bad = v6.to_ipv4().is_some_and(is_forbidden_mirror_ipv4);
+        return v6.is_loopback()
+            || v6.is_unspecified()
+            || v6.is_multicast()
+            || is_ula
+            || is_ll
+            || mapped_bad
+            || compat_bad;
+    }
+    false
 }
 
 fn validate_weight_url_format(url: &str) -> Result<String, HubTrustError> {
@@ -1146,7 +1194,14 @@ pub fn validate_wasi_capability_proof(manifest: &HubManifest) -> Result<(), HubT
             detail: "max_table_elements out of bounds".to_owned(),
         });
     }
+    if manifest.mirrors.is_empty() || manifest.mirrors.len() > MAX_MANIFEST_MIRRORS {
+        return Err(HubTrustError::InvalidWasiCapabilityProof {
+            id: manifest.id.clone(),
+            detail: format!("WASI plugin must declare 1..={MAX_MANIFEST_MIRRORS} mirrors"),
+        });
+    }
     for mirror in &manifest.mirrors {
+        let _ = validate_https_mirror_url(&mirror.url)?;
         let path_only = mirror
             .url
             .strip_prefix("https://")
@@ -2094,5 +2149,28 @@ mod dsse_seed_tests {
                 .contains_key(&HubArtifactClass::CedarPolicyPack)
         );
         assert!(root.targets.contains_key(&HubArtifactClass::EvalSmokeSuite));
+    }
+
+    #[test]
+    fn mirror_url_rejects_ssrf_hosts_and_encoded_traversal() {
+        for bad_url in [
+            "https://127.0.0.1/model.gguf",
+            "https://[::1]/model.gguf",
+            "https://[::ffff:127.0.0.1]/model.gguf",
+            "https://169.254.169.254/latest/meta-data/model.gguf",
+            "https://10.0.0.5/model.gguf",
+            "https://100.64.0.1/model.gguf",
+            "https://localhost/model.gguf",
+            "https://metadata.google.internal/model.gguf",
+            "https://cdn.example.com/%2e%2e/secret.gguf",
+            "https://cdn.example.com/./model.gguf",
+            "https://cdn.example.com/a%5cb/model.gguf",
+        ] {
+            assert!(
+                validate_https_mirror_url(bad_url).is_err(),
+                "expected mirror URL rejection for {bad_url:?}"
+            );
+        }
+        assert!(validate_https_mirror_url("https://hub.sharbh.dev/objects/model.gguf").is_ok());
     }
 }
