@@ -1,8 +1,185 @@
 use crate::dispatch::{run_tool, run_tool_capture};
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::path::{Component, Path};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const HOOK_GIT_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_COMMIT_MSG_BYTES: u64 = 1024 * 1024;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn run_command_status_bounded(
+    cmd: &mut Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<(), String> {
+    cmd.stdin(Stdio::null());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn {label}: {e}"))?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(format!("{label} failed (exit status {status})."));
+            }
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "{label} timed out after {}s.",
+                        timeout.as_secs().max(1)
+                    ));
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Failed waiting for {label}: {e}"));
+            }
+        }
+    }
+}
+
+fn run_git_status_bounded(repo_root: &Path, args: &[&str], label: &str) -> Result<(), String> {
+    let mut cmd = Command::new("git");
+    cmd.args(args)
+        .current_dir(repo_root)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    run_command_status_bounded(&mut cmd, HOOK_GIT_TIMEOUT, label)
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed to stat commit message '{}': {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "Refusing symlink or non-regular commit message '{}'.",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed to open commit message '{}': {e}", path.display()))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| format!("Failed to inspect commit message '{}': {e}", path.display()))?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!(
+            "Opened commit message '{}' is not a regular file.",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (fmeta.dev(), fmeta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(format!(
+                "Commit message '{}' changed between stat and open.",
+                path.display()
+            ));
+        }
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed to read commit message '{}': {e}", path.display()))?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "Commit message '{}' exceeds {max_bytes} byte limit.",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| {
+        format!(
+            "Commit message '{}' is not valid UTF-8: {e}",
+            path.display()
+        )
+    })
+}
 
 pub const HOOK_NAMES: &[&str] = &[
     "pre-commit",
@@ -31,14 +208,11 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
 }
 
 pub fn install_hooks(repo_root: &Path) -> Result<(), String> {
-    let status = Command::new("git")
-        .args(["config", "core.hooksPath", ".githooks"])
-        .current_dir(repo_root)
-        .status()
-        .map_err(|e| format!("Failed to run git config: {e}"))?;
-    if !status.success() {
-        return Err("git config core.hooksPath .githooks failed.".to_owned());
-    }
+    run_git_status_bounded(
+        repo_root,
+        &["config", "core.hooksPath", ".githooks"],
+        "git config core.hooksPath .githooks",
+    )?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -117,14 +291,7 @@ fn pre_commit(repo_root: &Path) -> Result<(), String> {
                 return Err(format!("Refusing to stage unsafe path '{rel}'."));
             }
             println!("  - {rel}");
-            let status = Command::new("git")
-                .args(["add", "--", rel])
-                .current_dir(repo_root)
-                .status()
-                .map_err(|e| format!("Failed to stage {rel}: {e}"))?;
-            if !status.success() {
-                return Err(format!("git add failed for {rel}."));
-            }
+            run_git_status_bounded(repo_root, &["add", "--", rel], &format!("git add {rel}"))?;
         }
     }
 
@@ -185,7 +352,7 @@ fn validate_dco_message(text: &str) -> Result<(), String> {
             {
                 let name = name.trim();
                 let email = email.trim();
-                if !name.is_empty() && email.contains('@') && !email.contains(' ') {
+                if !name.is_empty() && email.contains('@') && !email.contains(char::is_whitespace) {
                     has_valid_sob = true;
                 }
             }
@@ -209,8 +376,7 @@ fn commit_msg(repo_root: &Path, args: &[String]) -> Result<(), String> {
     } else {
         repo_root.join(msg_path)
     };
-    let content = fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read commit message '{}': {e}", path.display()))?;
+    let content = read_regular_utf8_capped(&path, MAX_COMMIT_MSG_BYTES)?;
     validate_dco_message(&content)
 }
 
@@ -239,7 +405,23 @@ fn reference_transaction(repo_root: &Path, args: &[String]) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
-    use super::validate_dco_message;
+    use super::{read_regular_utf8_capped, run_command_status_bounded, validate_dco_message};
+    use std::fs;
+    use std::process::Command;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    fn unique_test_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-hook-test-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
 
     #[test]
     fn dco_accepts_valid_and_noreply_trailers() {
@@ -268,8 +450,52 @@ mod tests {
         assert!(validate_dco_message("feat: x\n\nSigned-off-by: <dev@example.com>\n").is_err());
         assert!(validate_dco_message("feat: x\n\nSigned-off-by: Dev <invalid>\n").is_err());
         assert!(
+            validate_dco_message("feat: x\n\nSigned-off-by: Dev <bad\temail@example.com>\n")
+                .is_err()
+        );
+        assert!(
             validate_dco_message("feat: x\n\nSigned-off-by: Dev\u{202E} <dev@example.com>\n")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn commit_msg_reader_enforces_size_cap_and_rejects_non_regular() {
+        let dir = unique_test_dir("reader");
+        let small = dir.join("COMMIT_EDITMSG");
+        let _ = fs::write(&small, "feat: ok\n\nSigned-off-by: Dev <dev@example.com>\n");
+        assert!(read_regular_utf8_capped(&small, 128).is_ok());
+
+        let big = dir.join("BIG_MSG");
+        let _ = fs::write(&big, "a".repeat(256));
+        assert!(read_regular_utf8_capped(&big, 128).is_err());
+        assert!(read_regular_utf8_capped(&dir, 128).is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link_msg");
+            let _ = std::os::unix::fs::symlink(&small, &link);
+            assert!(read_regular_utf8_capped(&link, 128).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bounded_command_reaps_timed_out_child() {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("5");
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping", "-n", "6", "127.0.0.1", ">NUL"]);
+            c
+        };
+        let err = run_command_status_bounded(&mut cmd, Duration::from_millis(50), "sleep test");
+        assert!(err.is_err());
     }
 }
