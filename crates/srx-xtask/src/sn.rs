@@ -5,10 +5,11 @@
 use crate::sha256::sha256_file;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fs;
-use std::io::Read;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const SN_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -19,7 +20,194 @@ const SN_G2_MIN_TIMEOUT_SECS: u64 = 60;
 const SN_G2_MAX_TIMEOUT_SECS: u64 = 14_400;
 const MAX_SN_STDOUT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SN_STDERR_BYTES: usize = 512 * 1024;
+const MAX_SN_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const SN_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+static NEXT_SN_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(unix)]
+const UNIX_O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+#[cfg(unix)]
+const UNIX_O_NONBLOCK: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+fn read_regular_bytes_nofollow_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let pre = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(format!(
+            "refusing to read symlink or non-regular file '{}'",
+            path.display()
+        ));
+    }
+    if pre.len() > max_bytes {
+        return Err(format!(
+            "file '{}' ({} B) exceeds {max_bytes} B cap",
+            path.display(),
+            pre.len()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let post = file.metadata().map_err(|e| e.to_string())?;
+    if !post.file_type().is_file() {
+        return Err(format!("opened '{}' is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (pre.dev(), pre.ino()) != (post.dev(), post.ino()) {
+            return Err(format!(
+                "file '{}' changed between stat and open",
+                path.display()
+            ));
+        }
+    }
+    if post.len() > max_bytes {
+        return Err(format!(
+            "file '{}' ({} B) exceeds {max_bytes} B cap",
+            path.display(),
+            post.len()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "file '{}' exceeded {max_bytes} B cap during read",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+fn read_regular_utf8_nofollow_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let bytes = read_regular_bytes_nofollow_capped(path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| format!("invalid UTF-8: {e}"))
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent_meta = fs::symlink_metadata(parent).map_err(|e| e.to_string())?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err(format!(
+            "output directory '{}' must be a non-symlink directory",
+            parent.display()
+        ));
+    }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(format!(
+            "refusing to overwrite symlink or non-regular file '{}'",
+            path.display()
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("invalid output file name '{}'", path.display()))?;
+    let seq = NEXT_SN_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW);
+    }
+    let mut file = opts.open(&tmp).map_err(|e| e.to_string())?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    drop(file);
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "refusing to overwrite symlink or non-regular file '{}'",
+            path.display()
+        ));
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
 
 struct BoundedSnOutput {
     status: ExitStatus,
@@ -639,7 +827,7 @@ fn parse_trinity_block(
 fn resolve_trinity_manifest(dir: &Path) -> Option<(&'static str, std::path::PathBuf)> {
     let narrative = dir.join("brand/narrative.yaml");
     if narrative.is_file()
-        && let Ok(raw) = fs::read_to_string(&narrative)
+        && let Ok(raw) = read_regular_utf8_nofollow_capped(&narrative, MAX_SN_FILE_BYTES)
         && parse_trinity_block(&raw, "brand/narrative.yaml").is_ok()
     {
         return Some(("brand/narrative.yaml", narrative));
@@ -655,8 +843,8 @@ pub fn verify_trinity_messaging_parity(repo_root: &Path) -> Result<(), String> {
     let (root_rel, root_path) = resolve_trinity_manifest(repo_root).ok_or_else(|| {
         "Missing Trinity manifest: expected 'brand/narrative.yaml' (or legacy 'brand/messaging.yaml').".to_owned()
     })?;
-    let root_raw =
-        fs::read_to_string(&root_path).map_err(|e| format!("Failed reading '{root_rel}': {e}"))?;
+    let root_raw = read_regular_utf8_nofollow_capped(&root_path, MAX_SN_FILE_BYTES)
+        .map_err(|e| format!("Failed reading '{root_rel}': {e}"))?;
     let expected = parse_trinity_block(&root_raw, root_rel)?;
 
     let mut checked = 1usize;
@@ -671,7 +859,7 @@ pub fn verify_trinity_messaging_parity(repo_root: &Path) -> Result<(), String> {
             )
         })?;
         let label = format!("{sub}/{sub_rel}");
-        let raw = fs::read_to_string(&sub_manifest)
+        let raw = read_regular_utf8_nofollow_capped(&sub_manifest, MAX_SN_FILE_BYTES)
             .map_err(|e| format!("Failed reading '{label}': {e}"))?;
         let actual = parse_trinity_block(&raw, &label)?;
         for key in ["sharbh", "shulni", "prangri"] {
@@ -977,7 +1165,7 @@ fn run_probe_host_checks(repo_root: &Path) -> Result<(), String> {
     }
 
     let sbc_c_path = require_submodule_file(repo_root, "prangri/probes/sbc/main.c", "prangri")?;
-    let sbc_c = fs::read_to_string(&sbc_c_path)
+    let sbc_c = read_regular_utf8_nofollow_capped(&sbc_c_path, MAX_SN_FILE_BYTES)
         .map_err(|e| format!("Failed reading sbc probe C source: {e}"))?;
     let sbc_lines = sbc_c.lines().count();
     if sbc_lines > MAX_SBC_PROBE_LINES {
@@ -1109,7 +1297,7 @@ fn run_parity_lint(repo_root: &Path) -> Result<(), String> {
         return Ok(());
     }
 
-    let version = fs::read_to_string(repo_root.join("VERSION"))
+    let version = read_regular_utf8_nofollow_capped(&repo_root.join("VERSION"), MAX_SN_FILE_BYTES)
         .map_err(|e| format!("Failed reading VERSION: {e}"))?;
     let version = version.trim();
 
@@ -1178,9 +1366,10 @@ fn run_parity_lint_inner(
         "srx-sn emit-c11 wave1/lint/rules.sn",
     )?;
 
-    let generated_h = fs::read(abi_dir.join("rules.h"))
-        .map_err(|e| format!("Failed reading generated rules.h: {e}"))?;
-    let committed_h = fs::read(&tracked_h)
+    let generated_h =
+        read_regular_bytes_nofollow_capped(&abi_dir.join("rules.h"), MAX_SN_FILE_BYTES)
+            .map_err(|e| format!("Failed reading generated rules.h: {e}"))?;
+    let committed_h = read_regular_bytes_nofollow_capped(&tracked_h, MAX_SN_FILE_BYTES)
         .map_err(|e| format!("Failed reading tracked '{}': {e}", tracked_h.display()))?;
     if generated_h != committed_h {
         return Err(
@@ -1220,7 +1409,7 @@ This sentence has one and two and three and four and five and six and seven and 
 
 - Click the button and wait for the window and verify the label and confirm the setting and save the file and restart the service now.
 ";
-    fs::write(&corpus_path, corpus)
+    write_atomic_nofollow(&corpus_path, corpus.as_bytes())
         .map_err(|e| format!("Failed writing '{}': {e}", corpus_path.display()))?;
 
     let glossary_str = repo_root
@@ -1395,9 +1584,10 @@ fn run_parity_proto(repo_root: &Path) -> Result<(), String> {
             "srx-sn emit-c11 wave1/proto/proto.sn",
         )?;
 
-        let generated_h = fs::read(abi_dir.join("proto.h"))
-            .map_err(|e| format!("Failed reading generated proto.h: {e}"))?;
-        let committed_h = fs::read(&tracked_h)
+        let generated_h =
+            read_regular_bytes_nofollow_capped(&abi_dir.join("proto.h"), MAX_SN_FILE_BYTES)
+                .map_err(|e| format!("Failed reading generated proto.h: {e}"))?;
+        let committed_h = read_regular_bytes_nofollow_capped(&tracked_h, MAX_SN_FILE_BYTES)
             .map_err(|e| format!("Failed reading tracked '{}': {e}", tracked_h.display()))?;
         if generated_h != committed_h {
             return Err(
@@ -1486,9 +1676,10 @@ fn run_parity_sbc(repo_root: &Path) -> Result<(), String> {
             "srx-sn emit-c11 wave2/sbc/sbc.sn",
         )?;
 
-        let generated_h = fs::read(abi_dir.join("sbc.h"))
-            .map_err(|e| format!("Failed reading generated sbc.h: {e}"))?;
-        let committed_h = fs::read(&tracked_h)
+        let generated_h =
+            read_regular_bytes_nofollow_capped(&abi_dir.join("sbc.h"), MAX_SN_FILE_BYTES)
+                .map_err(|e| format!("Failed reading generated sbc.h: {e}"))?;
+        let committed_h = read_regular_bytes_nofollow_capped(&tracked_h, MAX_SN_FILE_BYTES)
             .map_err(|e| format!("Failed reading tracked '{}': {e}", tracked_h.display()))?;
         if generated_h != committed_h {
             return Err(
@@ -1829,9 +2020,10 @@ fn run_parity_runtime(repo_root: &Path) -> Result<(), String> {
             "srx-sn emit-c11 wave3/runtime/runtime.sn",
         )?;
 
-        let generated_h = fs::read(abi_dir.join("runtime.h"))
-            .map_err(|e| format!("Failed reading generated runtime.h: {e}"))?;
-        let committed_h = fs::read(&tracked_h)
+        let generated_h =
+            read_regular_bytes_nofollow_capped(&abi_dir.join("runtime.h"), MAX_SN_FILE_BYTES)
+                .map_err(|e| format!("Failed reading generated runtime.h: {e}"))?;
+        let committed_h = read_regular_bytes_nofollow_capped(&tracked_h, MAX_SN_FILE_BYTES)
             .map_err(|e| format!("Failed reading tracked '{}': {e}", tracked_h.display()))?;
         if generated_h != committed_h {
             return Err(
@@ -1932,9 +2124,10 @@ fn run_bootstrap_stage2(repo_root: &Path) -> Result<(), String> {
             "srx-sn emit-c11 wave4/stage2/lexer.sn",
         )?;
 
-        let generated_h = fs::read(s2a_abi.join("lexer.h"))
-            .map_err(|e| format!("Failed reading generated lexer.h: {e}"))?;
-        let committed_h = fs::read(&tracked_h)
+        let generated_h =
+            read_regular_bytes_nofollow_capped(&s2a_abi.join("lexer.h"), MAX_SN_FILE_BYTES)
+                .map_err(|e| format!("Failed reading generated lexer.h: {e}"))?;
+        let committed_h = read_regular_bytes_nofollow_capped(&tracked_h, MAX_SN_FILE_BYTES)
             .map_err(|e| format!("Failed reading tracked '{}': {e}", tracked_h.display()))?;
         if generated_h != committed_h {
             return Err(
@@ -2102,14 +2295,16 @@ fn run_bootstrap_stage2(repo_root: &Path) -> Result<(), String> {
                 .arg(&parser_sn),
             "srx-sn emit-c11 wave4/stage2/parser.sn",
         )?;
-        let parser_gen_h = fs::read(parser_abi_dir.join("parser.h"))
-            .map_err(|e| format!("Failed reading generated parser.h: {e}"))?;
-        let parser_ref_h = fs::read(&parser_tracked_h).map_err(|e| {
-            format!(
-                "Failed reading tracked '{}': {e}",
-                parser_tracked_h.display()
-            )
-        })?;
+        let parser_gen_h =
+            read_regular_bytes_nofollow_capped(&parser_abi_dir.join("parser.h"), MAX_SN_FILE_BYTES)
+                .map_err(|e| format!("Failed reading generated parser.h: {e}"))?;
+        let parser_ref_h = read_regular_bytes_nofollow_capped(&parser_tracked_h, MAX_SN_FILE_BYTES)
+            .map_err(|e| {
+                format!(
+                    "Failed reading tracked '{}': {e}",
+                    parser_tracked_h.display()
+                )
+            })?;
         if parser_gen_h != parser_ref_h {
             return Err(
                 "ABI drift (G16): generated parser.h differs from tracked shulni/crates/srx-sn/wave4/stage2/abi/parser.h."
@@ -2175,14 +2370,20 @@ fn run_bootstrap_stage2(repo_root: &Path) -> Result<(), String> {
                 .arg(&checker_sn),
             "srx-sn emit-c11 wave4/stage2/checker.sn",
         )?;
-        let checker_gen_h = fs::read(checker_abi_dir.join("checker.h"))
-            .map_err(|e| format!("Failed reading generated checker.h: {e}"))?;
-        let checker_ref_h = fs::read(&checker_tracked_h).map_err(|e| {
-            format!(
-                "Failed reading tracked '{}': {e}",
-                checker_tracked_h.display()
-            )
-        })?;
+        let checker_gen_h = read_regular_bytes_nofollow_capped(
+            &checker_abi_dir.join("checker.h"),
+            MAX_SN_FILE_BYTES,
+        )
+        .map_err(|e| format!("Failed reading generated checker.h: {e}"))?;
+        let checker_ref_h =
+            read_regular_bytes_nofollow_capped(&checker_tracked_h, MAX_SN_FILE_BYTES).map_err(
+                |e| {
+                    format!(
+                        "Failed reading tracked '{}': {e}",
+                        checker_tracked_h.display()
+                    )
+                },
+            )?;
         if checker_gen_h != checker_ref_h {
             return Err(
                 "ABI drift (G16): generated checker.h differs from tracked shulni/crates/srx-sn/wave4/stage2/abi/checker.h."
@@ -2248,14 +2449,20 @@ fn run_bootstrap_stage2(repo_root: &Path) -> Result<(), String> {
                 .arg(&emitter_sn),
             "srx-sn emit-c11 wave4/stage2/emitter.sn",
         )?;
-        let emitter_gen_h = fs::read(emitter_abi_dir.join("emitter.h"))
-            .map_err(|e| format!("Failed reading generated emitter.h: {e}"))?;
-        let emitter_ref_h = fs::read(&emitter_tracked_h).map_err(|e| {
-            format!(
-                "Failed reading tracked '{}': {e}",
-                emitter_tracked_h.display()
-            )
-        })?;
+        let emitter_gen_h = read_regular_bytes_nofollow_capped(
+            &emitter_abi_dir.join("emitter.h"),
+            MAX_SN_FILE_BYTES,
+        )
+        .map_err(|e| format!("Failed reading generated emitter.h: {e}"))?;
+        let emitter_ref_h =
+            read_regular_bytes_nofollow_capped(&emitter_tracked_h, MAX_SN_FILE_BYTES).map_err(
+                |e| {
+                    format!(
+                        "Failed reading tracked '{}': {e}",
+                        emitter_tracked_h.display()
+                    )
+                },
+            )?;
         if emitter_gen_h != emitter_ref_h {
             return Err(
                 "ABI drift (G16): generated emitter.h differs from tracked shulni/crates/srx-sn/wave4/stage2/abi/emitter.h."
@@ -2310,9 +2517,10 @@ fn run_bootstrap_stage2(repo_root: &Path) -> Result<(), String> {
                 .arg(&cas_sn),
             "srx-sn emit-c11 wave4/stage2/cas.sn",
         )?;
-        let cas_gen_h = fs::read(cas_abi_dir.join("cas.h"))
-            .map_err(|e| format!("Failed reading generated cas.h: {e}"))?;
-        let cas_ref_h = fs::read(&cas_tracked_h)
+        let cas_gen_h =
+            read_regular_bytes_nofollow_capped(&cas_abi_dir.join("cas.h"), MAX_SN_FILE_BYTES)
+                .map_err(|e| format!("Failed reading generated cas.h: {e}"))?;
+        let cas_ref_h = read_regular_bytes_nofollow_capped(&cas_tracked_h, MAX_SN_FILE_BYTES)
             .map_err(|e| format!("Failed reading tracked '{}': {e}", cas_tracked_h.display()))?;
         if cas_gen_h != cas_ref_h {
             return Err(
@@ -2853,7 +3061,7 @@ fn run_bench(repo_root: &Path, args: &[String]) -> Result<(), String> {
 
 fn run_bench_validation(repo_root: &Path) -> Result<(), String> {
     let path = require_submodule_file(repo_root, BENCH_MANIFEST, "shulni")?;
-    let content = fs::read_to_string(&path)
+    let content = read_regular_utf8_nofollow_capped(&path, MAX_SN_FILE_BYTES)
         .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
     let task_count = validate_bench_manifest(&content)?;
 
@@ -3164,7 +3372,7 @@ fn unquote(raw: &str) -> String {
 
 fn verify_toolchain_manifest(repo_root: &Path) -> Result<(), String> {
     let path = repo_root.join(TOOLCHAIN_MANIFEST);
-    let content = fs::read_to_string(&path)
+    let content = read_regular_utf8_nofollow_capped(&path, MAX_SN_FILE_BYTES)
         .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
     let pins = parse_toolchain_pins(&content)?;
     for pin in pins {
@@ -3742,6 +3950,54 @@ srx_lint\tsrx-lint\ttrack_b\tSRX_BACKEND_SRX_LINT
             verify_sbc_json_passed("{\"mode\":\"headless-sbc-g14\",\"passed\":false}", "g14")
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn read_regular_bytes_nofollow_capped_enforces_size_limit() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("srx-sn-cap-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file = dir.join("sample.txt");
+        write_atomic_nofollow(&file, b"0123456789")?;
+        assert_eq!(
+            read_regular_bytes_nofollow_capped(&file, 10)?,
+            b"0123456789"
+        );
+        let err = read_regular_bytes_nofollow_capped(&file, 4)
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("exceeds 4 B cap"), "unexpected: {err}");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nofollow_helpers_reject_symlinks() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!("srx-sn-sym-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let real = dir.join("real.txt");
+        let link = dir.join("link.txt");
+        fs::write(&real, "original").map_err(|e| e.to_string())?;
+        symlink(&real, &link).map_err(|e| e.to_string())?;
+
+        let read_err = read_regular_utf8_nofollow_capped(&link, MAX_SN_FILE_BYTES)
+            .err()
+            .unwrap_or_default();
+        assert!(read_err.contains("symlink"), "unexpected: {read_err}");
+
+        let write_err = write_atomic_nofollow(&link, b"tampered")
+            .err()
+            .unwrap_or_default();
+        assert!(write_err.contains("symlink"), "unexpected: {write_err}");
+        let after = fs::read_to_string(&real).map_err(|e| e.to_string())?;
+        assert_eq!(after, "original");
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }
