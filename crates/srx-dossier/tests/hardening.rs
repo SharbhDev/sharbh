@@ -116,7 +116,6 @@ fn discover_validators_and_sources_md_block_repo_escape() {
 
 #[test]
 fn audit_and_cache_reject_symlinks_and_atomic_save_sets_0600() {
-    use srx_dossier::audit::collect_dossier_paths;
     use srx_dossier::model::DossierCache;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -138,6 +137,7 @@ fn audit_and_cache_reject_symlinks_and_atomic_save_sets_0600() {
 
     #[cfg(unix)]
     {
+        use srx_dossier::audit::collect_dossier_paths;
         use std::os::unix::fs::PermissionsExt;
         let meta =
             std::fs::symlink_metadata(&cache_path).unwrap_or_else(|e| panic!("stat cache: {e}"));
