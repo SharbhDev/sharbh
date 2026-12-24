@@ -195,8 +195,11 @@ impl PortScanner for LoopbackPortScanner {
     fn list_loopback_ports(&self) -> Result<Vec<u16>, SysError> {
         #[cfg(target_os = "linux")]
         {
-            let text = fs::read_to_string("/proc/net/tcp")
-                .map_err(|e| SysError::Io(format!("read /proc/net/tcp: {e}")))?;
+            let text = crate::memory::read_bounded_proc_text(
+                Path::new("/proc/net/tcp"),
+                crate::memory::MAX_PROC_NET_TCP_BYTES,
+            )
+            .map_err(|e| SysError::Io(format!("read /proc/net/tcp: {e}")))?;
             let mut ports = Vec::new();
             for line in text.lines().skip(1) {
                 let cols: Vec<&str> = line.split_whitespace().collect();

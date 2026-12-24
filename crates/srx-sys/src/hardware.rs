@@ -535,15 +535,21 @@ pub fn detect_host_probes() -> RawHostProbes {
 }
 
 #[cfg(target_os = "linux")]
+const MAX_SYSFS_DIR_ENTRIES: usize = 1_024;
+
+#[cfg(target_os = "linux")]
 fn probe_linux_power() -> (RawPowerState, RawProbeStatus) {
     let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
         return (RawPowerState::Unknown, RawProbeStatus::Unsupported);
     };
     let mut saw_online = false;
     let mut any_ac = false;
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(MAX_SYSFS_DIR_ENTRIES) {
         let online_path = entry.path().join("online");
-        if let Ok(raw) = std::fs::read_to_string(online_path) {
+        if let Ok(raw) = crate::memory::read_bounded_proc_text(
+            &online_path,
+            crate::memory::MAX_SYSFS_STATE_BYTES,
+        ) {
             saw_online = true;
             if raw.trim() == "1" {
                 any_ac = true;
@@ -565,13 +571,14 @@ fn probe_linux_thermal() -> (RawThermalState, RawProbeStatus) {
         return (RawThermalState::Unknown, RawProbeStatus::Unsupported);
     };
     let mut max_mc: Option<i64> = None;
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(MAX_SYSFS_DIR_ENTRIES) {
         let name = entry.file_name();
         if !name.to_string_lossy().starts_with("thermal_zone") {
             continue;
         }
         let temp_path = entry.path().join("temp");
-        if let Ok(raw) = std::fs::read_to_string(temp_path)
+        if let Ok(raw) =
+            crate::memory::read_bounded_proc_text(&temp_path, crate::memory::MAX_SYSFS_STATE_BYTES)
             && let Ok(mc) = raw.trim().parse::<i64>()
         {
             max_mc = Some(max_mc.map_or(mc, |prev| prev.max(mc)));
