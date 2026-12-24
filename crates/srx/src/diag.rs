@@ -206,6 +206,8 @@ fn write_file_nofollow(
         opts.mode(unix_mode)
             .custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
     }
+    #[cfg(not(unix))]
+    let _ = unix_mode;
     let mut file = opts.open(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             format!(

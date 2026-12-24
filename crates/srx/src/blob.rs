@@ -4,22 +4,16 @@
 
 use clap::{Subcommand, ValueEnum};
 use srx_collab::bencode::{
-    Bep52FileEntry, Bep52TorrentHints, MAX_TORRENT_PATH_DEPTH, MAX_TORRENT_TRACKER_HINTS,
-    compute_bep52_file_piece_hashes, encode_bep52_torrent_v2_with_hints,
-    extract_bep52_torrent_hints, parse_bep52_torrent, validate_torrent_rel_path,
+    Bep52FileEntry, Bep52TorrentHints, MAX_TORRENT_PATH_DEPTH, compute_bep52_file_piece_hashes,
+    encode_bep52_torrent_v2_with_hints, extract_bep52_torrent_hints, parse_bep52_torrent,
+    validate_torrent_rel_path,
 };
-use srx_collab::{encode_blob_pointer_toml, sanitize_url_for_audit};
+use srx_collab::sanitize_url_for_audit;
 use srx_policy::{CedarPolicyEngine, PolicyContext, PolicyRequest, PolicyVerdict};
 use srx_proto::{
-    ActionRisk, AgentMode, AutonomyMode, BLOB_POINTER_SCHEMA_VERSION, BlobArtifactKind,
-    BlobDigestSet, BlobExplainRequest, BlobExplainResponse, BlobExportRequest, BlobExportResponse,
-    BlobFetchRequest, BlobFetchResponse, BlobHints, BlobImportRequest, BlobPointerManifest,
-    BlobSeedRequest, BlobSeedResponse, BlobStatusRequest, BlobStatusResponse, BlobStopRequest,
-    EgressTier, ModelImportRequest, ModelImportResponse, SandboxTier, SessionId, SocketPlane,
-    SurfaceKind, TrustRank, rpc_kind,
+    ActionRisk, AgentMode, AutonomyMode, BlobArtifactKind, BlobExplainResponse, EgressTier,
+    SandboxTier, SessionId, SurfaceKind, TrustRank,
 };
-use srx_sys::{CowClone, NativeCowClone, SysError};
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -27,13 +21,35 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(any(unix, test))]
+use srx_collab::bencode::MAX_TORRENT_TRACKER_HINTS;
+#[cfg(any(unix, test))]
+use srx_collab::encode_blob_pointer_toml;
+#[cfg(any(unix, test))]
+use srx_proto::{
+    BLOB_POINTER_SCHEMA_VERSION, BlobDigestSet, BlobFetchRequest, BlobHints, BlobPointerManifest,
+};
+#[cfg(any(unix, test))]
+use srx_sys::{CowClone, NativeCowClone, SysError};
+#[cfg(any(unix, test))]
+use std::collections::BTreeSet;
+
+#[cfg(unix)]
+use srx_proto::{
+    BlobExplainRequest, BlobExportRequest, BlobExportResponse, BlobFetchResponse,
+    BlobImportRequest, BlobSeedRequest, BlobSeedResponse, BlobStatusRequest, BlobStatusResponse,
+    BlobStopRequest, ModelImportRequest, ModelImportResponse, SocketPlane, rpc_kind,
+};
+
 /// Maximum `.torrent` file size accepted by offline `srx blob inspect-torrent` (`10 MiB`).
 const MAX_INSPECT_TORRENT_BYTES: u64 = 10 * 1024 * 1024;
 /// Maximum cumulative source bytes hashed by offline `srx blob create-torrent` (`256 MiB`).
 const MAX_OFFLINE_CREATE_TORRENT_BYTES: u64 = 256 * 1024 * 1024;
 /// Maximum `--peer` hints accepted per CLI invocation.
+#[cfg(any(unix, test))]
 const MAX_CLI_PEER_HINTS: usize = 64;
 /// Maximum UTF-8 byte length accepted for an explicit CLI `--tracker` URL.
+#[cfg(any(unix, test))]
 const MAX_CLI_TRACKER_URL_BYTES: usize = 2_048;
 
 static NEXT_BLOB_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -116,6 +132,7 @@ fn open_regular_nofollow_checked(
     Ok((file, post))
 }
 
+#[cfg(any(unix, test))]
 fn validate_cli_tracker_hint(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -139,6 +156,7 @@ fn validate_cli_tracker_hint(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
+#[cfg(any(unix, test))]
 fn validate_cli_peer_hints(peers: &[std::net::SocketAddr]) -> Result<(), String> {
     if peers.len() > MAX_CLI_PEER_HINTS {
         return Err(format!(
@@ -382,6 +400,7 @@ fn hex_lower(bytes: &[u8]) -> String {
 
 /// Validates and writes a canonical `.srx/blobs/<name>.toml` pointer file without following
 /// symlinks or allowing parent-directory traversal.
+#[cfg(any(unix, test))]
 pub fn write_pointer_toml_file(
     path: &Path,
     manifest: &BlobPointerManifest,
@@ -496,6 +515,7 @@ pub fn inspect_torrent_offline(path: &Path) -> Result<TorrentInspectReport, Stri
 
 /// Builds an inline [`BlobFetchRequest`] from a local `BEP 52` `.torrent` file merged with
 /// explicit `--peer` and `--tracker` CLI hints.
+#[cfg(any(unix, test))]
 pub fn build_bt_fetch_request_from_torrent(
     torrent_path: &Path,
     peers: &[std::net::SocketAddr],
@@ -606,6 +626,7 @@ pub fn build_bt_fetch_request_from_torrent(
 
 /// Builds an inline [`BlobFetchRequest`] from a `BEP 52` `magnet:?` v2 URI merged with explicit
 /// `--peer` and `--tracker` CLI hints.
+#[cfg(any(unix, test))]
 pub fn build_bt_fetch_request_from_magnet(
     magnet_uri: &str,
     peers: &[std::net::SocketAddr],
@@ -957,6 +978,7 @@ pub fn format_magnet_v2_from_torrent(path: &Path) -> Result<String, String> {
     Ok(uri)
 }
 
+#[cfg(unix)]
 fn resolve_state_dir(explicit: Option<PathBuf>) -> PathBuf {
     explicit.unwrap_or_else(crate::default_state_dir)
 }
@@ -1074,6 +1096,7 @@ pub fn explain_offline(target: &str) -> Result<BlobExplainResponse, String> {
 
 /// Checks out CAS-stored blob files into `dst_dir` via a symlink-rejecting `NativeCowClone::clone_tree`
 /// pass from a temporary materialization directory (`ADR-0016`).
+#[cfg(any(unix, test))]
 pub fn checkout_cas_files_cow(
     cas_dir: &Path,
     files: &[(String, String)],

@@ -29,7 +29,10 @@ struct ProbeTempDir(PathBuf);
 impl ProbeTempDir {
     fn create() -> Result<Self, String> {
         let dir = std::env::temp_dir().join(format!("srx-gw-probe-{}", uuid::Uuid::now_v7()));
+        #[cfg(unix)]
         let mut builder = std::fs::DirBuilder::new();
+        #[cfg(not(unix))]
+        let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt as _;
