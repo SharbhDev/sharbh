@@ -1,11 +1,67 @@
 use crate::cli::SiteTarget;
 use crate::error::SiteError;
-use crate::{MAX_SITE_BINARY_FILE_BYTES, read_regular_bytes_capped};
+use crate::{
+    MAX_SITE_BINARY_FILE_BYTES, MAX_SITE_TEXT_FILE_BYTES, read_regular_bytes_capped,
+    read_regular_utf8_capped,
+};
 use srx_docgen::tokens::{BrandTokens, Rgb8, ThemeResolved};
 use srx_research::sha256::sha256_bytes;
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_WALK_DEPTH: usize = 64;
+static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn write_regular_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), SiteError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            return Err(SiteError::SecurityViolation(format!(
+                "Refusing to overwrite non-regular or symlink destination '{}'.",
+                path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(SiteError::Io(e)),
+    }
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let parent_meta = fs::symlink_metadata(parent)?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err(SiteError::SecurityViolation(format!(
+            "Destination parent '{}' must be a regular non-symlink directory.",
+            parent.display()
+        )));
+    }
+    let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_name = format!(".srx-site-tmp-{}-{nanos}-{seq}", std::process::id());
+    let tmp_path = parent.join(tmp_name);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)?;
+    if let Err(e) = file.write_all(bytes) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SiteError::Io(e));
+    }
+    drop(file);
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SiteError::Io(e));
+    }
+    Ok(())
+}
 
 pub const SITE_CSS: &str = include_str!("../assets/tokens.css");
 pub const NX_CSS: &str = include_str!("../assets/nx.css");
@@ -71,8 +127,8 @@ pub fn stage_island_assets(island_dir: &Path, out_dir: &Path) -> Result<IslandAs
     let boot_name = format!("{boot_h}-srx_island.js");
     let dst_dir = out_dir.join("assets/islands");
     fs::create_dir_all(&dst_dir)?;
-    fs::write(dst_dir.join(&wasm_name), &wasm_bytes)?;
-    fs::write(dst_dir.join(&boot_name), &boot_bytes)?;
+    write_regular_atomic_nofollow(&dst_dir.join(&wasm_name), &wasm_bytes)?;
+    write_regular_atomic_nofollow(&dst_dir.join(&boot_name), &boot_bytes)?;
     Ok(IslandAssets {
         wasm_rel: format!("islands/{wasm_name}"),
         boot_rel: format!("islands/{boot_name}"),
@@ -234,10 +290,10 @@ pub fn write_theme_and_assets(
         core_css.push_str(&emit_core_token_css(bt));
         studio_css.push_str(&emit_studio_token_css(bt));
     }
-    fs::write(assets_dir.join("site.css"), core_css)?;
-    fs::write(assets_dir.join("studio.css"), studio_css)?;
+    write_regular_atomic_nofollow(&assets_dir.join("site.css"), core_css.as_bytes())?;
+    write_regular_atomic_nofollow(&assets_dir.join("studio.css"), studio_css.as_bytes())?;
     if target == SiteTarget::Website {
-        fs::write(assets_dir.join("pitch.css"), PITCH_CSS)?;
+        write_regular_atomic_nofollow(&assets_dir.join("pitch.css"), PITCH_CSS.as_bytes())?;
         let pitch_src = repo_root.join("pitch/assets");
         if pitch_src.is_dir() {
             let pitch_dst = assets_dir.join("pitch");
@@ -258,7 +314,7 @@ pub fn write_theme_and_assets(
                     .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
                 if is_svg {
                     let bytes = read_regular_bytes_capped(&path, MAX_SITE_BINARY_FILE_BYTES)?;
-                    fs::write(pitch_dst.join(entry.file_name()), bytes)?;
+                    write_regular_atomic_nofollow(&pitch_dst.join(entry.file_name()), &bytes)?;
                 }
             }
         }
@@ -283,9 +339,9 @@ pub fn write_theme_and_assets(
         let boot_bytes = read_regular_bytes_capped(&boot_src, MAX_SITE_BINARY_FILE_BYTES)?;
         let arcade_dst = assets_dir.join("arcade");
         fs::create_dir_all(&arcade_dst)?;
-        fs::write(arcade_dst.join("srx_arcade.wasm"), &wasm_bytes)?;
-        fs::write(arcade_dst.join("boot.js"), &boot_bytes)?;
-        fs::write(assets_dir.join("arcade.css"), ARCADE_CSS)?;
+        write_regular_atomic_nofollow(&arcade_dst.join("srx_arcade.wasm"), &wasm_bytes)?;
+        write_regular_atomic_nofollow(&arcade_dst.join("boot.js"), &boot_bytes)?;
+        write_regular_atomic_nofollow(&assets_dir.join("arcade.css"), ARCADE_CSS.as_bytes())?;
         arcade_integrity = Some(ArcadeIntegrity {
             boot_js_sri: sha256_sri(&boot_bytes),
             wasm_sri: sha256_sri(&wasm_bytes),
@@ -315,7 +371,7 @@ pub fn write_theme_and_assets(
             });
             if ext_ok {
                 let bytes = read_regular_bytes_capped(&path, MAX_SITE_BINARY_FILE_BYTES)?;
-                fs::write(brand_dst.join(name), bytes)?;
+                write_regular_atomic_nofollow(&brand_dst.join(name), &bytes)?;
             }
         }
     }
@@ -340,7 +396,7 @@ pub fn write_theme_and_assets(
                 .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
             if is_svg {
                 let bytes = read_regular_bytes_capped(&path, MAX_SITE_BINARY_FILE_BYTES)?;
-                fs::write(print_dst.join(entry.file_name()), bytes)?;
+                write_regular_atomic_nofollow(&print_dst.join(entry.file_name()), &bytes)?;
             }
         }
     }
@@ -369,7 +425,7 @@ pub fn write_theme_and_assets(
                 });
                 if ext_ok {
                     let bytes = read_regular_bytes_capped(&path, MAX_SITE_BINARY_FILE_BYTES)?;
-                    fs::write(wall_dst.join(name), bytes)?;
+                    write_regular_atomic_nofollow(&wall_dst.join(name), &bytes)?;
                 }
             }
         }
@@ -400,10 +456,12 @@ pub fn prune_unreferenced_brand_assets(out_dir: &Path) -> Result<(), SiteError> 
     }
 
     let mut scan_files = Vec::new();
-    collect_html_files(out_dir, &mut scan_files)?;
+    collect_html_files(out_dir, 0, &mut scan_files)?;
     for css_name in ["assets/site.css", "assets/studio.css", "assets/arcade.css"] {
         let css_path = out_dir.join(css_name);
-        if css_path.is_file() {
+        if fs::symlink_metadata(&css_path)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        {
             scan_files.push(css_path);
         }
     }
@@ -418,7 +476,7 @@ pub fn prune_unreferenced_brand_assets(out_dir: &Path) -> Result<(), SiteError> 
         if remaining.is_empty() {
             break;
         }
-        let Ok(content) = fs::read_to_string(&path) else {
+        let Ok(content) = read_regular_utf8_capped(&path, MAX_SITE_TEXT_FILE_BYTES) else {
             continue;
         };
         remaining.retain(|(name, needle)| {
@@ -439,7 +497,17 @@ pub fn prune_unreferenced_brand_assets(out_dir: &Path) -> Result<(), SiteError> 
     Ok(())
 }
 
-fn collect_html_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), SiteError> {
+fn collect_html_files(
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<std::path::PathBuf>,
+) -> Result<(), SiteError> {
+    if depth > MAX_WALK_DEPTH {
+        return Err(SiteError::SecurityViolation(format!(
+            "HTML asset scan depth exceeds {MAX_WALK_DEPTH} at '{}'.",
+            dir.display()
+        )));
+    }
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let ft = entry.file_type()?;
@@ -448,7 +516,7 @@ fn collect_html_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(
         }
         let path = entry.path();
         if ft.is_dir() {
-            collect_html_files(&path, out)?;
+            collect_html_files(&path, depth + 1, out)?;
         } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("html") {
             out.push(path);
         }
@@ -810,7 +878,7 @@ fn stage_pitch_media(src_dir: &Path, dst_dir: &Path) -> Result<(), SiteError> {
             )));
         }
         let bytes = read_regular_bytes_capped(&path, MAX_PITCH_MEDIA_FILE_BYTES)?;
-        fs::write(dst_dir.join(&name), bytes)?;
+        write_regular_atomic_nofollow(&dst_dir.join(&name), &bytes)?;
     }
     Ok(())
 }
@@ -911,3 +979,62 @@ pub const ICON_NAMES: &[&str] = &[
     "zap",
     "sparkles",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_tmp_dir(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!("srx-site-theme-{label}-{}-{nanos}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn write_regular_atomic_nofollow_and_depth_guard() {
+        let dir = unique_tmp_dir("atomic");
+        let dst = dir.join("site.css");
+        let first = write_regular_atomic_nofollow(&dst, b"body {}");
+        assert!(first.is_ok(), "expected initial write ok: {first:?}");
+        let second = write_regular_atomic_nofollow(&dst, b"body { color: red; }");
+        assert!(second.is_ok(), "expected overwrite ok: {second:?}");
+        assert_eq!(
+            fs::read(&dst).ok().as_deref(),
+            Some(b"body { color: red; }".as_slice())
+        );
+
+        let mut out = Vec::new();
+        let depth_res = collect_html_files(&dir, MAX_WALK_DEPTH + 1, &mut out);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            matches!(depth_res, Err(SiteError::SecurityViolation(_))),
+            "expected depth guard rejection, got {depth_res:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_regular_atomic_nofollow_rejects_symlink_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_tmp_dir("symlink");
+        let real = dir.join("real.css");
+        let _ = fs::write(&real, b"original");
+        let link = dir.join("site.css");
+        let _ = symlink(&real, &link);
+
+        let res = write_regular_atomic_nofollow(&link, b"tampered");
+        let preserved = fs::read(&real).ok();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            matches!(res, Err(SiteError::SecurityViolation(_))),
+            "expected symlink target rejection, got {res:?}"
+        );
+        assert_eq!(preserved.as_deref(), Some(b"original".as_slice()));
+    }
+}
