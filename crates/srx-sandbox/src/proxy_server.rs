@@ -200,15 +200,19 @@ pub fn validate_aggregator_request_body(
         ));
     }
 
-    let suffix_opt = model.rsplit_once(':').map(|(_, s)| s);
-    if let Some(suffix) = suffix_opt
-        && is_dynamic_suffix(suffix)
-        && !policy.allow_dynamic_routing
-    {
-        return Err(SandboxError::PolicyDenied(format!(
-            "dynamic aggregator routing suffix ':{suffix}' blocked by policy"
-        )));
+    if !policy.allow_dynamic_routing {
+        if model.eq_ignore_ascii_case("openrouter/auto") {
+            return Err(SandboxError::PolicyDenied(
+                "dynamic aggregator model 'openrouter/auto' blocked by policy".into(),
+            ));
+        }
+        if let Some(suffix) = model.split(':').skip(1).find(|seg| is_dynamic_suffix(seg)) {
+            return Err(SandboxError::PolicyDenied(format!(
+                "dynamic aggregator routing suffix ':{suffix}' blocked by policy"
+            )));
+        }
     }
+    let suffix_opt = model.rsplit_once(':').map(|(_, s)| s);
 
     let lower_host = host.trim().to_ascii_lowercase();
     let norm_host = lower_host.trim_end_matches('.');
@@ -615,6 +619,26 @@ fn make_opaque_request_id(session_id: SessionId, now_ns: i64) -> String {
     hex.as_str()[..32].to_owned()
 }
 
+fn redact_bytes_needle(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> (Vec<u8>, u32) {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return (haystack.to_vec(), 0);
+    }
+    let mut out = Vec::with_capacity(haystack.len());
+    let mut hits = 0u32;
+    let mut i = 0usize;
+    while i < haystack.len() {
+        if i + needle.len() <= haystack.len() && &haystack[i..i + needle.len()] == needle {
+            out.extend_from_slice(replacement);
+            hits = hits.saturating_add(1);
+            i += needle.len();
+        } else {
+            out.push(haystack[i]);
+            i += 1;
+        }
+    }
+    (out, hits)
+}
+
 fn is_anthropic_target(host: &str, clean_path: &str) -> bool {
     let lower = host.trim().to_ascii_lowercase();
     let norm = lower.strip_suffix('.').unwrap_or(&lower);
@@ -820,7 +844,11 @@ async fn handle_proxy_request(
                 ));
             }
         };
-        if secret.is_empty() || secret.chars().any(is_bidi_or_invisible_control) {
+        if secret.is_empty()
+            || secret
+                .chars()
+                .any(|c| c.is_control() || is_bidi_or_invisible_control(c))
+        {
             return Ok(full_status_response(
                 StatusCode::FORBIDDEN,
                 "broker credential contains invalid characters",
@@ -1121,7 +1149,7 @@ async fn handle_proxy_request(
             };
 
             let mut scrubber = StreamingSecretScrubber::new();
-            let _ = scrubber.push_chunk(&collected);
+            let push_status = scrubber.push_chunk(&collected);
             let mut scrubbed_count = 0u32;
             let out_bytes = if let Ok(text) = std::str::from_utf8(&collected) {
                 let (mut clean, pattern_hits) = scrubber.redact(text);
@@ -1139,7 +1167,34 @@ async fn handle_proxy_request(
                 }
                 Bytes::from(clean)
             } else {
-                collected
+                let mut raw_buf = collected.to_vec();
+                if let Some(ref secret) = injected_secret {
+                    let needle = secret
+                        .as_str()
+                        .strip_prefix("Bearer ")
+                        .unwrap_or(secret.as_str());
+                    if !needle.is_empty() {
+                        let (redacted, hits) =
+                            redact_bytes_needle(&raw_buf, needle.as_bytes(), b"[REDACTED_SECRET]");
+                        if hits > 0 {
+                            raw_buf = redacted;
+                            scrubbed_count = scrubbed_count.saturating_add(hits);
+                        }
+                    }
+                }
+                if let ScrubStatus::SecretFound { match_count } = push_status {
+                    let lossy = String::from_utf8_lossy(&raw_buf);
+                    let (clean, pattern_hits) = scrubber.redact(&lossy);
+                    if pattern_hits > 0 {
+                        scrubbed_count = scrubbed_count.saturating_add(pattern_hits);
+                        Bytes::from(clean)
+                    } else {
+                        scrubbed_count = scrubbed_count.saturating_add(match_count.max(1));
+                        Bytes::from_static(b"[REDACTED_BINARY_SECRET_PAYLOAD]")
+                    }
+                } else {
+                    Bytes::from(raw_buf)
+                }
             };
 
             let mut resp_builder = Response::builder().status(resp_parts.status);
@@ -1653,6 +1708,165 @@ mod scrub_tests {
             resp.to_ascii_lowercase()
                 .contains("x-srx-scrubbed-count: 1"),
             "missing scrub header: {resp}"
+        );
+
+        proxy_task.abort();
+        Ok(())
+    }
+
+    #[test]
+    fn aggregator_blocks_openrouter_auto_and_multi_colon_dynamic_suffix() {
+        let policy = super::AggregatorGuardPolicy::default();
+        assert!(
+            super::validate_aggregator_request_body(
+                "openrouter.ai",
+                br#"{"model":"openrouter/auto"}"#,
+                &policy,
+            )
+            .is_err()
+        );
+        assert!(
+            super::validate_aggregator_request_body(
+                "router.huggingface.co",
+                br#"{"model":"deepseek-ai/DeepSeek-V3:fastest:together"}"#,
+                &policy,
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn proxy_scrubs_echoed_secret_in_non_utf8_binary_response()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let secret_val = "drill-binary-token-9f8e7d6c5b4a";
+        let upstream = TcpListener::bind("127.0.0.1:0").await?;
+        let up_addr = upstream.local_addr()?;
+        let up_task = tokio::spawn(async move {
+            let (mut sock, _) = upstream.accept().await?;
+            let mut buf = vec![0u8; 4096];
+            let _ = sock.read(&mut buf).await?;
+            let mut body = vec![0xFF, 0xFE];
+            body.extend_from_slice(b"leaked=");
+            body.extend_from_slice(secret_val.as_bytes());
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            sock.write_all(hdr.as_bytes()).await?;
+            sock.write_all(&body).await?;
+            Ok::<_, std::io::Error>(())
+        });
+
+        let mut resolver = InMemoryBrokerResolver::new();
+        resolver.insert("keychain://drill/bin", secret_val)?;
+        let sk = SigningKey::from_bytes(&[11u8; 32]);
+        let pk = sk.verifying_key().to_bytes();
+
+        let run_cfg = ProxyRunConfig {
+            proxy: ProxyConfig {
+                session_id: SessionId([2u8; 16]),
+                mode: ProxyMode::ScopedReverseProxy,
+                egress_tier: EgressTier::InternetRelay,
+                allowlist: vec![PinnedAllowRule {
+                    scheme: "https".to_owned(),
+                    host: "api.bin.invalid".to_owned(),
+                    path_prefix: "/v1/".to_owned(),
+                    credential_slot: "keychain://drill/bin".to_owned(),
+                    account_handle_header: None,
+                    require_cedar_permit: false,
+                    max_redirects: 0,
+                }],
+                deny_private_ranges: true,
+                max_body_bytes: 65_536,
+            },
+            upstream_base_url: format!("http://{up_addr}"),
+            aggregator_policy: Default::default(),
+            allow_lan_rfc1918: false,
+        };
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let proxy_task = tokio::spawn(async move {
+            run_proxy_with_options(
+                run_cfg,
+                pk,
+                Some(Arc::new(resolver)),
+                None,
+                None,
+                move |addr| {
+                    let _ = tx.send(addr);
+                },
+            )
+            .await
+        });
+        let proxy_addr = rx.await?;
+
+        let body = br#"{"hello":"bin"}"#;
+        let now_ns = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())?;
+        let digest = ContentDigest(*blake3::hash(body).as_bytes());
+        let scope = "https://api.bin.invalid/v1/chat";
+        let mut receipt = DeclassificationReceipt {
+            receipt_id: [12u8; 16],
+            source_digest: digest,
+            destination_scope: scope.to_owned(),
+            action_risk: ActionRisk::ExternalMutation,
+            approved_by: "drill".to_owned(),
+            expires_ns: now_ns.saturating_add(60_000_000_000),
+            signature: [0u8; 64],
+        };
+        let mut h = Sha256::new();
+        h.update(b"srx.declass.v1");
+        h.update(receipt.receipt_id);
+        h.update(receipt.source_digest.0);
+        h.update((receipt.destination_scope.len() as u64).to_le_bytes());
+        h.update(receipt.destination_scope.as_bytes());
+        h.update([receipt.action_risk as u8]);
+        h.update((receipt.approved_by.len() as u64).to_le_bytes());
+        h.update(receipt.approved_by.as_bytes());
+        h.update(receipt.expires_ns.to_le_bytes());
+        let d = h.finalize();
+        let mut msg = [0u8; 32];
+        msg.copy_from_slice(&d);
+        receipt.signature = sk.sign(&msg).to_bytes();
+        let receipt_hdr = b64url(&serde_json::to_vec(&receipt)?);
+
+        let mut client = TcpStream::connect(proxy_addr).await?;
+        let req = format!(
+            "POST /v1/chat HTTP/1.1\r\n\
+             Host: api.bin.invalid\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\
+             X-Srx-Declassification-Receipt: {receipt_hdr}\r\n\
+             Connection: close\r\n\r\n",
+            body.len()
+        );
+        client.write_all(req.as_bytes()).await?;
+        client.write_all(body).await?;
+        let mut raw_resp = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.read_to_end(&mut raw_resp),
+        )
+        .await??;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), up_task).await??;
+
+        assert!(
+            !raw_resp
+                .windows(secret_val.len())
+                .any(|w| w == secret_val.as_bytes()),
+            "binary response leaked injected secret"
+        );
+        assert!(
+            raw_resp
+                .windows(b"[REDACTED_SECRET]".len())
+                .any(|w| w == b"[REDACTED_SECRET]"),
+            "missing redaction marker in binary response"
+        );
+        let resp_lossy = String::from_utf8_lossy(&raw_resp);
+        assert!(
+            resp_lossy
+                .to_ascii_lowercase()
+                .contains("x-srx-scrubbed-count: 1"),
+            "missing scrub header: {resp_lossy}"
         );
 
         proxy_task.abort();
