@@ -163,13 +163,24 @@ fn atomic_write_nofollow(target: &Path, bytes: &[u8], mode: u32) -> Result<(), D
             target.display()
         )));
     };
+    if !parent.as_os_str().is_empty() {
+        let parent_meta = fs::symlink_metadata(parent)
+            .map_err(|e| DebugError::Storage(format!("stat target parent failed: {e}")))?;
+        if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+            return Err(DebugError::WorkspaceEscape(format!(
+                "refusing symlink or non-directory parent: {}",
+                parent.display()
+            )));
+        }
+    }
     let tmp_path = parent.join(format!(".srx-debug-tmp-{}", Uuid::now_v7()));
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(mode).custom_flags(libc::O_NOFOLLOW);
+        opts.mode(mode)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(not(unix))]
     {
@@ -178,6 +189,17 @@ fn atomic_write_nofollow(target: &Path, bytes: &[u8], mode: u32) -> Result<(), D
     let mut tmp = opts
         .open(&tmp_path)
         .map_err(|e| DebugError::Storage(format!("create temp file failed: {e}")))?;
+    let tmp_meta = tmp
+        .metadata()
+        .map_err(|e| DebugError::Storage(format!("stat temp file failed: {e}")))?;
+    if !tmp_meta.file_type().is_file() {
+        drop(tmp);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(DebugError::WorkspaceEscape(format!(
+            "temp file is not regular: {}",
+            tmp_path.display()
+        )));
+    }
     if let Err(e) = tmp.write_all(bytes).and_then(|()| tmp.sync_all()) {
         drop(tmp);
         let _ = fs::remove_file(&tmp_path);
@@ -616,5 +638,50 @@ impl DebugController for StoredDebugController {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_nofollow_writes_regular_and_rejects_symlinks() {
+        let dir = std::env::temp_dir().join(format!("srx-debug-atomic-{}", Uuid::now_v7()));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            panic!("mkdir failed: {e}");
+        }
+        let target = dir.join("sample.rs");
+        if let Err(e) = atomic_write_nofollow(&target, b"fn ok() {}\n", 0o600) {
+            panic!("atomic write failed: {e}");
+        }
+        assert_eq!(
+            fs::read(&target).ok().as_deref(),
+            Some(&b"fn ok() {}\n"[..])
+        );
+
+        #[cfg(unix)]
+        {
+            let link_file = dir.join("link.rs");
+            if let Err(e) = std::os::unix::fs::symlink(&target, &link_file) {
+                panic!("symlink file failed: {e}");
+            }
+            assert!(matches!(
+                atomic_write_nofollow(&link_file, b"x", 0o600),
+                Err(DebugError::WorkspaceEscape(_))
+            ));
+
+            let link_dir = dir.join("link-dir");
+            if let Err(e) = std::os::unix::fs::symlink(&dir, &link_dir) {
+                panic!("symlink dir failed: {e}");
+            }
+            assert!(matches!(
+                atomic_write_nofollow(&link_dir.join("out.rs"), b"x", 0o600),
+                Err(DebugError::WorkspaceEscape(_))
+            ));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
