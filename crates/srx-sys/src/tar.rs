@@ -611,6 +611,21 @@ fn read_archive_nofollow(archive_path: &Path) -> Result<Vec<u8>, SysError> {
         let mut f = File::open(archive_path).map_err(|e| {
             SysError::Io(format!("open tar archive {}: {e}", archive_path.display()))
         })?;
+        let opened_meta = f
+            .metadata()
+            .map_err(|e| SysError::Io(format!("stat opened tar archive: {e}")))?;
+        if !opened_meta.file_type().is_file() {
+            return Err(SysError::PathTraversal(format!(
+                "tar archive is not a regular file: {}",
+                archive_path.display()
+            )));
+        }
+        if opened_meta.len() != pre_meta.len() {
+            return Err(SysError::PathTraversal(format!(
+                "tar archive changed between stat and open: {}",
+                archive_path.display()
+            )));
+        }
         let mut buf = Vec::new();
         (&mut f)
             .take(MAX_TAR_EXTRACT_BYTES.saturating_add(1))

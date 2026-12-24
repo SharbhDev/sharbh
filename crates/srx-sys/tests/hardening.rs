@@ -210,7 +210,7 @@ fn advisory_file_lock_rejects_symlink_lock_path() {
 fn deep_sys_libexec_fs_tar_lock_and_coalesce_hardening() {
     use srx_sys::{
         AdvisoryFileLock, ConfinedDir, DefaultEventCoalescer, EventCoalescer, FileLock,
-        MAX_COALESCE_PENDING_PATHS, NativeFs, OsFs, platform_bin_name, resolve_helper_bin_from,
+        MAX_COALESCE_PENDING_PATHS, NativeFs, OsFs, resolve_helper_bin_from,
     };
     use std::path::Path;
 
@@ -229,6 +229,7 @@ fn deep_sys_libexec_fs_tar_lock_and_coalesce_hardening() {
 
     #[cfg(unix)]
     {
+        use srx_sys::platform_bin_name;
         use std::os::unix::fs::PermissionsExt;
 
         let base = unique_dir("libexec-deep");

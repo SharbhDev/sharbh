@@ -32,15 +32,7 @@ pub fn platform_bin_name(name: &str) -> String {
     }
 }
 
-/// Verifies that `path` is a regular non-symlink executable (not world-writable on Unix).
-#[must_use]
-pub fn is_safe_helper_file(path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return false;
-    }
+fn is_safe_executable_meta(meta: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -49,8 +41,31 @@ pub fn is_safe_helper_file(path: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
+        let _ = meta;
         true
     }
+}
+
+fn is_not_world_writable(meta: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o002) == 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        true
+    }
+}
+
+/// Verifies that `path` is a regular non-symlink executable (not world-writable on Unix).
+#[must_use]
+pub fn is_safe_helper_file(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    !meta.file_type().is_symlink() && meta.file_type().is_file() && is_safe_executable_meta(&meta)
 }
 
 /// Verifies that `path` resolves to a regular executable (following `PATH`/Homebrew symlinks).
@@ -59,19 +74,7 @@ pub fn is_safe_path_executable(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    if !meta.file_type().is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = meta.permissions().mode();
-        (mode & 0o111) != 0 && (mode & 0o002) == 0 && (mode & 0o6000) == 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    meta.file_type().is_file() && is_safe_executable_meta(&meta)
 }
 
 fn is_safe_path_dir(dir: &Path) -> bool {
@@ -81,36 +84,14 @@ fn is_safe_path_dir(dir: &Path) -> bool {
     let Ok(meta) = fs::metadata(dir) else {
         return false;
     };
-    if !meta.file_type().is_dir() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        (meta.permissions().mode() & 0o002) == 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    meta.file_type().is_dir() && is_not_world_writable(&meta)
 }
 
 fn is_safe_override_dir(dir: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(dir) else {
         return false;
     };
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        (meta.permissions().mode() & 0o002) == 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    !meta.file_type().is_symlink() && meta.file_type().is_dir() && is_not_world_writable(&meta)
 }
 
 /// Resolves a helper binary using explicit inputs for deterministic testing and offline callers.
@@ -388,6 +369,36 @@ mod tests {
         for bad in ["", ".", "..", "../srxd", "a/b", "a\\b", "srx$d"] {
             assert_eq!(resolve_helper_bin_from(bad, None, None, None), None);
         }
+    }
+
+    #[test]
+    fn helper_and_dir_checks_reject_directories_and_missing_paths() {
+        let root = make_temp_dir("checks");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o755))
+                .unwrap_or_else(|e| panic!("chmod root: {e}"));
+        }
+        let bin = root.join(platform_bin_name("srxd"));
+        write_exec(&bin);
+        let missing = root.join("does-not-exist");
+
+        assert!(is_safe_helper_file(&bin));
+        assert!(is_safe_path_executable(&bin));
+        assert!(!is_safe_helper_file(&root));
+        assert!(!is_safe_path_executable(&root));
+        assert!(!is_safe_helper_file(&missing));
+        assert!(!is_safe_path_executable(&missing));
+
+        assert!(is_safe_path_dir(&root));
+        assert!(is_safe_override_dir(&root));
+        assert!(!is_safe_path_dir(&bin));
+        assert!(!is_safe_override_dir(&bin));
+        assert!(!is_safe_path_dir(Path::new("relative/path")));
+        assert!(!is_safe_override_dir(&missing));
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
