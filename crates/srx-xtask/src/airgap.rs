@@ -4,7 +4,7 @@
 //! `srx-audit.db` / `SRX_MOBILE_ABI_VERSION` markers, and zero forbidden BLE/PQC
 //! dependencies across default package trees.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -13,7 +13,134 @@ use std::time::{Duration, Instant};
 const CARGO_TREE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_CARGO_TREE_STDOUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CARGO_TREE_STDERR_BYTES: usize = 256 * 1024;
+const MAX_AIRGAP_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+#[cfg(unix)]
+const UNIX_O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+#[cfg(unix)]
+const UNIX_O_NONBLOCK: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+fn read_regular_utf8_nofollow_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let pre = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(format!(
+            "refusing to read symlink or non-regular file '{}'",
+            path.display()
+        ));
+    }
+    if pre.len() > max_bytes {
+        return Err(format!(
+            "file '{}' ({} B) exceeds {max_bytes} B cap",
+            path.display(),
+            pre.len()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let post = file.metadata().map_err(|e| e.to_string())?;
+    if !post.file_type().is_file() {
+        return Err(format!("opened '{}' is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (pre.dev(), pre.ino()) != (post.dev(), post.ino()) {
+            return Err(format!(
+                "file '{}' changed between stat and open",
+                path.display()
+            ));
+        }
+    }
+    if post.len() > max_bytes {
+        return Err(format!(
+            "file '{}' ({} B) exceeds {max_bytes} B cap",
+            path.display(),
+            post.len()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "file '{}' exceeded {max_bytes} B cap during read",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8: {e}"))
+}
 
 struct BoundedCommandOutput {
     status: ExitStatus,
@@ -288,33 +415,82 @@ pub fn check_manifest_no_ble_crates(
 
 fn check_submodule_manifests(repo_root: &Path, submod: &str, errors: &mut Vec<String>) {
     let sub_root = repo_root.join(submod);
-    let root_manifest = sub_root.join("Cargo.toml");
-    if !root_manifest.is_file() {
-        return;
+    match fs::symlink_metadata(&sub_root) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            errors.push(format!("symlinked submodule directory `{submod}`"));
+            return;
+        }
+        Ok(meta) if meta.file_type().is_dir() => {}
+        _ => return,
     }
-    if let Ok(content) = fs::read_to_string(&root_manifest)
-        && let Err(mut errs) =
-            check_manifest_no_ble_crates(&format!("{submod}/Cargo.toml"), &content)
-    {
-        errors.append(&mut errs);
+    let root_manifest = sub_root.join("Cargo.toml");
+    match fs::symlink_metadata(&root_manifest) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            errors.push(format!(
+                "symlinked or non-regular submodule manifest `{submod}/Cargo.toml`"
+            ));
+            return;
+        }
+        Ok(_) => match read_regular_utf8_nofollow_capped(&root_manifest, MAX_AIRGAP_FILE_BYTES) {
+            Ok(content) => {
+                if let Err(mut errs) =
+                    check_manifest_no_ble_crates(&format!("{submod}/Cargo.toml"), &content)
+                {
+                    errors.append(&mut errs);
+                }
+            }
+            Err(e) => errors.push(format!("read {submod}/Cargo.toml: {e}")),
+        },
+        Err(_) => return,
     }
     let crates_dir = sub_root.join("crates");
+    match fs::symlink_metadata(&crates_dir) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            errors.push(format!(
+                "symlinked submodule crates directory `{submod}/crates`"
+            ));
+            return;
+        }
+        Ok(meta) if meta.file_type().is_dir() => {}
+        _ => return,
+    }
     let Ok(entries) = fs::read_dir(&crates_dir) else {
         return;
     };
     for entry in entries.flatten() {
-        let path = entry.path().join("Cargo.toml");
-        if !path.is_file() {
-            continue;
-        }
+        let entry_path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if let Ok(content) = fs::read_to_string(&path)
-            && let Err(mut errs) = check_manifest_no_ble_crates(
-                &format!("{submod}/crates/{name}/Cargo.toml"),
-                &content,
-            )
-        {
-            errors.append(&mut errs);
+        match fs::symlink_metadata(&entry_path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                errors.push(format!(
+                    "symlinked submodule crate entry `{submod}/crates/{name}`"
+                ));
+                continue;
+            }
+            Ok(meta) if meta.file_type().is_dir() => {}
+            _ => continue,
+        }
+        let path = entry_path.join("Cargo.toml");
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+                errors.push(format!(
+                    "symlinked or non-regular manifest `{submod}/crates/{name}/Cargo.toml`"
+                ));
+                continue;
+            }
+            Ok(_) => {}
+            Err(_) => continue,
+        }
+        match read_regular_utf8_nofollow_capped(&path, MAX_AIRGAP_FILE_BYTES) {
+            Ok(content) => {
+                if let Err(mut errs) = check_manifest_no_ble_crates(
+                    &format!("{submod}/crates/{name}/Cargo.toml"),
+                    &content,
+                ) {
+                    errors.append(&mut errs);
+                }
+            }
+            Err(e) => errors.push(format!("read {submod}/crates/{name}/Cargo.toml: {e}")),
         }
     }
 }
@@ -356,14 +532,16 @@ fn run_check(repo_root: &Path, json_out: bool) -> Result<(), String> {
 
     // 1. Required ADR, design, and policy files.
     for rel in REQUIRED_FILES {
-        if !repo_root.join(rel).is_file() {
+        let ok = fs::symlink_metadata(repo_root.join(rel))
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file());
+        if !ok {
             errors.push(format!("missing required artifact `{rel}`"));
         }
     }
 
     // 2. deny.toml BLE crate bans.
     let deny_path = repo_root.join("deny.toml");
-    match fs::read_to_string(&deny_path) {
+    match read_regular_utf8_nofollow_capped(&deny_path, MAX_AIRGAP_FILE_BYTES) {
         Ok(content) => {
             if let Err(mut errs) = check_deny_toml_bans(&content) {
                 errors.append(&mut errs);
@@ -376,8 +554,8 @@ fn run_check(repo_root: &Path, json_out: bool) -> Result<(), String> {
     let audit_path = repo_root.join("crates/srx-store/src/audit_db.rs");
     let mobile_path = repo_root.join("crates/srx-mobile/src/types.rs");
     match (
-        fs::read_to_string(&audit_path),
-        fs::read_to_string(&mobile_path),
+        read_regular_utf8_nofollow_capped(&audit_path, MAX_AIRGAP_FILE_BYTES),
+        read_regular_utf8_nofollow_capped(&mobile_path, MAX_AIRGAP_FILE_BYTES),
     ) {
         (Ok(audit_rs), Ok(mobile_rs)) => {
             if let Err(mut errs) = check_frozen_markers(&audit_rs, &mobile_rs) {
@@ -390,7 +568,7 @@ fn run_check(repo_root: &Path, json_out: bool) -> Result<(), String> {
 
     // 3b. Root workspace excludes crates/srx-pqc-sys; submodules declare zero BLE deps.
     let root_manifest_path = repo_root.join("Cargo.toml");
-    match fs::read_to_string(&root_manifest_path) {
+    match read_regular_utf8_nofollow_capped(&root_manifest_path, MAX_AIRGAP_FILE_BYTES) {
         Ok(content) => {
             if let Err(mut errs) = check_root_workspace_excludes_pqc(&content) {
                 errors.append(&mut errs);
@@ -548,5 +726,33 @@ mod tests {
         let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"tree-overflow"), 4);
         assert_eq!(capped, b"tree");
         assert!(trunc_over);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_submodule_manifests_fails_closed_on_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("srx-airgap-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let sub_crates = base.join("shulni/crates");
+        let outside = base.join("outside");
+        fs::create_dir_all(&sub_crates).unwrap_or_else(|e| panic!("mkdir crates: {e}"));
+        fs::create_dir_all(&outside).unwrap_or_else(|e| panic!("mkdir outside: {e}"));
+        fs::write(base.join("shulni/Cargo.toml"), "[workspace]\n")
+            .unwrap_or_else(|e| panic!("write root: {e}"));
+        fs::write(outside.join("Cargo.toml"), "[package]\nname = \"x\"\n")
+            .unwrap_or_else(|e| panic!("write outside: {e}"));
+        symlink(&outside, sub_crates.join("evil")).unwrap_or_else(|e| panic!("symlink dir: {e}"));
+
+        let mut errs = Vec::new();
+        check_submodule_manifests(&base, "shulni", &mut errs);
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("symlinked submodule crate entry")),
+            "expected fail-closed symlink error: {errs:?}"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
