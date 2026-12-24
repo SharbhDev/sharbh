@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 
 /// Maximum byte size accepted for one JSON-RPC line (`1 MiB`).
@@ -922,14 +922,42 @@ impl AcpServer {
         reader: R,
         mut writer: W,
     ) -> io::Result<()> {
-        let mut line = String::new();
+        let mut raw = Vec::new();
         let mut br = reader;
+        // Allow up to MAX_ACP_LINE_BYTES plus CRLF so an exact-limit line succeeds while
+        // preventing unbounded heap growth from unterminated or oversized frames.
+        let read_cap = (MAX_ACP_LINE_BYTES as u64).saturating_add(2);
         loop {
-            line.clear();
-            let read = br.read_line(&mut line)?;
+            raw.clear();
+            let read = br.by_ref().take(read_cap).read_until(b'\n', &mut raw)?;
             if read == 0 {
                 break;
             }
+            let hit_newline = raw.ends_with(b"\n");
+            let trimmed_bytes = strip_line_ending(&raw);
+            if trimmed_bytes.len() > MAX_ACP_LINE_BYTES
+                || (!hit_newline && raw.len() > MAX_ACP_LINE_BYTES)
+            {
+                let frame = Self::err_response(
+                    None,
+                    JSONRPC_INVALID_REQUEST,
+                    format!("ACP frame exceeds {MAX_ACP_LINE_BYTES} bytes"),
+                );
+                let encoded = serde_json::to_string(&frame)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                writeln!(writer, "{encoded}")?;
+                writer.flush()?;
+                if !hit_newline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("ACP frame exceeds {MAX_ACP_LINE_BYTES} bytes"),
+                    ));
+                }
+                continue;
+            }
+            let line = std::str::from_utf8(trimmed_bytes).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "ACP frame is not valid UTF-8")
+            })?;
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -943,6 +971,11 @@ impl AcpServer {
         }
         Ok(())
     }
+}
+
+fn strip_line_ending(bytes: &[u8]) -> &[u8] {
+    let without_lf = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    without_lf.strip_suffix(b"\r").unwrap_or(without_lf)
 }
 
 /// Runs `srx acp` over standard input and output.
@@ -1108,5 +1141,33 @@ mod tests {
                 .any(|v| v["error"]["code"] == JSONRPC_PARSE_ERROR)
         );
         Ok(())
+    }
+
+    #[test]
+    fn serve_streams_rejects_oversized_unterminated_frame_without_oom() {
+        let mut srv = AcpServer::new(AcpServerConfig::default());
+        let oversized = vec![b'A'; MAX_ACP_LINE_BYTES + 128];
+        let mut out = Vec::new();
+        let res = srv.serve_streams(Cursor::new(oversized), &mut out);
+        assert!(res.is_err());
+        let reply = String::from_utf8(out).unwrap_or_default();
+        assert!(reply.contains("ACP frame exceeds"));
+        assert!(reply.contains("-32600"));
+    }
+
+    #[test]
+    fn serve_streams_rejects_oversized_terminated_frame_and_continues() {
+        let mut srv = AcpServer::new(AcpServerConfig::default());
+        let mut input = vec![b' '; MAX_ACP_LINE_BYTES + 1];
+        input.push(b'\n');
+        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n");
+        let mut out = Vec::new();
+        let res = srv.serve_streams(Cursor::new(input), &mut out);
+        assert!(res.is_ok());
+        let reply = String::from_utf8(out).unwrap_or_default();
+        let lines: Vec<&str> = reply.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("ACP frame exceeds"));
+        assert!(lines[1].contains("\"protocolVersion\""));
     }
 }
