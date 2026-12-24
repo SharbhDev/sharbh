@@ -6,8 +6,92 @@ use crate::sha256::sha256_file;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+const SN_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const SN_RUN_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_SN_STDOUT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SN_STDERR_BYTES: usize = 512 * 1024;
+const SN_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+struct BoundedSnOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stdout_truncated: bool,
+}
+
+fn drain_bounded_stream<R: Read>(reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let cap = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    let _ = reader.take(cap).read_to_end(&mut buf);
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+        (buf, true)
+    } else {
+        (buf, false)
+    }
+}
+
+fn run_sn_command_bounded(cmd: &mut Command, timeout: Duration) -> Result<BoundedSnOutput, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout pipe missing".to_owned())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "stderr pipe missing".to_owned())?;
+    let stdout_handle =
+        std::thread::spawn(move || drain_bounded_stream(stdout_pipe, MAX_SN_STDOUT_BYTES));
+    let stderr_handle =
+        std::thread::spawn(move || drain_bounded_stream(stderr_pipe, MAX_SN_STDERR_BYTES));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!("command timed out after {}s", timeout.as_secs()));
+                }
+                std::thread::sleep(SN_POLL_INTERVAL);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("wait failed: {e}"));
+            }
+        }
+    };
+    let (stdout, stdout_truncated) = stdout_handle
+        .join()
+        .map_err(|_| "stdout reader thread panicked".to_owned())?;
+    let (stderr, _) = stderr_handle
+        .join()
+        .map_err(|_| "stderr reader thread panicked".to_owned())?;
+    Ok(BoundedSnOutput {
+        status,
+        stdout,
+        stderr,
+        stdout_truncated,
+    })
+}
 
 const SHULNI_WORKSPACE_MANIFEST: &str = "shulni/Cargo.toml";
 const SN_MANIFEST: &str = "shulni/crates/srx-sn/Cargo.toml";
@@ -382,9 +466,9 @@ fn run_cargo(repo_root: &Path, args: &[&str]) -> Result<(), String> {
 }
 
 fn run_deny(repo_root: &Path) -> Result<(), String> {
-    let probe = Command::new("cargo")
-        .args(["deny", "--version"])
-        .output()
+    let mut probe_cmd = Command::new("cargo");
+    probe_cmd.args(["deny", "--version"]);
+    let probe = run_sn_command_bounded(&mut probe_cmd, SN_PROBE_TIMEOUT)
         .map_err(|e| format!("Failed probing cargo-deny: {e}"))?;
     if !probe.status.success() {
         return Err(
@@ -554,9 +638,9 @@ fn run_parity_lint(repo_root: &Path) -> Result<(), String> {
     }
 
     if std::env::var("SRX_BACKEND_SRX_LINT").as_deref() == Ok("rust") {
-        let out = Command::new(&rust_bin)
-            .arg("--version")
-            .output()
+        let mut cmd = Command::new(&rust_bin);
+        cmd.arg("--version");
+        let out = run_sn_command_bounded(&mut cmd, SN_PROBE_TIMEOUT)
             .map_err(|e| format!("Failed invoking Rust srx-lint rollback binary: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -735,14 +819,19 @@ This sentence has one and two and three and four and five and six and seven and 
     }
 
     for (idx, args) in cases.iter().enumerate() {
-        let rust_out = Command::new(rust_bin)
-            .args(args)
-            .output()
+        let mut rust_cmd = Command::new(rust_bin);
+        rust_cmd.args(args);
+        let rust_out = run_sn_command_bounded(&mut rust_cmd, SN_RUN_TIMEOUT)
             .map_err(|e| format!("Failed running Rust srx-lint case {idx}: {e}"))?;
-        let sn_out = Command::new(&canary_bin)
-            .args(args)
-            .output()
+        let mut sn_cmd = Command::new(&canary_bin);
+        sn_cmd.args(args);
+        let sn_out = run_sn_command_bounded(&mut sn_cmd, SN_RUN_TIMEOUT)
             .map_err(|e| format!("Failed running srx-lint-sn case {idx}: {e}"))?;
+        if rust_out.stdout_truncated || sn_out.stdout_truncated {
+            return Err(format!(
+                "Parity output exceeded {MAX_SN_STDOUT_BYTES} bytes on case {idx}"
+            ));
+        }
 
         if rust_out.status.code() != sn_out.status.code() {
             return Err(format!(
@@ -1282,18 +1371,21 @@ fn run_bootstrap_stage2(repo_root: &Path) -> Result<(), String> {
         let mut corpus_paths = Vec::with_capacity(corpus.len());
         for (rel, sub) in corpus {
             let full = require_submodule_file(repo_root, rel, sub)?;
-            let out_b = Command::new(&s2b_bin)
-                .arg("--lex")
-                .arg(&full)
-                .output()
+            let mut cmd_b = Command::new(&s2b_bin);
+            cmd_b.arg("--lex").arg(&full);
+            let out_b = run_sn_command_bounded(&mut cmd_b, SN_RUN_TIMEOUT)
                 .map_err(|e| format!("Stage 2b --lex {rel}: {e}"))?;
-            let out_c = Command::new(&s2c_bin)
-                .arg("--lex")
-                .arg(&full)
-                .output()
+            let mut cmd_c = Command::new(&s2c_bin);
+            cmd_c.arg("--lex").arg(&full);
+            let out_c = run_sn_command_bounded(&mut cmd_c, SN_RUN_TIMEOUT)
                 .map_err(|e| format!("Stage 2c --lex {rel}: {e}"))?;
             if !out_b.status.success() || !out_c.status.success() {
                 return Err(format!("Stage 2 --lex failed on {rel}."));
+            }
+            if out_b.stdout_truncated || out_c.stdout_truncated {
+                return Err(format!(
+                    "Stage 2 --lex output exceeded {MAX_SN_STDOUT_BYTES} bytes on {rel}."
+                ));
             }
             if out_b.stdout != out_c.stdout {
                 return Err(format!(
@@ -1774,7 +1866,8 @@ impl C11Toolchain {
             }
         }
         if cfg!(target_env = "msvc")
-            && (resolve_in_path("cl").is_some() || Command::new("cl").output().is_ok())
+            && (resolve_in_path("cl").is_some()
+                || run_sn_command_bounded(&mut Command::new("cl"), SN_PROBE_TIMEOUT).is_ok())
         {
             return Ok(Self::from_bin("cl".to_owned()));
         }
@@ -2039,11 +2132,11 @@ fn run_bench_validation(repo_root: &Path) -> Result<(), String> {
     }
 
     let max_tokens = MAX_STDLIB_INDEX_TOKENS.to_string();
-    let idx_out = Command::new(&sn_bin)
-        .args(["stdlib-index", "--max-tokens", &max_tokens])
-        .output()
+    let mut idx_cmd = Command::new(&sn_bin);
+    idx_cmd.args(["stdlib-index", "--max-tokens", &max_tokens]);
+    let idx_out = run_sn_command_bounded(&mut idx_cmd, SN_RUN_TIMEOUT)
         .map_err(|e| format!("Failed running srx-sn stdlib-index: {e}"))?;
-    if !idx_out.status.success() || idx_out.stdout.is_empty() {
+    if !idx_out.status.success() || idx_out.stdout.is_empty() || idx_out.stdout_truncated {
         return Err(format!(
             "srx-sn stdlib-index failed ({}): {}",
             idx_out.status,
@@ -2051,12 +2144,12 @@ fn run_bench_validation(repo_root: &Path) -> Result<(), String> {
         ));
     }
 
-    let ebnf_out = Command::new(&sn_bin)
-        .arg("grammar-ebnf")
-        .output()
+    let mut ebnf_cmd = Command::new(&sn_bin);
+    ebnf_cmd.arg("grammar-ebnf");
+    let ebnf_out = run_sn_command_bounded(&mut ebnf_cmd, SN_RUN_TIMEOUT)
         .map_err(|e| format!("Failed running srx-sn grammar-ebnf: {e}"))?;
     let ebnf_text = String::from_utf8_lossy(&ebnf_out.stdout);
-    if !ebnf_out.status.success() || !ebnf_text.contains("start:") {
+    if !ebnf_out.status.success() || ebnf_out.stdout_truncated || !ebnf_text.contains("start:") {
         return Err(format!(
             "srx-sn grammar-ebnf failed ({}): {}",
             ebnf_out.status,
@@ -2069,13 +2162,13 @@ fn run_bench_validation(repo_root: &Path) -> Result<(), String> {
         "shulni/crates/srx-sn/wave4/stage2/checker.sn",
         "shulni",
     )?;
-    let graph_out = Command::new(&sn_bin)
-        .args(["graph", "--json"])
-        .arg(&checker_sn)
-        .output()
+    let mut graph_cmd = Command::new(&sn_bin);
+    graph_cmd.args(["graph", "--json"]).arg(&checker_sn);
+    let graph_out = run_sn_command_bounded(&mut graph_cmd, SN_RUN_TIMEOUT)
         .map_err(|e| format!("Failed running srx-sn graph: {e}"))?;
     let graph_text = String::from_utf8_lossy(&graph_out.stdout);
     if !graph_out.status.success()
+        || graph_out.stdout_truncated
         || !graph_text.contains("\"schema_version\":1")
         || !graph_text.contains("\"functions\":[")
     {
@@ -2092,11 +2185,11 @@ fn run_bench_validation(repo_root: &Path) -> Result<(), String> {
         let full = require_submodule_file(repo_root, rel, sub)?;
         budget_cmd.arg(full);
     }
-    let budget_out = budget_cmd
-        .output()
+    let budget_out = run_sn_command_bounded(&mut budget_cmd, SN_RUN_TIMEOUT)
         .map_err(|e| format!("Failed running srx-sn budget: {e}"))?;
     let budget_text = String::from_utf8_lossy(&budget_out.stdout);
     if !budget_out.status.success()
+        || budget_out.stdout_truncated
         || !budget_text.contains("\"within_rp2350_sram\":true")
         || !budget_text.contains("\"within_budget\":true")
     {
@@ -2113,13 +2206,15 @@ fn run_bench_validation(repo_root: &Path) -> Result<(), String> {
         "shulni/crates/srx-sn/wave4/stage2/lexer.sn",
         "shulni",
     )?;
-    let fix_out = Command::new(&sn_bin)
-        .args(["fix-plan", "--json"])
-        .arg(&lexer_sn)
-        .output()
+    let mut fix_cmd = Command::new(&sn_bin);
+    fix_cmd.args(["fix-plan", "--json"]).arg(&lexer_sn);
+    let fix_out = run_sn_command_bounded(&mut fix_cmd, SN_RUN_TIMEOUT)
         .map_err(|e| format!("Failed running srx-sn fix-plan: {e}"))?;
     let fix_text = String::from_utf8_lossy(&fix_out.stdout);
-    if !fix_out.status.success() || !fix_text.contains("\"status\":\"clean\"") {
+    if !fix_out.status.success()
+        || fix_out.stdout_truncated
+        || !fix_text.contains("\"status\":\"clean\"")
+    {
         return Err(format!(
             "srx-sn fix-plan failed ({}): {} {}",
             fix_out.status,
@@ -2639,5 +2734,16 @@ tasks:
         let url_missing = check_bench_model_prereq(Some(" http://127.0.0.1:8080 "));
         assert_eq!(url_missing.len(), 1);
         assert!(url_missing[0].contains("not wired yet for 'http://127.0.0.1:8080'"));
+    }
+
+    #[test]
+    fn drain_bounded_stream_caps_output_and_flags_truncation() {
+        let (exact, trunc_exact) = drain_bounded_stream(std::io::Cursor::new(b"sn"), 2);
+        assert_eq!(exact, b"sn");
+        assert!(!trunc_exact);
+
+        let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"sn-overflow"), 2);
+        assert_eq!(capped, b"sn");
+        assert!(trunc_over);
     }
 }
