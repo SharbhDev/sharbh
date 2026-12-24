@@ -28,6 +28,8 @@ pub struct TarExtractReport {
 pub const MAX_TAR_DEPTH: usize = 64;
 /// Maximum regular file count permitted in a single USTAR archive.
 pub const MAX_TAR_FILES: usize = 65_536;
+/// Maximum total directory entries scanned when creating a USTAR archive.
+pub const MAX_TAR_SCAN_ENTRIES: usize = 131_072;
 /// Maximum byte size permitted for one regular file in a USTAR archive.
 pub const MAX_TAR_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum aggregate byte size permitted across all entries in a USTAR archive.
@@ -42,10 +44,12 @@ impl TarArchive for DeterministicTarArchive {
         let confined = ConfinedDir::open(Path::new(root))?;
         let mut entries: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let mut total_bytes = 0u64;
+        let mut visited = 0usize;
         collect_regular_files(
             &confined,
             confined.as_path(),
             0,
+            &mut visited,
             &mut total_bytes,
             &mut entries,
         )?;
@@ -128,10 +132,21 @@ fn open_tar_dst(dst_path: &Path, dst: &str) -> Result<File, SysError> {
     }
 }
 
+fn bump_tar_scan_entries(visited: &mut usize) -> Result<(), SysError> {
+    if *visited >= MAX_TAR_SCAN_ENTRIES {
+        return Err(SysError::Io(format!(
+            "tar directory scan exceeds maximum of {MAX_TAR_SCAN_ENTRIES} entries"
+        )));
+    }
+    *visited += 1;
+    Ok(())
+}
+
 fn collect_regular_files(
     confined: &ConfinedDir,
     dir: &Path,
     depth: usize,
+    visited: &mut usize,
     total_bytes: &mut u64,
     out: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<(), SysError> {
@@ -143,6 +158,7 @@ fn collect_regular_files(
     let root = confined.as_path();
     let mut children = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| SysError::Io(format!("read_dir failed: {e}")))? {
+        bump_tar_scan_entries(visited)?;
         let entry = entry.map_err(|e| SysError::Io(format!("dir entry failed: {e}")))?;
         children.push(entry.path());
     }
@@ -158,7 +174,7 @@ fn collect_regular_files(
             )));
         }
         if meta.file_type().is_dir() {
-            collect_regular_files(confined, &path, depth + 1, total_bytes, out)?;
+            collect_regular_files(confined, &path, depth + 1, visited, total_bytes, out)?;
         } else if meta.file_type().is_file() {
             if out.len() >= MAX_TAR_FILES {
                 return Err(SysError::Io(format!(
@@ -918,4 +934,17 @@ fn write_octal(slot: &mut [u8], value: u64) -> Result<(), SysError> {
     slot[..bytes.len()].copy_from_slice(bytes);
     slot[width] = 0;
     Ok(())
+}
+
+#[cfg(test)]
+mod scan_limit_tests {
+    use super::*;
+
+    #[test]
+    fn bump_tar_scan_entries_enforces_limit() {
+        let mut visited = MAX_TAR_SCAN_ENTRIES - 1;
+        assert!(bump_tar_scan_entries(&mut visited).is_ok());
+        assert_eq!(visited, MAX_TAR_SCAN_ENTRIES);
+        assert!(bump_tar_scan_entries(&mut visited).is_err());
+    }
 }
