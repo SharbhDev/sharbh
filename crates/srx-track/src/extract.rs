@@ -270,14 +270,25 @@ fn record_candidate(
     }
 }
 
+const MAX_DOSSIER_DIR_ENTRIES: usize = 4_096;
+
 pub fn collect_dossier_paths(design_dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut paths = Vec::new();
-    if !design_dir.is_dir() {
-        return Ok(paths);
+    match fs::symlink_metadata(design_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(paths),
+        Err(e) => return Err(format!("failed to stat {}: {e}", design_dir.display())),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!(
+                "refusing symlinked design directory: {}",
+                design_dir.display()
+            ));
+        }
+        Ok(meta) if !meta.file_type().is_dir() => return Ok(paths),
+        Ok(_) => {}
     }
     let entries = fs::read_dir(design_dir)
         .map_err(|e| format!("failed to read {}: {e}", design_dir.display()))?;
-    for entry in entries {
+    for entry in entries.take(MAX_DOSSIER_DIR_ENTRIES) {
         let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
         let ft = entry
             .file_type()
@@ -287,6 +298,7 @@ pub fn collect_dossier_paths(design_dir: &Path) -> Result<Vec<PathBuf>, String> 
         }
         let readme = entry.path().join("README.md");
         if let Ok(meta) = fs::symlink_metadata(&readme)
+            && !meta.file_type().is_symlink()
             && meta.file_type().is_file()
         {
             paths.push(readme);
@@ -1613,5 +1625,45 @@ fn priority_for_tier(tier: PollTier) -> String {
         PollTier::Tier1Submodule | PollTier::Tier2Supersede => "high".to_owned(),
         PollTier::Tier3Foundation => "medium".to_owned(),
         PollTier::Tier4Interop | PollTier::None => "low".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_dossier_paths_discovers_readmes_and_rejects_symlink_root() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("srx-track-extract-{}-{stamp}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(dir.join("alpha")) {
+            panic!("mkdir failed: {e}");
+        }
+        if let Err(e) = fs::write(dir.join("alpha/README.md"), b"# Alpha\n") {
+            panic!("write failed: {e}");
+        }
+        let found = match collect_dossier_paths(&dir) {
+            Ok(p) => p,
+            Err(e) => panic!("collect failed: {e}"),
+        };
+        assert_eq!(found, vec![dir.join("alpha/README.md")]);
+
+        let missing = dir.join("missing");
+        assert_eq!(collect_dossier_paths(&missing), Ok(Vec::new()));
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link-design");
+            if let Err(e) = std::os::unix::fs::symlink(&dir, &link) {
+                panic!("symlink failed: {e}");
+            }
+            assert!(collect_dossier_paths(&link).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
