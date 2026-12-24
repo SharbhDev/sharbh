@@ -55,6 +55,31 @@ const UNIX_O_NOFOLLOW: i32 = 0o400000;
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0;
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x0800;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
 /// Single bounded workspace search hit for terminal display.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TuiSearchHit {
@@ -194,7 +219,7 @@ fn open_regular_nofollow(path: &Path) -> Result<File, TuiError> {
         use std::os::unix::fs::OpenOptionsExt;
         fs::OpenOptions::new()
             .read(true)
-            .custom_flags(UNIX_O_NOFOLLOW)
+            .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK)
             .open(path)
             .map_err(|e| TuiError::RenderFailed {
                 detail: format!("cannot open file safely: {e}"),
@@ -230,6 +255,7 @@ pub fn read_tui_file_window(
 
     let mut cur = canon_root.clone();
     let last_idx = segments.len() - 1;
+    let mut pre_target_meta = None;
     for (idx, seg) in segments.iter().enumerate() {
         cur.push(seg);
         let meta = fs::symlink_metadata(&cur).map_err(|e| TuiError::RenderFailed {
@@ -258,6 +284,7 @@ pub fn read_tui_file_window(
                     detail: format!("file exceeds {MAX_TUI_FILE_BYTES} byte limit: '{rel_path}'"),
                 });
             }
+            pre_target_meta = Some(meta);
         }
     }
 
@@ -279,6 +306,17 @@ pub fn read_tui_file_window(
             detail: format!("opened target is not a regular file: '{rel_path}'"),
         });
     }
+    #[cfg(unix)]
+    if let Some(pre) = pre_target_meta {
+        use std::os::unix::fs::MetadataExt;
+        if (open_meta.dev(), open_meta.ino()) != (pre.dev(), pre.ino()) {
+            return Err(TuiError::RenderFailed {
+                detail: format!("target changed between stat and open: '{rel_path}'"),
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pre_target_meta;
     if open_meta.len() > MAX_TUI_FILE_BYTES {
         return Err(TuiError::RenderFailed {
             detail: format!("file exceeds {MAX_TUI_FILE_BYTES} byte limit: '{rel_path}'"),
@@ -324,4 +362,40 @@ pub fn read_tui_file_window(
         total_lines,
         lines,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_tui_file_window;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn read_tui_file_window_reads_regular_and_blocks_symlinks() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-tui-ws-test-{}-{nanos}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("lib.rs");
+        let _ = fs::write(&file, "line1\nline2\nline3\n");
+        let excerpt = read_tui_file_window(&dir, "lib.rs", 2, 2)
+            .unwrap_or_else(|e| panic!("expected excerpt: {e}"));
+        assert_eq!(excerpt.total_lines, 3);
+        assert_eq!(
+            excerpt.lines,
+            vec![(2, "line2".to_owned()), (3, "line3".to_owned())]
+        );
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.rs");
+            let _ = std::os::unix::fs::symlink(&file, &link);
+            assert!(read_tui_file_window(&dir, "link.rs", 1, 5).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
