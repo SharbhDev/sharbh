@@ -4,7 +4,7 @@ use crate::runner::{HardenedGitRunner, to_windows_long_path};
 use crate::{VcsError, WorktreeStrategy};
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 use std::process::Command;
 
 const MAX_REMOVE_DEPTH: usize = 64;
@@ -12,6 +12,12 @@ const MAX_REMOVE_DEPTH: usize = 64;
 const MAX_CLONE_DEPTH: usize = 64;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const MAX_CLONE_FILES: usize = 65_536;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const COW_CP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const MAX_COW_STDERR_BYTES: usize = 64 * 1024;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+const COW_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Failure category that a [`CowStrategyBackend`] returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,26 +353,101 @@ where
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn copy_macos_clonefile(src: &Path, dst: &Path) -> Result<(), CowFailure> {
-    let out = Command::new("/bin/cp")
-        .env_clear()
-        .args(["-c", "-p", "-P", "--"])
-        .arg(src)
-        .arg(dst)
-        .output()
-        .map_err(|e| CowFailure {
-            kind: classify_io_error(&e),
-            detail: format!("spawn /bin/cp -c -p -P failed: {e}"),
-        })?;
-    if out.status.success() {
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn drain_bounded_stderr<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(max_bytes.min(8 * 1024));
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(out.len());
+                let take = n.min(remaining);
+                out.extend_from_slice(&chunk[..take]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn run_cow_cp_bounded(
+    cmd: &mut Command,
+    label: &str,
+    timeout: std::time::Duration,
+    max_stderr_bytes: usize,
+) -> Result<(), CowFailure> {
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| CowFailure {
+        kind: classify_io_error(&e),
+        detail: format!("spawn {label} failed: {e}"),
+    })?;
+    let Some(stderr_pipe) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(CowFailure {
+            kind: CowProbeError::Io,
+            detail: format!("{label} stderr pipe missing"),
+        });
+    };
+    let reader = std::thread::spawn(move || drain_bounded_stderr(stderr_pipe, max_stderr_bytes));
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return Err(CowFailure {
+                        kind: CowProbeError::Io,
+                        detail: format!("{label} timed out"),
+                    });
+                }
+                let wait_for = COW_POLL_INTERVAL.min(deadline.saturating_duration_since(now));
+                std::thread::sleep(wait_for);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(CowFailure {
+                    kind: classify_io_error(&e),
+                    detail: format!("wait for {label} failed: {e}"),
+                });
+            }
+        }
+    };
+    let stderr_bytes = reader.join().unwrap_or_default();
+    if status.success() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
     Err(CowFailure {
         kind: classify_stderr(&stderr),
         detail: stderr.trim().to_owned(),
     })
+}
+
+#[cfg(target_os = "macos")]
+fn copy_macos_clonefile(src: &Path, dst: &Path) -> Result<(), CowFailure> {
+    let mut cmd = Command::new("/bin/cp");
+    cmd.env_clear()
+        .args(["-c", "-p", "-P", "--"])
+        .arg(src)
+        .arg(dst);
+    run_cow_cp_bounded(
+        &mut cmd,
+        "/bin/cp -c -p -P",
+        COW_CP_TIMEOUT,
+        MAX_COW_STDERR_BYTES,
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -376,27 +457,16 @@ fn copy_linux_reflink(src: &Path, dst: &Path) -> Result<(), CowFailure> {
     } else {
         "/bin/cp"
     };
-    let out = Command::new(cp_bin)
-        .env_clear()
+    let mut cmd = Command::new(cp_bin);
+    cmd.env_clear()
         .args(["--reflink=always", "--no-dereference", "--"])
         .arg(src)
-        .arg(dst)
-        .output()
-        .map_err(|e| CowFailure {
-            kind: classify_io_error(&e),
-            detail: format!("spawn {cp_bin} --reflink=always failed: {e}"),
-        })?;
-    if out.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    Err(CowFailure {
-        kind: classify_stderr(&stderr),
-        detail: stderr.trim().to_owned(),
-    })
+        .arg(dst);
+    let label = format!("{cp_bin} --reflink=always");
+    run_cow_cp_bounded(&mut cmd, &label, COW_CP_TIMEOUT, MAX_COW_STDERR_BYTES)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn classify_io_error(err: &std::io::Error) -> CowProbeError {
     match err.raw_os_error() {
         Some(18) => CowProbeError::CrossDevice,
@@ -406,7 +476,7 @@ fn classify_io_error(err: &std::io::Error) -> CowProbeError {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn classify_stderr(stderr: &str) -> CowProbeError {
     let lower = stderr.to_ascii_lowercase();
     if lower.contains("cross-device") || lower.contains("exdev") {
@@ -470,5 +540,52 @@ mod batch_ag_tests {
         assert!(remove_tree_clear_ro(&dir.join("deep"), &mut report).is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drain_bounded_stderr_caps_oversized_output() {
+        let payload = vec![b'e'; 16_384];
+        let kept = drain_bounded_stderr(payload.as_slice(), 128);
+        assert_eq!(kept.len(), 128);
+    }
+
+    #[test]
+    fn run_cow_cp_bounded_enforces_timeout_and_reaps_child() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            let mut c = Command::new(format!(r"{sys_root}\System32\ping.exe"));
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+
+        let started = std::time::Instant::now();
+        let res = run_cow_cp_bounded(
+            &mut cmd,
+            "test-cp",
+            std::time::Duration::from_millis(120),
+            1_024,
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(
+                res,
+                Err(CowFailure {
+                    kind: CowProbeError::Io,
+                    ..
+                })
+            ),
+            "hanging CoW cp must fail closed on timeout"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "bounded cp timeout took too long: {elapsed:?}"
+        );
     }
 }
