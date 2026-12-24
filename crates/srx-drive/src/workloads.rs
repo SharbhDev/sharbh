@@ -6713,30 +6713,13 @@ impl DriveRunner {
             .is_err()
             && evaluate_font_license_manifest("license = \"SIL Open Font License 1.1\"\n").is_err();
 
-        fn count_font_binaries(dir: &std::path::Path) -> Result<usize, DriveError> {
-            let mut count = 0usize;
-            for entry in fs::read_dir(dir).map_err(|e| DriveError::Surface(e.to_string()))? {
-                let entry = entry.map_err(|e| DriveError::Surface(e.to_string()))?;
-                let path = entry.path();
-                if path.is_dir() {
-                    count = count.saturating_add(count_font_binaries(&path)?);
-                } else if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
-                    let lower = ext.to_ascii_lowercase();
-                    if matches!(lower.as_str(), "ttf" | "otf" | "woff" | "woff2") {
-                        count = count.saturating_add(1);
-                    }
-                }
-            }
-            Ok(count)
-        }
-
         let crates_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let icons_src = crates_dir.join("srx-icons/src");
         let web_src = crates_dir.join("srx-web/src");
         let zero_font_binaries_in_icons_and_web = icons_src.is_dir()
             && web_src.is_dir()
-            && count_font_binaries(&icons_src)? == 0
-            && count_font_binaries(&web_src)? == 0;
+            && count_font_binaries_in_dir(&icons_src, 0)? == 0
+            && count_font_binaries_in_dir(&web_src, 0)? == 0;
 
         let passed = bsd3_manifest_accepted
             && ofl_rejected_fail_closed
@@ -7550,6 +7533,43 @@ pub fn run_ver_plug_01_plugin_ecosystem() -> PluginEcosystemReport {
     }
 }
 
+const MAX_FONT_SCAN_DEPTH: usize = 64;
+
+fn count_font_binaries_in_dir(dir: &std::path::Path, depth: usize) -> Result<usize, DriveError> {
+    if depth > MAX_FONT_SCAN_DEPTH {
+        return Err(DriveError::Surface(format!(
+            "font scan directory nesting exceeded {MAX_FONT_SCAN_DEPTH} under {}",
+            dir.display()
+        )));
+    }
+    let meta = fs::symlink_metadata(dir).map_err(|e| DriveError::Surface(e.to_string()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Ok(0);
+    }
+    let mut count = 0usize;
+    for entry in fs::read_dir(dir).map_err(|e| DriveError::Surface(e.to_string()))? {
+        let entry = entry.map_err(|e| DriveError::Surface(e.to_string()))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|e| DriveError::Surface(e.to_string()))?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if file_type.is_dir() {
+            count = count.saturating_add(count_font_binaries_in_dir(&path, depth + 1)?);
+        } else if file_type.is_file()
+            && let Some(ext) = path.extension().and_then(|s| s.to_str())
+        {
+            let lower = ext.to_ascii_lowercase();
+            if matches!(lower.as_str(), "ttf" | "otf" | "woff" | "woff2") {
+                count = count.saturating_add(1);
+            }
+        }
+    }
+    Ok(count)
+}
+
 #[cfg(test)]
 mod ver_plug_01_tests {
     use super::*;
@@ -7607,5 +7627,29 @@ mod ver_plug_01_tests {
                 .iter()
                 .any(|sp| sp.scope_id == 2)
         );
+    }
+
+    #[test]
+    fn count_font_binaries_skips_symlink_cycles_and_enforces_depth() -> Result<(), DriveError> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-drive-font-scan-{}-{nanos}",
+            std::process::id()
+        ));
+        let sub = dir.join("nested");
+        let _ = fs::create_dir_all(&sub);
+        let _ = fs::write(sub.join("demo.woff2"), b"font");
+        let _ = fs::write(sub.join("notes.txt"), b"text");
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(&dir, sub.join("loop"));
+        }
+        assert_eq!(count_font_binaries_in_dir(&dir, 0)?, 1);
+        assert!(count_font_binaries_in_dir(&dir, MAX_FONT_SCAN_DEPTH + 1).is_err());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
