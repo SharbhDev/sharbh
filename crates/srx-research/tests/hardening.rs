@@ -5,11 +5,13 @@ use srx_research::fetch::{
     MAX_FETCH_URL_BYTES, fetch_paper, validate_domain_slug, validate_fetch_url,
 };
 use srx_research::model::{
-    Adjudication, CACHE_DIR_REL_PATH, GradeConfidence, Liveness, PaperRecord, SharbhRelation,
-    SourceChannel, TrustTier,
+    Adjudication, GradeConfidence, Liveness, PaperRecord, SharbhRelation, SourceChannel, TrustTier,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(unix)]
+use srx_research::model::CACHE_DIR_REL_PATH;
 
 fn temp_dir(tag: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -150,7 +152,7 @@ fn fetch_paper_rejects_bad_domain_ssrf_and_symlink_cache_without_curl() {
 
 #[test]
 fn json_rejects_non_finite_and_oversized_and_symlink_jsonl() {
-    use srx_research::json::{JsonValue, MAX_JSON_BYTES, append_jsonl, read_jsonl};
+    use srx_research::json::{JsonValue, MAX_JSON_BYTES};
 
     assert!(JsonValue::parse("1e309").is_err());
     assert!(JsonValue::parse("-1e309").is_err());
@@ -160,6 +162,7 @@ fn json_rejects_non_finite_and_oversized_and_symlink_jsonl() {
 
     #[cfg(unix)]
     {
+        use srx_research::json::{append_jsonl, read_jsonl};
         let dir = temp_dir("jsonl-symlink");
         let outside = dir.join("outside.jsonl");
         std::fs::write(&outside, b"{}\n").unwrap_or_else(|e| panic!("write outside: {e}"));
@@ -200,7 +203,7 @@ fn yaml_bounds_depth_and_fixes_single_quote_comments() {
 fn catalog_and_render_reject_traversal_slug_and_symlink_writes() {
     use srx_research::json::JsonValue;
     use srx_research::model::{CATALOG_SCHEMA, Catalog, DomainSpec};
-    use srx_research::render::{render_all, write_rendered_views};
+    use srx_research::render::render_all;
 
     let mut bad_domain = JsonValue::empty_object();
     bad_domain.set("slug", JsonValue::String("../escape".to_owned()));
@@ -236,6 +239,7 @@ fn catalog_and_render_reject_traversal_slug_and_symlink_writes() {
 
     #[cfg(unix)]
     {
+        use srx_research::render::write_rendered_views;
         let dir = temp_dir("render-symlink");
         let outside = dir.join("outside.md");
         std::fs::write(&outside, b"untouched\n").unwrap_or_else(|e| panic!("write outside: {e}"));
