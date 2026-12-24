@@ -1,12 +1,16 @@
 use super::{
     PackageOpts, copy_file, create_tar_gz, ensure_runtime_crate, reset_dir, run_cargo_build,
-    run_cmd, web,
+    run_cmd, run_cmd_bounded, web,
 };
 use crate::dispatch::command_exists;
 use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
+
+const RUSTC_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const RUSTC_PROBE_MAX_BYTES: usize = 64 * 1024;
 
 pub fn parse_rustc_minor(rustc_version_out: &str) -> Option<u32> {
     let ver = rustc_version_out.split_whitespace().nth(1)?;
@@ -60,10 +64,15 @@ pub fn run(repo_root: &Path, version: &str, opts: &PackageOpts) -> Result<(), St
     fs::create_dir_all(&opts.out_dir)
         .map_err(|e| format!("Cannot create {}: {e}", opts.out_dir.display()))?;
 
-    let ver_out = Command::new("rustc")
-        .arg("--version")
-        .output()
-        .map_err(|e| format!("Failed to run rustc --version: {e}"))?;
+    let mut ver_cmd = Command::new("rustc");
+    ver_cmd.arg("--version");
+    let ver_out = run_cmd_bounded(
+        &mut ver_cmd,
+        RUSTC_PROBE_TIMEOUT,
+        RUSTC_PROBE_MAX_BYTES,
+        RUSTC_PROBE_MAX_BYTES,
+    )
+    .map_err(|e| format!("Failed to run rustc --version: {e}"))?;
     if !ver_out.status.success() {
         return Err(format!(
             "rustc --version failed: {}",

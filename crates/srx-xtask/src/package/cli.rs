@@ -1,13 +1,18 @@
 use super::{
     BuildScope, CargoBuilder, PackageOpts, SUPPORTED_TRIPLES, V01_CLI_BINS, copy_file,
     create_tar_gz, create_tar_zst, create_zip, ensure_runtime_crate, host_triple,
-    installed_rustup_targets, is_musl_triple, manifests, reset_dir, run_three_pass_build,
-    select_cargo_builder, set_executable_if_unix, target_bin_dir,
+    installed_rustup_targets, is_musl_triple, manifests, reset_dir, run_cmd_bounded,
+    run_three_pass_build, select_cargo_builder, set_executable_if_unix, target_bin_dir,
 };
 use crate::dispatch::command_exists;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
+
+const LDD_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const LDD_MAX_STDOUT_BYTES: usize = 2 * 1024 * 1024;
+const LDD_MAX_STDERR_BYTES: usize = 256 * 1024;
 
 pub fn resolve_triples(opts: &PackageOpts) -> Result<Vec<(String, CargoBuilder)>, String> {
     let host = host_triple();
@@ -105,10 +110,21 @@ pub fn package_triple(
         && command_exists("ldd")
     {
         let check_bin = stage.join("bin/srx");
-        let out = Command::new("ldd")
-            .arg(&check_bin)
-            .output()
-            .map_err(|e| format!("Failed to run ldd on {}: {e}", check_bin.display()))?;
+        let mut ldd_cmd = Command::new("ldd");
+        ldd_cmd.arg(&check_bin);
+        let out = run_cmd_bounded(
+            &mut ldd_cmd,
+            LDD_PROBE_TIMEOUT,
+            LDD_MAX_STDOUT_BYTES,
+            LDD_MAX_STDERR_BYTES,
+        )
+        .map_err(|e| format!("Failed to run ldd on {}: {e}", check_bin.display()))?;
+        if out.stdout_truncated {
+            return Err(format!(
+                "ldd output for {} exceeded {LDD_MAX_STDOUT_BYTES} bytes.",
+                check_bin.display()
+            ));
+        }
         let combined = format!(
             "{}\n{}",
             String::from_utf8_lossy(&out.stdout),

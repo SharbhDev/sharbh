@@ -1,7 +1,7 @@
 use super::{
     CargoBuilder, PackageOpts, V01_CLI_BINS, V01_DESKTOP_BINS, available_bundle_bins, copy_file,
     create_tar_zst, deb, ensure_runtime_crate, has_desktop_crates, host_triple,
-    installed_rustup_targets, reset_dir, rpm, run_cmd, run_three_pass_cli_build,
+    installed_rustup_targets, reset_dir, rpm, run_cmd, run_cmd_bounded, run_three_pass_cli_build,
     select_cargo_builder, set_executable_if_unix, target_bin_dir,
 };
 use crate::dispatch::command_exists;
@@ -10,8 +10,13 @@ use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 const TARGETS: &[&str] = &["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
+const BINARY_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const LDD_MAX_STDOUT_BYTES: usize = 2 * 1024 * 1024;
+const OBJDUMP_MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+const PROBE_MAX_STDERR_BYTES: usize = 256 * 1024;
 
 pub fn parse_glibc_violations(objdump_output: &str) -> Vec<String> {
     let mut bad = BTreeSet::new();
@@ -101,15 +106,26 @@ pub fn package_triple(
             usr_bin.join("srx")
         };
         if command_exists("ldd") {
-            let out = Command::new("ldd")
-                .arg(&check_bin)
-                .output()
-                .map_err(|e| format!("Failed to run ldd: {e}"))?;
+            let mut ldd_cmd = Command::new("ldd");
+            ldd_cmd.arg(&check_bin);
+            let out = run_cmd_bounded(
+                &mut ldd_cmd,
+                BINARY_PROBE_TIMEOUT,
+                LDD_MAX_STDOUT_BYTES,
+                PROBE_MAX_STDERR_BYTES,
+            )
+            .map_err(|e| format!("Failed to run ldd: {e}"))?;
             if !out.status.success() {
                 return Err(format!(
                     "ldd failed for {}: {}",
                     check_bin.display(),
                     String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            if out.stdout_truncated {
+                return Err(format!(
+                    "ldd output for {} exceeded {LDD_MAX_STDOUT_BYTES} bytes.",
+                    check_bin.display()
                 ));
             }
             let text = String::from_utf8_lossy(&out.stdout);
@@ -121,16 +137,26 @@ pub fn package_triple(
             }
         }
         if command_exists("objdump") {
-            let out = Command::new("objdump")
-                .arg("-T")
-                .arg(&check_bin)
-                .output()
-                .map_err(|e| format!("Failed to run objdump: {e}"))?;
+            let mut obj_cmd = Command::new("objdump");
+            obj_cmd.arg("-T").arg(&check_bin);
+            let out = run_cmd_bounded(
+                &mut obj_cmd,
+                BINARY_PROBE_TIMEOUT,
+                OBJDUMP_MAX_STDOUT_BYTES,
+                PROBE_MAX_STDERR_BYTES,
+            )
+            .map_err(|e| format!("Failed to run objdump: {e}"))?;
             if !out.status.success() {
                 return Err(format!(
                     "objdump -T failed for {}: {}",
                     check_bin.display(),
                     String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            if out.stdout_truncated {
+                return Err(format!(
+                    "objdump -T output for {} exceeded {OBJDUMP_MAX_STDOUT_BYTES} bytes.",
+                    check_bin.display()
                 ));
             }
             let text = String::from_utf8_lossy(&out.stdout);
