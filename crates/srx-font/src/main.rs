@@ -14,9 +14,11 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_INPUT_TTF_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(any(
     target_os = "macos",
@@ -155,36 +157,83 @@ fn write_regular_nofollow(path: &Path, data: &[u8]) -> Result<(), String> {
             path.display()
         ));
     }
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let parent_meta = fs::symlink_metadata(parent)
+        .map_err(|e| format!("Cannot stat parent {}: {e}", parent.display()))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing symlink or non-directory parent {}.",
+            parent.display()
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| format!("Invalid output file path {}.", path.display()))?;
+    let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
     #[cfg(unix)]
     let mut file = {
         use std::os::unix::fs::OpenOptionsExt;
         OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK)
-            .open(path)
-            .map_err(|e| format!("Cannot open {} for write: {e}", path.display()))?
+            .open(&tmp_path)
+            .map_err(|e| format!("Cannot create temp file {}: {e}", tmp_path.display()))?
     };
     #[cfg(not(unix))]
     let mut file = OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)
-        .map_err(|e| format!("Cannot open {} for write: {e}", path.display()))?;
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| format!("Cannot create temp file {}: {e}", tmp_path.display()))?;
 
-    let meta = file
-        .metadata()
-        .map_err(|e| format!("Cannot stat opened {}: {e}", path.display()))?;
+    let meta = match file.metadata() {
+        Ok(m) => m,
+        Err(e) => {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Cannot stat opened {}: {e}", tmp_path.display()));
+        }
+    };
     if !meta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
         return Err(format!(
             "Opened target {} is not a regular file.",
+            tmp_path.display()
+        ));
+    }
+    if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Cannot write {}: {e}", tmp_path.display()));
+    }
+    drop(file);
+    if let Ok(pre) = fs::symlink_metadata(path)
+        && (pre.file_type().is_symlink() || !pre.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Refusing to write to symlink or non-regular file {}.",
             path.display()
         ));
     }
-    file.write_all(data)
-        .map_err(|e| format!("Cannot write {}: {e}", path.display()))
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Cannot rename {} to {}: {e}",
+            tmp_path.display(),
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 fn print_usage() {
@@ -926,5 +975,45 @@ fn main() -> ExitCode {
             eprintln!("ERROR: {msg}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_regular_nofollow_replaces_atomically_and_rejects_symlinks() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("srx-font-atomic-{}-{stamp}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            panic!("mkdir failed: {e}");
+        }
+        let target = dir.join("out.toml");
+        if let Err(e) = write_regular_nofollow(&target, b"v = 1\n") {
+            panic!("write failed: {e}");
+        }
+        assert_eq!(fs::read(&target).ok().as_deref(), Some(&b"v = 1\n"[..]));
+
+        #[cfg(unix)]
+        {
+            let link_file = dir.join("link.toml");
+            if let Err(e) = std::os::unix::fs::symlink(&target, &link_file) {
+                panic!("symlink file failed: {e}");
+            }
+            assert!(write_regular_nofollow(&link_file, b"x").is_err());
+
+            let link_dir = dir.join("link-dir");
+            if let Err(e) = std::os::unix::fs::symlink(&dir, &link_dir) {
+                panic!("symlink dir failed: {e}");
+            }
+            assert!(write_regular_nofollow(&link_dir.join("a.toml"), b"x").is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
