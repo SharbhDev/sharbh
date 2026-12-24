@@ -42,6 +42,7 @@ const KERNEL_DB_FILE: &str = "srx-kernel.db";
 const DEFAULT_FREE_QUOTA_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_CARGO_LOCK_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
+const MAX_FRONTIER_INPUT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_HUMAN_REVIEW_BYTES: u64 = 64 * 1024 * 1024;
 
 const AMBIENT_EGRESS_KEYS: &[&str] = &[
@@ -2164,7 +2165,7 @@ fn cmd_frontier(cmd: FrontierCommand) -> ExitCode {
             json,
         } => {
             if let Some(path) = input_file {
-                let content = match fs::read_to_string(&path) {
+                let content = match read_frontier_input_file(&path) {
                     Ok(c) => c,
                     Err(e) => {
                         eprintln!("error: read frontier file: {e}");
@@ -2307,6 +2308,12 @@ pub fn cmd_depot(cmd: DepotCommand) -> ExitCode {
             }
         }
     }
+}
+
+fn read_frontier_input_file(path: &Path) -> Result<String, String> {
+    let bytes = srx_sys::read_regular_file_capped(path, MAX_FRONTIER_INPUT_BYTES, "frontier input")
+        .map_err(|e| e.to_string())?;
+    String::from_utf8(bytes).map_err(|e| format!("frontier input is not valid UTF-8: {e}"))
 }
 
 #[cfg(test)]
@@ -3057,6 +3064,34 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn read_frontier_input_file_enforces_cap_and_rejects_symlinks() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("srx-airgap-frontier-{}", Uuid::now_v7()));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+        let ok_path = dir.join("frames.txt");
+        fs::write(&ok_path, "frame-1\nframe-2\n").map_err(|e| e.to_string())?;
+        assert_eq!(read_frontier_input_file(&ok_path)?, "frame-1\nframe-2\n");
+
+        let oversized = dir.join("oversized.txt");
+        fs::write(
+            &oversized,
+            vec![b'a'; (MAX_FRONTIER_INPUT_BYTES as usize) + 1],
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(read_frontier_input_file(&oversized).is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.txt");
+            std::os::unix::fs::symlink(&ok_path, &link).map_err(|e| e.to_string())?;
+            assert!(read_frontier_input_file(&link).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }
