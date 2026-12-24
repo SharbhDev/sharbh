@@ -10,6 +10,7 @@ use srx_proto::{
     CMD_MCP_CALL, CMD_MCP_PROBE, CMD_PING, CMD_SHUTDOWN, CMD_WORKTREE_DIFF, CMD_WORKTREE_STATUS,
 };
 use std::sync::Arc;
+#[cfg(any(unix, test))]
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
@@ -93,6 +94,7 @@ impl RpcLanes {
     /// Waits up to `budget` for every running handler outside the control lane, then closes
     /// all lanes. After a timeout, handlers that still run keep their threads; no lane admits
     /// new requests.
+    #[cfg(any(unix, test))]
     pub(crate) async fn drain_then_close(&self, budget: Duration) {
         let lanes = [
             (&self.serial, 1),
@@ -148,5 +150,67 @@ mod tests {
         for (kind, lane) in cases {
             assert_eq!(Lane::for_kind(kind), lane, "kind {kind:#06x}");
         }
+    }
+
+    #[tokio::test]
+    async fn drain_then_close_waits_for_inflight_permit_and_closes_all_lanes() {
+        let lanes = RpcLanes::new();
+        let permit = Arc::clone(lanes.semaphore(Lane::Serial))
+            .acquire_owned()
+            .await
+            .unwrap_or_else(|e| panic!("acquire serial permit: {e}"));
+
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            drop(permit);
+        });
+
+        let started = std::time::Instant::now();
+        lanes.drain_then_close(Duration::from_secs(2)).await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(20) && elapsed < Duration::from_secs(2),
+            "unexpected drain duration: {elapsed:?}"
+        );
+        releaser
+            .await
+            .unwrap_or_else(|e| panic!("releaser panicked: {e}"));
+
+        for lane in [
+            Lane::Control,
+            Lane::Serial,
+            Lane::Relay,
+            Lane::Mcp,
+            Lane::Git,
+            Lane::Swarm,
+        ] {
+            assert!(
+                lanes.semaphore(lane).is_closed(),
+                "lane {lane:?} must be closed after drain"
+            );
+            assert!(
+                lanes.semaphore(lane).try_acquire().is_err(),
+                "closed lane {lane:?} must reject admissions"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn drain_then_close_respects_budget_timeout_and_closes_lanes() {
+        let lanes = RpcLanes::new();
+        let _held = Arc::clone(lanes.semaphore(Lane::Mcp))
+            .acquire_owned()
+            .await
+            .unwrap_or_else(|e| panic!("acquire mcp permit: {e}"));
+
+        let started = std::time::Instant::now();
+        lanes.drain_then_close(Duration::from_millis(60)).await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "drain exceeded budget margin: {elapsed:?}"
+        );
+        assert!(lanes.semaphore(Lane::Mcp).is_closed());
+        assert!(lanes.semaphore(Lane::Control).is_closed());
     }
 }

@@ -223,6 +223,7 @@ fn egress_tightening_terminates_active_workers_and_clears_fetches() {
         Err(e) => panic!("open runtime: {e}"),
     };
     let probe = spawn_sleeper(&dir);
+    #[cfg(unix)]
     let pid = probe.pid;
     assert!(runtime.register_worker(probe).is_ok());
 
