@@ -35,6 +35,53 @@ const UNIX_O_NOFOLLOW: i32 = 0o400000;
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0;
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x0800;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn ensure_regular_parent_dir(parent: &Path, label: &str) -> Result<(), SurfaceError> {
+    match fs::symlink_metadata(parent) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+            Err(SurfaceError::Platform(format!(
+                "refusing symlink or non-directory {label} parent '{}'",
+                parent.display()
+            )))
+        }
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => fs::create_dir_all(parent).map_err(|e| {
+            SurfaceError::Platform(format!(
+                "failed creating {label} directory '{}': {e}",
+                parent.display()
+            ))
+        }),
+        Err(err) => Err(SurfaceError::Platform(format!(
+            "failed stating {label} directory '{}': {err}",
+            parent.display()
+        ))),
+    }
+}
+
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Result of loading `ui-state.v1.json` from disk.
@@ -126,7 +173,7 @@ pub fn load_or_rotate_ui_state_file(
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(UNIX_O_NOFOLLOW);
+            opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
         }
         opts.open(path).map_err(|e| {
             SurfaceError::Platform(format!("failed opening ui-state '{}': {e}", path.display()))
@@ -142,6 +189,15 @@ pub fn load_or_rotate_ui_state_file(
         return Err(SurfaceError::Platform(
             "refusing non-regular ui-state file".to_owned(),
         ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (open_meta.dev(), open_meta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(SurfaceError::Platform(
+                "ui-state file changed between stat and open".to_owned(),
+            ));
+        }
     }
     let mut bytes = Vec::with_capacity(open_meta.len().min(MAX_UI_STATE_BYTES as u64) as usize);
     file.take((MAX_UI_STATE_BYTES as u64).saturating_add(1))
@@ -193,12 +249,7 @@ pub fn save_ui_state_file(path: &Path, state: &UiStateStore) -> Result<(), Surfa
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent).map_err(|e| {
-            SurfaceError::Platform(format!(
-                "failed creating ui-state directory '{}': {e}",
-                parent.display()
-            ))
-        })?;
+        ensure_regular_parent_dir(parent, "ui-state")?;
     }
 
     let tmp_path = temp_path_for(path);
@@ -609,7 +660,7 @@ pub fn load_or_rotate_workbench_layout_file(
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(UNIX_O_NOFOLLOW);
+            opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
         }
         opts.open(path).map_err(|e| {
             SurfaceError::Platform(format!(
@@ -628,6 +679,15 @@ pub fn load_or_rotate_workbench_layout_file(
         return Err(SurfaceError::Platform(
             "refusing non-regular workbench-layout file".to_owned(),
         ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (open_meta.dev(), open_meta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(SurfaceError::Platform(
+                "workbench-layout file changed between stat and open".to_owned(),
+            ));
+        }
     }
     let mut bytes =
         Vec::with_capacity(open_meta.len().min(MAX_WORKBENCH_LAYOUT_BYTES as u64) as usize);
@@ -686,12 +746,7 @@ pub fn save_workbench_layout_file(
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent).map_err(|e| {
-            SurfaceError::Platform(format!(
-                "failed creating workbench-layout dir '{}': {e}",
-                parent.display()
-            ))
-        })?;
+        ensure_regular_parent_dir(parent, "workbench-layout")?;
     }
 
     let tmp_path = temp_path_for(path);
@@ -742,4 +797,50 @@ pub fn save_workbench_layout_file(
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod state_hardening_tests {
+    use super::{
+        WorkbenchLayoutV1, load_or_rotate_ui_state_file, load_or_rotate_workbench_layout_file,
+        save_ui_state_file, save_workbench_layout_file,
+    };
+    use srx_kit::UiStateStore;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn save_and_load_state_and_layout_reject_symlink_targets_and_parents() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-ui-state-test-{}-{nanos}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+
+        let state_path = dir.join("ui-state.v1.json");
+        let layout_path = dir.join("workbench-layout.v1.json");
+        let state = UiStateStore::default();
+        let layout = WorkbenchLayoutV1::default();
+
+        assert!(save_ui_state_file(&state_path, &state).is_ok());
+        assert!(load_or_rotate_ui_state_file(&state_path, [0u8; 32]).is_ok());
+        assert!(save_workbench_layout_file(&layout_path, &layout).is_ok());
+        assert!(load_or_rotate_workbench_layout_file(&layout_path).is_ok());
+
+        #[cfg(unix)]
+        {
+            let link_dir = dir.join("link_dir");
+            let _ = std::os::unix::fs::symlink(&dir, &link_dir);
+            assert!(save_ui_state_file(&link_dir.join("s.json"), &state).is_err());
+            assert!(save_workbench_layout_file(&link_dir.join("l.json"), &layout).is_err());
+
+            let link_state = dir.join("link_state.json");
+            let _ = std::os::unix::fs::symlink(&state_path, &link_state);
+            assert!(load_or_rotate_ui_state_file(&link_state, [0u8; 32]).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
