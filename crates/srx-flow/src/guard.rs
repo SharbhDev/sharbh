@@ -510,18 +510,40 @@ pub fn check_ref_transaction(phase: &str, stdin_text: &str) -> Result<(), String
     Ok(())
 }
 
+const MAX_GUARD_WALK_DEPTH: usize = 64;
+
 fn any_rs_newer_than(dir: &Path, bin_mtime: SystemTime) -> bool {
+    any_rs_newer_than_depth(dir, bin_mtime, 0)
+}
+
+fn any_rs_newer_than_depth(dir: &Path, bin_mtime: SystemTime, depth: usize) -> bool {
+    if depth > MAX_GUARD_WALK_DEPTH {
+        return true;
+    }
+    let Ok(dir_meta) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return false;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
     };
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
-            if any_rs_newer_than(&path, bin_mtime) {
+        if ft.is_dir() {
+            if any_rs_newer_than_depth(&path, bin_mtime, depth + 1) {
                 return true;
             }
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
-            && let Ok(meta) = std::fs::metadata(&path)
+        } else if ft.is_file()
+            && path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && let Ok(meta) = std::fs::symlink_metadata(&path)
             && let Ok(mtime) = meta.modified()
             && mtime > bin_mtime
         {
@@ -813,4 +835,38 @@ fn find_worktree_meta_ancestor(path: &Path) -> Option<PathBuf> {
 
 fn is_under_git_metadata(target: &Path, primary: &Path) -> bool {
     target.starts_with(primary.join(".git"))
+}
+
+#[cfg(test)]
+mod guard_walk_tests {
+    use super::{MAX_GUARD_WALK_DEPTH, any_rs_newer_than, any_rs_newer_than_depth};
+    use std::fs;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn any_rs_newer_than_skips_symlink_cycles_and_bounds_depth() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-guard-{}-{nanos}", std::process::id()));
+        let sub = dir.join("nested");
+        let _ = fs::create_dir_all(&sub);
+        let _ = fs::write(sub.join("lib.rs"), "pub fn ok() {}\n");
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(&dir, sub.join("loop"));
+        }
+
+        assert!(any_rs_newer_than(&dir, UNIX_EPOCH));
+        let future = SystemTime::now() + Duration::from_secs(3600);
+        assert!(!any_rs_newer_than(&dir, future));
+        assert!(any_rs_newer_than_depth(
+            &dir,
+            future,
+            MAX_GUARD_WALK_DEPTH + 1
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
