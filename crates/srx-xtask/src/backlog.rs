@@ -26,7 +26,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0x0100;
 #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-const UNIX_O_NOFOLLOW: i32 = 0x10000;
+const UNIX_O_NOFOLLOW: i32 = 0o100000;
 #[cfg(all(
     target_os = "linux",
     not(any(target_arch = "aarch64", target_arch = "arm"))
@@ -45,6 +45,31 @@ const UNIX_O_NOFOLLOW: i32 = 0x20000;
     ))
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x0800;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
 
 fn is_bidi_control(c: char) -> bool {
     matches!(
@@ -71,7 +96,7 @@ fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Str
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
     }
     let file = opts
         .open(path)
@@ -1454,7 +1479,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
     }
     let mut file = opts
         .open(&tmp)
