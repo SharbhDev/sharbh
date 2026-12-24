@@ -303,7 +303,7 @@ fn contains_ctrl_or_bidi(s: &str) -> bool {
 }
 
 fn is_forbidden_env_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
+    let upper = key.trim().to_ascii_uppercase();
     upper.ends_with("_KEY")
         || upper.ends_with("_TOKEN")
         || upper.ends_with("_SECRET")
@@ -328,13 +328,32 @@ fn is_forbidden_env_key(key: &str) -> bool {
                 | "ENV"
                 | "ZDOTDIR"
                 | "IFS"
+                | "CDPATH"
+                | "PROMPT_COMMAND"
+                | "SHELLOPTS"
+                | "PS4"
                 | "PYTHONSTARTUP"
                 | "PYTHONPATH"
+                | "PYTHONHOME"
+                | "PYTHONUSERBASE"
                 | "NODE_OPTIONS"
+                | "NODE_PATH"
                 | "RUBYOPT"
+                | "RUBYLIB"
                 | "PERL5OPT"
+                | "PERL5LIB"
                 | "GIT_SSH_COMMAND"
                 | "GIT_CONFIG_PARAMETERS"
+                | "GIT_EXEC_PATH"
+                | "GIT_TEMPLATE_DIR"
+                | "GIT_EXTERNAL_DIFF"
+                | "GIT_ASKPASS"
+                | "SSH_ASKPASS"
+                | "RUSTC_WRAPPER"
+                | "RUSTFLAGS"
+                | "HTTP_PROXY"
+                | "HTTPS_PROXY"
+                | "ALL_PROXY"
                 | "SSLKEYLOGFILE"
         )
 }
@@ -366,10 +385,37 @@ impl LspServerSpec {
                 "LSP command must be non-empty, bounded, not start with '-', and free of control/BiDi characters".to_owned(),
             ));
         }
-        let lower_cmd = self.command.to_ascii_lowercase();
-        if [".bat", ".cmd", ".ps1", ".vbs", ".com"]
-            .iter()
-            .any(|ext| lower_cmd.ends_with(ext))
+        if self.command != self.command.trim()
+            || self.command.starts_with("\\\\")
+            || self.command.starts_with("//")
+        {
+            return Err(IndexError::InvalidInput(
+                "LSP command must not have leading/trailing whitespace or UNC prefix".to_owned(),
+            ));
+        }
+        let after_drive = if self.command.len() >= 2
+            && self.command.as_bytes()[0].is_ascii_alphabetic()
+            && self.command.as_bytes()[1] == b':'
+        {
+            &self.command[2..]
+        } else {
+            self.command.as_str()
+        };
+        if after_drive.contains(':') {
+            return Err(IndexError::InvalidInput(
+                "LSP command must not contain NTFS alternate data streams".to_owned(),
+            ));
+        }
+        let lower_cmd = self
+            .command
+            .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+            .to_ascii_lowercase();
+        if [
+            ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".com", ".js", ".jse", ".wsh", ".wsf", ".hta",
+            ".pif", ".scr", ".msi", ".msc", ".cpl",
+        ]
+        .iter()
+        .any(|ext| lower_cmd.ends_with(ext))
         {
             return Err(IndexError::InvalidInput(
                 "LSP script wrapper execution blocked (CVE-2024-24576)".to_owned(),
@@ -411,6 +457,7 @@ impl LspServerSpec {
         for (k, v) in &self.env_allowlist {
             if k.trim().is_empty()
                 || k.contains('=')
+                || k.chars().any(char::is_whitespace)
                 || v.len() > MAX_LSP_ENV_VALUE_BYTES
                 || contains_ctrl_or_bidi(k)
                 || contains_ctrl_or_bidi(v)
@@ -1839,6 +1886,46 @@ mod batch_ah_tests {
                 env_allowlist: BTreeMap::new(),
             };
             assert!(spec.validate().is_err(), "expected rejection for {cmd:?}");
+        }
+    }
+
+    #[test]
+    fn lsp_server_spec_blocks_trailing_dot_space_unc_ads_and_padded_env_keys() {
+        for cmd in [
+            "server.bat ",
+            "server.cmd.",
+            "script.hta",
+            "\\\\evil\\share\\lsp.exe",
+            "//evil/share/lsp",
+            "lsp.exe:stream",
+        ] {
+            let spec = LspServerSpec {
+                language_id: "rust".to_owned(),
+                command: cmd.to_owned(),
+                args: Vec::new(),
+                workspace_root: PathBuf::from("."),
+                env_allowlist: BTreeMap::new(),
+            };
+            assert!(spec.validate().is_err(), "expected rejection for {cmd:?}");
+        }
+
+        for bad_env in [
+            " LD_PRELOAD",
+            "NODE_OPTIONS ",
+            "RUSTC_WRAPPER",
+            "HTTP_PROXY",
+        ] {
+            let spec = LspServerSpec {
+                language_id: "rust".to_owned(),
+                command: "rust-analyzer".to_owned(),
+                args: Vec::new(),
+                workspace_root: PathBuf::from("."),
+                env_allowlist: BTreeMap::from([(bad_env.to_owned(), "evil".to_owned())]),
+            };
+            assert!(
+                spec.validate().is_err(),
+                "expected env rejection for {bad_env:?}"
+            );
         }
     }
 }
