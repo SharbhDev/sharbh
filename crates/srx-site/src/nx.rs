@@ -175,8 +175,27 @@ fn safe_id(raw: &str) -> String {
 
 fn safe_href(raw: &str) -> String {
     let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{00AD}'
+                        | '\u{034F}'
+                        | '\u{061C}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{2069}'
+                        | '\u{FEFF}'
+                )
+        })
+    {
+        return "#".to_owned();
+    }
     let lower = trimmed.to_ascii_lowercase();
-    if trimmed.starts_with('/')
+    let is_safe_relative =
+        trimmed.starts_with('/') && !trimmed.starts_with("//") && !trimmed.starts_with("/\\");
+    if is_safe_relative
         || trimmed.starts_with('#')
         || lower.starts_with("https://")
         || lower.starts_with("http://")
@@ -706,5 +725,20 @@ mod tests {
         assert!(svg.contains("id=\"n2-sub\""));
         assert!(svg.contains("Input &lt;x&gt;"));
         assert_eq!(svg.matches("nx-flow-edge").count(), 3);
+    }
+
+    #[test]
+    fn safe_href_blocks_protocol_relative_backslash_and_control_urls() {
+        for bad in [
+            "//evil.example/phish",
+            "/\\evil.example/phish",
+            "https://ok.example/\r\nInjected",
+            "/docs/\u{202E}spoof",
+        ] {
+            assert_eq!(safe_href(bad), "#", "expected '#' for {bad:?}");
+        }
+        assert_eq!(safe_href("/docs/"), "/docs/");
+        assert_eq!(safe_href("#section"), "#section");
+        assert_eq!(safe_href("https://sharbh.dev/"), "https://sharbh.dev/");
     }
 }
