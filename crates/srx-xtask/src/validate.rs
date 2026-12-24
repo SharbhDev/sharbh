@@ -152,8 +152,14 @@ fn check_workspace_hygiene(repo_root: &Path, errors: &mut Vec<String>) {
     }
 
     let crates_dir = repo_root.join("crates");
-    if !crates_dir.is_dir() {
-        return;
+    match fs::symlink_metadata(&crates_dir) {
+        Ok(m) if m.file_type().is_symlink() => {
+            errors.push("Symlinked crates/ directory is forbidden.".to_owned());
+            return;
+        }
+        Ok(m) if !m.file_type().is_dir() => return,
+        Err(_) => return,
+        Ok(_) => {}
     }
     let Ok(entries) = fs::read_dir(&crates_dir) else {
         errors.push(format!("Cannot read {}", crates_dir.display()));
@@ -171,8 +177,39 @@ fn check_workspace_hygiene(repo_root: &Path, errors: &mut Vec<String>) {
     let mut crate_dirs = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() && path.join("Cargo.toml").is_file() {
-            crate_dirs.push(path);
+        let rel = path.strip_prefix(repo_root).unwrap_or(&path).display();
+        let Ok(ft) = entry.file_type() else {
+            errors.push(format!("Cannot inspect file type for {rel}."));
+            continue;
+        };
+        if ft.is_symlink() {
+            errors.push(format!("Symlinked crate entry '{rel}' is forbidden."));
+            continue;
+        }
+        if !ft.is_dir() {
+            continue;
+        }
+        let manifest = path.join("Cargo.toml");
+        let manifest_rel = manifest
+            .strip_prefix(repo_root)
+            .unwrap_or(&manifest)
+            .display();
+        match fs::symlink_metadata(&manifest) {
+            Ok(m) if m.file_type().is_symlink() => {
+                errors.push(format!("Symlinked manifest '{manifest_rel}' is forbidden."));
+            }
+            Ok(m) if m.file_type().is_file() => {
+                crate_dirs.push(path);
+            }
+            Ok(_) => {
+                errors.push(format!(
+                    "Non-regular manifest '{manifest_rel}' is forbidden."
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                errors.push(format!("Cannot inspect manifest '{manifest_rel}': {e}."));
+            }
         }
     }
     crate_dirs.sort();
@@ -839,21 +876,31 @@ fn check_zero_entitlement_tree(repo_root: &Path, tree_root: &Path, errors: &mut 
     }
 
     let crates_dir = tree_root.join("crates");
-    if crates_dir.is_dir() {
-        for manifest in read_crate_manifests(&crates_dir) {
-            if let Ok(text) = fs::read_to_string(&manifest)
-                && text.contains("sharbh-enterprise")
-            {
-                let rel = manifest
-                    .strip_prefix(repo_root)
-                    .unwrap_or(&manifest)
-                    .display();
-                errors.push(format!(
-                    "Prohibited reference to 'sharbh-enterprise' in {rel}."
-                ));
-            }
+    match fs::symlink_metadata(&crates_dir) {
+        Ok(m) if m.file_type().is_symlink() => {
+            let rel = crates_dir
+                .strip_prefix(repo_root)
+                .unwrap_or(&crates_dir)
+                .display();
+            errors.push(format!("Symlinked crates directory '{rel}' is forbidden."));
         }
-        walk_zero_entitlement_rs(repo_root, &crates_dir, &crates_dir, false, 0, errors);
+        Ok(m) if m.file_type().is_dir() => {
+            for manifest in read_crate_manifests(repo_root, &crates_dir, errors) {
+                if let Ok(text) = fs::read_to_string(&manifest)
+                    && text.contains("sharbh-enterprise")
+                {
+                    let rel = manifest
+                        .strip_prefix(repo_root)
+                        .unwrap_or(&manifest)
+                        .display();
+                    errors.push(format!(
+                        "Prohibited reference to 'sharbh-enterprise' in {rel}."
+                    ));
+                }
+            }
+            walk_zero_entitlement_rs(repo_root, &crates_dir, &crates_dir, false, 0, errors);
+        }
+        _ => {}
     }
 
     let root_src = tree_root.join("src");
@@ -862,17 +909,49 @@ fn check_zero_entitlement_tree(repo_root: &Path, tree_root: &Path, errors: &mut 
     }
 }
 
-fn read_crate_manifests(crates_dir: &Path) -> Vec<std::path::PathBuf> {
+fn read_crate_manifests(
+    repo_root: &Path,
+    crates_dir: &Path,
+    errors: &mut Vec<String>,
+) -> Vec<std::path::PathBuf> {
     let mut manifests = Vec::new();
     let Ok(entries) = fs::read_dir(crates_dir) else {
         return manifests;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            let manifest = path.join("Cargo.toml");
-            if manifest.is_file() {
+        let rel = path.strip_prefix(repo_root).unwrap_or(&path).display();
+        let Ok(ft) = entry.file_type() else {
+            errors.push(format!("Cannot inspect file type for {rel}."));
+            continue;
+        };
+        if ft.is_symlink() {
+            errors.push(format!("Symlinked crate entry '{rel}' is forbidden."));
+            continue;
+        }
+        if !ft.is_dir() {
+            continue;
+        }
+        let manifest = path.join("Cargo.toml");
+        let manifest_rel = manifest
+            .strip_prefix(repo_root)
+            .unwrap_or(&manifest)
+            .display();
+        match fs::symlink_metadata(&manifest) {
+            Ok(m) if m.file_type().is_symlink() => {
+                errors.push(format!("Symlinked manifest '{manifest_rel}' is forbidden."));
+            }
+            Ok(m) if m.file_type().is_file() => {
                 manifests.push(manifest);
+            }
+            Ok(_) => {
+                errors.push(format!(
+                    "Non-regular manifest '{manifest_rel}' is forbidden."
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                errors.push(format!("Cannot inspect manifest '{manifest_rel}': {e}."));
             }
         }
     }
@@ -1075,6 +1154,59 @@ mod zero_entitlement_tests {
         let mut errs = Vec::new();
         check_zero_entitlement_boundary(&dir, &mut errs);
         assert!(errs.is_empty(), "unexpected errors: {errs:?}");
+
+        #[cfg(unix)]
+        {
+            let outside = dir.join("outside_crate");
+            fs::create_dir_all(&outside)?;
+            fs::write(
+                outside.join("Cargo.toml"),
+                "[dependencies]\nsharbh-enterprise = \"0.1\"\n",
+            )?;
+            let linked_crate = dir.join("crates/srx-linked");
+            std::os::unix::fs::symlink(&outside, &linked_crate)?;
+            let mut link_errs = Vec::new();
+            check_zero_entitlement_boundary(&dir, &mut link_errs);
+            assert!(
+                link_errs
+                    .iter()
+                    .any(|e| e.contains("Symlinked crate entry")),
+                "expected fail-closed error for symlinked crate dir: {link_errs:?}"
+            );
+            let mut hygiene_errs = Vec::new();
+            super::check_workspace_hygiene(&dir, &mut hygiene_errs);
+            assert!(
+                hygiene_errs
+                    .iter()
+                    .any(|e| e.contains("Symlinked crate entry")),
+                "expected hygiene fail-closed error for symlinked crate dir: {hygiene_errs:?}"
+            );
+            fs::remove_file(&linked_crate)?;
+
+            let sym_manifest_dir = dir.join("crates/srx-symmanifest");
+            fs::create_dir_all(&sym_manifest_dir)?;
+            std::os::unix::fs::symlink(
+                outside.join("Cargo.toml"),
+                sym_manifest_dir.join("Cargo.toml"),
+            )?;
+            let mut manifest_errs = Vec::new();
+            check_zero_entitlement_boundary(&dir, &mut manifest_errs);
+            assert!(
+                manifest_errs
+                    .iter()
+                    .any(|e| e.contains("Symlinked manifest")),
+                "expected fail-closed error for symlinked Cargo.toml: {manifest_errs:?}"
+            );
+            let mut hygiene_manifest_errs = Vec::new();
+            super::check_workspace_hygiene(&dir, &mut hygiene_manifest_errs);
+            assert!(
+                hygiene_manifest_errs
+                    .iter()
+                    .any(|e| e.contains("Symlinked manifest")),
+                "expected hygiene fail-closed error for symlinked Cargo.toml: {hygiene_manifest_errs:?}"
+            );
+            fs::remove_dir_all(&sym_manifest_dir)?;
+        }
 
         let foo_src = dir.join("crates/srx-foo/src");
         fs::create_dir_all(&foo_src)?;
