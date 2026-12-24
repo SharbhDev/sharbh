@@ -1,11 +1,121 @@
 use super::{PackageOpts, V01_CLI_BINS, deb, write_sha256sums};
 use crate::sha256::sha256_file;
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const REPO_URL: &str = "https://github.com/SharbhDev/sharbh";
 const PENDING: &str = "<SHA256_PENDING>";
+
+static NEXT_MANIFEST_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(unix)]
+const UNIX_O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(dir)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(format!(
+            "Output directory '{}' must be a non-symlink directory.",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent_meta = fs::symlink_metadata(parent)
+        .map_err(|e| format!("Cannot stat {}: {e}", parent.display()))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err(format!(
+            "Output directory '{}' must be a non-symlink directory.",
+            parent.display()
+        ));
+    }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(format!(
+            "Refusing to overwrite symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("Invalid output file name: {}", path.display()))?;
+    let seq = NEXT_MANIFEST_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW);
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("Cannot create temp file {}: {e}", tmp.display()))?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Cannot write {}: {err}", path.display()));
+    }
+    drop(file);
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Refusing to overwrite symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Cannot install {}: {err}", path.display()));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct ArtifactEntry {
@@ -164,13 +274,16 @@ pub fn assemble_dir_with_published_at(
         ("manifests/nix/flake.nix", &nix_flake),
     ];
 
+    reject_symlink_dir(out_dir)?;
     for (rel, content) in manifest_files {
         let dst = out_dir.join(rel);
         if let Some(parent) = dst.parent() {
+            reject_symlink_dir(parent)?;
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
         }
-        fs::write(&dst, content).map_err(|e| format!("Cannot write {}: {e}", dst.display()))?;
+        write_atomic_nofollow(&dst, content.as_bytes())
+            .map_err(|e| format!("Cannot write {}: {e}", dst.display()))?;
     }
 
     let mut manifest_paths: Vec<&str> = manifest_files.iter().map(|(rel, _)| *rel).collect();
@@ -187,10 +300,12 @@ pub fn assemble_dir_with_published_at(
         for (rel, content) in alpha_files {
             let dst = out_dir.join(rel);
             if let Some(parent) = dst.parent() {
+                reject_symlink_dir(parent)?;
                 fs::create_dir_all(parent)
                     .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
             }
-            fs::write(&dst, content).map_err(|e| format!("Cannot write {}: {e}", dst.display()))?;
+            write_atomic_nofollow(&dst, content.as_bytes())
+                .map_err(|e| format!("Cannot write {}: {e}", dst.display()))?;
             manifest_paths.push(*rel);
         }
     }
@@ -200,10 +315,12 @@ pub fn assemble_dir_with_published_at(
         let rel = "manifests/homebrew/Casks/font-sharbh-nerd-font.rb";
         let dst = out_dir.join(rel);
         if let Some(parent) = dst.parent() {
+            reject_symlink_dir(parent)?;
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
         }
-        fs::write(&dst, font_cask).map_err(|e| format!("Cannot write {}: {e}", dst.display()))?;
+        write_atomic_nofollow(&dst, font_cask.as_bytes())
+            .map_err(|e| format!("Cannot write {}: {e}", dst.display()))?;
         manifest_paths.push(rel);
     }
     let icons_tarball = format!("sharbh-icons-v{version}.tar.gz");
@@ -212,16 +329,20 @@ pub fn assemble_dir_with_published_at(
         let rel = "manifests/homebrew/Formula/sharbh-icons.rb";
         let dst = out_dir.join(rel);
         if let Some(parent) = dst.parent() {
+            reject_symlink_dir(parent)?;
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
         }
-        fs::write(&dst, icons_formula)
+        write_atomic_nofollow(&dst, icons_formula.as_bytes())
             .map_err(|e| format!("Cannot write {}: {e}", dst.display()))?;
         manifest_paths.push(rel);
     }
     let release_yaml = render_release_manifest_yaml(version, &artifacts, &manifest_paths);
-    fs::write(out_dir.join("release-manifest.yaml"), release_yaml)
-        .map_err(|e| format!("Cannot write release-manifest.yaml: {e}"))?;
+    write_atomic_nofollow(
+        &out_dir.join("release-manifest.yaml"),
+        release_yaml.as_bytes(),
+    )
+    .map_err(|e| format!("Cannot write release-manifest.yaml: {e}"))?;
 
     let published_at = std::env::var("SHARBH_PUBLISHED_AT")
         .ok()
@@ -241,23 +362,27 @@ pub fn assemble_dir_with_published_at(
     }
     let release_json = render_release_manifest_json(version, &artifacts, &published_at);
     let releases_dir = out_dir.join("releases");
+    reject_symlink_dir(&releases_dir)?;
     fs::create_dir_all(&releases_dir)
         .map_err(|e| format!("Cannot create {}: {e}", releases_dir.display()))?;
-    fs::write(releases_dir.join(format!("v{version}.json")), &release_json)
-        .map_err(|e| format!("Cannot write releases/v{version}.json: {e}"))?;
-    fs::write(
-        out_dir.join(format!("release-v{version}.json")),
-        &release_json,
+    write_atomic_nofollow(
+        &releases_dir.join(format!("v{version}.json")),
+        release_json.as_bytes(),
+    )
+    .map_err(|e| format!("Cannot write releases/v{version}.json: {e}"))?;
+    write_atomic_nofollow(
+        &out_dir.join(format!("release-v{version}.json")),
+        release_json.as_bytes(),
     )
     .map_err(|e| format!("Cannot write release-v{version}.json: {e}"))?;
-    fs::write(
-        releases_dir.join(format!("channel-{channel}.json")),
-        &release_json,
+    write_atomic_nofollow(
+        &releases_dir.join(format!("channel-{channel}.json")),
+        release_json.as_bytes(),
     )
     .map_err(|e| format!("Cannot write releases/channel-{channel}.json: {e}"))?;
-    fs::write(
-        out_dir.join(format!("channel-{channel}.json")),
-        &release_json,
+    write_atomic_nofollow(
+        &out_dir.join(format!("channel-{channel}.json")),
+        release_json.as_bytes(),
     )
     .map_err(|e| format!("Cannot write channel-{channel}.json: {e}"))?;
 
@@ -1082,10 +1207,7 @@ mod tests {
 
     #[test]
     fn resolve_release_tag_and_channel_support_checkpoint_tags() {
-        assert_eq!(
-            resolve_release_tag("0.0.1", Some("v0.0.1-r1")),
-            "v0.0.1-r1"
-        );
+        assert_eq!(resolve_release_tag("0.0.1", Some("v0.0.1-r1")), "v0.0.1-r1");
         assert_eq!(resolve_release_tag("0.0.1", Some("  ")), "v0.0.1");
         assert_eq!(resolve_release_tag("0.0.1", Some("0.0.1-r1")), "v0.0.1");
         assert_eq!(
@@ -1096,5 +1218,37 @@ mod tests {
         assert_eq!(channel_for_release("0.0.1", "v0.0.1-r1"), "alpha");
         assert_eq!(channel_for_release("0.0.1", "v0.0.1"), "stable");
         assert_eq!(channel_for_release("0.1.0-rc.1", "v0.1.0-rc.1"), "rc");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_nofollow_rejects_symlink_target_and_parent() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("srx-manifests-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dir = base.join("out");
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let sentinel = base.join("sentinel.yaml");
+        fs::write(&sentinel, "original").unwrap_or_else(|e| panic!("write sentinel: {e}"));
+        let link = dir.join("release-manifest.yaml");
+        symlink(&sentinel, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+
+        let err = write_atomic_nofollow(&link, b"tampered")
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink overwrite rejection"));
+        assert!(err.contains("symlink"));
+        let after = fs::read_to_string(&sentinel).unwrap_or_else(|e| panic!("read sentinel: {e}"));
+        assert_eq!(after, "original");
+
+        let link_dir = base.join("out-link");
+        symlink(&dir, &link_dir).unwrap_or_else(|e| panic!("symlink dir: {e}"));
+        let dir_err = write_atomic_nofollow(&link_dir.join("out.json"), b"{}")
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink dir rejection"));
+        assert!(dir_err.contains("non-symlink directory"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

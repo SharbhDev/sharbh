@@ -38,9 +38,9 @@ pub fn package_triple(
     for doc in ["LICENSE", "NOTICE"] {
         copy_file(&repo_root.join(doc), &stage.join(doc))?;
     }
-    fs::write(
-        stage.join("srx-relay.toml"),
-        "config_version = 1\nlisten_addr = \"0.0.0.0:443\"\nmax_client_hello_bytes = 4096\nhandshake_timeout_ms = 2000\nmax_streams_per_tenant = 32\nmax_bandwidth_mbps = 50\nmailbox_ttl_days = 14\n",
+    super::manifests::write_atomic_nofollow(
+        &stage.join("srx-relay.toml"),
+        b"config_version = 1\nlisten_addr = \"0.0.0.0:443\"\nmax_client_hello_bytes = 4096\nhandshake_timeout_ms = 2000\nmax_streams_per_tenant = 32\nmax_bandwidth_mbps = 50\nmailbox_ttl_days = 14\n",
     )
     .map_err(|e| format!("Cannot write srx-relay.toml: {e}"))?;
 
@@ -59,8 +59,11 @@ pub fn package_triple(
     let containerfile = format!(
         "FROM gcr.io/distroless/cc-debian12:nonroot\nLABEL org.opencontainers.image.title=\"Sharbh Relay\"\nLABEL org.opencontainers.image.version=\"{version}\"\nLABEL org.opencontainers.image.licenses=\"Apache-2.0\"\nCOPY srx-relay /usr/local/bin/srx-relay\nCOPY srx-relay.toml /etc/srx/srx-relay.toml\nEXPOSE 443\nENTRYPOINT [\"/usr/local/bin/srx-relay\", \"--config\", \"/etc/srx/srx-relay.toml\"]\n"
     );
-    fs::write(opts.out_dir.join("Containerfile.relay"), containerfile)
-        .map_err(|e| format!("Cannot write Containerfile.relay: {e}"))?;
+    super::manifests::write_atomic_nofollow(
+        &opts.out_dir.join("Containerfile.relay"),
+        containerfile.as_bytes(),
+    )
+    .map_err(|e| format!("Cannot write Containerfile.relay: {e}"))?;
     Ok(())
 }
 
