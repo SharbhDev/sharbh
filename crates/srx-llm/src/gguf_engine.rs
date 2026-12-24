@@ -19,7 +19,7 @@ use candle_transformers::models::{quantized_llama, quantized_qwen2, quantized_qw
 use llguidance::api::TopLevelGrammar;
 use llguidance::toktrie::{ApproximateTokEnv, SimpleVob, TokEnv, TokRxInfo, TokTrie};
 use llguidance::{Constraint, ParserFactory, token_bytes_from_tokenizer_json};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
@@ -39,6 +39,86 @@ const INSTRUCT_EOT_TOKENS: &[&str] = &[
     "<end_of_turn>",
     "<|end|>",
 ];
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn open_gguf_nofollow_readonly(path: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    opts.open(path)
+}
 
 fn is_supported_gguf_arch(arch: &str) -> bool {
     matches!(
@@ -187,9 +267,10 @@ impl LoadedGgufModel {
                 detail: format!("gguf {} must be a regular non-symlink file", path.display()),
             });
         }
-        let mut file = File::open(path).map_err(|e| LlmError::TransportFailed {
-            detail: format!("open gguf {}: {e}", path.display()),
-        })?;
+        let mut file =
+            open_gguf_nofollow_readonly(path).map_err(|e| LlmError::TransportFailed {
+                detail: format!("open gguf {}: {e}", path.display()),
+            })?;
         let file_meta = file.metadata().map_err(|e| LlmError::TransportFailed {
             detail: format!("metadata gguf {}: {e}", path.display()),
         })?;
@@ -1528,5 +1609,38 @@ mod tests {
             super::pick_argmax_tensor_vob(&wider, &short_mask).ok(),
             Some(Some(1))
         );
+    }
+
+    #[test]
+    fn open_gguf_nofollow_rejects_symlinks_and_directories() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-gguf-nofollow-{}-{nanos}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let real = dir.join("model.gguf");
+        let _ = std::fs::write(&real, b"GGUF");
+        assert!(super::open_gguf_nofollow_readonly(&real).is_ok());
+        assert!(
+            LoadedGgufModel::load_with_backend_and_quant(&dir, KvBackend::Native, KvQuant::F16)
+                .is_err()
+        );
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.gguf");
+            let _ = std::os::unix::fs::symlink(&real, &link);
+            assert!(super::open_gguf_nofollow_readonly(&link).is_err());
+            let res = LoadedGgufModel::load_with_backend_and_quant(
+                &link,
+                KvBackend::Native,
+                KvQuant::F16,
+            );
+            assert!(res.is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
