@@ -10,11 +10,188 @@ use crate::safety::{
     strip_unsafe_controls, validate_local_checkout,
 };
 use std::env;
-use std::io::{Read as _, Write as _};
+use std::io::{ErrorKind, Read, Write as _};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-const MAX_STDERR_BYTES: u64 = 64 * 1024;
+const MAX_STDERR_BYTES: usize = 64 * 1024;
+const MAX_AUTH_STDOUT_BYTES: usize = 16 * 1024;
+const MAX_GIT_FETCH_STDOUT_BYTES: usize = 64 * 1024;
+const MAX_GIT_REV_STDOUT_BYTES: usize = 4 * 1024;
+const MAX_GIT_LOG_STDOUT_BYTES: usize = 256 * 1024;
+const AUTH_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const GIT_LOCAL_TIMEOUT: Duration = Duration::from_secs(10);
+const HTTP_CMD_TIMEOUT: Duration = Duration::from_secs(25);
+const GIT_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+struct BoundedCommandOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+enum BoundedCommandError {
+    Spawn(std::io::Error),
+    StdinWrite(std::io::Error),
+    TimedOut,
+    OutputLimitExceeded,
+    Io(String),
+}
+
+impl BoundedCommandError {
+    fn describe(&self, label: &str) -> String {
+        match self {
+            Self::Spawn(e) => format!("{label} failed to start: {e}"),
+            Self::StdinWrite(e) => format!("failed to pass {label} config on stdin: {e}"),
+            Self::TimedOut => format!("{label} timed out"),
+            Self::OutputLimitExceeded => "HTTP response exceeded maximum size".to_owned(),
+            Self::Io(msg) => format!("{label} failed: {msg}"),
+        }
+    }
+}
+
+fn drain_bounded_reader<R: Read>(
+    mut reader: R,
+    max_bytes: usize,
+    overflow: Option<&AtomicBool>,
+) -> Result<Vec<u8>, std::io::Error> {
+    let mut out = Vec::with_capacity(max_bytes.min(8 * 1024));
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(out.len());
+                let take = n.min(remaining);
+                out.extend_from_slice(&chunk[..take]);
+                if n > take
+                    && let Some(flag) = overflow
+                {
+                    flag.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+fn run_command_bounded(
+    cmd: &mut Command,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+    fail_on_stdout_overflow: bool,
+) -> Result<BoundedCommandOutput, BoundedCommandError> {
+    cmd.stdin(if stdin_bytes.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(BoundedCommandError::Spawn)?;
+    let Some(stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(BoundedCommandError::Io(
+            "stdout pipe unavailable".to_owned(),
+        ));
+    };
+    let Some(stderr_pipe) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(BoundedCommandError::Io(
+            "stderr pipe unavailable".to_owned(),
+        ));
+    };
+
+    let stdout_overflow = Arc::new(AtomicBool::new(false));
+    let stdout_flag = Arc::clone(&stdout_overflow);
+    let stdout_handle = std::thread::spawn(move || {
+        let flag = if fail_on_stdout_overflow {
+            Some(stdout_flag.as_ref())
+        } else {
+            None
+        };
+        drain_bounded_reader(stdout_pipe, max_stdout_bytes, flag)
+    });
+    let stderr_handle =
+        std::thread::spawn(move || drain_bounded_reader(stderr_pipe, max_stderr_bytes, None));
+
+    if let Some(bytes) = stdin_bytes
+        && let Some(mut stdin) = child.stdin.take()
+        && let Err(e) = stdin.write_all(bytes)
+    {
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = stdout_handle.join();
+        let _ = stderr_handle.join();
+        return Err(BoundedCommandError::StdinWrite(e));
+    }
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if fail_on_stdout_overflow && stdout_overflow.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            return Err(BoundedCommandError::OutputLimitExceeded);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(BoundedCommandError::TimedOut);
+                }
+                let wait_for = POLL_INTERVAL.min(deadline.saturating_duration_since(now));
+                std::thread::sleep(wait_for);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(BoundedCommandError::Io(e.to_string()));
+            }
+        }
+    };
+
+    let stdout_res = stdout_handle
+        .join()
+        .unwrap_or_else(|_| Err(std::io::Error::other("stdout reader panicked")));
+    let stderr_buf = stderr_handle
+        .join()
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+
+    if fail_on_stdout_overflow && stdout_overflow.load(Ordering::Relaxed) {
+        return Err(BoundedCommandError::OutputLimitExceeded);
+    }
+
+    let stdout_buf = stdout_res.map_err(|e| BoundedCommandError::Io(e.to_string()))?;
+    Ok(BoundedCommandOutput {
+        status,
+        stdout: stdout_buf,
+        stderr: stderr_buf,
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct PollOptions {
@@ -147,7 +324,8 @@ pub fn poll_into_ledger(
         report.submodules_checked += 1;
 
         let target_ref = if opts.fetch_submodules && !opts.offline {
-            match Command::new("git")
+            let mut fetch_cmd = Command::new("git");
+            fetch_cmd
                 .env("GIT_TERMINAL_PROMPT", "0")
                 .args([
                     "-c",
@@ -161,9 +339,15 @@ pub fn poll_into_ledger(
                 ])
                 .arg("-C")
                 .arg(&sub_dir)
-                .args(["fetch", "--tags", "--quiet"])
-                .output()
-            {
+                .args(["fetch", "--tags", "--quiet"]);
+            match run_command_bounded(
+                &mut fetch_cmd,
+                None,
+                GIT_FETCH_TIMEOUT,
+                MAX_GIT_FETCH_STDOUT_BYTES,
+                MAX_STDERR_BYTES,
+                false,
+            ) {
                 Ok(out) if out.status.success() => "FETCH_HEAD",
                 Ok(out) => {
                     let msg = strip_unsafe_controls(&String::from_utf8_lossy(&out.stderr))
@@ -175,9 +359,10 @@ pub fn poll_into_ledger(
                     "HEAD"
                 }
                 Err(e) => {
-                    report
-                        .warnings
-                        .push(format!("git fetch spawn failed for {local_rel}: {e}"));
+                    report.warnings.push(format!(
+                        "git fetch failed for {local_rel}: {}",
+                        e.describe("git fetch")
+                    ));
                     "HEAD"
                 }
             }
@@ -568,11 +753,18 @@ fn select_transport() -> Transport {
     if token.is_some() {
         return Transport::Curl { token };
     }
-    let gh_ok = Command::new("gh")
-        .args(["auth", "status"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+    let mut gh_cmd = Command::new("gh");
+    gh_cmd.args(["auth", "status"]);
+    let gh_ok = run_command_bounded(
+        &mut gh_cmd,
+        None,
+        AUTH_PROBE_TIMEOUT,
+        MAX_AUTH_STDOUT_BYTES,
+        MAX_STDERR_BYTES,
+        false,
+    )
+    .map(|o| o.status.success())
+    .unwrap_or(false);
     if gh_ok {
         Transport::GhCli
     } else {
@@ -646,66 +838,21 @@ fn curl_get(url: &str, token: Option<&str>, etag: Option<&str>) -> HttpResponse 
         "User-Agent: sharbh-srx-track",
         "--",
         url,
-    ])
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    ]);
 
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => return HttpResponse::Error(format!("curl failed to start: {e}")),
+    let output = match run_command_bounded(
+        &mut cmd,
+        Some(config.as_bytes()),
+        HTTP_CMD_TIMEOUT,
+        MAX_HTTP_RESPONSE_BYTES,
+        MAX_STDERR_BYTES,
+        true,
+    ) {
+        Ok(o) => o,
+        Err(e) => return HttpResponse::Error(e.describe("curl")),
     };
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(e) = stdin.write_all(config.as_bytes())
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-        return HttpResponse::Error(format!("failed to pass curl config on stdin: {e}"));
-    }
-    let Some(stdout_pipe) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return HttpResponse::Error("curl stdout pipe unavailable".to_owned());
-    };
-    let Some(stderr_pipe) = child.stderr.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return HttpResponse::Error("curl stderr pipe unavailable".to_owned());
-    };
-    let max_out = MAX_HTTP_RESPONSE_BYTES as u64;
-    let stdout_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let res = stdout_pipe
-            .take(max_out.saturating_add(1))
-            .read_to_end(&mut buf);
-        res.map(|_| buf)
-    });
-    let mut stderr_buf = Vec::new();
-    let _ = stderr_pipe
-        .take(MAX_STDERR_BYTES)
-        .read_to_end(&mut stderr_buf);
-    let stdout_res = stdout_handle
-        .join()
-        .unwrap_or_else(|_| Err(std::io::Error::other("curl stdout reader panicked")));
-    let stdout_buf = match stdout_res {
-        Ok(b) => b,
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return HttpResponse::Error(format!("failed reading curl stdout: {e}"));
-        }
-    };
-    if stdout_buf.len() > MAX_HTTP_RESPONSE_BYTES {
-        let _ = child.kill();
-        let _ = child.wait();
-        return HttpResponse::Error("HTTP response exceeded maximum size".to_owned());
-    }
-    let status = match child.wait() {
-        Ok(s) => s,
-        Err(e) => return HttpResponse::Error(format!("curl failed: {e}")),
-    };
-    if !status.success() {
-        let err = strip_unsafe_controls(&String::from_utf8_lossy(&stderr_buf))
+    if !output.status.success() {
+        let err = strip_unsafe_controls(&String::from_utf8_lossy(&output.stderr))
             .trim()
             .to_owned();
         let safe_err = match token {
@@ -714,7 +861,7 @@ fn curl_get(url: &str, token: Option<&str>, etag: Option<&str>) -> HttpResponse 
         };
         return HttpResponse::Error(safe_err);
     }
-    parse_raw_http_response(&String::from_utf8_lossy(&stdout_buf))
+    parse_raw_http_response(&String::from_utf8_lossy(&output.stdout))
 }
 
 fn gh_get(url: &str, etag: Option<&str>) -> HttpResponse {
@@ -732,9 +879,16 @@ fn gh_get(url: &str, etag: Option<&str>) -> HttpResponse {
         }
         cmd.args(["-H", &format!("If-None-Match: {tag}")]);
     }
-    let output = match cmd.output() {
+    let output = match run_command_bounded(
+        &mut cmd,
+        None,
+        HTTP_CMD_TIMEOUT,
+        MAX_HTTP_RESPONSE_BYTES,
+        MAX_STDERR_BYTES,
+        true,
+    ) {
         Ok(o) => o,
-        Err(e) => return HttpResponse::Error(format!("gh failed to start: {e}")),
+        Err(e) => return HttpResponse::Error(e.describe("gh")),
     };
     let text = String::from_utf8_lossy(&output.stdout);
     let resp = parse_raw_http_response(&text);
@@ -823,8 +977,8 @@ fn git_rev_parse(dir: &Path, rev: &str) -> Option<String> {
     if rev.is_empty() || rev.starts_with('-') || contains_unsafe_control(rev) {
         return None;
     }
-    let out = Command::new("git")
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
         .args([
             "-c",
             "core.fsmonitor=false",
@@ -837,9 +991,16 @@ fn git_rev_parse(dir: &Path, rev: &str) -> Option<String> {
         ])
         .arg("-C")
         .arg(dir)
-        .args(["rev-parse", "--verify", rev])
-        .output()
-        .ok()?;
+        .args(["rev-parse", "--verify", rev]);
+    let out = run_command_bounded(
+        &mut cmd,
+        None,
+        GIT_LOCAL_TIMEOUT,
+        MAX_GIT_REV_STDOUT_BYTES,
+        MAX_STDERR_BYTES,
+        false,
+    )
+    .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -856,8 +1017,8 @@ fn git_log_range(dir: &Path, old_sha: &str, new_sha: &str) -> Vec<(String, Strin
         return Vec::new();
     }
     let range = format!("{old_sha}..{new_sha}");
-    let Ok(out) = Command::new("git")
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
         .args([
             "-c",
             "core.fsmonitor=false",
@@ -879,9 +1040,15 @@ fn git_log_range(dir: &Path, old_sha: &str, new_sha: &str) -> Vec<(String, Strin
             "-n",
             "40",
             "--",
-        ])
-        .output()
-    else {
+        ]);
+    let Ok(out) = run_command_bounded(
+        &mut cmd,
+        None,
+        GIT_LOCAL_TIMEOUT,
+        MAX_GIT_LOG_STDOUT_BYTES,
+        MAX_STDERR_BYTES,
+        false,
+    ) else {
         return Vec::new();
     };
     if !out.status.success() {
@@ -1047,5 +1214,58 @@ mod tests {
         assert!(validate_local_checkout(&base, "/abs/path").is_err());
         assert!(validate_local_checkout(&base, "--upload-pack").is_err());
         assert!(validate_local_checkout(&base, "sub\\dir").is_err());
+    }
+
+    #[test]
+    fn drain_bounded_reader_caps_output_and_flags_overflow() {
+        let payload = vec![b'x'; 20_000];
+        let overflow = AtomicBool::new(false);
+        let kept = drain_bounded_reader(payload.as_slice(), 256, Some(&overflow))
+            .unwrap_or_else(|e| panic!("drain failed: {e}"));
+        assert_eq!(kept.len(), 256);
+        assert!(overflow.load(Ordering::Relaxed));
+
+        let small = b"ok";
+        let no_overflow = AtomicBool::new(false);
+        let kept_small = drain_bounded_reader(small.as_slice(), 256, Some(&no_overflow))
+            .unwrap_or_else(|e| panic!("drain small failed: {e}"));
+        assert_eq!(kept_small, b"ok");
+        assert!(!no_overflow.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn run_command_bounded_enforces_timeout_and_reaps_child() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            let mut c = Command::new(format!(r"{sys_root}\System32\ping.exe"));
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+
+        let started = Instant::now();
+        let res = run_command_bounded(
+            &mut cmd,
+            None,
+            Duration::from_millis(120),
+            1_024,
+            1_024,
+            false,
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(res, Err(BoundedCommandError::TimedOut)),
+            "hanging command must time out"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "bounded command timeout took too long: {elapsed:?}"
+        );
     }
 }
