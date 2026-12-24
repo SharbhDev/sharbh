@@ -1265,7 +1265,7 @@ fn is_reachable(start: PlanItemId, goal: PlanItemId, edges: &[PlanEdge]) -> bool
 }
 
 fn scan_op_secrets(matcher: &LinearSecretMatcher, op: &PlanOp) -> bool {
-    let mut check = |s: &str| matcher.scan(s.as_bytes()) != ScrubStatus::Clean;
+    let check = |s: &str| matcher.scan(s.as_bytes()) != ScrubStatus::Clean;
     match op {
         PlanOp::CreateTask {
             key,
@@ -1277,7 +1277,7 @@ fn scan_op_secrets(matcher: &LinearSecretMatcher, op: &PlanOp) -> bool {
         } => {
             check(key)
                 || check(title)
-                || epic.as_deref().is_some_and(&mut check)
+                || epic.as_deref().is_some_and(check)
                 || depends_on.iter().any(|d| check(d))
                 || labels.iter().any(|l| check(l))
         }
