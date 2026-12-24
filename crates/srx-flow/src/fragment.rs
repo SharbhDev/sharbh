@@ -6,6 +6,7 @@ pub const CHANGELOG_DIR: &str = "CHANGELOG.d";
 const ALLOWED_SECTIONS: &[&str] = &["Added", "Changed", "Fixed", "Removed", "Security"];
 const MAX_FRAGMENT_BYTES: u64 = 64 * 1024;
 const MAX_CHANGELOG_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_FRAGMENT_DIR_ENTRIES: usize = 4_096;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FoldReport {
@@ -77,11 +78,24 @@ fn parse_fragment(path: &Path) -> Result<ParsedFragment, String> {
     Ok(ParsedFragment { section, bullets })
 }
 
+fn bump_fragment_dir_entries(scanned: &mut usize, dir: &Path) -> Result<(), String> {
+    if *scanned >= MAX_FRAGMENT_DIR_ENTRIES {
+        return Err(format!(
+            "changelog fragment directory {} exceeds {MAX_FRAGMENT_DIR_ENTRIES} entries.",
+            dir.display()
+        ));
+    }
+    *scanned += 1;
+    Ok(())
+}
+
 fn list_fragment_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let entries =
         fs::read_dir(dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
     let mut files = Vec::new();
+    let mut scanned = 0usize;
     for entry in entries {
+        bump_fragment_dir_entries(&mut scanned, dir)?;
         let entry = entry.map_err(|e| format!("failed to read entry in {}: {e}", dir.display()))?;
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)
@@ -318,5 +332,13 @@ mod batch_ag_tests {
         }
 
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn bump_fragment_dir_entries_enforces_limit() {
+        let mut scanned = MAX_FRAGMENT_DIR_ENTRIES - 1;
+        assert!(bump_fragment_dir_entries(&mut scanned, Path::new(".")).is_ok());
+        assert_eq!(scanned, MAX_FRAGMENT_DIR_ENTRIES);
+        assert!(bump_fragment_dir_entries(&mut scanned, Path::new(".")).is_err());
     }
 }
