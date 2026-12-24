@@ -1238,7 +1238,7 @@ pub fn audit_sbc_quantized_tokens(tokens: &BrandTokens) -> Result<SbcQuantReport
 
 pub fn parse_hex_rgb(raw: &str) -> Option<Rgb8> {
     let bytes = raw.as_bytes();
-    if bytes.len() != 7 || bytes[0] != b'#' {
+    if bytes.len() != 7 || bytes[0] != b'#' || !bytes[1..].iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
     let r = u8::from_str_radix(&raw[1..3], 16).ok()?;
@@ -5385,5 +5385,24 @@ pub struct ThemeResolver;
         // Keep helper referenced so rustc doesn't warn on family_to_variant.
         let _ = family_to_variant("sharbh");
         out
+    }
+}
+
+#[cfg(test)]
+mod hex_utf8_tests {
+    use super::{Rgb8, parse_hex_rgb};
+
+    #[test]
+    fn parse_hex_rgb_rejects_non_ascii_without_utf8_panic() {
+        assert_eq!(parse_hex_rgb("#\u{1f600}aa"), None);
+        assert_eq!(parse_hex_rgb("#\u{00e9}\u{00e9}\u{00e9}"), None);
+        assert_eq!(
+            parse_hex_rgb("#1a2b3c"),
+            Some(Rgb8 {
+                r: 0x1a,
+                g: 0x2b,
+                b: 0x3c
+            })
+        );
     }
 }
