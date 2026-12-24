@@ -2,15 +2,17 @@
 #![deny(rust_2018_idioms)]
 
 use srx_flow::guard::redact_secrets;
-use srx_flow::lock::{FlowLock, HOLDER_FILE_NAME, LOCK_FILE_NAME};
-use srx_flow::report::{
-    MAX_INPUT_BYTES, file_report, scan_secret_residue, sha256_hex, validate_report,
-};
+use srx_flow::report::{MAX_INPUT_BYTES, scan_secret_residue, sha256_hex};
 use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(unix)]
+use srx_flow::lock::{FlowLock, HOLDER_FILE_NAME, LOCK_FILE_NAME};
+#[cfg(unix)]
+use srx_flow::report::{file_report, validate_report};
 
 fn unique_dir(label: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -235,6 +237,7 @@ fn cli_report_validate_rejects_symlink_and_oversized_input() {
 
 #[test]
 fn json_issue_worktree_and_doors_hardening_guards() {
+    #[cfg(unix)]
     use srx_flow::doors::reject_symlink_or_nonfile;
     use srx_flow::issue::{
         parse_github_remote, resolve_target_repo, validate_gh_assignee, validate_gh_label,
@@ -316,7 +319,9 @@ fn json_issue_worktree_and_doors_hardening_guards() {
 
 #[test]
 fn worktree_meta_read_rejects_symlinks_and_git_ref_blocks_glob_reflog_and_zwsp() {
-    use srx_flow::worktree::{META_FILE_NAME, read_meta_field, validate_git_ref};
+    use srx_flow::worktree::validate_git_ref;
+    #[cfg(unix)]
+    use srx_flow::worktree::{META_FILE_NAME, read_meta_field};
 
     for bad in [
         "HEAD@{0}",

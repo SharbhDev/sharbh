@@ -963,23 +963,31 @@ mod batch_ag_tests {
 
     #[test]
     fn doors_reject_symlink_source_and_oversize_file() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let repo =
+            std::env::temp_dir().join(format!("srx-flow-doors-{}-{nanos}", std::process::id()));
+        let doors_dir = repo.join(DOOR_SOURCES_DIR);
+        fs::create_dir_all(&doors_dir).unwrap_or_else(|e| panic!("mkdir doors: {e}"));
+
+        let oversize = doors_dir.join("big.md");
+        let big = vec![b'a'; (MAX_DOOR_SOURCE_FILE_BYTES as usize) + 1];
+        fs::write(&oversize, big).unwrap_or_else(|e| panic!("write oversize: {e}"));
+        assert!(load_sources(&repo).is_err());
+        let _ = fs::remove_file(&oversize);
+
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let repo =
-                std::env::temp_dir().join(format!("srx-flow-doors-{}-{nanos}", std::process::id()));
-            let doors_dir = repo.join(DOOR_SOURCES_DIR);
-            fs::create_dir_all(&doors_dir).unwrap_or_else(|e| panic!("mkdir doors: {e}"));
             let real = repo.join("real.md");
             fs::write(&real, "---\ndescription: Test door.\n---\nBody.\n")
                 .unwrap_or_else(|e| panic!("write real: {e}"));
             symlink(&real, doors_dir.join("sym.md")).unwrap_or_else(|e| panic!("symlink: {e}"));
             assert!(load_sources(&repo).is_err());
-            let _ = fs::remove_dir_all(&repo);
         }
+
+        let _ = fs::remove_dir_all(&repo);
     }
 }
