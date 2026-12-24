@@ -1,9 +1,11 @@
 //! Zero-dependency pure-Rust multi-surface soak and RSS leak-slope harness (`t-v10-soak-rss-harness`).
 
 use crate::bench::{JsonVal, parse_json};
-use std::io::Read;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,7 +16,115 @@ const REAP_TIMEOUT: Duration = Duration::from_secs(5);
 const JSON_CMD_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_JSON_STDOUT_BYTES: usize = 1024 * 1024;
 const MAX_SUBPROCESS_STDERR_BYTES: usize = 64 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_PROC_STATUS_BYTES: u64 = 64 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+static NEXT_SOAK_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(unix)]
+const UNIX_O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    match fs::symlink_metadata(parent) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(format!(
+                    "Soak output directory '{}' must be a non-symlink directory.",
+                    parent.display()
+                ));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Create soak output dir {}: {e}", parent.display()))?;
+        }
+        Err(err) => return Err(format!("Stat soak output dir {}: {err}", parent.display())),
+    }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(format!(
+            "Refusing to overwrite symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("Invalid soak report path: {}", path.display()))?;
+    let seq = NEXT_SOAK_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW);
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("Create soak temp file {}: {e}", tmp.display()))?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Write soak report {}: {err}", path.display()));
+    }
+    drop(file);
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Refusing to overwrite symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Install soak report {}: {err}", path.display()));
+    }
+    Ok(())
+}
 
 struct BoundedCommandOutput {
     status: ExitStatus,
@@ -232,14 +342,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let report = run_soak(repo_root, &cfg)?;
     let json = format_soak_report_json(&report);
     if let Some(ref out_path) = cfg.out_path {
-        if let Some(parent) = out_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Create soak output dir {}: {e}", parent.display()))?;
-        }
-        std::fs::write(out_path, format!("{json}\n"))
-            .map_err(|e| format!("Write soak report {}: {e}", out_path.display()))?;
+        write_atomic_nofollow(out_path, format!("{json}\n").as_bytes())?;
     }
     if cfg.as_json {
         println!("{json}");
@@ -551,7 +654,12 @@ pub fn parse_lsof_fd_count(text: &str) -> u64 {
 pub fn probe_process_rss_kib(pid: u32) -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
-        let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let file = fs::File::open(format!("/proc/{pid}/status")).ok()?;
+        let mut buf = Vec::new();
+        file.take(MAX_PROC_STATUS_BYTES)
+            .read_to_end(&mut buf)
+            .ok()?;
+        let text = String::from_utf8(buf).ok()?;
         parse_proc_status_vmrss_kib(&text)
     }
     #[cfg(all(unix, not(target_os = "linux")))]
@@ -627,13 +735,17 @@ struct DaemonChildGuard {
 
 impl Drop for DaemonChildGuard {
     fn drop(&mut self) {
-        let _ = Command::new(&self.srx_bin)
+        let mut stop_cmd = Command::new(&self.srx_bin);
+        stop_cmd
             .args(["daemon", "stop", "--state-dir"])
             .arg(&self.state_dir)
-            .arg("--json")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .arg("--json");
+        let _ = run_command_bounded(
+            &mut stop_cmd,
+            REAP_TIMEOUT,
+            MAX_SUBPROCESS_STDERR_BYTES,
+            MAX_SUBPROCESS_STDERR_BYTES,
+        );
         let deadline = Instant::now() + REAP_TIMEOUT;
         while Instant::now() < deadline {
             if let Ok(Some(_)) = self.child.try_wait() {
@@ -974,7 +1086,8 @@ pub fn format_soak_report_json(r: &SoakReport) -> String {
 
 #[cfg(test)]
 mod bounded_subprocess_tests {
-    use super::drain_bounded_stream;
+    use super::{drain_bounded_stream, write_atomic_nofollow};
+    use std::fs;
 
     #[test]
     fn drain_bounded_stream_caps_output_and_flags_truncation() {
@@ -985,5 +1098,32 @@ mod bounded_subprocess_tests {
         let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"{\"ok\":true}"), 4);
         assert_eq!(capped, b"{\"ok");
         assert!(trunc_over);
+    }
+
+    #[test]
+    fn write_atomic_nofollow_writes_report_and_rejects_symlinks() {
+        let base = std::env::temp_dir().join(format!("srx-soak-write-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let report = base.join("nested/report.json");
+        write_atomic_nofollow(&report, b"{\"passed\":true}\n")
+            .unwrap_or_else(|e| panic!("write failed: {e}"));
+        let got = fs::read_to_string(&report).unwrap_or_else(|e| panic!("read: {e}"));
+        assert_eq!(got, "{\"passed\":true}\n");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sentinel = base.join("sentinel.json");
+            fs::write(&sentinel, "original").unwrap_or_else(|e| panic!("write sentinel: {e}"));
+            let link = base.join("nested/link.json");
+            symlink(&sentinel, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+            let err = write_atomic_nofollow(&link, b"tampered")
+                .err()
+                .unwrap_or_else(|| panic!("expected symlink rejection"));
+            assert!(err.contains("symlink"));
+            let after = fs::read_to_string(&sentinel).unwrap_or_else(|e| panic!("read: {e}"));
+            assert_eq!(after, "original");
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 }
