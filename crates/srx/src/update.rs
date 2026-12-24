@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, ExitCode};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_ALLOWED_SIGNERS: &str = "\
 sarvex@sharbh,sarvex.jatasra@gmail.com namespaces=\"file,git\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEho9NXaCEGrhxrVVn6V+h+SkdGWmdD835KFNn+YcHVp\n\
@@ -27,7 +27,95 @@ const MAX_MANIFEST_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_DOWNLOAD_URL_BYTES: usize = 2_048;
 const MAX_STAGED_DEPTH: usize = 16;
+const RELEASE_QUERY_TIMEOUT: Duration = Duration::from_secs(35);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(135);
+const ARCHIVE_LIST_TIMEOUT: Duration = Duration::from_secs(60);
+const ARCHIVE_EXTRACT_TIMEOUT: Duration = Duration::from_secs(120);
+const SMOKE_VERSION_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_RELEASE_QUERY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ARCHIVE_LIST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SUBPROCESS_LOG_BYTES: usize = 64 * 1024;
+const SUBPROCESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const SSHSIG_BEGIN: &str = "-----BEGIN SSH SIGNATURE-----";
+
+struct BoundedCommandOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stdout_truncated: bool,
+}
+
+fn drain_bounded_stream<R: Read>(reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let cap = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    let _ = reader.take(cap).read_to_end(&mut buf);
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+        (buf, true)
+    } else {
+        (buf, false)
+    }
+}
+
+fn run_command_bounded(
+    cmd: &mut Command,
+    timeout: Duration,
+    max_stdout: usize,
+    max_stderr: usize,
+) -> Result<BoundedCommandOutput, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout pipe missing".to_owned())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "stderr pipe missing".to_owned())?;
+    let stdout_handle = std::thread::spawn(move || drain_bounded_stream(stdout_pipe, max_stdout));
+    let stderr_handle = std::thread::spawn(move || drain_bounded_stream(stderr_pipe, max_stderr));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!("command timed out after {}s", timeout.as_secs()));
+                }
+                std::thread::sleep(SUBPROCESS_POLL_INTERVAL);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("wait failed: {e}"));
+            }
+        }
+    };
+    let (stdout, stdout_truncated) = stdout_handle
+        .join()
+        .map_err(|_| "stdout reader thread panicked".to_owned())?;
+    let (stderr, _) = stderr_handle
+        .join()
+        .map_err(|_| "stderr reader thread panicked".to_owned())?;
+    Ok(BoundedCommandOutput {
+        status,
+        stdout,
+        stderr,
+        stdout_truncated,
+    })
+}
 const SSHSIG_END: &str = "-----END SSH SIGNATURE-----";
 const SSHSIG_MAGIC: &[u8; 6] = b"SSHSIG";
 const SSHSIG_VERSION: u32 = 1;
@@ -975,19 +1063,24 @@ fn find_feed_file_in_dir(dir: &Path, channel: &str) -> Result<PathBuf, String> {
 }
 
 fn resolve_online_tag(channel: &str) -> Result<String, String> {
-    if let Ok(out) = Command::new("gh")
-        .args([
-            "release",
-            "list",
-            "--repo",
-            "SharbhDev/sharbh",
-            "--limit",
-            "30",
-            "--json",
-            "tagName,isPrerelease,isDraft",
-        ])
-        .output()
-        && out.status.success()
+    let mut gh_cmd = Command::new("gh");
+    gh_cmd.args([
+        "release",
+        "list",
+        "--repo",
+        "SharbhDev/sharbh",
+        "--limit",
+        "30",
+        "--json",
+        "tagName,isPrerelease,isDraft",
+    ]);
+    if let Ok(out) = run_command_bounded(
+        &mut gh_cmd,
+        RELEASE_QUERY_TIMEOUT,
+        MAX_RELEASE_QUERY_BYTES,
+        MAX_SUBPROCESS_LOG_BYTES,
+    ) && out.status.success()
+        && !out.stdout_truncated
         && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
         && let Some(items) = val.as_array()
     {
@@ -1008,24 +1101,38 @@ fn resolve_online_tag(channel: &str) -> Result<String, String> {
             }
         }
     }
-    let out = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--tlsv1.2",
-            "--max-time",
-            "30",
-            "-H",
-            "Accept: application/vnd.github+json",
-            RELEASES_API_URL,
-        ])
-        .output()
-        .map_err(|e| format!("failed to query GitHub releases via curl: {e}"))?;
+    let mut curl_cmd = Command::new("curl");
+    curl_cmd.args([
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--tlsv1.2",
+        "--max-time",
+        "30",
+        "--max-filesize",
+        "2097152",
+        "-H",
+        "Accept: application/vnd.github+json",
+        RELEASES_API_URL,
+    ]);
+    let out = run_command_bounded(
+        &mut curl_cmd,
+        RELEASE_QUERY_TIMEOUT,
+        MAX_RELEASE_QUERY_BYTES,
+        MAX_SUBPROCESS_LOG_BYTES,
+    )
+    .map_err(|e| format!("failed to query GitHub releases via curl: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "failed to query GitHub releases: {}",
             String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    if out.stdout_truncated {
+        return Err(format!(
+            "GitHub releases response exceeded {MAX_RELEASE_QUERY_BYTES} bytes"
         ));
     }
     let items: serde_json::Value = serde_json::from_slice(&out.stdout)
@@ -1074,24 +1181,31 @@ fn validate_download_url(url: &str) -> Result<(), String> {
 
 fn download_https_file(url: &str, dst: &Path) -> Result<(), String> {
     validate_download_url(url)?;
-    let status = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--tlsv1.2",
-            "--max-time",
-            "120",
-            "--max-filesize",
-            "268435456",
-            "-o",
-        ])
-        .arg(dst)
-        .arg("--")
-        .arg(url)
-        .status()
-        .map_err(|e| format!("failed to run curl: {e}"))?;
-    if !status.success() {
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--tlsv1.2",
+        "--max-time",
+        "120",
+        "--max-filesize",
+        "268435456",
+        "-o",
+    ])
+    .arg(dst)
+    .arg("--")
+    .arg(url);
+    let out = run_command_bounded(
+        &mut cmd,
+        DOWNLOAD_TIMEOUT,
+        MAX_SUBPROCESS_LOG_BYTES,
+        MAX_SUBPROCESS_LOG_BYTES,
+    )
+    .map_err(|e| format!("failed to run curl: {e}"))?;
+    if !out.status.success() {
         return Err(format!("download failed for '{url}'"));
     }
     Ok(())
@@ -1187,67 +1301,108 @@ fn extract_archive(archive: &Path, dst_dir: &Path) -> Result<(), String> {
         return Err("archive filename must not start with '-'".to_owned());
     }
     if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-        let list = Command::new("tar")
-            .args(["-tzf"])
-            .arg(archive)
-            .output()
-            .map_err(|e| format!("tar -tzf failed: {e}"))?;
+        let mut list_cmd = Command::new("tar");
+        list_cmd.args(["-tzf"]).arg(archive);
+        let list = run_command_bounded(
+            &mut list_cmd,
+            ARCHIVE_LIST_TIMEOUT,
+            MAX_ARCHIVE_LIST_BYTES,
+            MAX_SUBPROCESS_LOG_BYTES,
+        )
+        .map_err(|e| format!("tar -tzf failed: {e}"))?;
         if !list.status.success() {
             return Err("tar -tzf exited non-zero".to_owned());
         }
+        if list.stdout_truncated {
+            return Err(format!(
+                "tar -tzf listing exceeded {MAX_ARCHIVE_LIST_BYTES} bytes"
+            ));
+        }
         validate_tar_listing_safe(&String::from_utf8_lossy(&list.stdout))?;
-        let status = Command::new("tar")
+        let mut extract_cmd = Command::new("tar");
+        extract_cmd
             .args(["-xzf"])
             .arg(archive)
             .arg("-C")
-            .arg(dst_dir)
-            .status()
-            .map_err(|e| format!("tar -xzf failed: {e}"))?;
-        if !status.success() {
+            .arg(dst_dir);
+        let extract = run_command_bounded(
+            &mut extract_cmd,
+            ARCHIVE_EXTRACT_TIMEOUT,
+            MAX_SUBPROCESS_LOG_BYTES,
+            MAX_SUBPROCESS_LOG_BYTES,
+        )
+        .map_err(|e| format!("tar -xzf failed: {e}"))?;
+        if !extract.status.success() {
             return Err("tar -xzf exited non-zero".to_owned());
         }
         Ok(())
     } else if name.ends_with(".tar.zst") {
-        let list = Command::new("tar")
-            .args(["--zstd", "-tf"])
-            .arg(archive)
-            .output()
-            .map_err(|e| format!("tar --zstd -tf failed: {e}"))?;
+        let mut list_cmd = Command::new("tar");
+        list_cmd.args(["--zstd", "-tf"]).arg(archive);
+        let list = run_command_bounded(
+            &mut list_cmd,
+            ARCHIVE_LIST_TIMEOUT,
+            MAX_ARCHIVE_LIST_BYTES,
+            MAX_SUBPROCESS_LOG_BYTES,
+        )
+        .map_err(|e| format!("tar --zstd -tf failed: {e}"))?;
         if !list.status.success() {
             return Err("tar --zstd -tf exited non-zero".to_owned());
         }
+        if list.stdout_truncated {
+            return Err(format!(
+                "tar --zstd -tf listing exceeded {MAX_ARCHIVE_LIST_BYTES} bytes"
+            ));
+        }
         validate_tar_listing_safe(&String::from_utf8_lossy(&list.stdout))?;
-        let status = Command::new("tar")
+        let mut extract_cmd = Command::new("tar");
+        extract_cmd
             .args(["--zstd", "-xf"])
             .arg(archive)
             .arg("-C")
-            .arg(dst_dir)
-            .status()
-            .map_err(|e| format!("tar --zstd -xf failed: {e}"))?;
-        if !status.success() {
+            .arg(dst_dir);
+        let extract = run_command_bounded(
+            &mut extract_cmd,
+            ARCHIVE_EXTRACT_TIMEOUT,
+            MAX_SUBPROCESS_LOG_BYTES,
+            MAX_SUBPROCESS_LOG_BYTES,
+        )
+        .map_err(|e| format!("tar --zstd -xf failed: {e}"))?;
+        if !extract.status.success() {
             return Err("tar --zstd -xf exited non-zero".to_owned());
         }
         Ok(())
     } else if name.ends_with(".zip") {
         #[cfg(unix)]
         {
-            let list = Command::new("unzip")
-                .args(["-Z1"])
-                .arg(archive)
-                .output()
-                .map_err(|e| format!("unzip -Z1 failed: {e}"))?;
+            let mut list_cmd = Command::new("unzip");
+            list_cmd.args(["-Z1"]).arg(archive);
+            let list = run_command_bounded(
+                &mut list_cmd,
+                ARCHIVE_LIST_TIMEOUT,
+                MAX_ARCHIVE_LIST_BYTES,
+                MAX_SUBPROCESS_LOG_BYTES,
+            )
+            .map_err(|e| format!("unzip -Z1 failed: {e}"))?;
             if !list.status.success() {
                 return Err("unzip -Z1 exited non-zero".to_owned());
             }
+            if list.stdout_truncated {
+                return Err(format!(
+                    "unzip -Z1 listing exceeded {MAX_ARCHIVE_LIST_BYTES} bytes"
+                ));
+            }
             validate_tar_listing_safe(&String::from_utf8_lossy(&list.stdout))?;
-            let status = Command::new("unzip")
-                .args(["-q"])
-                .arg(archive)
-                .arg("-d")
-                .arg(dst_dir)
-                .status()
-                .map_err(|e| format!("unzip failed: {e}"))?;
-            if !status.success() {
+            let mut extract_cmd = Command::new("unzip");
+            extract_cmd.args(["-q"]).arg(archive).arg("-d").arg(dst_dir);
+            let extract = run_command_bounded(
+                &mut extract_cmd,
+                ARCHIVE_EXTRACT_TIMEOUT,
+                MAX_SUBPROCESS_LOG_BYTES,
+                MAX_SUBPROCESS_LOG_BYTES,
+            )
+            .map_err(|e| format!("unzip failed: {e}"))?;
+            if !extract.status.success() {
                 return Err("unzip exited non-zero".to_owned());
             }
         }
@@ -1257,11 +1412,16 @@ fn extract_archive(archive: &Path, dst_dir: &Path) -> Result<(), String> {
             let dst = dst_dir.to_string_lossy().replace('\'', "''");
             let script =
                 format!("Expand-Archive -LiteralPath '{src}' -DestinationPath '{dst}' -Force");
-            let status = Command::new("powershell")
-                .args(["-NoProfile", "-Command", &script])
-                .status()
-                .map_err(|e| format!("Expand-Archive failed: {e}"))?;
-            if !status.success() {
+            let mut extract_cmd = Command::new("powershell");
+            extract_cmd.args(["-NoProfile", "-Command", &script]);
+            let extract = run_command_bounded(
+                &mut extract_cmd,
+                ARCHIVE_EXTRACT_TIMEOUT,
+                MAX_SUBPROCESS_LOG_BYTES,
+                MAX_SUBPROCESS_LOG_BYTES,
+            )
+            .map_err(|e| format!("Expand-Archive failed: {e}"))?;
+            if !extract.status.success() {
                 return Err("Expand-Archive exited non-zero".to_owned());
             }
         }
@@ -1317,11 +1477,16 @@ fn apply_standalone_archive(
         if !staged_srx.is_file() {
             return Err("staged archive is missing 'srx' executable".to_owned());
         }
-        let smoke = Command::new(&staged_srx)
-            .arg("--version")
-            .status()
-            .map_err(|e| format!("failed to run staged srx --version: {e}"))?;
-        if !smoke.success() {
+        let mut smoke_cmd = Command::new(&staged_srx);
+        smoke_cmd.arg("--version");
+        let smoke = run_command_bounded(
+            &mut smoke_cmd,
+            SMOKE_VERSION_TIMEOUT,
+            MAX_SUBPROCESS_LOG_BYTES,
+            MAX_SUBPROCESS_LOG_BYTES,
+        )
+        .map_err(|e| format!("failed to run staged srx --version: {e}"))?;
+        if !smoke.status.success() {
             return Err("staged srx --version exited non-zero".to_owned());
         }
 
@@ -1952,5 +2117,16 @@ mod tests {
             assert!(read_regular_capped(&sym, MAX_SIGNERS_BYTES).is_err());
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn drain_bounded_stream_caps_output_and_flags_truncation() {
+        let (exact, trunc_exact) = drain_bounded_stream(std::io::Cursor::new(b"v0.1.0\n"), 7);
+        assert_eq!(exact, b"v0.1.0\n");
+        assert!(!trunc_exact);
+
+        let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"v0.1.0-extra"), 6);
+        assert_eq!(capped, b"v0.1.0");
+        assert!(trunc_over);
     }
 }
