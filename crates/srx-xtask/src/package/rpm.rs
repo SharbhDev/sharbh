@@ -1,10 +1,19 @@
-use super::deb::semver_to_rpm_version_release;
+use super::deb::{
+    read_regular_bytes_nofollow_capped, semver_to_rpm_version_release, write_atomic_nofollow,
+};
 use crate::sha256::sha256_hex;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const MAX_RPM_PAYLOAD_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_RPM_GZIP_STDOUT_BYTES: usize = 256 * 1024 * 1024;
+const MAX_RPM_GZIP_STDERR_BYTES: usize = 64 * 1024;
+const RPM_GZIP_TIMEOUT: Duration = Duration::from_secs(120);
+const RPM_GZIP_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 const RPM_LEAD_MAGIC: [u8; 4] = [0xED, 0xAB, 0xEE, 0xDB];
 const RPM_HEADER_MAGIC: [u8; 8] = [0x8E, 0xAD, 0xE8, 0x01, 0x00, 0x00, 0x00, 0x00];
@@ -195,6 +204,7 @@ fn collect_entries(
     root: &Path,
     current: &Path,
     depth: usize,
+    remaining_bytes: &mut u64,
     out: &mut Vec<Entry>,
 ) -> Result<(), String> {
     if depth > MAX_RPM_DEPTH {
@@ -241,15 +251,16 @@ fn collect_entries(
                 mode: 0o040755,
                 data: Vec::new(),
             });
-            collect_entries(root, &path, depth + 1, out)?;
+            collect_entries(root, &path, depth + 1, remaining_bytes, out)?;
         } else if meta.file_type().is_file() {
             let mode = if rel_str.starts_with("usr/bin/") {
                 0o100755
             } else {
                 0o100644
             };
-            let data =
-                fs::read(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+            let data = read_regular_bytes_nofollow_capped(&path, *remaining_bytes)
+                .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+            *remaining_bytes = remaining_bytes.saturating_sub(data.len() as u64);
             out.push(Entry {
                 rel_path: rel_str,
                 is_dir: false,
@@ -316,6 +327,20 @@ fn build_cpio_payload(entries: &[Entry]) -> Result<Vec<u8>, String> {
     Ok(cpio)
 }
 
+fn drain_bounded_stream<R: Read>(reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let cap = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    let _ = reader.take(cap).read_to_end(&mut buf);
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+        (buf, true)
+    } else {
+        (buf, false)
+    }
+}
+
 fn gzip_compress(data: &[u8]) -> Result<Vec<u8>, String> {
     let mut child = Command::new("gzip")
         .args(["-9", "-c"])
@@ -325,31 +350,85 @@ fn gzip_compress(data: &[u8]) -> Result<Vec<u8>, String> {
         .spawn()
         .map_err(|e| format!("Failed to start gzip: {e}"))?;
     let Some(mut stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
         return Err("Failed to open gzip stdin.".to_owned());
     };
-    let (write_res, output_res) = std::thread::scope(|s| {
+    let Some(stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Failed to open gzip stdout.".to_owned());
+    };
+    let Some(stderr_pipe) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Failed to open gzip stderr.".to_owned());
+    };
+
+    let (write_res, status_res, stdout_res, stderr_res) = std::thread::scope(|s| {
+        let stdout_handle =
+            s.spawn(move || drain_bounded_stream(stdout_pipe, MAX_RPM_GZIP_STDOUT_BYTES));
+        let stderr_handle =
+            s.spawn(move || drain_bounded_stream(stderr_pipe, MAX_RPM_GZIP_STDERR_BYTES));
         let writer = s.spawn(move || {
             let res = stdin.write_all(data);
             drop(stdin);
             res
         });
-        let output_res = child.wait_with_output();
+
+        let deadline = Instant::now() + RPM_GZIP_TIMEOUT;
+        let status_res = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Ok(st),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Err(format!(
+                            "gzip timed out after {}s while compressing RPM payload.",
+                            RPM_GZIP_TIMEOUT.as_secs()
+                        ));
+                    }
+                    std::thread::sleep(RPM_GZIP_POLL_INTERVAL);
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(format!("Failed waiting for gzip: {e}"));
+                }
+            }
+        };
+
         let write_res = match writer.join() {
             Ok(res) => res.map_err(|e| format!("Failed to write gzip stdin: {e}")),
             Err(_) => Err("gzip writer thread panicked.".to_owned()),
         };
-        (write_res, output_res)
+        let stdout_res = stdout_handle
+            .join()
+            .map_err(|_| "gzip stdout reader thread panicked.".to_owned());
+        let stderr_res = stderr_handle
+            .join()
+            .map_err(|_| "gzip stderr reader thread panicked.".to_owned());
+        (write_res, status_res, stdout_res, stderr_res)
     });
-    let output = output_res.map_err(|e| format!("Failed waiting for gzip: {e}"))?;
-    if !output.status.success() {
+
+    let status = status_res?;
+    let (stdout, stdout_truncated) = stdout_res?;
+    let (stderr, _) = stderr_res?;
+    if stdout_truncated {
+        return Err(format!(
+            "gzip output exceeded {MAX_RPM_GZIP_STDOUT_BYTES} B cap while compressing RPM payload."
+        ));
+    }
+    if !status.success() {
         return Err(format!(
             "gzip exited with code {}: {}",
-            output.status.code().unwrap_or(1),
-            String::from_utf8_lossy(&output.stderr).trim()
+            status.code().unwrap_or(1),
+            String::from_utf8_lossy(&stderr).trim()
         ));
     }
     write_res?;
-    Ok(output.stdout)
+    Ok(stdout)
 }
 
 fn encode_lead(name: &str, rpm_arch: &str) -> [u8; 96] {
@@ -376,9 +455,24 @@ pub fn build_rpm_pure_rust(
 ) -> Result<(), String> {
     super::deb::validate_package_version(version)?;
     super::deb::validate_arch_token(rpm_arch)?;
+    let stage_meta = fs::symlink_metadata(stage_root)
+        .map_err(|e| format!("Cannot stat {}: {e}", stage_root.display()))?;
+    if stage_meta.file_type().is_symlink() || !stage_meta.file_type().is_dir() {
+        return Err(format!(
+            "RPM stage directory '{}' must be a non-symlink directory.",
+            stage_root.display()
+        ));
+    }
     let (rpm_ver, rpm_rel) = semver_to_rpm_version_release(version);
     let mut entries = Vec::new();
-    collect_entries(stage_root, stage_root, 0, &mut entries)?;
+    let mut remaining_bytes = MAX_RPM_PAYLOAD_BYTES;
+    collect_entries(
+        stage_root,
+        stage_root,
+        0,
+        &mut remaining_bytes,
+        &mut entries,
+    )?;
     if entries.is_empty() {
         return Err(format!(
             "Cannot build RPM from empty stage directory {}.",
@@ -518,5 +612,41 @@ pub fn build_rpm_pure_rust(
     rpm_bytes.extend_from_slice(&sig_bytes);
     rpm_bytes.extend_from_slice(&header_bytes);
     rpm_bytes.extend_from_slice(&payload_gz);
-    fs::write(out_rpm, rpm_bytes).map_err(|e| format!("Cannot write {}: {e}", out_rpm.display()))
+    write_atomic_nofollow(out_rpm, &rpm_bytes)
+        .map_err(|e| format!("Cannot write {}: {e}", out_rpm.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drain_bounded_stream_caps_output_and_flags_truncation() {
+        let (exact, trunc_exact) = drain_bounded_stream(std::io::Cursor::new(b"rpm"), 3);
+        assert_eq!(exact, b"rpm");
+        assert!(!trunc_exact);
+
+        let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"rpm-overflow"), 3);
+        assert_eq!(capped, b"rpm");
+        assert!(trunc_over);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_rpm_pure_rust_rejects_symlink_stage_dir() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("srx-rpm-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real = base.join("real");
+        fs::create_dir_all(&real).unwrap_or_else(|e| panic!("mkdir real: {e}"));
+        let link = base.join("stage-link");
+        symlink(&real, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+
+        let err = build_rpm_pure_rust(&link, &base.join("out.rpm"), "0.0.1", "x86_64")
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink stage rejection"));
+        assert!(err.contains("non-symlink directory"));
+        let _ = fs::remove_dir_all(&base);
+    }
 }

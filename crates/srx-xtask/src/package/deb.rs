@@ -1,9 +1,207 @@
 use super::{create_tar_gz, create_tar_zst, dir_size_bytes, reset_dir, run_cmd, run_cmd_bounded};
 use crate::dispatch::command_exists;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_DEB_MEMBER_BYTES: u64 = 512 * 1024 * 1024;
+static NEXT_DEB_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(unix)]
+const UNIX_O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+#[cfg(unix)]
+const UNIX_O_NONBLOCK: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+pub(super) fn read_regular_bytes_nofollow_capped(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    let pre =
+        fs::symlink_metadata(path).map_err(|e| format!("Cannot stat {}: {e}", path.display()))?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(format!(
+            "Refusing to read symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    if pre.len() > max_bytes {
+        return Err(format!(
+            "File '{}' ({} B) exceeds {max_bytes} B cap.",
+            path.display(),
+            pre.len()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    let post = file
+        .metadata()
+        .map_err(|e| format!("Cannot stat opened {}: {e}", path.display()))?;
+    if !post.file_type().is_file() {
+        return Err(format!(
+            "Opened '{}' is not a regular file.",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (pre.dev(), pre.ino()) != (post.dev(), post.ino()) {
+            return Err(format!(
+                "File '{}' changed between stat and open.",
+                path.display()
+            ));
+        }
+    }
+    if post.len() > max_bytes {
+        return Err(format!(
+            "File '{}' ({} B) exceeds {max_bytes} B cap.",
+            path.display(),
+            post.len()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "File '{}' exceeded {max_bytes} B cap during read.",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+pub(super) fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent_meta = fs::symlink_metadata(parent)
+        .map_err(|e| format!("Cannot stat {}: {e}", parent.display()))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err(format!(
+            "Output directory '{}' must be a non-symlink directory.",
+            parent.display()
+        ));
+    }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(format!(
+            "Refusing to overwrite symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("Invalid output file name: {}", path.display()))?;
+    let seq = NEXT_DEB_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW);
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("Cannot create temp file {}: {e}", tmp.display()))?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Cannot write {}: {err}", path.display()));
+    }
+    drop(file);
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Refusing to overwrite symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Cannot install {}: {err}", path.display()));
+    }
+    Ok(())
+}
 
 pub fn semver_to_deb_version(version: &str) -> String {
     match version.split_once('-') {
@@ -147,7 +345,8 @@ pub fn write_ar_archive(out_path: &Path, members: &[(&str, &[u8])]) -> Result<()
             buf.push(b'\n');
         }
     }
-    fs::write(out_path, buf).map_err(|e| format!("Cannot write {}: {e}", out_path.display()))
+    write_atomic_nofollow(out_path, &buf)
+        .map_err(|e| format!("Cannot write {}: {e}", out_path.display()))
 }
 
 pub fn build_deb(
@@ -179,7 +378,7 @@ Installed-Size: {installed_kib}\n\
 Description: Modular pure-Rust Agentic Development Environment\n\
 \x20Pure-Rust daemon, sandbox, PTY, CLI, TUI, and agent workspace binaries.\n"
     );
-    fs::write(control_dir.join("control"), control)
+    write_atomic_nofollow(&control_dir.join("control"), control.as_bytes())
         .map_err(|e| format!("Cannot write Debian control file: {e}"))?;
 
     let control_tgz = work_dir.join("control.tar.gz");
@@ -187,9 +386,10 @@ Description: Modular pure-Rust Agentic Development Environment\n\
     create_tar_gz(&control_dir, &control_tgz)?;
     create_tar_gz(stage_root, &data_tgz)?;
 
-    let control_bytes =
-        fs::read(&control_tgz).map_err(|e| format!("Cannot read control.tar.gz: {e}"))?;
-    let data_bytes = fs::read(&data_tgz).map_err(|e| format!("Cannot read data.tar.gz: {e}"))?;
+    let control_bytes = read_regular_bytes_nofollow_capped(&control_tgz, MAX_DEB_MEMBER_BYTES)
+        .map_err(|e| format!("Cannot read control.tar.gz: {e}"))?;
+    let data_bytes = read_regular_bytes_nofollow_capped(&data_tgz, MAX_DEB_MEMBER_BYTES)
+        .map_err(|e| format!("Cannot read data.tar.gz: {e}"))?;
 
     write_ar_archive(
         out_deb,
@@ -248,7 +448,7 @@ pub fn build_arch_pkg(
          arch = {arch}\n\
          license = Apache-2.0\n"
     );
-    fs::write(stage_root.join(".PKGINFO"), pkginfo)
+    write_atomic_nofollow(&stage_root.join(".PKGINFO"), pkginfo.as_bytes())
         .map_err(|e| format!("Cannot write .PKGINFO: {e}"))?;
     let res = create_tar_zst(stage_root, out_pkg);
     let _ = fs::remove_file(stage_root.join(".PKGINFO"));
@@ -387,7 +587,8 @@ pub fn build_rpm(
 
     let spec_path = topdir.join("SPECS/sharbh.spec");
     let spec_content = render_rpm_spec_for_stage(version, rpm_arch, stage_root)?;
-    fs::write(&spec_path, spec_content).map_err(|e| format!("Cannot write sharbh.spec: {e}"))?;
+    write_atomic_nofollow(&spec_path, spec_content.as_bytes())
+        .map_err(|e| format!("Cannot write sharbh.spec: {e}"))?;
 
     let mut cmd = Command::new("rpmbuild");
     cmd.arg("-bb")
@@ -468,4 +669,55 @@ fn find_first_with_ext(dir: &Path, ext: &str, depth: usize) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_regular_bytes_nofollow_capped_enforces_limit() {
+        let dir = std::env::temp_dir().join(format!("srx-deb-cap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let file = dir.join("member.bin");
+        write_atomic_nofollow(&file, b"abcdef")
+            .unwrap_or_else(|e| panic!("write_atomic_nofollow failed: {e}"));
+        let ok = read_regular_bytes_nofollow_capped(&file, 6)
+            .unwrap_or_else(|e| panic!("read failed: {e}"));
+        assert_eq!(ok, b"abcdef");
+        let err = read_regular_bytes_nofollow_capped(&file, 3)
+            .err()
+            .unwrap_or_else(|| panic!("expected cap error"));
+        assert!(err.contains("exceeds 3 B cap"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_ar_archive_and_reader_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!("srx-deb-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let sentinel = dir.join("sentinel.bin");
+        fs::write(&sentinel, b"keep").unwrap_or_else(|e| panic!("write sentinel: {e}"));
+        let link = dir.join("out.deb");
+        symlink(&sentinel, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+
+        let write_err = write_ar_archive(&link, &[("debian-binary", b"2.0\n")])
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink rejection on write"));
+        assert!(write_err.contains("symlink"));
+        let after = fs::read(&sentinel).unwrap_or_else(|e| panic!("read sentinel: {e}"));
+        assert_eq!(after, b"keep");
+
+        let read_err = read_regular_bytes_nofollow_capped(&link, 1024)
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink rejection on read"));
+        assert!(read_err.contains("symlink"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
