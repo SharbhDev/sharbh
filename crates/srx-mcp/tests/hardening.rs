@@ -169,14 +169,13 @@ fn stdio_spawn_blocks_secret_env_and_deep_inbound_json_redacts_fail_closed() {
 
 #[test]
 fn manager_on_disk_binary_verification_blocks_zero_digest_symlink_and_fifo() {
-    use srx_mcp::{ManagedServerConfig, McpError, McpManager, McpScopePolicy, McpTransportKind};
-    use srx_proto::{ConfigLayer, EgressTier, SandboxTier, SessionId};
+    use srx_mcp::{ManagedServerConfig, McpError, McpManager, McpTransportKind};
+    use srx_proto::{EgressTier, SandboxTier};
     use srx_sandbox::{
         EgressEnforcement, FsMode, LatencyClass, SandboxCapabilities, SandboxError, SandboxHandle,
         SandboxProvider, SandboxSpec,
     };
     use srx_sys::OsClock;
-    use std::collections::BTreeMap;
     use std::time::Duration;
 
     struct Clock;
@@ -251,6 +250,9 @@ fn manager_on_disk_binary_verification_blocks_zero_digest_symlink_and_fifo() {
     #[cfg(unix)]
     {
         use sha2::{Digest, Sha256};
+        use srx_mcp::McpScopePolicy;
+        use srx_proto::{ConfigLayer, SessionId};
+        use std::collections::BTreeMap;
         use std::fs;
         use std::os::unix::fs::{PermissionsExt, symlink};
         use std::process::Command;

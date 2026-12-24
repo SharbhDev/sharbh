@@ -15,12 +15,21 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 /// Supported MCP wire protocol revision.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+
+/// Default per-request read timeout enforced by [`StdioMcpClient`].
+pub const DEFAULT_MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Minimum configurable per-request timeout for [`StdioMcpClient`].
+pub const MIN_MCP_REQUEST_TIMEOUT: Duration = Duration::from_millis(50);
+/// Maximum configurable per-request timeout for [`StdioMcpClient`].
+pub const MAX_MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
 const MIN_FRAME_LIMIT_BYTES: usize = 64;
 const HASH_CHUNK_BYTES: usize = 8 * 1024;
@@ -388,6 +397,28 @@ fn scrub_response(resp: &mut JsonRpcResponse) {
     }
 }
 
+fn decode_and_scrub_response(id: u64, line: &[u8]) -> Result<JsonRpcResponse, McpError> {
+    let mut resp = decode_response_frame(line)?;
+    if resp.id != id {
+        return Err(McpError::FrameInvalid {
+            reason: format!("response id {} does not match request id {id}", resp.id),
+        });
+    }
+    scrub_response(&mut resp);
+    Ok(resp)
+}
+
+fn initialize_params(client_name: &str, client_version: &str) -> Value {
+    json!({
+        "protocolVersion": MCP_PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": {
+            "name": client_name,
+            "version": client_version,
+        }
+    })
+}
+
 /// Bounded synchronous NDJSON JSON-RPC 2.0 transport over any `BufRead` + `Write` pair.
 pub struct StdioMcpTransport<R: BufRead, W: Write> {
     reader: R,
@@ -441,14 +472,7 @@ impl<R: BufRead, W: Write> StdioMcpTransport<R, W> {
                     detail: "MCP server closed stdout before sending response".to_owned(),
                 }
             })?;
-        let mut resp = decode_response_frame(&line)?;
-        if resp.id != id {
-            return Err(McpError::FrameInvalid {
-                reason: format!("response id {} does not match request id {id}", resp.id),
-            });
-        }
-        scrub_response(&mut resp);
-        Ok(resp)
+        decode_and_scrub_response(id, &line)
     }
 
     /// Sends a standard [`McpMethod`] request and returns the scrubbed, id-verified response.
@@ -500,14 +524,7 @@ impl<R: BufRead, W: Write> StdioMcpTransport<R, W> {
         client_name: &str,
         client_version: &str,
     ) -> Result<Value, McpError> {
-        let params = json!({
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {
-                "name": client_name,
-                "version": client_version,
-            }
-        });
+        let params = initialize_params(client_name, client_version);
         let resp = self.send_control(McpControlMethod::Initialize, params)?;
         if let Some(err) = resp.error {
             return Err(McpError::TransportFailed {
@@ -552,13 +569,18 @@ impl<R: BufRead, W: Write> StdioMcpTransport<R, W> {
     }
 }
 
-/// Live pinned stdio MCP subprocess client with scrubbed env and bounded stderr ring draining.
+/// Live pinned stdio MCP subprocess client with bounded read timeouts, scrubbed env, and bounded stderr draining.
 pub struct StdioMcpClient {
     server_id: String,
     child: Child,
-    transport: Option<StdioMcpTransport<BufReader<ChildStdout>, ChildStdin>>,
+    exit_status: Option<ExitStatus>,
+    stdin: Option<ChildStdin>,
+    stdout_rx: Option<Receiver<Result<Option<Vec<u8>>, McpError>>>,
+    stdout_thread: Option<JoinHandle<()>>,
     stderr_ring: Arc<Mutex<StderrRingBuffer>>,
     stderr_thread: Option<JoinHandle<()>>,
+    next_id: u64,
+    request_timeout: Duration,
 }
 
 impl StdioMcpClient {
@@ -631,6 +653,17 @@ impl StdioMcpClient {
                 detail: "MCP child stdout pipe unavailable".to_owned(),
             });
         };
+        let (stdout_tx, stdout_rx) = mpsc::sync_channel(1);
+        let stdout_thread = thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let res = read_bounded_ndjson_line(&mut reader, MAX_JSONRPC_FRAME_BYTES);
+                let stop = matches!(res, Ok(None) | Err(McpError::TransportFailed { .. }));
+                if stdout_tx.send(res).is_err() || stop {
+                    break;
+                }
+            }
+        });
         let stderr_ring = Arc::new(Mutex::new(StderrRingBuffer::new(MAX_STDERR_RING_BYTES)));
         let stderr_thread = child.stderr.take().map(|mut stderr| {
             let ring = Arc::clone(&stderr_ring);
@@ -652,10 +685,28 @@ impl StdioMcpClient {
         Ok(Self {
             server_id: spec.server_id.clone(),
             child,
-            transport: Some(StdioMcpTransport::new(BufReader::new(stdout), stdin)),
+            exit_status: None,
+            stdin: Some(stdin),
+            stdout_rx: Some(stdout_rx),
+            stdout_thread: Some(stdout_thread),
             stderr_ring,
             stderr_thread,
+            next_id: 1,
+            request_timeout: DEFAULT_MCP_REQUEST_TIMEOUT,
         })
+    }
+
+    /// Sets the per-request response deadline (clamped to `MIN_MCP_REQUEST_TIMEOUT..=MAX_MCP_REQUEST_TIMEOUT`).
+    #[must_use]
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout.clamp(MIN_MCP_REQUEST_TIMEOUT, MAX_MCP_REQUEST_TIMEOUT);
+        self
+    }
+
+    /// Returns the active per-request response deadline.
+    #[must_use]
+    pub fn request_timeout(&self) -> Duration {
+        self.request_timeout
     }
 
     /// Returns the registered MCP server identifier.
@@ -663,14 +714,98 @@ impl StdioMcpClient {
         &self.server_id
     }
 
-    fn transport_mut(
-        &mut self,
-    ) -> Result<&mut StdioMcpTransport<BufReader<ChildStdout>, ChildStdin>, McpError> {
-        self.transport
-            .as_mut()
-            .ok_or_else(|| McpError::TransportFailed {
+    fn alloc_id(&mut self) -> Result<u64, McpError> {
+        let id = self.next_id;
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| McpError::FrameInvalid {
+                reason: "JSON-RPC request id counter exhausted".to_owned(),
+            })?;
+        Ok(id)
+    }
+
+    fn write_frame(&mut self, frame: &[u8], kind: &str) -> Result<(), McpError> {
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err(McpError::TransportFailed {
                 detail: format!("MCP transport closed for '{}'", self.server_id),
+            });
+        };
+        stdin
+            .write_all(frame)
+            .and_then(|()| stdin.flush())
+            .map_err(|e| McpError::TransportFailed {
+                detail: format!("failed writing MCP {kind} frame: {e}"),
             })
+    }
+
+    fn terminate_and_join(&mut self) {
+        let _ = self.stdin.take();
+        let _ = self.stdout_rx.take();
+        if self.exit_status.is_none() {
+            match self.child.try_wait() {
+                Ok(Some(st)) => self.exit_status = Some(st),
+                Ok(None) | Err(_) => {
+                    let _ = self.child.kill();
+                    if let Ok(st) = self.child.wait() {
+                        self.exit_status = Some(st);
+                    }
+                }
+            }
+        }
+        if let Some(handle) = self.stdout_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.stderr_thread.take() {
+            let _ = handle.join();
+        }
+    }
+
+    fn write_and_read_response(
+        &mut self,
+        id: u64,
+        frame: &[u8],
+    ) -> Result<JsonRpcResponse, McpError> {
+        self.write_frame(frame, "request")?;
+        let recv_res = match self.stdout_rx.as_ref() {
+            Some(rx) => rx.recv_timeout(self.request_timeout),
+            None => {
+                return Err(McpError::TransportFailed {
+                    detail: format!("MCP transport closed for '{}'", self.server_id),
+                });
+            }
+        };
+        let line = match recv_res {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) | Err(RecvTimeoutError::Disconnected) => {
+                return Err(McpError::TransportFailed {
+                    detail: "MCP server closed stdout before sending response".to_owned(),
+                });
+            }
+            Ok(Err(err)) => return Err(err),
+            Err(RecvTimeoutError::Timeout) => {
+                self.terminate_and_join();
+                return Err(McpError::TransportFailed {
+                    detail: format!(
+                        "MCP server '{}' timed out after {}ms waiting for response",
+                        self.server_id,
+                        self.request_timeout.as_millis()
+                    ),
+                });
+            }
+        };
+        decode_and_scrub_response(id, &line)
+    }
+
+    fn send_notification(
+        &mut self,
+        method: McpControlMethod,
+        params: Value,
+    ) -> Result<(), McpError> {
+        check_outbound_json_secrets(&params)?;
+        let req = JsonRpcControlRequest::notification(method, params);
+        let frame = encode_control_request_frame(&req)?;
+        self.write_frame(&frame, "notification")
     }
 
     /// Runs the MCP `2025-03-26` initialization handshake against the child process.
@@ -679,23 +814,48 @@ impl StdioMcpClient {
         client_name: &str,
         client_version: &str,
     ) -> Result<Value, McpError> {
-        self.transport_mut()?
-            .initialize(client_name, client_version)
+        let params = initialize_params(client_name, client_version);
+        let resp = self.send_control(McpControlMethod::Initialize, params)?;
+        if let Some(err) = resp.error {
+            return Err(McpError::TransportFailed {
+                detail: format!("MCP initialize failed ({}): {}", err.code, err.message),
+            });
+        }
+        self.send_notification(McpControlMethod::NotificationsInitialized, json!({}))?;
+        Ok(resp.result.unwrap_or(Value::Null))
     }
 
     /// Sends `ping` to the child process.
     pub fn ping(&mut self) -> Result<(), McpError> {
-        self.transport_mut()?.ping()
+        let resp = self.send_control(McpControlMethod::Ping, json!({}))?;
+        if let Some(err) = resp.error {
+            return Err(McpError::TransportFailed {
+                detail: format!("MCP ping failed ({}): {}", err.code, err.message),
+            });
+        }
+        Ok(())
     }
 
     /// Lists tools exposed by the child process.
     pub fn list_tools(&mut self) -> Result<Value, McpError> {
-        self.transport_mut()?.list_tools()
+        let resp = self.send_request(McpMethod::ToolsList, json!({}))?;
+        if let Some(err) = resp.error {
+            return Err(McpError::TransportFailed {
+                detail: format!("MCP tools/list failed ({}): {}", err.code, err.message),
+            });
+        }
+        Ok(resp.result.unwrap_or(Value::Null))
     }
 
     /// Calls a tool on the child process.
     pub fn call_tool(&mut self, name: &str, arguments: Value) -> Result<JsonRpcResponse, McpError> {
-        self.transport_mut()?.call_tool(name, arguments)
+        self.send_request(
+            McpMethod::ToolsCall,
+            json!({
+                "name": name,
+                "arguments": arguments,
+            }),
+        )
     }
 
     /// Sends an arbitrary [`McpMethod`] request to the child process.
@@ -704,7 +864,11 @@ impl StdioMcpClient {
         method: McpMethod,
         params: Value,
     ) -> Result<JsonRpcResponse, McpError> {
-        self.transport_mut()?.send_request(method, params)
+        check_outbound_json_secrets(&params)?;
+        let id = self.alloc_id()?;
+        let req = JsonRpcRequest::new(id, method, params);
+        let frame = encode_request_frame(&req)?;
+        self.write_and_read_response(id, &frame)
     }
 
     /// Sends an arbitrary [`McpControlMethod`] request to the child process.
@@ -713,7 +877,11 @@ impl StdioMcpClient {
         method: McpControlMethod,
         params: Value,
     ) -> Result<JsonRpcResponse, McpError> {
-        self.transport_mut()?.send_control(method, params)
+        check_outbound_json_secrets(&params)?;
+        let id = self.alloc_id()?;
+        let req = JsonRpcControlRequest::request(id, method, params);
+        let frame = encode_control_request_frame(&req)?;
+        self.write_and_read_response(id, &frame)
     }
 
     /// Returns the secret-scrubbed bounded stderr buffer contents.
@@ -724,25 +892,41 @@ impl StdioMcpClient {
             .unwrap_or_default()
     }
 
-    /// Closes stdin, terminates the child if still running, reaps it, and joins stderr draining.
+    /// Closes stdin, terminates the child if still running, reaps it, and joins I/O draining.
     pub fn shutdown(mut self) -> Result<Option<i32>, McpError> {
-        let _ = self.transport.take();
-        let status = match self.child.try_wait() {
-            Ok(Some(st)) => st,
-            Ok(None) => {
-                let _ = self.child.kill();
-                self.child.wait().map_err(|e| McpError::TransportFailed {
-                    detail: format!("failed reaping MCP server '{}': {e}", self.server_id),
-                })?
-            }
-            Err(e) => {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                return Err(McpError::TransportFailed {
-                    detail: format!("failed polling MCP server '{}': {e}", self.server_id),
-                });
-            }
+        let _ = self.stdin.take();
+        let _ = self.stdout_rx.take();
+        let status = if let Some(st) = self.exit_status {
+            st
+        } else {
+            let st = match self.child.try_wait() {
+                Ok(Some(st)) => st,
+                Ok(None) => {
+                    let _ = self.child.kill();
+                    self.child.wait().map_err(|e| McpError::TransportFailed {
+                        detail: format!("failed reaping MCP server '{}': {e}", self.server_id),
+                    })?
+                }
+                Err(e) => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    if let Some(handle) = self.stdout_thread.take() {
+                        let _ = handle.join();
+                    }
+                    if let Some(handle) = self.stderr_thread.take() {
+                        let _ = handle.join();
+                    }
+                    return Err(McpError::TransportFailed {
+                        detail: format!("failed polling MCP server '{}': {e}", self.server_id),
+                    });
+                }
+            };
+            self.exit_status = Some(st);
+            st
         };
+        if let Some(handle) = self.stdout_thread.take() {
+            let _ = handle.join();
+        }
         if let Some(handle) = self.stderr_thread.take() {
             let _ = handle.join();
         }
@@ -752,11 +936,6 @@ impl StdioMcpClient {
 
 impl Drop for StdioMcpClient {
     fn drop(&mut self) {
-        let _ = self.transport.take();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        if let Some(handle) = self.stderr_thread.take() {
-            let _ = handle.join();
-        }
+        self.terminate_and_join();
     }
 }

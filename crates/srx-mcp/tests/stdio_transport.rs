@@ -5,13 +5,16 @@ use serde_json::Value;
 use serde_json::json;
 #[cfg(unix)]
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use srx_mcp::{
+    DEFAULT_MCP_REQUEST_TIMEOUT, MAX_MCP_REQUEST_TIMEOUT, MCP_PROTOCOL_VERSION,
+    MIN_MCP_REQUEST_TIMEOUT, McpServerSpec, StdioMcpClient,
+};
 use srx_mcp::{
     JsonRpcControlRequest, JsonRpcRequest, JsonRpcResponse, McpControlMethod, McpError, McpMethod,
     StdioMcpTransport, decode_request_frame, encode_control_request_frame, encode_request_frame,
     encode_response_frame, read_bounded_ndjson_line, scrub_inbound_json_value,
 };
-#[cfg(unix)]
-use srx_mcp::{MCP_PROTOCOL_VERSION, McpServerSpec, StdioMcpClient};
 #[cfg(unix)]
 use srx_proto::ContentDigest;
 #[cfg(unix)]
@@ -24,7 +27,7 @@ use std::io::Read;
 #[cfg(unix)]
 use std::path::Path;
 #[cfg(unix)]
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const FAKE_SECRET: &str = "sk-1234567890abcdefghijklmnop";
 
@@ -472,4 +475,65 @@ fn stdio_client_rejects_world_writable_non_exec_and_invalid_env_or_args() {
     ));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn stdio_client_enforces_request_timeout_clamping_and_reaps_hanging_server() {
+    let sleep_path = ["/bin/sleep", "/usr/bin/sleep"]
+        .into_iter()
+        .find_map(|cand| fs::canonicalize(cand).ok())
+        .unwrap_or_else(|| panic!("expected system sleep binary on Unix"));
+    let sleep_hash = sha256_file(&sleep_path);
+    let spec = McpServerSpec {
+        server_id: "srv-hang".to_owned(),
+        binary_path: sleep_path.to_string_lossy().into_owned(),
+        expected_sha256: Some(sleep_hash),
+        args: vec!["30".to_owned()],
+        env_allowlist: Vec::new(),
+    };
+    let host_env = BTreeMap::new();
+
+    let mut client = StdioMcpClient::spawn(&spec, &host_env)
+        .unwrap_or_else(|e| panic!("spawn sleep server failed: {e}"));
+    assert_eq!(client.request_timeout(), DEFAULT_MCP_REQUEST_TIMEOUT);
+
+    client = client.with_request_timeout(Duration::from_millis(1));
+    assert_eq!(client.request_timeout(), MIN_MCP_REQUEST_TIMEOUT);
+    client = client.with_request_timeout(Duration::from_secs(9_999));
+    assert_eq!(client.request_timeout(), MAX_MCP_REQUEST_TIMEOUT);
+    client = client.with_request_timeout(Duration::from_millis(120));
+    assert_eq!(client.request_timeout(), Duration::from_millis(120));
+
+    let started = Instant::now();
+    let err = client
+        .initialize("srxd-test", "0.1.0")
+        .err()
+        .unwrap_or_else(|| panic!("hanging server must time out"));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "timeout took too long: {elapsed:?}"
+    );
+    match err {
+        McpError::TransportFailed { detail } => {
+            assert!(
+                detail.contains("timed out") && detail.contains("srv-hang"),
+                "unexpected timeout detail: {detail}"
+            );
+        }
+        other => panic!("expected TransportFailed timeout, got {other:?}"),
+    }
+
+    // Subsequent calls after timeout fail fast without hanging.
+    let second = client
+        .ping()
+        .err()
+        .unwrap_or_else(|| panic!("post-timeout ping must fail"));
+    assert!(matches!(second, McpError::TransportFailed { .. }));
+
+    // Shutdown after timeout is idempotent and does not block.
+    let _ = client
+        .shutdown()
+        .unwrap_or_else(|e| panic!("post-timeout shutdown failed: {e}"));
 }

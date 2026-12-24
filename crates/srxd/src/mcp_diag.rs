@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::{Component, Path};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MCP_CONFIG_FILENAME: &str = "mcp-servers.json";
 const MAX_MCP_CONFIG_BYTES: usize = 64 * 1024;
@@ -38,6 +38,8 @@ const MAX_MCP_CALL_RESULT_BYTES: usize = 64 * 1024;
 const MAX_MCP_GRANTS: usize = 512;
 const DEFAULT_GRANT_TTL_SECS: u64 = 3_600;
 const MAX_GRANT_TTL_SECS: u64 = 86_400;
+const MCP_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const REDACTED_PLAIN_MARKER: &str = "[REDACTED:SRX]";
 
 const FORBIDDEN_MCP_ENV_KEYS: &[&str] = &[
@@ -705,7 +707,7 @@ fn probe_single_entry(
     };
     let sha_hex = digest_to_hex(&expected_digest);
     let mut client = match StdioMcpClient::spawn(&spec, host_env) {
-        Ok(c) => c,
+        Ok(c) => c.with_request_timeout(MCP_PROBE_TIMEOUT),
         Err(err) => {
             return CachedServerDiag {
                 lifecycle: if entry_binary_present(entry) {
@@ -1374,9 +1376,11 @@ impl DaemonRuntime {
         }
 
         let host_env: BTreeMap<String, String> = std::env::vars().collect();
-        let mut client = StdioMcpClient::spawn(&spec, &host_env).map_err(|e| {
-            DaemonError::Io(scrub_bounded_prefix(&e.to_string(), MAX_MCP_ERROR_BYTES))
-        })?;
+        let mut client = StdioMcpClient::spawn(&spec, &host_env)
+            .map(|c| c.with_request_timeout(MCP_CALL_TIMEOUT))
+            .map_err(|e| {
+                DaemonError::Io(scrub_bounded_prefix(&e.to_string(), MAX_MCP_ERROR_BYTES))
+            })?;
         if let Err(err) = client.initialize("srxd", env!("CARGO_PKG_VERSION")) {
             let _ = client.shutdown();
             return Err(DaemonError::Io(scrub_bounded_prefix(

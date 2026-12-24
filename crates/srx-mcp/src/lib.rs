@@ -71,7 +71,8 @@ pub use skill::{
     validate_skill_id,
 };
 pub use stdio::{
-    MCP_PROTOCOL_VERSION, StdioMcpClient, StdioMcpTransport, check_outbound_json_secrets,
+    DEFAULT_MCP_REQUEST_TIMEOUT, MAX_MCP_REQUEST_TIMEOUT, MCP_PROTOCOL_VERSION,
+    MIN_MCP_REQUEST_TIMEOUT, StdioMcpClient, StdioMcpTransport, check_outbound_json_secrets,
     read_bounded_ndjson_line, scrub_inbound_json_value, verify_pinned_stdio_binary,
 };
 pub use wire::{
