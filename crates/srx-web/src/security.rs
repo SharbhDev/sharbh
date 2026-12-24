@@ -64,27 +64,59 @@ impl Default for WebSecurityConfig {
     }
 }
 
+fn is_bidi_or_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+fn is_valid_bind_port(port: &str) -> bool {
+    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+}
+
+fn is_valid_bind_hostname(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && !host.starts_with('-')
+        && !host.ends_with('-')
+        && !host.contains("..")
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
 /// Returns `true` when `bind` targets a loopback address (`127.0.0.1`, `::1`, or `localhost`).
 pub fn is_loopback_bind(bind: &str) -> bool {
     if let Ok(addr) = bind.parse::<SocketAddr>() {
         return addr.ip().is_loopback();
     }
     if let Some((host, port)) = bind.rsplit_once(':')
-        && port.parse::<u16>().is_ok()
+        && is_valid_bind_port(port)
     {
-        let bare = host.trim_matches(['[', ']']);
-        return bare.eq_ignore_ascii_case("localhost") || bare == "127.0.0.1" || bare == "::1";
+        return host.eq_ignore_ascii_case("localhost");
     }
     false
 }
 
 /// Validates the complete server configuration fail-closed before binding sockets.
 pub fn validate_config(cfg: &WebSecurityConfig) -> Result<(), WebError> {
-    let valid_bind = cfg.bind.parse::<SocketAddr>().is_ok()
-        || cfg
-            .bind
-            .rsplit_once(':')
-            .is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok());
+    let clean_chars = !cfg
+        .bind
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || is_bidi_or_invisible(c));
+    let valid_bind = clean_chars
+        && (cfg.bind.parse::<SocketAddr>().is_ok()
+            || cfg
+                .bind
+                .rsplit_once(':')
+                .is_some_and(|(h, p)| is_valid_bind_hostname(h) && is_valid_bind_port(p)));
     if !valid_bind {
         return Err(WebError::BadRequest(format!(
             "Invalid bind address '{}'.",
@@ -238,10 +270,14 @@ pub fn mint_signed_ticket(
         ));
     }
     if let Some(ref hint) = relay_hint
-        && (hint.len() > MAX_RELAY_URL_BYTES || hint.chars().any(char::is_control))
+        && (hint.len() > MAX_RELAY_URL_BYTES
+            || hint
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || is_bidi_or_invisible(c)))
     {
         return Err(WebError::PairingTicketRejected(
-            "relay_hint exceeds 512 bytes or contains control characters.".to_owned(),
+            "relay_hint exceeds 512 bytes or contains whitespace, control, or BiDi characters."
+                .to_owned(),
         ));
     }
     let tid_full = derive_ephemeral_bytes(b"ticket_id", seed_counter);
@@ -712,5 +748,41 @@ mod tests {
         ticket.host_sig = auth.host_key.sign(&msg).to_bytes();
         let err = auth.claim_ticket(&ticket, "127.0.0.1", None, now).err();
         assert_eq!(err.as_ref().map(WebError::code), Some("SRX-WEB-E02"));
+    }
+
+    #[test]
+    fn bind_and_relay_hint_validation_rejects_malformed_brackets_signed_ports_and_bidi() {
+        assert!(is_loopback_bind("127.0.0.1:0"));
+        assert!(is_loopback_bind("[::1]:8443"));
+        assert!(is_loopback_bind("localhost:8443"));
+        for bad in [
+            "[[localhost]]:8443",
+            "localhost:+8443",
+            "127.0.0.1:+8443",
+            "0.0.0.0\r\nfoo:8443",
+            "localhost\u{202E}:8443",
+        ] {
+            assert!(!is_loopback_bind(bad), "loopback must reject: {bad:?}");
+            let cfg = WebSecurityConfig {
+                bind: bad.to_owned(),
+                allow_remote: true,
+                ..WebSecurityConfig::default()
+            };
+            assert!(
+                validate_config(&cfg).is_err(),
+                "validate_config must reject: {bad:?}"
+            );
+        }
+
+        let mut auth = WebAuthState::new();
+        let now = system_now_ns();
+        assert!(
+            auth.mint_ticket(60, Some("https://relay.dev/\u{202E}x".to_owned()), now)
+                .is_err()
+        );
+        assert!(
+            auth.mint_ticket(60, Some("https://relay.dev/a b".to_owned()), now)
+                .is_err()
+        );
     }
 }
