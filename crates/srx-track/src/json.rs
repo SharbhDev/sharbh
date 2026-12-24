@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 pub const MAX_JSON_INPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -334,6 +335,7 @@ impl<'a> Parser<'a> {
     fn parse_object(&mut self, depth: usize) -> Result<JsonValue, String> {
         self.pos += 1; // '{'
         let mut entries = Vec::new();
+        let mut seen = HashSet::new();
         self.skip_ws();
         if self.peek() == Some(b'}') {
             self.pos += 1;
@@ -345,15 +347,15 @@ impl<'a> Parser<'a> {
                 return Err(format!("expected object key string at offset {}", self.pos));
             }
             let key = self.parse_string()?;
+            if !seen.insert(key.clone()) {
+                return Err(format!("duplicate object key '{key}'"));
+            }
             self.skip_ws();
             if self.peek() != Some(b':') {
                 return Err(format!("expected ':' after key at offset {}", self.pos));
             }
             self.pos += 1;
             let val = self.parse_value(depth)?;
-            if entries.iter().any(|(k, _)| k == &key) {
-                return Err(format!("duplicate object key '{key}'"));
-            }
             entries.push((key, val));
             self.skip_ws();
             match self.peek() {
@@ -459,6 +461,12 @@ impl<'a> Parser<'a> {
             .input
             .get(self.pos..end)
             .ok_or_else(|| format!("truncated \\u escape at offset {}", self.pos))?;
+        if !slice.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!(
+                "invalid hex escape '\\u{slice}' at offset {}",
+                self.pos
+            ));
+        }
         let val = u16::from_str_radix(slice, 16)
             .map_err(|_| format!("invalid hex escape '\\u{slice}' at offset {}", self.pos))?;
         self.pos = end;
@@ -533,5 +541,34 @@ impl<'a> Parser<'a> {
             return Err(format!("non-finite number '{raw}' at offset {start}"));
         }
         Ok(JsonValue::Number(f))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rejects_signed_hex_escape_and_duplicate_keys() {
+        assert!(JsonValue::parse("\"\\u+041\"").is_err());
+        assert!(JsonValue::parse("\"\\u-041\"").is_err());
+        assert_eq!(
+            JsonValue::parse("\"\\u0041\"").ok(),
+            Some(JsonValue::String("A".to_owned()))
+        );
+        assert!(JsonValue::parse("{\"a\":1,\"a\":2}").is_err());
+
+        let mut large = String::from("{");
+        for i in 0..2000 {
+            if i > 0 {
+                large.push(',');
+            }
+            let _ = write!(large, "\"k{i}\":{i}");
+        }
+        large.push('}');
+        let Ok(JsonValue::Object(entries)) = JsonValue::parse(&large) else {
+            panic!("expected 2000-key JSON object to parse");
+        };
+        assert_eq!(entries.len(), 2000);
     }
 }
