@@ -9,7 +9,125 @@ const PROBE_CMD_TIMEOUT: Duration = Duration::from_secs(5);
 const METADATA_CMD_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_METADATA_STDOUT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CMD_STDERR_BYTES: usize = 256 * 1024;
+const MAX_ABOUT_TOML_BYTES: u64 = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const UNIX_O_NOFOLLOW: i32 = 0o100000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0o400000;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0o4000;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn ensure_regular_non_symlink(path: &Path, label: &str) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Missing {label}: {} ({e})", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "Refusing symlink or non-regular {label}: {}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let meta =
+        fs::symlink_metadata(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "Refusing symlink or non-regular file {}",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| format!("Cannot stat {}: {e}", path.display()))?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!(
+            "Opened path {} is not a regular file",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (fmeta.dev(), fmeta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(format!(
+                "Path {} changed between stat and open",
+                path.display()
+            ));
+        }
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "File {} exceeds {max_bytes} byte cap",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("File {} is not valid UTF-8: {e}", path.display()))
+}
 
 struct BoundedCommandOutput {
     status: ExitStatus,
@@ -168,8 +286,7 @@ fn is_valid_env_var_name(name: &str) -> bool {
 /// Validates `about.toml` accepted licenses strictly against Sharbh's SPDX allowlist.
 pub fn audit_about_toml(repo_root: &Path) -> Result<Vec<String>, String> {
     let about_path = repo_root.join("about.toml");
-    let text = fs::read_to_string(&about_path)
-        .map_err(|e| format!("Cannot read {}: {e}", about_path.display()))?;
+    let text = read_regular_utf8_capped(&about_path, MAX_ABOUT_TOML_BYTES)?;
     let mut in_accepted = false;
     let mut closed = false;
     let mut found_accepted = Vec::new();
@@ -479,21 +596,9 @@ pub fn verify_release_attestation_in_dir(
     let sbom_path = out_dir.join(format!("sharbh-v{version}.cdx.json"));
     let bundle_path = out_dir.join(format!("sharbh-v{version}.attestation.dsse.json"));
     let sums_path = out_dir.join("SHA256SUMS");
-    if !sbom_path.is_file() {
-        return Err(format!("Missing release SBOM: {}", sbom_path.display()));
-    }
-    if !bundle_path.is_file() {
-        return Err(format!(
-            "Missing release DSSE attestation: {}",
-            bundle_path.display()
-        ));
-    }
-    if !sums_path.is_file() {
-        return Err(format!(
-            "Missing release SHA256SUMS: {}",
-            sums_path.display()
-        ));
-    }
+    ensure_regular_non_symlink(&sbom_path, "release SBOM")?;
+    ensure_regular_non_symlink(&bundle_path, "release DSSE attestation")?;
+    ensure_regular_non_symlink(&sums_path, "release SHA256SUMS")?;
     let status = Command::new("cargo")
         .current_dir(repo_root)
         .args([
@@ -566,5 +671,33 @@ mod tests {
             elapsed < Duration::from_secs(5),
             "bounded command timeout took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn audit_about_toml_accepts_regular_and_rejects_symlink() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let name = format!("srx-xtask-attest-about-{}-{nanos}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = fs::create_dir_all(&dir);
+        let about = dir.join("about.toml");
+        let _ = fs::write(&about, "accepted = [\"MIT\", \"Apache-2.0\"]\n");
+
+        let ok = audit_about_toml(&dir);
+        assert!(ok.is_ok(), "expected regular about.toml ok: {ok:?}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real = dir.join("real.toml");
+            let _ = fs::rename(&about, &real);
+            let _ = symlink(&real, &about);
+            let sym = audit_about_toml(&dir);
+            assert!(sym.is_err(), "expected symlinked about.toml to be rejected");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
