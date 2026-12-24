@@ -21,12 +21,17 @@ use srx_proto::{
 use srx_store::{DiffAnnotationRow, SessionNodeRow, SessionRow};
 use srx_sys::{OsClock, SystemClock};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 /// Maximum prompt text accepted by `CMD_CHAT_PROMPT` (`256 KiB`).
 const MAX_CHAT_PROMPT_BYTES: usize = 256 * 1024;
+/// Maximum persisted OpenCode state JSON size (`16 MiB`).
+const MAX_STATE_JSON_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum persisted OpenCode chat CAS payload size (`4 MiB`).
+const MAX_CHAT_CAS_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum diff comment body (`16 KiB`).
 const MAX_DIFF_COMMENT_BYTES: usize = 16 * 1024;
 /// Maximum pinned sessions per workspace.
@@ -184,10 +189,101 @@ fn to_session_record(row: SessionRow) -> ChatSessionRecord {
     }
 }
 
-fn write_state_json<T: Serialize>(path: &Path, value: &T) -> Result<(), DaemonError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| DaemonError::Io(e.to_string()))?;
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
     }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn ensure_non_symlink_dir(dir: &Path) -> Result<(), DaemonError> {
+    if let Ok(meta) = fs::symlink_metadata(dir)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(DaemonError::Io(format!(
+            "refusing symlink or non-directory path: {}",
+            dir.display()
+        )));
+    }
+    fs::create_dir_all(dir).map_err(|e| DaemonError::Io(e.to_string()))?;
+    let meta = fs::symlink_metadata(dir).map_err(|e| DaemonError::Io(e.to_string()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(DaemonError::Io(format!(
+            "refusing symlink or non-directory path: {}",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+fn write_atomic_0600_nofollow(path: &Path, bytes: &[u8]) -> Result<(), DaemonError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| DaemonError::Io("missing parent directory for state file".to_owned()))?;
+    ensure_non_symlink_dir(parent)?;
     if let Ok(meta) = fs::symlink_metadata(path)
         && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
@@ -196,29 +292,119 @@ fn write_state_json<T: Serialize>(path: &Path, value: &T) -> Result<(), DaemonEr
             path.display()
         )));
     }
-    let tmp = path.with_extension("tmp");
-    let bytes = serde_json::to_vec_pretty(value).map_err(|e| DaemonError::Io(e.to_string()))?;
-    fs::write(&tmp, bytes).map_err(|e| DaemonError::Io(e.to_string()))?;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("opencode-state");
+    let tmp = parent.join(format!(".{name}.tmp.{}", uuid::Uuid::now_v7().simple()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(unix_o_nofollow() | unix_o_nonblock());
     }
-    fs::rename(&tmp, path).map_err(|e| DaemonError::Io(e.to_string()))
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| DaemonError::Io(e.to_string()))?;
+    if let Err(err) = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|e| DaemonError::Io(e.to_string()))
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    drop(file);
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(DaemonError::Io(err.to_string()));
+    }
+    Ok(())
 }
 
-fn read_state_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Result<T, DaemonError> {
-    if !path.exists() {
-        return Ok(T::default());
-    }
-    let meta = fs::symlink_metadata(path).map_err(|e| DaemonError::Io(e.to_string()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+fn read_regular_nofollow_capped(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Option<Vec<u8>>, DaemonError> {
+    let pre_meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(DaemonError::Io(e.to_string())),
+    };
+    if pre_meta.file_type().is_symlink() || !pre_meta.file_type().is_file() {
         return Err(DaemonError::Io(format!(
             "refusing symlink state file: {}",
             path.display()
         )));
     }
-    let bytes = fs::read(path).map_err(|e| DaemonError::Io(e.to_string()))?;
+    if pre_meta.len() > max_bytes {
+        return Err(DaemonError::Io(format!(
+            "state file exceeds {max_bytes} bytes: {}",
+            path.display()
+        )));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(DaemonError::Io(e.to_string())),
+    };
+    let opened_meta = file
+        .metadata()
+        .map_err(|e| DaemonError::Io(e.to_string()))?;
+    if !opened_meta.file_type().is_file() {
+        return Err(DaemonError::Io(format!(
+            "refusing non-regular state file: {}",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened_meta.dev(), opened_meta.ino()) != (pre_meta.dev(), pre_meta.ino()) {
+            return Err(DaemonError::Io(format!(
+                "state file changed between stat and open: {}",
+                path.display()
+            )));
+        }
+    }
+    if opened_meta.len() > max_bytes {
+        return Err(DaemonError::Io(format!(
+            "state file exceeds {max_bytes} bytes: {}",
+            path.display()
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| DaemonError::Io(e.to_string()))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(DaemonError::Io(format!(
+            "state file grew past {max_bytes} bytes during read: {}",
+            path.display()
+        )));
+    }
+    Ok(Some(bytes))
+}
+
+fn write_state_json<T: Serialize>(path: &Path, value: &T) -> Result<(), DaemonError> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| DaemonError::Io(e.to_string()))?;
+    write_atomic_0600_nofollow(path, &bytes)
+}
+
+fn read_state_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Result<T, DaemonError> {
+    let Some(bytes) = read_regular_nofollow_capped(path, MAX_STATE_JSON_BYTES)? else {
+        return Ok(T::default());
+    };
     serde_json::from_slice(&bytes).map_err(|e| DaemonError::Io(e.to_string()))
 }
 
@@ -247,26 +433,45 @@ impl DaemonRuntime {
         let raw = serde_json::to_vec(payload).map_err(|e| DaemonError::Io(e.to_string()))?;
         let digest = sha256_bytes(&raw);
         let dir = self.chat_cas_dir();
-        fs::create_dir_all(&dir).map_err(|e| DaemonError::Io(e.to_string()))?;
-        let path = dir.join(format!("{}.json", hex_encode(&digest)));
-        if !path.exists() {
-            fs::write(&path, &raw).map_err(|e| DaemonError::Io(e.to_string()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-            }
+        ensure_non_symlink_dir(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
         }
+        let path = dir.join(format!("{}.json", hex_encode(&digest)));
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => {
+                return Ok(digest);
+            }
+            Ok(_) => {
+                return Err(DaemonError::Io(format!(
+                    "refusing symlink or non-regular chat-cas entry: {}",
+                    path.display()
+                )));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(DaemonError::Io(e.to_string())),
+        }
+        write_atomic_0600_nofollow(&path, &raw)?;
         Ok(digest)
     }
 
     fn read_chat_cas(&self, digest: &[u8; 32]) -> StoredNodePayload {
-        let path = self
-            .chat_cas_dir()
-            .join(format!("{}.json", hex_encode(digest)));
-        if let Ok(meta) = fs::symlink_metadata(&path)
-            && meta.file_type().is_file()
-            && let Ok(bytes) = fs::read(&path)
+        let dir = self.chat_cas_dir();
+        if fs::symlink_metadata(&dir)
+            .is_ok_and(|m| m.file_type().is_symlink() || !m.file_type().is_dir())
+        {
+            return StoredNodePayload {
+                role: "system".to_owned(),
+                content: "[cas-payload-unavailable]".to_owned(),
+                model_id: None,
+                reasoning: None,
+            };
+        }
+        let path = dir.join(format!("{}.json", hex_encode(digest)));
+        if let Ok(Some(bytes)) = read_regular_nofollow_capped(&path, MAX_CHAT_CAS_BYTES)
+            && sha256_bytes(&bytes) == *digest
             && let Ok(payload) = serde_json::from_slice::<StoredNodePayload>(&bytes)
         {
             return payload;
@@ -1708,6 +1913,83 @@ mod tests {
             }),
             Err(DaemonError::BadRequest(_))
         ));
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn opencode_state_and_cas_io_enforce_cap_symlinks_and_digest() -> Result<(), DaemonError> {
+        let tmp = std::env::temp_dir().join(format!(
+            "srxd-opencode-io-hardening-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        fs::create_dir_all(&tmp).map_err(|e| DaemonError::Io(e.to_string()))?;
+
+        let state_path = tmp.join("machines.json");
+        let items = vec!["alpha".to_owned(), "beta".to_owned()];
+        write_state_json(&state_path, &items)?;
+        let loaded: Vec<String> = read_state_json(&state_path)?;
+        assert_eq!(loaded, items);
+
+        // No leftover temp files remain after atomic write.
+        let leftover_tmp = fs::read_dir(&tmp)
+            .map_err(|e| DaemonError::Io(e.to_string()))?
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().contains(".tmp."));
+        assert!(!leftover_tmp);
+
+        // Bounded reader enforces cap.
+        let oversized = tmp.join("oversized.json");
+        fs::write(&oversized, vec![b'a'; 256]).map_err(|e| DaemonError::Io(e.to_string()))?;
+        assert!(read_regular_nofollow_capped(&oversized, 64).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let mode = fs::symlink_metadata(&state_path)
+                .map_err(|e| DaemonError::Io(e.to_string()))?
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+
+            let link = tmp.join("link.json");
+            symlink(&state_path, &link).map_err(|e| DaemonError::Io(e.to_string()))?;
+            assert!(read_state_json::<Vec<String>>(&link).is_err());
+            assert!(write_state_json(&link, &items).is_err());
+        }
+
+        // CAS reader rejects tampered payloads whose SHA-256 no longer matches the key.
+        let ws = tmp.join("ws");
+        let st = tmp.join("state");
+        fs::create_dir_all(&ws).map_err(|e| DaemonError::Io(e.to_string()))?;
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(st, ws))?;
+        let payload = StoredNodePayload {
+            role: "user".to_owned(),
+            content: "authentic".to_owned(),
+            model_id: None,
+            reasoning: None,
+        };
+        let digest = rt.write_chat_cas(&payload)?;
+        assert_eq!(rt.read_chat_cas(&digest).content, "authentic");
+
+        let cas_path = rt
+            .chat_cas_dir()
+            .join(format!("{}.json", hex_encode(&digest)));
+        let tampered = StoredNodePayload {
+            role: "user".to_owned(),
+            content: "tampered".to_owned(),
+            model_id: None,
+            reasoning: None,
+        };
+        let tampered_bytes =
+            serde_json::to_vec(&tampered).map_err(|e| DaemonError::Io(e.to_string()))?;
+        fs::write(&cas_path, tampered_bytes).map_err(|e| DaemonError::Io(e.to_string()))?;
+        assert_eq!(
+            rt.read_chat_cas(&digest).content,
+            "[cas-payload-unavailable]"
+        );
 
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
