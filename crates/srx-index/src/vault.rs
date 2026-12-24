@@ -18,6 +18,51 @@ pub const MAX_VAULT_TURNS_PER_FILE: usize = 2_048;
 pub const MAX_VAULT_SNIPPET_BYTES: usize = 256;
 const MAX_VAULT_SOURCE_TOOL_BYTES: usize = 64;
 const MAX_VAULT_SESSION_KEY_BYTES: usize = 128;
+const MAX_VAULT_JSON_DEPTH: usize = 64;
+
+const fn is_vault_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+fn json_depth_within_cap(bytes: &[u8], max_depth: usize) -> bool {
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for &b in bytes {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' | b'[' => {
+                depth = depth.saturating_add(1);
+                if depth > max_depth {
+                    return false;
+                }
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    true
+}
 
 fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
@@ -320,7 +365,7 @@ fn strip_vault_controls(raw: &str) -> String {
     raw.chars()
         .filter(|&c| {
             let is_bad_ctrl = c != '\n' && c != '\t' && c.is_control();
-            !is_bidi_override(c) && !is_bad_ctrl
+            !is_bidi_override(c) && !is_vault_invisible(c) && !is_bad_ctrl
         })
         .collect()
 }
@@ -336,13 +381,16 @@ fn redact_bearer_tokens(input: &str) -> (String, u32) {
         let found = rest
             .as_bytes()
             .windows(7)
-            .position(|w| w.eq_ignore_ascii_case(b"bearer "));
+            .position(|w| w[..6].eq_ignore_ascii_case(b"bearer") && matches!(w[6], b' ' | b'\t'));
         let Some(rel) = found else {
             out.push_str(rest);
             break;
         };
         let abs = cursor + rel;
-        let tok_start = abs + 7;
+        let mut tok_start = abs + 6;
+        while tok_start < bytes.len() && matches!(bytes[tok_start], b' ' | b'\t') {
+            tok_start += 1;
+        }
         let mut tok_end = tok_start;
         while tok_end < bytes.len()
             && (bytes[tok_end].is_ascii_alphanumeric()
@@ -461,6 +509,7 @@ fn extract_raw_turns(text: &str) -> Vec<String> {
 
     // 1. Try single JSON document (array, messages/chat_messages object, or ChatGPT mapping).
     if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && json_depth_within_cap(trimmed.as_bytes(), MAX_VAULT_JSON_DEPTH)
         && let Ok(val) = serde_json::from_str::<Value>(trimmed)
     {
         let mut turns = Vec::new();
@@ -512,6 +561,7 @@ fn extract_raw_turns(text: &str) -> Vec<String> {
     for line in text.lines() {
         let lt = line.trim();
         if lt.starts_with('{')
+            && json_depth_within_cap(lt.as_bytes(), MAX_VAULT_JSON_DEPTH)
             && let Ok(val) = serde_json::from_str::<Value>(lt)
         {
             saw_json_line = true;
@@ -626,4 +676,44 @@ pub fn parse_external_conversation_bytes(
         });
     }
     Ok((records, redactions))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrub_vault_text_redacts_multi_space_tab_and_zero_width_split_secrets() {
+        let (clean1, c1) = scrub_vault_text("Authorization: Bearer   eyJhbGciOiJIUzI1NiJ9");
+        assert!(c1 >= 1);
+        assert!(!clean1.contains("eyJhbGciOiJIUzI1NiJ9"), "got {clean1}");
+
+        let (clean2, c2) = scrub_vault_text("Authorization: Bearer\teyJhbGciOiJIUzI1NiJ9");
+        assert!(c2 >= 1);
+        assert!(!clean2.contains("eyJhbGciOiJIUzI1NiJ9"), "got {clean2}");
+
+        let split_gh = format!(
+            "{}\u{200B}{}",
+            "ghp_", "abcdefghijklmnopqrstuvwxyz0123456789"
+        );
+        let (clean3, c3) = scrub_vault_text(&split_gh);
+        assert!(c3 >= 1);
+        assert!(
+            !clean3.contains("abcdefghijklmnopqrstuvwxyz0123456789"),
+            "got {clean3}"
+        );
+    }
+
+    #[test]
+    fn json_depth_cap_rejects_deeply_nested_vault_input() {
+        let deep = format!(
+            "{}1{}",
+            "[".repeat(MAX_VAULT_JSON_DEPTH + 4),
+            "]".repeat(MAX_VAULT_JSON_DEPTH + 4)
+        );
+        assert!(!json_depth_within_cap(
+            deep.as_bytes(),
+            MAX_VAULT_JSON_DEPTH
+        ));
+    }
 }
