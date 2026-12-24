@@ -144,6 +144,7 @@ fn validate_upstream_path(path: &str) -> Result<&str, LlmError> {
     if path.is_empty()
         || path.len() > MAX_UPSTREAM_PATH_BYTES
         || !path.starts_with('/')
+        || path.starts_with("//")
         || path.contains("..")
         || path.contains(['?', '#', '\\'])
         || path
@@ -366,9 +367,11 @@ impl HyperLocalClient {
         traceparent: Option<&str>,
     ) -> Result<hyper::Response<hyper::body::Incoming>, LlmError> {
         reject_control_chars(path, "request path")?;
-        if !path.starts_with('/') || path.chars().any(char::is_whitespace) {
+        if !path.starts_with('/') || path.starts_with("//") || path.chars().any(char::is_whitespace)
+        {
             return Err(LlmError::TransportFailed {
-                detail: "request path must start with '/' and contain no whitespace".to_owned(),
+                detail: "request path must start with a single '/' and contain no whitespace"
+                    .to_owned(),
             });
         }
         if let Some(h) = host_override {
@@ -402,6 +405,16 @@ impl HyperLocalClient {
                 format!("sharbh-srx/{}", env!("CARGO_PKG_VERSION")),
             );
             if let Some(req_id) = request_id {
+                reject_control_chars(req_id, "x-request-id")?;
+                if req_id.is_empty()
+                    || req_id
+                        .chars()
+                        .any(|c| c.is_whitespace() || is_bidi_override(c))
+                {
+                    return Err(LlmError::TransportFailed {
+                        detail: "x-request-id contains whitespace or BiDi characters".to_owned(),
+                    });
+                }
                 builder = builder.header("x-request-id", req_id);
             }
         }
@@ -1353,5 +1366,32 @@ fn parse_ollama_usage(val: &serde_json::Value) -> LlmUsage {
         output_tokens,
         cache_miss_reason: None,
         estimated_usd_micros: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_upstream_path_rejects_protocol_relative_and_traversal() {
+        assert_eq!(
+            validate_upstream_path("/v1/chat/completions").ok(),
+            Some("/v1/chat/completions")
+        );
+        for bad in [
+            "",
+            "//evil.example/v1/chat",
+            "/v1/../secret",
+            "/v1/chat?x=1",
+            "/v1/chat#frag",
+            "/v1\\chat",
+            "/v1/chat\u{202E}",
+        ] {
+            assert!(
+                validate_upstream_path(bad).is_err(),
+                "upstream_path must reject: {bad:?}"
+            );
+        }
     }
 }
