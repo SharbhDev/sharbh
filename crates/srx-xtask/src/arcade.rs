@@ -1,6 +1,227 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const ARCADE_CMD_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_ARCADE_WALK_DEPTH: usize = 64;
+const MAX_ARCADE_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_ARCADE_WASM_BYTES: u64 = 16 * 1024 * 1024;
+static ARCADE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn run_command_status_bounded(
+    cmd: &mut Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<(), String> {
+    cmd.stdin(Stdio::null());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn {label}: {e}"))?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(format!("{label} failed (exit status {status})."));
+            }
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "{label} timed out after {}s.",
+                        timeout.as_secs().max(1)
+                    ));
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Failed waiting for {label}: {e}"));
+            }
+        }
+    }
+}
+
+fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let meta =
+        fs::symlink_metadata(path).map_err(|e| format!("Cannot stat {}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "Refusing symlink or non-regular file: {}",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| format!("Cannot stat {}: {e}", path.display()))?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!(
+            "Opened path is not a regular file: {}",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (fmeta.dev(), fmeta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(format!(
+                "Path changed between stat and open: {}",
+                path.display()
+            ));
+        }
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "File {} exceeds {max_bytes} byte limit.",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let bytes = read_regular_bytes_capped(path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| format!("Non-UTF-8 file {}: {e}", path.display()))
+}
+
+fn copy_regular_atomic_nofollow(src: &Path, dst: &Path, max_bytes: u64) -> Result<(), String> {
+    let bytes = read_regular_bytes_capped(src, max_bytes)?;
+    match fs::symlink_metadata(dst) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            return Err(format!(
+                "Refusing to overwrite symlink or non-regular destination: {}",
+                dst.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot stat {}: {e}", dst.display())),
+    }
+    let seq = ARCADE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        ".{}.tmp.{}.{seq}",
+        dst.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("artifact"),
+        std::process::id()
+    );
+    let tmp_path = dst.with_file_name(tmp_name);
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow());
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("Failed creating temp file {}: {e}", tmp_path.display()))?;
+    if let Err(e) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed writing {}: {e}", tmp_path.display()));
+    }
+    drop(file);
+    fs::rename(&tmp_path, dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!(
+            "Failed renaming {} to {}: {e}",
+            tmp_path.display(),
+            dst.display()
+        )
+    })
+}
 
 /// Hard non-test SLOC ceiling for M1 and M2 combined (`srx-arcade` + `srx-arcade-sys`).
 pub const ARCADE_MAX_SLOC: usize = 2_500;
@@ -79,12 +300,11 @@ fn cmd_build(repo_root: &Path, out_dir: PathBuf) -> Result<(), String> {
             build_cmd.env("RUSTC", rustc);
         }
     }
-    let status = build_cmd
-        .status()
-        .map_err(|e| format!("Failed to run cargo build for srx-arcade-sys: {e}"))?;
-    if !status.success() {
-        return Err("cargo build for srx-arcade-sys (wasm32-unknown-unknown) failed.".to_owned());
-    }
+    run_command_status_bounded(
+        &mut build_cmd,
+        ARCADE_CMD_TIMEOUT,
+        "cargo build for srx-arcade-sys (wasm32-unknown-unknown)",
+    )?;
 
     let built_wasm = repo_root
         .join("crates/srx-arcade-sys/target/wasm32-unknown-unknown/release/srx_arcade_sys.wasm");
@@ -95,16 +315,11 @@ fn cmd_build(repo_root: &Path, out_dir: PathBuf) -> Result<(), String> {
         ));
     }
     let staged_wasm = out_dir.join("srx_arcade.wasm");
-    fs::copy(&built_wasm, &staged_wasm).map_err(|e| {
-        format!(
-            "Failed to copy {} to {}: {e}",
-            built_wasm.display(),
-            staged_wasm.display()
-        )
-    })?;
+    copy_regular_atomic_nofollow(&built_wasm, &staged_wasm, MAX_ARCADE_WASM_BYTES)?;
 
     let staged_boot = out_dir.join("boot.js");
-    let status = Command::new(&cargo)
+    let mut boot_cmd = Command::new(&cargo);
+    boot_cmd
         .args([
             "run",
             "--quiet",
@@ -114,12 +329,12 @@ fn cmd_build(repo_root: &Path, out_dir: PathBuf) -> Result<(), String> {
             "--out",
             &staged_boot.to_string_lossy(),
         ])
-        .current_dir(repo_root)
-        .status()
-        .map_err(|e| format!("Failed to run srx-arcade boot emitter: {e}"))?;
-    if !status.success() {
-        return Err("srx-arcade boot.js emitter failed.".to_owned());
-    }
+        .current_dir(repo_root);
+    run_command_status_bounded(
+        &mut boot_cmd,
+        ARCADE_CMD_TIMEOUT,
+        "srx-arcade boot.js emitter",
+    )?;
 
     let wasm_len = fs::metadata(&staged_wasm).map(|m| m.len()).unwrap_or(0);
     let boot_len = fs::metadata(&staged_boot).map(|m| m.len()).unwrap_or(0);
@@ -158,12 +373,13 @@ fn cmd_check(repo_root: &Path, out_dir: PathBuf) -> Result<(), String> {
     }
 
     let shaders_path = repo_root.join("crates/srx-arcade/src/shaders.rs");
-    let glsl_bytes = if shaders_path.is_file() {
-        let src = fs::read_to_string(&shaders_path)
-            .map_err(|e| format!("Failed to read {}: {e}", shaders_path.display()))?;
-        estimate_glsl_bytes(&src)
-    } else {
-        0
+    let glsl_bytes = match fs::symlink_metadata(&shaders_path) {
+        Ok(_) => {
+            let src = read_regular_utf8_capped(&shaders_path, MAX_ARCADE_SOURCE_BYTES)?;
+            estimate_glsl_bytes(&src)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(format!("Failed to stat {}: {e}", shaders_path.display())),
     };
     if glsl_bytes > ARCADE_GLSL_MAX_BYTES {
         return Err(format!(
@@ -180,8 +396,21 @@ fn cmd_check(repo_root: &Path, out_dir: PathBuf) -> Result<(), String> {
 }
 
 fn count_dir_sloc(dir: &Path) -> Result<usize, String> {
-    if !dir.is_dir() {
-        return Ok(0);
+    count_dir_sloc_depth(dir, 0)
+}
+
+fn count_dir_sloc_depth(dir: &Path, depth: usize) -> Result<usize, String> {
+    if depth > MAX_ARCADE_WALK_DEPTH {
+        return Err(format!(
+            "Directory nesting exceeded {MAX_ARCADE_WALK_DEPTH} under {}",
+            dir.display()
+        ));
+    }
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => return Ok(0),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("Cannot stat {}: {e}", dir.display())),
     }
     let mut total = 0usize;
     let mut entries: Vec<_> = fs::read_dir(dir)
@@ -190,12 +419,17 @@ fn count_dir_sloc(dir: &Path) -> Result<usize, String> {
         .collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
-            total += count_dir_sloc(&path)?;
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            let text = fs::read_to_string(&path)
-                .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        if file_type.is_dir() {
+            total += count_dir_sloc_depth(&path, depth + 1)?;
+        } else if file_type.is_file() && path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            let text = read_regular_utf8_capped(&path, MAX_ARCADE_SOURCE_BYTES)?;
             total += count_rust_non_test_sloc(&text);
         }
     }
@@ -274,4 +508,85 @@ fn estimate_glsl_bytes(src: &str) -> usize {
         }
     }
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        copy_regular_atomic_nofollow, count_dir_sloc, read_regular_utf8_capped,
+        run_command_status_bounded,
+    };
+    use std::fs;
+    use std::process::Command;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    fn unique_test_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-arcade-test-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn count_dir_sloc_skips_symlinks_and_enforces_cap() {
+        let dir = unique_test_dir("sloc");
+        let rs = dir.join("lib.rs");
+        let _ = fs::write(&rs, "pub fn ok() -> bool {\n    true\n}\n");
+        #[cfg(unix)]
+        {
+            let cycle = dir.join("self_loop");
+            let _ = std::os::unix::fs::symlink(&dir, &cycle);
+        }
+        let sloc = count_dir_sloc(&dir).unwrap_or_else(|e| panic!("sloc failed: {e}"));
+        assert_eq!(sloc, 3);
+        assert!(read_regular_utf8_capped(&rs, 4).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_regular_atomic_nofollow_copies_and_rejects_symlink_dst() {
+        let dir = unique_test_dir("copy");
+        let src = dir.join("src.wasm");
+        let dst = dir.join("dst.wasm");
+        let _ = fs::write(&src, b"\0asm\x01\0\0\0");
+        assert!(copy_regular_atomic_nofollow(&src, &dst, 64).is_ok());
+        assert_eq!(fs::read(&dst).ok(), Some(b"\0asm\x01\0\0\0".to_vec()));
+        assert!(copy_regular_atomic_nofollow(&src, &dst, 4).is_err());
+
+        #[cfg(unix)]
+        {
+            let target = dir.join("target.txt");
+            let link = dir.join("link.wasm");
+            let _ = fs::write(&target, b"untouched");
+            let _ = std::os::unix::fs::symlink(&target, &link);
+            assert!(copy_regular_atomic_nofollow(&src, &link, 64).is_err());
+            assert_eq!(fs::read(&target).ok(), Some(b"untouched".to_vec()));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bounded_command_reaps_timed_out_child() {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("5");
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping", "-n", "6", "127.0.0.1", ">NUL"]);
+            c
+        };
+        let err = run_command_status_bounded(&mut cmd, Duration::from_millis(50), "sleep test");
+        assert!(err.is_err());
+    }
 }
