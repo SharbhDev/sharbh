@@ -2,7 +2,9 @@
 //!
 //! `srx-pqc-sys` stays outside root `Cargo.toml` members, `dispatch::TOOL_CRATES`, and Track B `sn`.
 
-use crate::sha256::{sha256_file, sha256_hex};
+use crate::sha256::sha256_file;
+#[cfg(unix)]
+use crate::sha256::sha256_hex;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
