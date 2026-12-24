@@ -1296,3 +1296,57 @@ fn work_wave_and_loop_tick_hardening_guards() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+/// Regression: a verify command that writes more than the 64 KiB capture cap must keep
+/// its real exit status. Before the fix, the runner dropped the pipe after the capped read.
+/// The child then died from `SIGPIPE` or saw `EPIPE`, and the runner reported a successful
+/// command as failed.
+#[cfg(unix)]
+#[test]
+fn work_wave_verify_keeps_exit_status_when_output_exceeds_capture_cap() {
+    use srx_agent::execute_work_wave_worker;
+    use srx_proto::{WorkTaskSpec, WorkWaveWorkerRequest};
+
+    let tmp = std::env::temp_dir().display().to_string();
+    let request = |key: &str, verify_cmd: &str| WorkWaveWorkerRequest {
+        run_id: [7u8; 16],
+        epic_key: "e-pipe".to_owned(),
+        wave_index: 0,
+        task: WorkTaskSpec {
+            key: key.to_owned(),
+            depends_on: Vec::new(),
+            owned_globs: vec!["crates/a/**".to_owned()],
+            verify_cmd: verify_cmd.to_owned(),
+        },
+        workspace_root: tmp.clone(),
+        dry_run: false,
+    };
+
+    // About 589 KB on stdout, far above the 64 KiB capture cap.
+    let big_stdout = execute_work_wave_worker(&request("t-big-stdout", "seq 1 100000"))
+        .unwrap_or_else(|e| panic!("big stdout: {e}"));
+    assert!(
+        big_stdout.passed,
+        "exit_code={} stderr={}",
+        big_stdout.exit_code, big_stdout.stderr_summary
+    );
+    assert_eq!(big_stdout.exit_code, 0);
+
+    // About 589 KB on stderr via a POSIX awk program; `>` inside single quotes is data.
+    let big_stderr = execute_work_wave_worker(&request(
+        "t-big-stderr",
+        "awk 'BEGIN{for(i=0;i<100000;i++) print i > \"/dev/stderr\"}'",
+    ))
+    .unwrap_or_else(|e| panic!("big stderr: {e}"));
+    assert!(big_stderr.passed, "exit_code={}", big_stderr.exit_code);
+    assert_eq!(big_stderr.exit_code, 0);
+
+    // The runner keeps a real non-zero status after large output and does not map it to -1.
+    let big_fail = execute_work_wave_worker(&request(
+        "t-big-fail",
+        "awk 'BEGIN{for(i=0;i<100000;i++) print i; exit 3}'",
+    ))
+    .unwrap_or_else(|e| panic!("big fail: {e}"));
+    assert!(!big_fail.passed);
+    assert_eq!(big_fail.exit_code, 3);
+}

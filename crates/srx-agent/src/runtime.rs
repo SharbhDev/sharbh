@@ -1816,12 +1816,23 @@ fn scrub_and_truncate_verify_output(raw: &[u8]) -> String {
     truncate_utf8_bytes(&cleaned, MAX_FAILURE_DIGEST_SUMMARY_BYTES)
 }
 
+/// Captures at most `cap` bytes from a child pipe and then drains the rest to a sink.
+///
+/// The pipe stays open until the child closes it. A child that writes more than `cap`
+/// bytes does not receive `SIGPIPE` or `EPIPE`, so its exit status stays real.
+fn capture_capped_stream<R: std::io::Read>(mut reader: R, cap: u64) -> Vec<u8> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let _ = reader.by_ref().take(cap).read_to_end(&mut buf);
+    let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    buf
+}
+
 fn run_bucket_d_verify(
     workspace_root: &std::path::Path,
     verify_cmd: &str,
     timeout: std::time::Duration,
 ) -> Result<(i32, String, String, u64), AgentError> {
-    use std::io::Read;
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
@@ -1853,18 +1864,10 @@ fn run_bucket_d_verify(
     })?;
 
     let stdout_handle = child.stdout.take().map(|stdout| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stdout.take(MAX_VERIFY_STREAM_BYTES).read_to_end(&mut buf);
-            buf
-        })
+        std::thread::spawn(move || capture_capped_stream(stdout, MAX_VERIFY_STREAM_BYTES))
     });
     let stderr_handle = child.stderr.take().map(|stderr| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stderr.take(MAX_VERIFY_STREAM_BYTES).read_to_end(&mut buf);
-            buf
-        })
+        std::thread::spawn(move || capture_capped_stream(stderr, MAX_VERIFY_STREAM_BYTES))
     });
 
     let deadline = start + timeout;
