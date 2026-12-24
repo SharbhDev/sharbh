@@ -15,9 +15,9 @@ use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_ROOT_BYTES: usize = 256 * 1024;
 const MAX_STATE_BYTES: usize = 64 * 1024;
@@ -27,6 +27,9 @@ const MAX_REDIRECT_HOST_BYTES: usize = 253;
 const MAX_REDIRECT_HOSTS: usize = 16;
 const MAX_PROXY_ERROR_CHARS: usize = 512;
 const MAX_PROXY_SUMMARY_BYTES: usize = 64 * 1024;
+const MAX_PROXY_STDERR_BYTES: usize = 64 * 1024;
+const HUB_PROXY_FETCH_TIMEOUT: Duration = Duration::from_secs(300);
+const HUB_PROXY_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const BEP52_BLOCK_BYTES: u32 = 16 * 1024;
 const MAX_WEBSEED_PIECE_BYTES: u32 = HUB_WEIGHT_CHUNK_BYTES;
 const MAX_WEBSEED_PIECES: usize = 1_048_576;
@@ -1367,6 +1370,85 @@ fn resolve_proxy_bin(explicit: Option<&Path>) -> Result<PathBuf, String> {
     Ok(PathBuf::from(bin_name))
 }
 
+struct BoundedProxyOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stdout_truncated: bool,
+}
+
+fn drain_bounded_stream<R: Read>(reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let cap = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    let _ = reader.take(cap).read_to_end(&mut buf);
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+        (buf, true)
+    } else {
+        (buf, false)
+    }
+}
+
+fn run_proxy_command_bounded(cmd: &mut Command) -> Result<BoundedProxyOutput, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout pipe missing".to_owned())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "stderr pipe missing".to_owned())?;
+    let stdout_handle =
+        std::thread::spawn(move || drain_bounded_stream(stdout_pipe, MAX_PROXY_SUMMARY_BYTES));
+    let stderr_handle =
+        std::thread::spawn(move || drain_bounded_stream(stderr_pipe, MAX_PROXY_STDERR_BYTES));
+
+    let deadline = Instant::now() + HUB_PROXY_FETCH_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!(
+                        "srx-proxy timed out after {}s",
+                        HUB_PROXY_FETCH_TIMEOUT.as_secs()
+                    ));
+                }
+                std::thread::sleep(HUB_PROXY_POLL_INTERVAL);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("wait failed: {e}"));
+            }
+        }
+    };
+    let (stdout, stdout_truncated) = stdout_handle
+        .join()
+        .map_err(|_| "stdout reader thread panicked".to_owned())?;
+    let (stderr, _) = stderr_handle
+        .join()
+        .map_err(|_| "stderr reader thread panicked".to_owned())?;
+    Ok(BoundedProxyOutput {
+        status,
+        stdout,
+        stderr,
+        stdout_truncated,
+    })
+}
+
 pub(crate) fn invoke_srx_proxy_hub_fetch(
     proxy_bin: Option<&Path>,
     spec_dir: &Path,
@@ -1409,13 +1491,11 @@ pub(crate) fn invoke_srx_proxy_hub_fetch(
         let _ = std::fs::remove_file(&spec_path);
         return Err(err);
     }
-    let output_res = Command::new(&bin)
-        .arg("--hub-fetch-json")
-        .arg(&spec_path)
-        .stdin(Stdio::null())
-        .output();
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--hub-fetch-json").arg(&spec_path);
+    let output_res = run_proxy_command_bounded(&mut cmd);
     let _ = std::fs::remove_file(&spec_path);
-    let output = output_res.map_err(|e| format!("failed to spawn {}: {e}", bin.display()))?;
+    let output = output_res.map_err(|e| format!("failed to run {}: {e}", bin.display()))?;
     if !output.status.success() {
         let raw_err = String::from_utf8_lossy(&output.stderr);
         let sanitized = crate::audit::sanitize_terminal_text(raw_err.trim());
@@ -1426,7 +1506,7 @@ pub(crate) fn invoke_srx_proxy_hub_fetch(
             clipped
         });
     }
-    if output.stdout.len() > MAX_PROXY_SUMMARY_BYTES {
+    if output.stdout_truncated || output.stdout.len() > MAX_PROXY_SUMMARY_BYTES {
         return Err(format!(
             "srx-proxy summary JSON exceeds {MAX_PROXY_SUMMARY_BYTES} byte limit ({} B)",
             output.stdout.len()
@@ -3944,5 +4024,16 @@ mod tests {
         for key_id in ["root-1", "themes-1", "skills-1", "policies-1", "evals-1"] {
             assert!(root.keys.contains_key(key_id), "missing key {key_id}");
         }
+    }
+
+    #[test]
+    fn drain_bounded_stream_caps_output_and_flags_truncation() {
+        let (exact, trunc_exact) = drain_bounded_stream(std::io::Cursor::new(b"{}"), 2);
+        assert_eq!(exact, b"{}");
+        assert!(!trunc_exact);
+
+        let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"{\"ok\":true}"), 4);
+        assert_eq!(capped, b"{\"ok");
+        assert!(trunc_over);
     }
 }
