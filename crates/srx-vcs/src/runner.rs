@@ -411,12 +411,110 @@ impl HardenedGitRunner {
     }
 }
 
+const MAX_GIT_CONFIG_BYTES: u64 = 256 * 1024;
+
+#[cfg(unix)]
+const fn unix_o_nofollow_flag() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock_flag() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
 fn read_regular_config_capped(path: &Path) -> Option<String> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > 256 * 1024 {
+    use std::io::Read as _;
+
+    let link_meta = std::fs::symlink_metadata(path).ok()?;
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
         return None;
     }
-    std::fs::read_to_string(path).ok()
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(unix_o_nofollow_flag() | unix_o_nonblock_flag());
+    }
+    let file = opts.open(path).ok()?;
+    let file_meta = file.metadata().ok()?;
+    if !file_meta.file_type().is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (file_meta.dev(), file_meta.ino()) != (link_meta.dev(), link_meta.ino()) {
+            return None;
+        }
+    }
+    let cap = MAX_GIT_CONFIG_BYTES.saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(cap).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_GIT_CONFIG_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 fn discover_local_filter_drivers(cwd: &Path) -> Vec<String> {
@@ -949,5 +1047,40 @@ const fn hex_nibble(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_regular_config_capped_enforces_cap_and_rejects_symlinks() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-vcs-runner-cfg-{}-{nanos}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let ok = dir.join("config");
+        let big = dir.join("big-config");
+        std::fs::write(&ok, "[filter \"lfs\"]\n\tclean = git-lfs clean\n")
+            .unwrap_or_else(|e| panic!("write ok: {e}"));
+        std::fs::write(&big, "x".repeat((MAX_GIT_CONFIG_BYTES as usize) + 64))
+            .unwrap_or_else(|e| panic!("write big: {e}"));
+
+        assert!(read_regular_config_capped(&ok).is_some());
+        assert!(read_regular_config_capped(&big).is_none());
+        assert!(read_regular_config_capped(&dir).is_none());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link-config");
+            std::os::unix::fs::symlink(&ok, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(read_regular_config_capped(&link).is_none());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
