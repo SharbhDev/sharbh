@@ -165,6 +165,7 @@ pub fn discover_repo(root: &Path, offline: bool, limit: usize) -> Result<Discove
             let max_size_arg = crate::refresh::MAX_API_RESPONSE_BYTES.to_string();
             let mut cmd = Command::new("curl");
             cmd.args([
+                "-q",
                 "-sS",
                 "-L",
                 "--proto",
@@ -175,6 +176,8 @@ pub fn discover_repo(root: &Path, offline: bool, limit: usize) -> Result<Discove
                 "5",
                 "--max-filesize",
                 &max_size_arg,
+                "--connect-timeout",
+                "10",
                 "--max-time",
                 "15",
                 "-f",
@@ -186,7 +189,14 @@ pub fn discover_repo(root: &Path, offline: bool, limit: usize) -> Result<Discove
                 cmd.args(["-H", &format!("If-None-Match: {t}")]);
             }
             cmd.args(["--", &url]);
-            match cmd.output() {
+            match crate::refresh::run_command_bounded(
+                &mut cmd,
+                None,
+                crate::refresh::HTTP_CMD_TIMEOUT,
+                crate::refresh::MAX_API_RESPONSE_LEN,
+                crate::refresh::MAX_STDERR_BYTES,
+                true,
+            ) {
                 Ok(out) if out.status.success() => {
                     let body = String::from_utf8_lossy(&out.stdout);
                     for repo in extract_all_github_repos(&body) {
@@ -212,7 +222,9 @@ pub fn discover_repo(root: &Path, offline: bool, limit: usize) -> Result<Discove
                 Ok(_) => report
                     .warnings
                     .push(format!("{}: failed to fetch README.md", src.id)),
-                Err(e) => report.warnings.push(format!("{}: {e}", src.id)),
+                Err(e) => report
+                    .warnings
+                    .push(format!("{}: {}", src.id, e.describe("curl"))),
             }
         }
     }
@@ -397,10 +409,17 @@ fn extract_relative_md_link(cell: &str) -> Option<String> {
 
 fn fetch_gh_json(endpoint: &str) -> Result<JsonValue, String> {
     crate::refresh::validate_github_endpoint(endpoint)?;
-    let out = Command::new("gh")
-        .args(["api", "--", endpoint])
-        .output()
-        .map_err(|e| format!("failed to run gh api: {e}"))?;
+    let mut cmd = Command::new("gh");
+    cmd.args(["api", "--", endpoint]);
+    let out = crate::refresh::run_command_bounded(
+        &mut cmd,
+        None,
+        crate::refresh::HTTP_CMD_TIMEOUT,
+        crate::refresh::MAX_API_RESPONSE_LEN,
+        crate::refresh::MAX_STDERR_BYTES,
+        true,
+    )
+    .map_err(|e| e.describe("gh api"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
     }

@@ -8,14 +8,191 @@ use crate::model::{
 use crate::queue::TierFilter;
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// Maximum response body size accepted from GitHub API / raw README fetches (`8 MiB`).
 pub const MAX_API_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_API_RESPONSE_LEN: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_DOSSIER_FILE_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_STDERR_BYTES: usize = 64 * 1024;
+const MAX_AUTH_STDOUT_BYTES: usize = 16 * 1024;
+const MAX_GIT_META_STDOUT_BYTES: usize = 4 * 1024;
+const AUTH_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const GIT_LOCAL_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const HTTP_CMD_TIMEOUT: Duration = Duration::from_secs(20);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+pub(crate) struct BoundedCommandOutput {
+    pub(crate) status: ExitStatus,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+}
+
+pub(crate) enum BoundedCommandError {
+    Spawn(std::io::Error),
+    StdinWrite(std::io::Error),
+    TimedOut,
+    OutputLimitExceeded,
+    Io(String),
+}
+
+impl BoundedCommandError {
+    pub(crate) fn describe(&self, label: &str) -> String {
+        match self {
+            Self::Spawn(e) => format!("failed to invoke {label}: {e}"),
+            Self::StdinWrite(e) => format!("failed to write {label} config: {e}"),
+            Self::TimedOut => format!("{label} timed out"),
+            Self::OutputLimitExceeded => {
+                format!("{label} response exceeds {MAX_API_RESPONSE_BYTES} byte cap")
+            }
+            Self::Io(msg) => format!("{label} failed: {msg}"),
+        }
+    }
+}
+
+fn drain_bounded_reader<R: Read>(
+    mut reader: R,
+    max_bytes: usize,
+    overflow: Option<&AtomicBool>,
+) -> Result<Vec<u8>, std::io::Error> {
+    let mut out = Vec::with_capacity(max_bytes.min(8 * 1024));
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(out.len());
+                let take = n.min(remaining);
+                out.extend_from_slice(&chunk[..take]);
+                if n > take
+                    && let Some(flag) = overflow
+                {
+                    flag.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn run_command_bounded(
+    cmd: &mut Command,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+    fail_on_stdout_overflow: bool,
+) -> Result<BoundedCommandOutput, BoundedCommandError> {
+    cmd.stdin(if stdin_bytes.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(BoundedCommandError::Spawn)?;
+    let Some(stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(BoundedCommandError::Io(
+            "stdout pipe unavailable".to_owned(),
+        ));
+    };
+    let Some(stderr_pipe) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(BoundedCommandError::Io(
+            "stderr pipe unavailable".to_owned(),
+        ));
+    };
+
+    let stdout_overflow = Arc::new(AtomicBool::new(false));
+    let stdout_flag = Arc::clone(&stdout_overflow);
+    let stdout_handle = std::thread::spawn(move || {
+        let flag = if fail_on_stdout_overflow {
+            Some(stdout_flag.as_ref())
+        } else {
+            None
+        };
+        drain_bounded_reader(stdout_pipe, max_stdout_bytes, flag)
+    });
+    let stderr_handle =
+        std::thread::spawn(move || drain_bounded_reader(stderr_pipe, max_stderr_bytes, None));
+
+    if let Some(bytes) = stdin_bytes
+        && let Some(mut stdin) = child.stdin.take()
+        && let Err(e) = stdin.write_all(bytes)
+    {
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = stdout_handle.join();
+        let _ = stderr_handle.join();
+        return Err(BoundedCommandError::StdinWrite(e));
+    }
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if fail_on_stdout_overflow && stdout_overflow.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            return Err(BoundedCommandError::OutputLimitExceeded);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(BoundedCommandError::TimedOut);
+                }
+                let wait_for = POLL_INTERVAL.min(deadline.saturating_duration_since(now));
+                std::thread::sleep(wait_for);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(BoundedCommandError::Io(e.to_string()));
+            }
+        }
+    };
+
+    let stdout_res = stdout_handle
+        .join()
+        .unwrap_or_else(|_| Err(std::io::Error::other("stdout reader panicked")));
+    let stderr_buf = stderr_handle
+        .join()
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+
+    if fail_on_stdout_overflow && stdout_overflow.load(Ordering::Relaxed) {
+        return Err(BoundedCommandError::OutputLimitExceeded);
+    }
+
+    let stdout_buf = stdout_res.map_err(|e| BoundedCommandError::Io(e.to_string()))?;
+    Ok(BoundedCommandOutput {
+        status,
+        stdout: stdout_buf,
+        stderr: stderr_buf,
+    })
+}
 
 #[cfg(any(
     target_os = "macos",
@@ -538,21 +715,35 @@ fn inspect_local_submodule(
     upstream_repo: Option<&str>,
     today: &str,
 ) -> Option<ResearchFacts> {
-    let sha_out = hardened_git_cmd(sub_dir)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .ok()?;
+    let mut sha_cmd = hardened_git_cmd(sub_dir);
+    sha_cmd.args(["rev-parse", "HEAD"]);
+    let sha_out = run_command_bounded(
+        &mut sha_cmd,
+        None,
+        GIT_LOCAL_TIMEOUT,
+        MAX_GIT_META_STDOUT_BYTES,
+        MAX_STDERR_BYTES,
+        false,
+    )
+    .ok()?;
     if !sha_out.status.success() {
         return None;
     }
     let sha = String::from_utf8_lossy(&sha_out.stdout).trim().to_owned();
-    let tag = hardened_git_cmd(sub_dir)
-        .args(["describe", "--tags", "--abbrev=0"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .filter(|s| !s.is_empty());
+    let mut tag_cmd = hardened_git_cmd(sub_dir);
+    tag_cmd.args(["describe", "--tags", "--abbrev=0"]);
+    let tag = run_command_bounded(
+        &mut tag_cmd,
+        None,
+        GIT_LOCAL_TIMEOUT,
+        MAX_GIT_META_STDOUT_BYTES,
+        MAX_STDERR_BYTES,
+        false,
+    )
+    .ok()
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    .filter(|s| !s.is_empty());
 
     let url = upstream_repo
         .map(|r| format!("https://github.com/{r}"))
@@ -580,8 +771,16 @@ fn inspect_local_submodule(
 }
 
 fn detect_transport() -> Transport {
-    if let Ok(out) = Command::new("gh").args(["auth", "status"]).output()
-        && out.status.success()
+    let mut gh_cmd = Command::new("gh");
+    gh_cmd.args(["auth", "status"]);
+    if let Ok(out) = run_command_bounded(
+        &mut gh_cmd,
+        None,
+        AUTH_PROBE_TIMEOUT,
+        MAX_AUTH_STDOUT_BYTES,
+        MAX_STDERR_BYTES,
+        false,
+    ) && out.status.success()
     {
         return Transport::GhCli;
     }
@@ -695,14 +894,17 @@ fn api_get(transport: &Transport, endpoint: &str, etag: Option<&str>) -> ApiResu
                 cmd.args(["-H", &format!("If-None-Match: {tag}")]);
             }
             cmd.args(["--", endpoint]);
-            let Ok(out) = cmd.output() else {
-                return ApiResult::Error("failed to invoke gh cli".to_owned());
+            let out = match run_command_bounded(
+                &mut cmd,
+                None,
+                HTTP_CMD_TIMEOUT,
+                MAX_API_RESPONSE_LEN,
+                MAX_STDERR_BYTES,
+                true,
+            ) {
+                Ok(o) => o,
+                Err(e) => return ApiResult::Error(e.describe("gh api")),
             };
-            if (out.stdout.len() as u64) > MAX_API_RESPONSE_BYTES {
-                return ApiResult::Error(format!(
-                    "gh api response exceeds {MAX_API_RESPONSE_BYTES} byte cap"
-                ));
-            }
             let raw = String::from_utf8_lossy(&out.stdout).to_string();
             let err = String::from_utf8_lossy(&out.stderr).to_string();
             let parsed = split_http_headers_body(&raw);
@@ -728,6 +930,7 @@ fn api_get(transport: &Transport, endpoint: &str, etag: Option<&str>) -> ApiResu
             let mut cmd = Command::new("curl");
             let max_size_arg = MAX_API_RESPONSE_BYTES.to_string();
             cmd.args([
+                "-q",
                 "-sS",
                 "-L",
                 "-i",
@@ -739,6 +942,8 @@ fn api_get(transport: &Transport, endpoint: &str, etag: Option<&str>) -> ApiResu
                 "5",
                 "--max-filesize",
                 &max_size_arg,
+                "--connect-timeout",
+                "10",
                 "--max-time",
                 "15",
                 "-H",
@@ -749,33 +954,26 @@ fn api_get(transport: &Transport, endpoint: &str, etag: Option<&str>) -> ApiResu
             if let Some(tag) = clean_etag {
                 cmd.args(["-H", &format!("If-None-Match: {tag}")]);
             }
-            let out = if let Some(tok) = token {
+            let cfg_line = if let Some(tok) = token {
                 if let Err(e) = validate_http_header_value(tok, "token") {
                     return ApiResult::Error(e);
                 }
-                cmd.args(["--config", "-", "--", &url])
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
-                let Ok(mut child) = cmd.spawn() else {
-                    return ApiResult::Error("failed to invoke curl".to_owned());
-                };
-                if let Some(mut stdin) = child.stdin.take() {
-                    let cfg_line = format!("header = \"Authorization: Bearer {tok}\"\n");
-                    if stdin.write_all(cfg_line.as_bytes()).is_err() {
-                        return ApiResult::Error("failed to write curl config".to_owned());
-                    }
-                }
-                match child.wait_with_output() {
-                    Ok(o) => o,
-                    Err(_) => return ApiResult::Error("failed waiting for curl".to_owned()),
-                }
+                cmd.args(["--config", "-", "--", &url]);
+                Some(format!("header = \"Authorization: Bearer {tok}\"\n"))
             } else {
                 cmd.args(["--", &url]);
-                let Ok(o) = cmd.output() else {
-                    return ApiResult::Error("failed to invoke curl".to_owned());
-                };
-                o
+                None
+            };
+            let out = match run_command_bounded(
+                &mut cmd,
+                cfg_line.as_deref().map(str::as_bytes),
+                HTTP_CMD_TIMEOUT,
+                MAX_API_RESPONSE_LEN,
+                MAX_STDERR_BYTES,
+                true,
+            ) {
+                Ok(o) => o,
+                Err(e) => return ApiResult::Error(e.describe("curl")),
             };
             if !out.status.success() {
                 return ApiResult::Error("curl failed".to_owned());
@@ -831,4 +1029,62 @@ fn split_http_headers_body(raw: &str) -> ApiResult {
         }
     });
     ApiResult::Ok { body, etag }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drain_bounded_reader_caps_output_and_flags_overflow() {
+        let payload = vec![b'x'; 20_000];
+        let overflow = AtomicBool::new(false);
+        let kept = drain_bounded_reader(payload.as_slice(), 256, Some(&overflow))
+            .unwrap_or_else(|e| panic!("drain failed: {e}"));
+        assert_eq!(kept.len(), 256);
+        assert!(overflow.load(Ordering::Relaxed));
+
+        let small = b"ok";
+        let no_overflow = AtomicBool::new(false);
+        let kept_small = drain_bounded_reader(small.as_slice(), 256, Some(&no_overflow))
+            .unwrap_or_else(|e| panic!("drain small failed: {e}"));
+        assert_eq!(kept_small, b"ok");
+        assert!(!no_overflow.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn run_command_bounded_enforces_timeout_and_reaps_child() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            let mut c = Command::new(format!(r"{sys_root}\System32\ping.exe"));
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+
+        let started = Instant::now();
+        let res = run_command_bounded(
+            &mut cmd,
+            None,
+            Duration::from_millis(120),
+            1_024,
+            1_024,
+            false,
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(res, Err(BoundedCommandError::TimedOut)),
+            "hanging command must time out"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "bounded command timeout took too long: {elapsed:?}"
+        );
+    }
 }
