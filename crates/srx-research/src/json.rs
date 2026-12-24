@@ -605,6 +605,12 @@ impl<'a> Parser<'a> {
             .input
             .get(self.pos..end)
             .ok_or_else(|| format!("truncated \\u escape at offset {}", self.pos))?;
+        if !slice.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!(
+                "invalid hex escape '\\u{slice}' at offset {}",
+                self.pos
+            ));
+        }
         let val = u16::from_str_radix(slice, 16)
             .map_err(|_| format!("invalid hex escape '\\u{slice}' at offset {}", self.pos))?;
         self.pos = end;
@@ -679,5 +685,20 @@ impl<'a> Parser<'a> {
             return Err(format!("non-finite JSON number '{raw}' at offset {start}"));
         }
         Ok(JsonValue::Number(f))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rejects_signed_hex_escapes() {
+        assert!(JsonValue::parse("\"\\u+041\"").is_err());
+        assert!(JsonValue::parse("\"\\u-041\"").is_err());
+        assert_eq!(
+            JsonValue::parse("\"\\u0041\"").ok(),
+            Some(JsonValue::String("A".to_owned()))
+        );
     }
 }
