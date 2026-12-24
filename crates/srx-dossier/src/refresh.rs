@@ -402,7 +402,7 @@ pub(crate) fn write_regular_atomic(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
         if mode_0600 {
             opts.mode(0o600);
         }
@@ -412,6 +412,19 @@ pub(crate) fn write_regular_atomic(
     let mut file = opts
         .open(&tmp)
         .map_err(|e| format!("failed to create temp file {}: {e}", tmp.display()))?;
+    let tmp_meta = match file.metadata() {
+        Ok(m) => m,
+        Err(e) => {
+            drop(file);
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("failed to stat temp file {}: {e}", tmp.display()));
+        }
+    };
+    if !tmp_meta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("refusing non-regular temp file {}", tmp.display()));
+    }
     if let Err(e) = file
         .write_all(content.as_bytes())
         .and_then(|()| file.sync_all())
@@ -421,6 +434,15 @@ pub(crate) fn write_regular_atomic(
         return Err(format!("failed to write temp file {}: {e}", tmp.display()));
     }
     drop(file);
+    if let Ok(m) = fs::symlink_metadata(path)
+        && (m.file_type().is_symlink() || !m.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "refusing to overwrite symlink or non-regular file {}",
+            path.display()
+        ));
+    }
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("failed to replace {}: {e}", path.display())
@@ -1086,5 +1108,40 @@ mod tests {
             elapsed < Duration::from_secs(5),
             "bounded command timeout took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn write_regular_atomic_writes_regular_and_rejects_symlinks() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("srx-dossier-atomic-{}-{stamp}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            panic!("mkdir failed: {e}");
+        }
+        let target = dir.join("cache.json");
+        if let Err(e) = write_regular_atomic(&target, "{}\n", true) {
+            panic!("write failed: {e}");
+        }
+        assert_eq!(fs::read(&target).ok().as_deref(), Some(&b"{}\n"[..]));
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.json");
+            if let Err(e) = std::os::unix::fs::symlink(&target, &link) {
+                panic!("symlink failed: {e}");
+            }
+            assert!(write_regular_atomic(&link, "{}", true).is_err());
+
+            let link_dir = dir.join("link-dir");
+            if let Err(e) = std::os::unix::fs::symlink(&dir, &link_dir) {
+                panic!("symlink dir failed: {e}");
+            }
+            assert!(write_regular_atomic(&link_dir.join("out.json"), "{}", true).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
