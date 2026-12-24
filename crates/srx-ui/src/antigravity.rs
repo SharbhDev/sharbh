@@ -2043,11 +2043,7 @@ mod gpui_views {
                             let is_active =
                                 self.oc.active_session_id.as_deref() == Some(s.session_id.as_str());
                             let is_pinned = self.oc.pinned_ids.contains(&s.session_id);
-                            let short_id = if s.session_id.len() > 8 {
-                                &s.session_id[..8]
-                            } else {
-                                s.session_id.as_str()
-                            };
+                            let short_id = short_session_id_prefix(&s.session_id);
                             sess_row = sess_row.child(
                                 div()
                                     .flex()
@@ -4336,6 +4332,11 @@ mod gpui_views {
     }
 }
 
+#[cfg(any(feature = "gpui-native", feature = "gpui-headless", test))]
+fn short_session_id_prefix(id: &str) -> &str {
+    &id[..id.floor_char_boundary(8)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4649,5 +4650,13 @@ mod tests {
         let req = state.to_settings_update_req();
         assert!(req.project_scoped);
         assert!(!req.trusted_workspace);
+    }
+
+    #[test]
+    fn short_session_id_prefix_respects_utf8_char_boundaries() {
+        assert_eq!(short_session_id_prefix("abcdef123456"), "abcdef12");
+        assert_eq!(short_session_id_prefix("short"), "short");
+        // Multi-byte UTF-8 spans byte index 8 ("🚀" = 4 bytes, "é" = 2 bytes -> 4 + 2 + 4 = 10).
+        assert_eq!(short_session_id_prefix("🚀é🚀tail"), "🚀é");
     }
 }
