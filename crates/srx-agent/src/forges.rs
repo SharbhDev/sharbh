@@ -247,6 +247,37 @@ pub fn execute_pinned_request(
     Ok(resp)
 }
 
+fn parse_strict_port(port_s: &str) -> Option<u16> {
+    if port_s.is_empty() || !port_s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = port_s.parse::<u16>().ok()?;
+    (port != 0).then_some(port)
+}
+
+fn is_valid_unbracketed_host(host: &str) -> bool {
+    if host.is_empty()
+        || host.len() > 253
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || host.contains('[')
+        || host.contains(']')
+        || host.contains(':')
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
 fn require_https_origin(host_url: &str) -> Result<String, AgentError> {
     let trimmed = host_url.trim().trim_end_matches('/');
     let Some(rest) = trimmed.strip_prefix("https://") else {
@@ -272,7 +303,7 @@ fn require_https_origin(host_url: &str) -> Result<String, AgentError> {
                 target: host_url.to_owned(),
             });
         };
-        if ipv6.is_empty() {
+        if ipv6.parse::<std::net::Ipv6Addr>().is_err() {
             return Err(AgentError::OriginMismatch {
                 target: host_url.to_owned(),
             });
@@ -283,33 +314,22 @@ fn require_https_origin(host_url: &str) -> Result<String, AgentError> {
                     target: host_url.to_owned(),
                 });
             };
-            let Ok(port) = port_s.parse::<u16>() else {
-                return Err(AgentError::OriginMismatch {
-                    target: host_url.to_owned(),
-                });
-            };
-            if port == 0 {
+            if parse_strict_port(port_s).is_none() {
                 return Err(AgentError::OriginMismatch {
                     target: host_url.to_owned(),
                 });
             }
         }
     } else if let Some((host, port_s)) = rest.split_once(':') {
-        if host.is_empty() {
+        if !is_valid_unbracketed_host(host) || parse_strict_port(port_s).is_none() {
             return Err(AgentError::OriginMismatch {
                 target: host_url.to_owned(),
             });
         }
-        let Ok(port) = port_s.parse::<u16>() else {
-            return Err(AgentError::OriginMismatch {
-                target: host_url.to_owned(),
-            });
-        };
-        if port == 0 {
-            return Err(AgentError::OriginMismatch {
-                target: host_url.to_owned(),
-            });
-        }
+    } else if !is_valid_unbracketed_host(rest) {
+        return Err(AgentError::OriginMismatch {
+            target: host_url.to_owned(),
+        });
     }
     Ok(trimmed.to_owned())
 }
@@ -338,10 +358,20 @@ fn validate_url_segment(label: &str, seg: &str, allow_pct_slash: bool) -> Result
         || lower.contains("%00")
         || lower.contains("%0a")
         || lower.contains("%0d")
-        || (!allow_pct_slash && (lower.contains("%2f") || lower.contains("%5c")))
+        || lower.contains("%5c")
+        || (!allow_pct_slash && lower.contains("%2f"))
     {
         return Err(AgentError::PolicyDenied {
             reason: format!("encoded traversal or control byte in forge URL segment: {label}"),
+        });
+    }
+    if allow_pct_slash
+        && !lower
+            .split("%2f")
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+    {
+        return Err(AgentError::PolicyDenied {
+            reason: format!("traversal or empty path segment in forge URL segment: {label}"),
         });
     }
     Ok(())
@@ -919,4 +949,45 @@ pub fn build_github_project_v2_status_mutation(
         return Err(AgentError::SecretBlocked);
     }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn require_https_origin_rejects_signed_ports_and_invalid_hosts() {
+        for bad in [
+            "https://gitlab.example.com:+443",
+            "https://[::1]:+443",
+            "https://[evil.example]",
+            "https://[[::1]]",
+            "https://..example.com",
+            "https://bad[host].example",
+        ] {
+            assert!(
+                require_https_origin(bad).is_err(),
+                "expected invalid origin rejected: {bad}"
+            );
+        }
+        assert!(require_https_origin("https://gitlab.example.com:8443").is_ok());
+        assert!(require_https_origin("https://[::1]:8443").is_ok());
+    }
+
+    #[test]
+    fn validate_url_segment_blocks_encoded_backslash_and_pct_slash_traversal() {
+        for bad in [
+            "org%2f..%2fadmin",
+            "org%2f.%2fadmin",
+            "%2fadmin",
+            "org%2f%2frepo",
+            "org%5crepo",
+        ] {
+            assert!(
+                validate_url_segment("project", bad, true).is_err(),
+                "expected traversal/backslash rejected: {bad}"
+            );
+        }
+        assert!(validate_url_segment("project", "org%2Fsub%2Frepo", true).is_ok());
+    }
 }
