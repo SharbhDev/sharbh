@@ -491,8 +491,21 @@ impl BuiltinWorkspaceTools {
             .unwrap_or("")
             .to_ascii_lowercase();
         let mut hits = Vec::new();
-        for base in [".agents/skills", ".srx/skills"] {
-            let dir = self.root.join(base);
+        for (parent_seg, child_seg) in [(".agents", "skills"), (".srx", "skills")] {
+            let parent_dir = self.root.join(parent_seg);
+            let Ok(parent_meta) = std::fs::symlink_metadata(&parent_dir) else {
+                continue;
+            };
+            if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+                continue;
+            }
+            let dir = parent_dir.join(child_seg);
+            let Ok(dir_meta) = std::fs::symlink_metadata(&dir) else {
+                continue;
+            };
+            if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+                continue;
+            }
             let Ok(rd) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -500,8 +513,16 @@ impl BuiltinWorkspaceTools {
                 if hits.len() >= 16 {
                     break;
                 }
-                let skill_md = entry.path().join("SKILL.md");
+                let entry_path = entry.path();
+                let Ok(entry_meta) = std::fs::symlink_metadata(&entry_path) else {
+                    continue;
+                };
+                if entry_meta.file_type().is_symlink() || !entry_meta.file_type().is_dir() {
+                    continue;
+                }
+                let skill_md = entry_path.join("SKILL.md");
                 if let Ok(meta) = std::fs::symlink_metadata(&skill_md)
+                    && !meta.file_type().is_symlink()
                     && meta.file_type().is_file()
                     && let Ok(bytes) = read_regular_file_bounded(&skill_md, 16 * 1024, "SKILL.md")
                 {
@@ -513,7 +534,7 @@ impl BuiltinWorkspaceTools {
                     {
                         let preview: String = body.chars().take(240).collect();
                         let (safe, _) = cached_secret_matcher().redact(&preview);
-                        hits.push(format!("{base}/{name}/SKILL.md: {safe}"));
+                        hits.push(format!("{parent_seg}/{child_seg}/{name}/SKILL.md: {safe}"));
                     }
                 }
             }
@@ -3822,5 +3843,31 @@ mod batch_ag_tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skill_search_skips_symlinked_skill_directories() {
+        let root = temp_dir("skill-search");
+        let outside = temp_dir("skill-outside");
+        let safe_skill = root.join(".agents/skills/safe");
+        let _ = std::fs::create_dir_all(&safe_skill);
+        let _ = std::fs::write(safe_skill.join("SKILL.md"), "safe workspace skill");
+        let _ = std::fs::write(outside.join("SKILL.md"), "leaked outside secret skill");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let _ = symlink(&outside, root.join(".agents/skills/escape"));
+        }
+
+        let tools = BuiltinWorkspaceTools::new(&root)
+            .unwrap_or_else(|e| panic!("workspace tools init failed: {e}"));
+        let (ok, out) = tools.tool_skill_search(&serde_json::json!({ "query": "skill" }));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+
+        assert!(ok, "skill_search should succeed");
+        assert!(out.contains("safe workspace skill"));
+        assert!(!out.contains("leaked outside secret skill"));
     }
 }
