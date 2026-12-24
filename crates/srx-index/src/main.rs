@@ -17,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_MAP_SCAN: u32 = 2_048;
 const MAX_MAP_DIRS: usize = 8_192;
+const MAX_MAP_ENTRIES: usize = 65_536;
 const MAX_INDEX_FILES: usize = 128;
 const MAX_INDEX_FILE_BYTES: u64 = 64 * 1024;
 const MAX_MAP_NODES: usize = 64;
@@ -293,9 +294,10 @@ fn walk_workspace(workspace: &Path, max_depth: u8) -> Result<WalkOutput, String>
     let mut indexable = Vec::new();
     let mut total_scanned = 0u32;
     let mut dirs_visited = 0usize;
+    let mut entries_visited = 0usize;
 
     while let Some((dir, depth)) = stack.pop() {
-        if total_scanned >= MAX_MAP_SCAN {
+        if total_scanned >= MAX_MAP_SCAN || entries_visited >= MAX_MAP_ENTRIES {
             break;
         }
         dirs_visited = dirs_visited.saturating_add(1);
@@ -305,7 +307,16 @@ fn walk_workspace(workspace: &Path, max_depth: u8) -> Result<WalkOutput, String>
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
-        let mut sorted: Vec<_> = entries.filter_map(Result::ok).collect();
+        let mut sorted = Vec::new();
+        for entry_res in entries {
+            entries_visited = entries_visited.saturating_add(1);
+            if entries_visited > MAX_MAP_ENTRIES {
+                break;
+            }
+            if let Ok(entry) = entry_res {
+                sorted.push(entry);
+            }
+        }
         sorted.sort_by_key(|e| e.file_name());
         for entry in sorted {
             if total_scanned >= MAX_MAP_SCAN {
@@ -1139,6 +1150,31 @@ mod tests {
 
         assert!(handle_worker_envelope(&idx, 0xFFFF, b"{}").is_err());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_workspace_discovers_regular_files() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "srx-index-main-walk-{}-{stamp}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = std::fs::create_dir_all(dir.join("src")) {
+            panic!("mkdir failed: {e}");
+        }
+        if let Err(e) = std::fs::write(dir.join("src/main.rs"), b"fn main() {}\n") {
+            panic!("write failed: {e}");
+        }
+        let out = match walk_workspace(&dir, 4) {
+            Ok(w) => w,
+            Err(e) => panic!("walk failed: {e}"),
+        };
+        assert_eq!(out.total_scanned, 1);
+        assert_eq!(out.files, vec!["src/main.rs".to_owned()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
