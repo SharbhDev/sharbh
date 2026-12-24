@@ -80,6 +80,31 @@ const UNIX_O_NOFOLLOW: i32 = 0o400000;
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0;
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x0800;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
 pub(crate) fn is_bidi_override(c: char) -> bool {
     matches!(
         c,
@@ -325,7 +350,7 @@ fn read_capped_regular_file(
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(UNIX_O_NOFOLLOW);
+            opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
         }
         opts.open(path)
             .map_err(|e| SurfaceError::Platform(format!("cannot open '{label}': {e}")))?
@@ -337,6 +362,15 @@ fn read_capped_regular_file(
         return Err(SurfaceError::Platform(format!(
             "opened target is not a regular file: {label}"
         )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (open_meta.dev(), open_meta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(SurfaceError::Platform(format!(
+                "file changed between stat and open: {label}"
+            )));
+        }
     }
     if open_meta.len() > max_bytes {
         return Err(SurfaceError::Platform(format!(
@@ -2098,6 +2132,33 @@ mod tests {
                 .save_confined_with_audit(&dir, false, true, 1_700_000_000_999)
                 .is_err()
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_capped_regular_file_enforces_limit_and_rejects_symlinks() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-ui-ws-{}-{nanos}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sample = dir.join("sample.txt");
+        let _ = std::fs::write(&sample, b"hello-sharbh");
+        assert_eq!(
+            read_capped_regular_file(&sample, 32, "sample.txt").ok(),
+            Some(b"hello-sharbh".to_vec())
+        );
+        assert!(read_capped_regular_file(&sample, 4, "sample.txt").is_err());
+        assert!(read_capped_regular_file(&dir, 32, "dir").is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.txt");
+            let _ = std::os::unix::fs::symlink(&sample, &link);
+            assert!(read_capped_regular_file(&link, 32, "link.txt").is_err());
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
