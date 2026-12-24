@@ -348,7 +348,7 @@ mod imp {
         fs::create_dir_all(parent)
             .map_err(|e| SysError::Io(format!("mkdir {}: {e}", parent.display())))?;
         match fs::symlink_metadata(&target) {
-            Ok(meta) if meta.file_type().is_symlink() => {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
                 return Err(SysError::PathTraversal(rel_path.to_owned()));
             }
             Ok(_) => {}
@@ -365,6 +365,7 @@ mod imp {
             .open(&tmp_path)
             .map_err(|e| SysError::Io(format!("create temp: {e}")))?;
         if let Err(e) = tmp.write_all(bytes).and_then(|()| tmp.sync_all()) {
+            drop(tmp);
             let _ = fs::remove_file(&tmp_path);
             return Err(SysError::Io(format!("write temp: {e}")));
         }
@@ -469,4 +470,39 @@ pub fn write_atomic_batch_under(
         fs.write_atomic_under(root, rel_path, bytes)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod fs_atomic_tests {
+    use super::{ConfinedDir, NativeFs, OsFs};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn write_atomic_under_writes_file_and_rejects_directory_target() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-sys-fs-{}-{nanos}", std::process::id()));
+        let _ = fs::create_dir_all(dir.join("sub_dir"));
+        let root = ConfinedDir::open(&dir).unwrap_or_else(|e| panic!("open root: {e}"));
+
+        assert!(
+            NativeFs
+                .write_atomic_under(&root, "ok.txt", b"hello")
+                .is_ok()
+        );
+        assert_eq!(
+            NativeFs.read_capped_under(&root, "ok.txt", 64).ok(),
+            Some(b"hello".to_vec())
+        );
+        assert!(
+            NativeFs
+                .write_atomic_under(&root, "sub_dir", b"bad")
+                .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
