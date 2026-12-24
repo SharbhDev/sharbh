@@ -7,6 +7,8 @@ use crate::outline::{
 };
 use std::f64::consts::PI;
 
+const MAX_DASH_SEGMENTS: usize = 4_096;
+
 /// Icon cell width mode separating Normal (1.5x) and Mono (strict 1-cell) Nerd Fonts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconWidthMode {
@@ -39,7 +41,12 @@ pub fn compile_svg_icon(svg: &str, mode: IconWidthMode, stroke_px: f64) -> Glyph
     let x_off = (advance - icon_size) * 0.5;
     let y_center = f64::from(CAP_HEIGHT) * 0.48;
     let y_top = y_center + icon_size * 0.5;
-    let stroke_w = (stroke_px * 70.0).clamp(96.0, 170.0);
+    let safe_stroke = if stroke_px.is_finite() {
+        stroke_px
+    } else {
+        1.5
+    };
+    let stroke_w = (safe_stroke * 70.0).clamp(96.0, 170.0);
 
     let map = |x: f64, y: f64| (x_off + x * scale, y_top - y * scale);
 
@@ -117,7 +124,12 @@ pub fn compile_ir_icon(bytecode: &[u8], mode: IconWidthMode, stroke_px: f64) -> 
     let x_off = (advance - icon_size) * 0.5;
     let y_center = f64::from(CAP_HEIGHT) * 0.48;
     let y_top = y_center + icon_size * 0.5;
-    let stroke_w = (stroke_px * 70.0).clamp(96.0, 170.0);
+    let safe_stroke = if stroke_px.is_finite() {
+        stroke_px
+    } else {
+        1.5
+    };
+    let stroke_w = (safe_stroke * 70.0).clamp(96.0, 170.0);
     let map = |x: f64, y: f64| (x_off + x * scale, y_top - y * scale);
 
     let mut paint = PaintMode::Stroke;
@@ -285,10 +297,11 @@ pub fn compile_ir_icon(bytecode: &[u8], mode: IconWidthMode, stroke_px: f64) -> 
                         let gap = f64::from(decode_len(gap_q)) * scale;
                         let circ = 2.0 * PI * mr;
                         let step = (dash + gap).max(1.0);
-                        if dash <= 0.0 || circ <= 0.0 {
+                        if !circ.is_finite() || !step.is_finite() || dash <= 0.0 || circ <= 0.0 {
                             outline.add_ring(mcx, mcy, mr + stroke_w * 0.5, mr - stroke_w * 0.5);
                         } else {
-                            let count = (circ / step).floor().max(1.0) as usize;
+                            let count = ((circ / step).floor().clamp(1.0, MAX_DASH_SEGMENTS as f64))
+                                as usize;
                             let span_angle = (2.0 * PI / (count as f64)) * (dash / (dash + gap));
                             let mut pts = Vec::with_capacity(6);
                             for k in 0..count {
@@ -423,24 +436,32 @@ fn stroke_dashed_polyline(
     closed: bool,
     outline: &mut GlyphOutline,
 ) {
-    if pts.len() < 2 || dash <= 0.0 || gap <= 0.0 {
+    if pts.len() < 2 || !dash.is_finite() || !gap.is_finite() || dash <= 0.0 || gap <= 0.0 {
         outline.add_stroke_polyline(pts, stroke_w, closed);
         return;
     }
     let seg_count = if closed { pts.len() } else { pts.len() - 1 };
     let cycle = dash + gap;
+    if !cycle.is_finite() || cycle <= 0.0 {
+        outline.add_stroke_polyline(pts, stroke_w, closed);
+        return;
+    }
     let mut dist = 0.0_f64;
+    let mut emitted = 0usize;
     for i in 0..seg_count {
         let (x0, y0) = pts[i];
         let (x1, y1) = pts[(i + 1) % pts.len()];
         let seg_len = crate::math::hypot(x1 - x0, y1 - y0);
-        if seg_len < 1e-6 {
+        if !seg_len.is_finite() || seg_len < 1e-6 {
             continue;
         }
         let mut t = 0.0_f64;
-        while t < seg_len {
+        while t < seg_len && emitted < MAX_DASH_SEGMENTS {
             let phase = (dist + t) % cycle;
-            if phase < dash {
+            if !phase.is_finite() || phase < 0.0 {
+                break;
+            }
+            let next_t = if phase < dash {
                 let rem_dash = dash - phase;
                 let end_t = (t + rem_dash).min(seg_len);
                 let f0 = t / seg_len;
@@ -452,26 +473,47 @@ fn stroke_dashed_polyline(
                     y0 + (y1 - y0) * f1,
                     stroke_w,
                 );
-                t = end_t;
+                emitted += 1;
+                end_t
             } else {
                 let rem_gap = cycle - phase;
-                t = (t + rem_gap).min(seg_len);
+                (t + rem_gap).min(seg_len)
+            };
+            if next_t <= t {
+                break;
             }
+            t = next_t;
         }
-        dist += seg_len;
+        dist = (dist + seg_len) % cycle;
     }
 }
 
 fn extract_attr(attrs: &str, name: &str) -> Option<String> {
     let needle = format!("{name}=\"");
-    let idx = attrs.find(&needle)?;
-    let start = idx + needle.len();
-    let end = attrs[start..].find('"')?;
-    Some(attrs[start..start + end].to_owned())
+    let mut search_from = 0usize;
+    while let Some(rel) = attrs[search_from..].find(&needle) {
+        let idx = search_from + rel;
+        let boundary_ok = idx == 0
+            || attrs[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace);
+        if boundary_ok {
+            let start = idx + needle.len();
+            let end = attrs[start..].find('"')?;
+            return Some(attrs[start..start + end].to_owned());
+        }
+        search_from = idx + 1;
+    }
+    None
 }
 
 fn extract_f64(attrs: &str, name: &str) -> Option<f64> {
-    extract_attr(attrs, name)?.trim().parse::<f64>().ok()
+    extract_attr(attrs, name)?
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
 }
 
 fn compile_path_d(
@@ -835,5 +877,49 @@ fn sample_arc(
         let px = cos_p * ex - sin_p * ey + cx;
         let py = sin_p * ex + cos_p * ey + cy;
         out.push((px, py));
+    }
+}
+
+#[cfg(test)]
+mod svg_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn extract_attr_respects_attribute_name_boundaries() {
+        assert_eq!(
+            extract_attr(r#" id="my-icon" d="M 2 2 L 22 22""#, "d").as_deref(),
+            Some("M 2 2 L 22 22")
+        );
+        assert_eq!(
+            extract_attr(r#" rx="2" cx="8" x="4" ry="3" cy="9" y="5""#, "x").as_deref(),
+            Some("4")
+        );
+        assert_eq!(
+            extract_attr(r#" rx="2" cx="8" x="4" ry="3" cy="9" y="5""#, "y").as_deref(),
+            Some("5")
+        );
+        assert!(extract_f64(r#" cx="NaN" cy="inf""#, "cx").is_none());
+        assert!(extract_f64(r#" cx="NaN" cy="inf""#, "cy").is_none());
+    }
+
+    #[test]
+    fn compile_svg_handles_prefixed_id_and_non_finite_inputs() {
+        let outline = compile_svg_icon(
+            r#"<path id="my-path" d="M 2 2 L 22 22"/><circle cx="NaN" cy="inf" r="inf"/>"#,
+            IconWidthMode::Mono,
+            f64::NAN,
+        );
+        assert!(!outline.contours.is_empty());
+
+        let mut dashed = GlyphOutline::empty();
+        stroke_dashed_polyline(
+            &[(0.0, 0.0), (1e20, 0.0)],
+            100.0,
+            1e-9,
+            1e-9,
+            false,
+            &mut dashed,
+        );
+        assert!(dashed.contours.len() <= MAX_DASH_SEGMENTS);
     }
 }
