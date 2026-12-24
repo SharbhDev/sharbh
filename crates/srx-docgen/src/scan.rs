@@ -115,7 +115,7 @@ pub fn scan_repo(root: &Path) -> io::Result<RepoFacts> {
     let scripts = scan_scripts(root)?;
     let tokens_path = root.join("brand/tokens.toml");
     let tokens = if is_regular_file(&tokens_path) {
-        let raw = fs::read_to_string(&tokens_path)?;
+        let raw = crate::read_regular_utf8_capped(&tokens_path, crate::MAX_DOC_FILE_BYTES)?;
         let themes_dir = root.join("brand/themes");
         let mut theme_entries: Vec<(String, String)> = Vec::new();
         if is_regular_dir(&themes_dir) {
@@ -139,7 +139,7 @@ pub fn scan_repo(root: &Path) -> io::Result<RepoFacts> {
                     .unwrap_or(&path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                let content = fs::read_to_string(&path)?;
+                let content = crate::read_regular_utf8_capped(&path, crate::MAX_DOC_FILE_BYTES)?;
                 theme_entries.push((rel, content));
             }
         }
@@ -242,16 +242,16 @@ fn scan_pitch_release(root: &Path) -> io::Result<Option<PitchReleaseFacts>> {
 }
 
 fn read_trimmed(path: &Path) -> io::Result<String> {
-    let content = fs::read_to_string(path)?;
+    let content = crate::read_regular_utf8_capped(path, crate::MAX_DOC_FILE_BYTES)?;
     Ok(content.trim().to_owned())
 }
 
 fn parse_workspace_members(root: &Path) -> io::Result<Vec<String>> {
     let path = root.join("Cargo.toml");
-    if !path.exists() {
+    if !is_regular_file(&path) {
         return Ok(Vec::new());
     }
-    let text = fs::read_to_string(path)?;
+    let text = crate::read_regular_utf8_capped(&path, crate::MAX_DOC_FILE_BYTES)?;
     let mut in_workspace = false;
     let mut in_members = false;
     let mut members = Vec::new();
@@ -326,7 +326,7 @@ fn scan_dossiers(root: &Path) -> io::Result<DossierStats> {
     };
 
     for path in paths {
-        let text = fs::read_to_string(&path)?;
+        let text = crate::read_regular_utf8_capped(&path, crate::MAX_DOC_FILE_BYTES)?;
         match extract_verdict(&text) {
             Some("Supersede") => stats.supersede += 1,
             Some("Foundation") => stats.foundation += 1,
@@ -370,7 +370,10 @@ pub fn extract_verdict(text: &str) -> Option<&'static str> {
 }
 
 fn parse_roadmap(root: &Path) -> io::Result<RoadmapStats> {
-    let text = fs::read_to_string(root.join("design/roadmap.md"))?;
+    let text = crate::read_regular_utf8_capped(
+        &root.join("design/roadmap.md"),
+        crate::MAX_DOC_FILE_BYTES,
+    )?;
     let mut stats = RoadmapStats {
         v010: 0,
         v020: 0,
@@ -495,7 +498,7 @@ fn scan_adrs(root: &Path) -> io::Result<Vec<AdrEntry>> {
             Some("README.md") | None => continue,
             Some(n) => n.to_owned(),
         };
-        let text = fs::read_to_string(&path)?;
+        let text = crate::read_regular_utf8_capped(&path, crate::MAX_DOC_FILE_BYTES)?;
         let (id, title) = parse_adr_heading(&text, &filename);
         let status = parse_meta_value(&text, "Status:").unwrap_or_else(|| "Accepted".to_owned());
         let scope = parse_meta_value(&text, "Scope:").unwrap_or_default();
@@ -530,7 +533,7 @@ fn scan_principles(root: &Path) -> io::Result<Vec<PrincipleEntry>> {
             Some("README.md") | None => continue,
             Some(n) => n.to_owned(),
         };
-        let text = fs::read_to_string(&path)?;
+        let text = crate::read_regular_utf8_capped(&path, crate::MAX_DOC_FILE_BYTES)?;
         let (id, title) = parse_adr_heading(&text, &filename);
         let precedence = parse_meta_value(&text, "Precedence:").unwrap_or_default();
         let status = parse_meta_value(&text, "Status:").unwrap_or_else(|| "Normative".to_owned());
@@ -596,8 +599,8 @@ fn count_research_briefs(dir: &Path) -> io::Result<usize> {
 
 fn count_papers(root: &Path) -> io::Result<usize> {
     let catalog_yaml = root.join("research/catalog.yaml");
-    if catalog_yaml.is_file() {
-        let text = fs::read_to_string(catalog_yaml)?;
+    if is_regular_file(&catalog_yaml) {
+        let text = crate::read_regular_utf8_capped(&catalog_yaml, crate::MAX_DOC_FILE_BYTES)?;
         let mut in_papers = false;
         let mut count = 0;
         for line in text.lines() {
@@ -620,8 +623,8 @@ fn count_papers(root: &Path) -> io::Result<usize> {
         return Ok(count);
     }
     let catalog = root.join("research/catalog.json");
-    if catalog.is_file() {
-        let text = fs::read_to_string(catalog)?;
+    if is_regular_file(&catalog) {
+        let text = crate::read_regular_utf8_capped(&catalog, crate::MAX_DOC_FILE_BYTES)?;
         let mut in_papers = false;
         let mut count = 0;
         for line in text.lines() {
@@ -640,8 +643,8 @@ fn count_papers(root: &Path) -> io::Result<usize> {
         return Ok(count);
     }
     let papers_yaml = root.join("research/papers.yaml");
-    if papers_yaml.is_file() {
-        let text = fs::read_to_string(papers_yaml)?;
+    if is_regular_file(&papers_yaml) {
+        let text = crate::read_regular_utf8_capped(&papers_yaml, crate::MAX_DOC_FILE_BYTES)?;
         let mut count = 0;
         for line in text.lines() {
             let trimmed = line.trim();
@@ -652,10 +655,10 @@ fn count_papers(root: &Path) -> io::Result<usize> {
         return Ok(count);
     }
     let legacy = root.join("research/papers.json");
-    if !legacy.is_file() {
+    if !is_regular_file(&legacy) {
         return Ok(0);
     }
-    let text = fs::read_to_string(legacy)?;
+    let text = crate::read_regular_utf8_capped(&legacy, crate::MAX_DOC_FILE_BYTES)?;
     let mut count = 0;
     for line in text.lines() {
         if line.trim_start().starts_with("\"id\":") {
@@ -712,7 +715,7 @@ fn scan_doors(root: &Path) -> io::Result<Vec<DoorEntry>> {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        let raw = fs::read_to_string(&path)?;
+        let raw = crate::read_regular_utf8_capped(&path, crate::MAX_DOC_FILE_BYTES)?;
         let description = parse_door_description(&raw);
         out.push(DoorEntry {
             stem: stem.to_owned(),
@@ -747,4 +750,67 @@ fn parse_door_description(raw: &str) -> String {
         }
     }
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_tmp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-docgen-scan-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn read_trimmed_reads_regular_version_file() {
+        let dir = unique_tmp_dir("regular-ver");
+        let p = dir.join("VERSION");
+        let _ = fs::write(&p, "0.1.0\n");
+
+        let res = read_trimmed(&p);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(res.ok().as_deref(), Some("0.1.0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_trimmed_rejects_symlink_version_file() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_tmp_dir("symlink-ver");
+        let real = dir.join("real.txt");
+        let _ = fs::write(&real, "0.1.0\n");
+        let link = dir.join("VERSION");
+        let _ = symlink(&real, &link);
+
+        let res = read_trimmed(&link);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "expected symlinked VERSION to be rejected");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn count_papers_skips_symlinked_catalog() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_tmp_dir("symlink-cat");
+        let research = dir.join("research");
+        let _ = fs::create_dir_all(&research);
+        let real = dir.join("real.yaml");
+        let _ = fs::write(&real, "papers:\n  - canonical_id: p1\n");
+        let _ = symlink(&real, research.join("catalog.yaml"));
+
+        let res = count_papers(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(res.ok(), Some(0));
+    }
 }
