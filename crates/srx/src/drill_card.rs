@@ -78,10 +78,7 @@ pub struct DrillReportData<'a> {
 pub fn validate_card_path(path: &Path) -> Result<CardFormat, String> {
     if path.as_os_str().is_empty()
         || path.components().any(|c| matches!(c, Component::ParentDir))
-        || path
-            .to_string_lossy()
-            .chars()
-            .any(crate::audit::is_unsafe_path_char)
+        || path.to_string_lossy().chars().any(is_unsafe_card_char)
     {
         return Err("card path is empty, traverses '..', or contains unsafe chars".to_owned());
     }
@@ -100,10 +97,7 @@ pub fn validate_card_path(path: &Path) -> Result<CardFormat, String> {
 pub fn validate_report_path(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty()
         || path.components().any(|c| matches!(c, Component::ParentDir))
-        || path
-            .to_string_lossy()
-            .chars()
-            .any(crate::audit::is_unsafe_path_char)
+        || path.to_string_lossy().chars().any(is_unsafe_card_char)
     {
         return Err("report path is empty, traverses '..', or contains unsafe chars".to_owned());
     }
@@ -269,10 +263,14 @@ footer{{padding:.75rem 0;color:var(--muted);font:12px/1.4 ui-monospace,SFMono-Re
     .into_bytes()
 }
 
+fn is_unsafe_card_char(ch: char) -> bool {
+    crate::audit::is_unsafe_path_char(ch) || matches!(ch, '\u{E0000}'..='\u{E007F}')
+}
+
 fn sanitize_ascii(input: &str) -> String {
     input
         .chars()
-        .filter(|c| !crate::audit::is_unsafe_path_char(*c))
+        .filter(|c| !is_unsafe_card_char(*c))
         .map(|c| {
             if c.is_ascii_graphic() || c == ' ' {
                 c
@@ -286,7 +284,7 @@ fn sanitize_ascii(input: &str) -> String {
 fn xml_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
-        if crate::audit::is_unsafe_path_char(ch) {
+        if is_unsafe_card_char(ch) {
             continue;
         }
         match ch {
@@ -303,12 +301,18 @@ fn xml_escape(input: &str) -> String {
 }
 
 fn hex_slice(input: &str, start: usize, end: usize) -> &str {
-    let bytes = input.as_bytes();
-    if start >= bytes.len() {
+    if start >= end {
         return "";
     }
-    let clamped_end = end.min(bytes.len());
-    std::str::from_utf8(&bytes[start..clamped_end]).unwrap_or("")
+    let mut iter = input.char_indices();
+    let Some((byte_start, _)) = iter.nth(start) else {
+        return "";
+    };
+    let take_chars = end - start;
+    let byte_end = iter
+        .nth(take_chars.saturating_sub(1))
+        .map_or(input.len(), |(idx, _)| idx);
+    &input[byte_start..byte_end]
 }
 
 fn render_svg_card(data: &DrillCardData<'_>) -> String {
@@ -343,7 +347,10 @@ fn render_svg_card(data: &DrillCardData<'_>) -> String {
     let sha_a = xml_escape(hex_slice(data.dsse_bundle_sha256, 0, 32));
     let sha_b = xml_escape(hex_slice(data.dsse_bundle_sha256, 32, 64));
     let vk_prefix = xml_escape(hex_slice(data.verifying_key_hex, 0, 32));
-    let a1a_text = format!("PASS ({} leaked bytes)", data.canary_leaked_bytes);
+    let a1a_ok = data.canary_leaked_bytes == 0;
+    let a1a_fg = if a1a_ok { "#4ADE80" } else { "#F87171" };
+    let a1a_label = if a1a_ok { "PASS" } else { "FAIL" };
+    let a1a_text = format!("{a1a_label} ({} leaked bytes)", data.canary_leaked_bytes);
     let a1b_text = format!("PASS (airgap_alone={})", data.can_enforce_airgap_alone);
     let subtitle = format!(
         "Platform: {triple} ({backend}) | Egress: {egress} | {} ms",
@@ -373,11 +380,11 @@ fn render_svg_card(data: &DrillCardData<'_>) -> String {
 <text x=\"48\" y=\"166\" fill=\"#F8FAFC\" font-family=\"ui-sans-serif,system-ui,-apple-system,sans-serif\" font-size=\"38\" font-weight=\"800\">Local OS Containment Proof</text>\n\
 <text x=\"48\" y=\"198\" fill=\"#CBD5E1\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"15\">{subtitle}</text>\n\
 <rect x=\"48\" y=\"224\" width=\"536\" height=\"316\" rx=\"12\" fill=\"#161D29\" stroke=\"#2A3548\" stroke-width=\"2\"/>\n\
-<rect x=\"48\" y=\"224\" width=\"5\" height=\"316\" rx=\"2\" fill=\"#4ADE80\"/>\n\
+<rect x=\"48\" y=\"224\" width=\"5\" height=\"316\" rx=\"2\" fill=\"{status_fg}\"/>\n\
 <text x=\"76\" y=\"260\" fill=\"#94A3B8\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"14\" font-weight=\"700\">4-LAYER VERIFICATION</text>\n\
 <rect x=\"76\" y=\"278\" width=\"480\" height=\"42\" rx=\"6\" fill=\"#0F1520\"/>\n\
 <text x=\"92\" y=\"304\" fill=\"#CBD5E1\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"13\">A1a Secret Isolation</text>\n\
-<text x=\"540\" y=\"304\" text-anchor=\"end\" fill=\"#4ADE80\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"13\">{a1a_text}</text>\n\
+<text x=\"540\" y=\"304\" text-anchor=\"end\" fill=\"{a1a_fg}\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"13\">{a1a_text}</text>\n\
 <rect x=\"76\" y=\"330\" width=\"480\" height=\"42\" rx=\"6\" fill=\"#0F1520\"/>\n\
 <text x=\"92\" y=\"356\" fill=\"#CBD5E1\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"13\">A1b AirgapLocal Denial</text>\n\
 <text x=\"540\" y=\"356\" text-anchor=\"end\" fill=\"#38BDF8\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"13\">{a1b_text}</text>\n\
@@ -720,13 +727,16 @@ fn render_png_card(data: &DrillCardData<'_>) -> Vec<u8> {
             w: 5,
             h: 326,
         },
-        PAL_OK,
+        status_fg,
     );
     c.draw_text(74, 236, "4-LAYER VERIFICATION", 2, PAL_MUTED);
 
     let rows_y = [260, 308, 356, 436, 484];
+    let a1a_ok = data.canary_leaked_bytes == 0;
+    let a1a_label = if a1a_ok { "PASS" } else { "FAIL" };
+    let a1a_color = if a1a_ok { PAL_OK } else { PAL_DANGER };
     let a1a = format!(
-        "A1a Secret Isolation: PASS ({} leaked)",
+        "A1a Secret Isolation: {a1a_label} ({} leaked)",
         data.canary_leaked_bytes
     );
     c.fill_rounded_rect(
@@ -739,7 +749,7 @@ fn render_png_card(data: &DrillCardData<'_>) -> Vec<u8> {
         6,
         PAL_BG_INSET,
     );
-    c.draw_text(90, rows_y[0] + 13, &sanitize_ascii(&a1a), 2, PAL_OK);
+    c.draw_text(90, rows_y[0] + 13, &sanitize_ascii(&a1a), 2, a1a_color);
 
     let a1b = format!(
         "A1b AirgapLocal: PASS (alone={})",
@@ -1469,5 +1479,36 @@ mod tests {
         assert!(!evil_html.to_ascii_lowercase().contains("<script"));
         assert!(evil_html.contains("&lt;script&gt;&amp;&quot;xy"));
         assert!(!evil_html.contains('\u{202E}'));
+    }
+}
+
+#[cfg(test)]
+mod drill_card_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn leaked_canary_renders_fail_in_svg_and_handles_utf8_hex_slice_and_tags() {
+        let rules = vec!["inv-1".to_owned()];
+        let data = DrillCardData {
+            version: "0.1.0\u{E0001}",
+            target_triple: "x86_64-unknown-linux-gnu",
+            sandbox_backend: "bwrap",
+            egress_enforcement: "strict",
+            can_enforce_airgap_alone: true,
+            duration_ms: 42,
+            canary_leaked_bytes: 16,
+            cedar_rule_ids: &rules,
+            dsse_bundle_sha256: "éééé",
+            verifying_key_hex: "abcdef",
+            passed: false,
+        };
+        let svg = render_svg_card(&data);
+        assert!(svg.contains("FAIL (16 leaked bytes)"));
+        assert!(!svg.contains("PASS (16 leaked bytes)"));
+        assert!(!svg.contains('\u{E0001}'));
+        assert_eq!(hex_slice("éééé", 1, 3), "éé");
+        assert_eq!(hex_slice("abcdef", 5, 2), "");
+        assert!(validate_card_path(Path::new("/tmp/card\u{E0020}.svg")).is_err());
+        assert!(validate_report_path(Path::new("/tmp/rep\u{E0020}.html")).is_err());
     }
 }
