@@ -19,6 +19,13 @@ const FLAG_HUMAN_APPROVED: u32 = 8;
 const FLAG_BIOMETRIC: u32 = 16;
 const FLAG_PINNED_ALLOWLIST: u32 = 32;
 const FLAG_DECLASSIFIED: u32 = 64;
+const ALL_KNOWN_FLAGS: u32 = FLAG_TAINTED
+    | FLAG_PROTECTED_PATH
+    | FLAG_VOICE_CONFIRMED
+    | FLAG_HUMAN_APPROVED
+    | FLAG_BIOMETRIC
+    | FLAG_PINNED_ALLOWLIST
+    | FLAG_DECLASSIFIED;
 
 impl PolicyStudio {
     #[must_use]
@@ -44,7 +51,8 @@ impl PolicyStudio {
             2 => "Plugin",
             3 => "Peer",
             4 => "TvKioskPeer",
-            _ => "HumanUser",
+            5 => "HumanUser",
+            _ => "Unknown",
         };
         let a_name = match action {
             0 => "ExecCommand",
@@ -56,22 +64,26 @@ impl PolicyStudio {
             6 => "MutatePlan",
             7 => "DispatchPlanTask",
             8 => "ConfirmDestructive",
-            _ => "ReadWallboard",
+            9 => "ReadWallboard",
+            _ => "Unknown",
         };
         let au_name = match autonomy {
+            0 => "Supervised",
             1 => "DarkFactory",
             2 => "PlanReadOnly",
-            _ => "Supervised",
+            _ => "Unknown",
         };
         let tier_name = match tier {
             0 => "Tier1MicroVm",
             1 => "Tier2OsSandbox",
-            _ => "Tier3WorktreeOnly",
+            2 => "Tier3WorktreeOnly",
+            _ => "Unknown",
         };
         let eg_name = match egress {
             0 => "AirgapLocal",
             1 => "LanVpnMesh",
-            _ => "InternetRelay",
+            2 => "InternetRelay",
+            _ => "Unknown",
         };
 
         let is_non_human = matches!(principal, 0..=4);
@@ -89,6 +101,44 @@ impl PolicyStudio {
 
         let mut forbids: Vec<(&'static str, &'static str)> = Vec::new();
         let mut advice: Vec<&'static str> = Vec::new();
+
+        // Fail closed on unknown enum discriminants or undocumented flag bits.
+        if principal > 5 {
+            forbids.push((
+                "inv-0-invalid-principal",
+                "Unknown principal discriminant denied fail-closed.",
+            ));
+        }
+        if action > 9 {
+            forbids.push((
+                "inv-0-invalid-action",
+                "Unknown action discriminant denied fail-closed.",
+            ));
+        }
+        if autonomy > 2 {
+            forbids.push((
+                "inv-0-invalid-autonomy",
+                "Unknown autonomy mode discriminant denied fail-closed.",
+            ));
+        }
+        if tier > 2 {
+            forbids.push((
+                "inv-0-invalid-tier",
+                "Unknown sandbox tier discriminant denied fail-closed.",
+            ));
+        }
+        if egress > 2 {
+            forbids.push((
+                "inv-0-invalid-egress",
+                "Unknown egress tier discriminant denied fail-closed.",
+            ));
+        }
+        if (flags & !ALL_KNOWN_FLAGS) != 0 {
+            forbids.push((
+                "inv-0-unknown-flags",
+                "Unknown policy flag bits denied fail-closed.",
+            ));
+        }
 
         // inv-1-force-push-non-human
         if action == 2 && is_non_human {
@@ -377,5 +427,38 @@ mod tests {
         assert!(!js.contains("innerHTML"));
         assert!(!js.contains(" eval("));
         assert!(!js.contains("new Function"));
+    }
+
+    #[test]
+    fn unknown_discriminants_and_flags_deny_fail_closed() {
+        // Unknown principal cannot impersonate HumanUser to force-push.
+        let (rc, out, _) = eval_text(99, 2, 0, 1, 1, 0);
+        assert_eq!(rc, 2);
+        assert!(out.contains(r#""principal": "Unknown""#));
+        assert!(out.contains("inv-0-invalid-principal"));
+
+        // Unknown action cannot impersonate ReadWallboard.
+        let (rc, out, _) = eval_text(5, 99, 0, 1, 1, 0);
+        assert_eq!(rc, 2);
+        assert!(out.contains(r#""action": "Unknown""#));
+        assert!(out.contains("inv-0-invalid-action"));
+
+        // Unknown autonomy, tier, egress, and flag bits all fail closed.
+        let (rc, out, _) = eval_text(0, 1, 99, 1, 1, 0);
+        assert_eq!(rc, 2);
+        assert!(out.contains("inv-0-invalid-autonomy"));
+
+        let (rc, out, _) = eval_text(0, 1, 1, 99, 1, 0);
+        assert_eq!(rc, 2);
+        assert!(out.contains(r#""sandboxTier": "Unknown""#));
+        assert!(out.contains("inv-0-invalid-tier"));
+
+        let (rc, out, _) = eval_text(0, 1, 0, 1, 99, 0);
+        assert_eq!(rc, 2);
+        assert!(out.contains("inv-0-invalid-egress"));
+
+        let (rc, out, _) = eval_text(0, 1, 0, 1, 1, FLAG_PINNED_ALLOWLIST | 0x8000);
+        assert_eq!(rc, 2);
+        assert!(out.contains("inv-0-unknown-flags"));
     }
 }
