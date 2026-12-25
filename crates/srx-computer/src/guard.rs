@@ -79,6 +79,17 @@ fn is_os_security_or_tcc_owner(owner: &str, bundle_or_class: &str, title: &str) 
         "xdg-desktop-portal",
         "org.freedesktop.impl.portal",
         "tcc",
+        "1password",
+        "bitwarden",
+        "keepassxc",
+        "keepass",
+        "lastpass",
+        "dashlane",
+        "seahorse",
+        "kwallet",
+        "gpg-agent",
+        "osascript",
+        "runas.exe",
     ];
     let ol = owner.to_ascii_lowercase();
     let bl = bundle_or_class.to_ascii_lowercase();
@@ -187,6 +198,9 @@ impl ComputerSessionGate {
 
     /// Adds a target window to the explicit allowlist after verifying it is not blocked.
     pub fn allow_window(&mut self, window: &WindowInfo) -> Result<(), ComputerError> {
+        if self.emergency_stopped {
+            return Err(ComputerError::EmergencyStopped);
+        }
         if window.window_id == 0 {
             return Err(ComputerError::WindowNotAllowlisted(0));
         }
@@ -211,6 +225,9 @@ impl ComputerSessionGate {
 
     /// Adds an operator-approved display identifier.
     pub fn allow_display(&mut self, display_id: u32) {
+        if self.emergency_stopped {
+            return;
+        }
         if self.allowed_displays.contains(&display_id)
             || self.allowed_displays.len() < MAX_ALLOWLIST_ENTRIES
         {
@@ -220,6 +237,9 @@ impl ComputerSessionGate {
 
     /// Adds an operator-approved VM identifier.
     pub fn allow_vm(&mut self, vm_id: String) {
+        if self.emergency_stopped {
+            return;
+        }
         let trimmed = vm_id.trim();
         if !trimmed.is_empty()
             && trimmed.len() == vm_id.len()
@@ -387,6 +407,12 @@ impl ChordGuard {
         if has_alt && key_code == KEY_TAB {
             return Err(ComputerError::DestructiveChordBlocked("Alt+Tab"));
         }
+        if has_alt && key_code == KEY_ESC {
+            return Err(ComputerError::DestructiveChordBlocked("Alt+Esc"));
+        }
+        if has_ctrl && key_code == KEY_ESC {
+            return Err(ComputerError::DestructiveChordBlocked("Ctrl+Esc"));
+        }
         Ok(())
     }
 }
@@ -400,9 +426,10 @@ pub fn authorize_computer_policy(
 ) -> Result<(), ComputerError> {
     if resource_id.is_empty()
         || resource_id.len() > MAX_RESOURCE_ID_BYTES
+        || resource_id.trim() != resource_id
         || resource_id
             .chars()
-            .any(|c| c.is_control() || crate::is_invisible_format(c))
+            .any(|c| c.is_control() || c.is_whitespace() || crate::is_invisible_format(c))
     {
         return Err(ComputerError::PolicyDenied(format!(
             "resource_id must be 1..={MAX_RESOURCE_ID_BYTES} non-control bytes"
@@ -434,5 +461,66 @@ pub fn authorize_computer_policy(
         PolicyVerdict::Forbid { rule_id } => Err(ComputerError::PolicyDenied(format!(
             "forbidden by Cedar rule {rule_id}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_win(id: u64, owner: &str, bundle: &str) -> WindowInfo {
+        WindowInfo {
+            window_id: id,
+            owner_app: owner.to_owned(),
+            bundle_or_class_id: bundle.to_owned(),
+            title: "Main".to_owned(),
+            is_sharbh_window: false,
+            is_os_security_or_tcc_dialog: false,
+            is_cedar_approval_modal: false,
+        }
+    }
+
+    #[test]
+    fn blocks_password_managers_and_forbids_allowlist_mutations_during_estop() {
+        for (owner, bundle) in [
+            ("1Password", "com.1password.1password"),
+            ("Bitwarden", "com.bitwarden.desktop"),
+            ("KeePassXC", "org.keepassxc.keepassxc"),
+            ("osascript", "com.apple.osascript"),
+        ] {
+            let w = sample_win(50, owner, bundle);
+            assert_eq!(
+                is_blocked_window(&w),
+                Some(ComputerError::OsSecurityDialogBlocked(50))
+            );
+        }
+
+        let mut gate = ComputerSessionGate::new();
+        gate.trigger_emergency_stop();
+        let w = sample_win(51, "Notes", "com.example.Notes");
+        assert_eq!(gate.allow_window(&w), Err(ComputerError::EmergencyStopped));
+        gate.allow_display(1);
+        assert!(!gate.is_display_allowed(1));
+        gate.allow_vm("vm-1".to_owned());
+        assert!(!gate.is_vm_allowed("vm-1"));
+    }
+
+    #[test]
+    fn blocks_alt_esc_and_ctrl_esc_chords() {
+        let mut chord = ChordGuard::new();
+        assert_eq!(
+            chord.check_event(&InputEvent::KeyPress {
+                key_code: KEY_ESC,
+                mods: MOD_ALT,
+            }),
+            Err(ComputerError::DestructiveChordBlocked("Alt+Esc"))
+        );
+        assert_eq!(
+            chord.check_event(&InputEvent::KeyPress {
+                key_code: KEY_ESC,
+                mods: MOD_CTRL,
+            }),
+            Err(ComputerError::DestructiveChordBlocked("Ctrl+Esc"))
+        );
     }
 }
