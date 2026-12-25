@@ -15,6 +15,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 const MAX_RO_MOUNTS: usize = 64;
+const MAX_JAIL_PATH_BYTES: usize = 4_096;
+const MAX_JAIL_COMMAND_ARGS: usize = 1_024;
 
 fn is_bidi_or_invisible_control(ch: char) -> bool {
     matches!(
@@ -22,12 +24,62 @@ fn is_bidi_or_invisible_control(ch: char) -> bool {
         '\u{0000}'..='\u{001F}'
             | '\u{007F}'
             | '\u{0080}'..='\u{009F}'
+            | '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
     )
+}
+
+fn validate_jail_path_syntax(path: &str, label: &str) -> Result<(), String> {
+    if path.is_empty()
+        || path.len() > MAX_JAIL_PATH_BYTES
+        || path.trim() != path
+        || path.chars().any(is_bidi_or_invisible_control)
+        || std::path::Path::new(path)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("invalid {label} path"));
+    }
+    Ok(())
+}
+
+fn validate_jail_command(command: &[String]) -> Result<(), String> {
+    if command.is_empty() {
+        return Err("missing command after '--'.".to_owned());
+    }
+    if command.len() > MAX_JAIL_COMMAND_ARGS {
+        return Err(format!(
+            "command argument count exceeds cap ({MAX_JAIL_COMMAND_ARGS})"
+        ));
+    }
+    let prog = &command[0];
+    if prog.is_empty()
+        || prog.len() > MAX_JAIL_PATH_BYTES
+        || prog.trim() != prog
+        || prog.chars().any(is_bidi_or_invisible_control)
+    {
+        return Err("invalid command executable".to_owned());
+    }
+    for arg in &command[1..] {
+        if arg.contains('\0') {
+            return Err("command argument must not contain NUL".to_owned());
+        }
+    }
+    Ok(())
 }
 
 fn print_help() {
@@ -178,9 +230,7 @@ fn parse_jail_flags(flags: &[String]) -> Result<JailFlags, String> {
 }
 
 fn validate_non_symlink_dir(path: &str, label: &str) -> Result<(), String> {
-    if path.is_empty() || path.chars().any(is_bidi_or_invisible_control) {
-        return Err(format!("invalid {label} path"));
-    }
+    validate_jail_path_syntax(path, label)?;
     let meta = fs::symlink_metadata(path)
         .map_err(|e| format!("{label} path unavailable ('{path}'): {e}"))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
@@ -192,9 +242,7 @@ fn validate_non_symlink_dir(path: &str, label: &str) -> Result<(), String> {
 }
 
 fn validate_ro_mount(path: &str) -> Result<(), String> {
-    if path.is_empty() || path.chars().any(is_bidi_or_invisible_control) {
-        return Err("invalid --read-only-mount path".to_owned());
-    }
+    validate_jail_path_syntax(path, "--read-only-mount")?;
     let meta = fs::symlink_metadata(path)
         .map_err(|e| format!("--read-only-mount path unavailable ('{path}'): {e}"))?;
     if meta.file_type().is_symlink() {
@@ -245,8 +293,8 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let command: Vec<String> = args[sep + 1..].to_vec();
-    if command.is_empty() {
-        eprintln!("ERROR: missing command after '--'.");
+    if let Err(err) = validate_jail_command(&command) {
+        eprintln!("ERROR: {err}");
         return ExitCode::FAILURE;
     }
     let parsed = match parse_jail_flags(&args[..sep]) {
@@ -377,7 +425,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_jail_flags;
+    use super::{parse_jail_flags, validate_jail_command, validate_jail_path_syntax};
 
     #[test]
     fn parses_allow_loopback_port_and_rejects_zero_or_duplicate()
@@ -404,5 +452,18 @@ mod tests {
             .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn jail_path_and_command_validators_reject_traversal_tags_and_nul() {
+        assert!(validate_jail_path_syntax("../escape", "--worktree").is_err());
+        assert!(validate_jail_path_syntax("dir\u{E0001}", "--worktree").is_err());
+        assert!(validate_jail_path_syntax(" /tmp", "--worktree").is_err());
+        assert!(validate_jail_path_syntax(".", "--worktree").is_ok());
+
+        assert!(validate_jail_command(&[]).is_err());
+        assert!(validate_jail_command(&["/bin/sh\u{202E}".to_owned()]).is_err());
+        assert!(validate_jail_command(&["echo".to_owned(), "a\0b".to_owned()]).is_err());
+        assert!(validate_jail_command(&["echo".to_owned(), "ok".to_owned()]).is_ok());
     }
 }
