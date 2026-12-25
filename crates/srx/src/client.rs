@@ -41,45 +41,107 @@ fn parse_proto_error(err: ProtoError) -> RpcClientError {
     }
 }
 
-fn is_bidi_override(c: char) -> bool {
+const fn is_invisible_format(c: char) -> bool {
     matches!(
         c,
-        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 fn validate_cli_dir(path: &Path, label: &str) -> Result<(), String> {
+    let raw = path.to_string_lossy();
     if path.as_os_str().is_empty()
-        || path
-            .to_string_lossy()
+        || raw.trim().is_empty()
+        || raw.starts_with('-')
+        || raw
             .chars()
-            .any(|c| c == '\0' || c.is_control() || is_bidi_override(c))
+            .any(|c| c == '\0' || c.is_control() || is_invisible_format(c))
         || path
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
     {
         return Err(format!(
-            "{label} '{}' is empty, contains control/BiDi characters, or traverses '..'",
+            "{label} '{}' is empty, starts with '-', contains control/invisible characters, or traverses '..'",
             path.display()
         ));
+    }
+    for ancestor in path.ancestors() {
+        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+            continue;
+        }
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!(
+                    "{label} ancestor '{}' must not be a symlink",
+                    ancestor.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "cannot stat {label} ancestor '{}': {e}",
+                    ancestor.display()
+                ));
+            }
+        }
     }
     Ok(())
 }
 
-#[cfg(unix)]
-fn validate_state_dir_for_rpc(state_dir: &Path) -> Result<(), String> {
-    validate_cli_dir(state_dir, "state_dir")?;
-    match std::fs::symlink_metadata(state_dir) {
+fn validate_dir_if_exists(path: &Path, label: &str) -> Result<(), String> {
+    validate_cli_dir(path, label)?;
+    match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => Err(format!(
-            "state_dir '{}' must be a regular non-symlink directory",
-            state_dir.display()
+            "{label} '{}' must be a regular non-symlink directory",
+            path.display()
         )),
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!(
-            "cannot stat state_dir '{}': {e}",
-            state_dir.display()
+        Err(e) => Err(format!("cannot stat {label} '{}': {e}", path.display())),
+    }
+}
+
+#[cfg(unix)]
+fn validate_state_dir_for_rpc(state_dir: &Path) -> Result<(), String> {
+    validate_dir_if_exists(state_dir, "state_dir")
+}
+
+#[cfg(unix)]
+fn validate_socket_path(sock: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(sock) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "socket path '{}' must not be a symlink",
+            sock.display()
         )),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("cannot stat socket '{}': {e}", sock.display())),
     }
 }
 
@@ -99,6 +161,10 @@ pub fn rpc_call_structured<Req: Serialize, Resp: DeserializeOwned>(
         SocketPlane::Admin => state_dir.join("admin.sock"),
         _ => state_dir.join("client.sock"),
     };
+    validate_socket_path(&sock).map_err(|message| RpcClientError {
+        code: Some("invalid_path".to_owned()),
+        message,
+    })?;
     let mut client = LocalRpcClient::connect(&sock, plane).map_err(|e| RpcClientError {
         code: None,
         message: format!(
@@ -132,6 +198,10 @@ pub fn rpc_call_empty_structured<Resp: DeserializeOwned>(
         SocketPlane::Admin => state_dir.join("admin.sock"),
         _ => state_dir.join("client.sock"),
     };
+    validate_socket_path(&sock).map_err(|message| RpcClientError {
+        code: Some("invalid_path".to_owned()),
+        message,
+    })?;
     let mut client = LocalRpcClient::connect(&sock, plane).map_err(|e| RpcClientError {
         code: None,
         message: format!(
@@ -186,6 +256,7 @@ pub fn rpc_call<Req: Serialize, Resp: DeserializeOwned>(
         SocketPlane::Admin => state_dir.join("admin.sock"),
         _ => state_dir.join("client.sock"),
     };
+    validate_socket_path(&sock)?;
     let mut client = LocalRpcClient::connect(&sock, plane).map_err(|e| {
         format!(
             "cannot connect to srxd at {} ({e}); run `srx daemon start`",
@@ -209,6 +280,7 @@ pub fn rpc_call_empty<Resp: DeserializeOwned>(
         SocketPlane::Admin => state_dir.join("admin.sock"),
         _ => state_dir.join("client.sock"),
     };
+    validate_socket_path(&sock)?;
     let mut client = LocalRpcClient::connect(&sock, plane).map_err(|e| {
         format!(
             "cannot connect to srxd at {} ({e}); run `srx daemon start`",
@@ -242,24 +314,8 @@ pub fn rpc_call_empty<Resp: DeserializeOwned>(
 
 /// Starts `srxd` in the background if `client.sock` is not already reachable.
 pub fn ensure_daemon_running(state_dir: &Path, workspace_root: &Path) -> Result<PathBuf, String> {
-    validate_cli_dir(state_dir, "state_dir")?;
-    validate_cli_dir(workspace_root, "workspace_root")?;
-    match std::fs::symlink_metadata(state_dir) {
-        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
-            return Err(format!(
-                "state_dir '{}' must be a regular non-symlink directory",
-                state_dir.display()
-            ));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(format!(
-                "cannot stat state_dir '{}': {e}",
-                state_dir.display()
-            ));
-        }
-    }
+    validate_dir_if_exists(state_dir, "state_dir")?;
+    validate_dir_if_exists(workspace_root, "workspace_root")?;
     let sock = state_dir.join("client.sock");
     #[cfg(unix)]
     if sock.exists()
@@ -312,4 +368,20 @@ pub fn ensure_daemon_running(state_dir: &Path, workspace_root: &Path) -> Result<
 fn find_srxd_binary() -> PathBuf {
     srx_sys::resolve_helper_bin("srxd")
         .unwrap_or_else(|| PathBuf::from(srx_sys::platform_bin_name("srxd")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_cli_dir_rejects_leading_dash_invisibles_and_traversal() {
+        assert!(validate_cli_dir(Path::new(""), "state_dir").is_err());
+        assert!(validate_cli_dir(Path::new("   "), "state_dir").is_err());
+        assert!(validate_cli_dir(Path::new("--evil"), "state_dir").is_err());
+        assert!(validate_cli_dir(Path::new("a\u{200B}b"), "state_dir").is_err());
+        assert!(validate_cli_dir(Path::new("a\u{E0001}b"), "state_dir").is_err());
+        assert!(validate_cli_dir(Path::new("a/../b"), "state_dir").is_err());
+        assert!(validate_cli_dir(Path::new("nonexistent-srx-dir"), "state_dir").is_ok());
+    }
 }
