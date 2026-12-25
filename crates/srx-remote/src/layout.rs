@@ -76,7 +76,51 @@ pub struct RemoteLayoutSnapshot {
     pub captured_ns: i64,
 }
 
-fn check_forbidden_keys(value: &Value, path: &str, depth: usize) -> Result<(), RemoteError> {
+fn is_extended_invisible(ch: char) -> bool {
+    is_bidi_or_invisible(ch)
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn check_decoded_string(
+    raw: &str,
+    matcher: &LinearSecretMatcher,
+    path: &str,
+) -> Result<(), RemoteError> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || is_extended_invisible(c))
+    {
+        return Err(RemoteError::InvalidInput(format!(
+            "layout string at '{path}' contains control, BiDi, or invisible characters"
+        )));
+    }
+    if matches!(
+        matcher.scan(raw.as_bytes()),
+        ScrubStatus::SecretFound { .. }
+    ) {
+        return Err(RemoteError::SecretRejected(format!(
+            "secret pattern detected in decoded layout string at '{path}'"
+        )));
+    }
+    Ok(())
+}
+
+fn check_forbidden_keys(
+    value: &Value,
+    matcher: &LinearSecretMatcher,
+    path: &str,
+    depth: usize,
+) -> Result<(), RemoteError> {
     if depth > MAX_LAYOUT_DEPTH * 4 {
         return Err(RemoteError::InvalidInput(format!(
             "layout JSON nesting exceeded {}",
@@ -86,6 +130,7 @@ fn check_forbidden_keys(value: &Value, path: &str, depth: usize) -> Result<(), R
     match value {
         Value::Object(map) => {
             for (key, child) in map {
+                check_decoded_string(key, matcher, path)?;
                 let normalized: String = key
                     .chars()
                     .filter(|c| c.is_ascii_alphanumeric())
@@ -101,16 +146,17 @@ fn check_forbidden_keys(value: &Value, path: &str, depth: usize) -> Result<(), R
                 } else {
                     format!("{path}.{key}")
                 };
-                check_forbidden_keys(child, &next, depth + 1)?;
+                check_forbidden_keys(child, matcher, &next, depth + 1)?;
             }
             Ok(())
         }
         Value::Array(items) => {
             for (idx, child) in items.iter().enumerate() {
-                check_forbidden_keys(child, &format!("{path}[{idx}]"), depth + 1)?;
+                check_forbidden_keys(child, matcher, &format!("{path}[{idx}]"), depth + 1)?;
             }
             Ok(())
         }
+        Value::String(s) => check_decoded_string(s, matcher, path),
         _ => Ok(()),
     }
 }
@@ -163,7 +209,7 @@ pub fn sanitize_and_validate_layout(
             "layout JSON exceeds {MAX_LAYOUT_JSON_BYTES} bytes"
         )));
     }
-    if raw_json.chars().any(is_bidi_or_invisible) {
+    if raw_json.chars().any(is_extended_invisible) {
         return Err(RemoteError::InvalidInput(
             "layout JSON contains forbidden BiDi or invisible characters".to_owned(),
         ));
@@ -178,7 +224,7 @@ pub fn sanitize_and_validate_layout(
     }
     let val: Value = serde_json::from_str(raw_json)
         .map_err(|e| RemoteError::InvalidInput(format!("invalid layout JSON: {e}")))?;
-    check_forbidden_keys(&val, "", 0)?;
+    check_forbidden_keys(&val, matcher, "", 0)?;
 
     let snapshot: RemoteLayoutSnapshot = serde_json::from_value(val)
         .map_err(|e| RemoteError::InvalidInput(format!("layout schema rejected: {e}")))?;
@@ -187,6 +233,11 @@ pub fn sanitize_and_validate_layout(
             "unsupported layout schema_version {}",
             snapshot.schema_version
         )));
+    }
+    if snapshot.captured_ns < 0 {
+        return Err(RemoteError::InvalidInput(
+            "layout captured_ns must be non-negative".to_owned(),
+        ));
     }
     validate_short_id("host_id", &snapshot.host_id, 128)?;
     validate_short_id("workspace_name", &snapshot.workspace_name, 128)?;
@@ -206,4 +257,56 @@ pub fn sanitize_and_validate_layout(
         )));
     }
     Ok(snapshot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_json_unicode_escaped_secrets_bidi_and_negative_captured_ns() {
+        let matcher = LinearSecretMatcher::new();
+
+        let escaped_secret = r#"{
+            "schema_version": 1,
+            "host_id": "host-1",
+            "workspace_name": "ws",
+            "panes": [{
+                "pane_id": "p1",
+                "title": "\u0067hp_1234567890abcdefghijklmnop",
+                "weight_pct": 100
+            }],
+            "captured_ns": 100
+        }"#;
+        assert!(matches!(
+            sanitize_and_validate_layout(escaped_secret, &matcher),
+            Err(RemoteError::SecretRejected(_))
+        ));
+
+        let escaped_bidi = r#"{
+            "schema_version": 1,
+            "host_id": "host-1",
+            "workspace_name": "ws",
+            "panes": [{
+                "pane_id": "p1",
+                "title": "pane\u202eok",
+                "weight_pct": 100
+            }],
+            "captured_ns": 100
+        }"#;
+        assert!(sanitize_and_validate_layout(escaped_bidi, &matcher).is_err());
+
+        let neg_ts = r#"{
+            "schema_version": 1,
+            "host_id": "host-1",
+            "workspace_name": "ws",
+            "panes": [{
+                "pane_id": "p1",
+                "title": "Editor",
+                "weight_pct": 100
+            }],
+            "captured_ns": -1
+        }"#;
+        assert!(sanitize_and_validate_layout(neg_ts, &matcher).is_err());
+    }
 }
