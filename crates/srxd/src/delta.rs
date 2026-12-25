@@ -41,11 +41,18 @@ const FORBIDDEN_CLOUD_HOSTS: &[&str] = &["delta.dev", "zed.dev", "zed.industries
 fn is_bidi_or_invisible(ch: char) -> bool {
     matches!(
         ch,
-        '\u{061C}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
+            | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -71,9 +78,15 @@ fn validate_rel_path(path: &str) -> Result<(), DaemonError> {
         || path.ends_with('/')
         || path.contains('\\')
         || path.contains(':')
-        || path
-            .split('/')
-            .any(|s| s.is_empty() || s == "." || s == "..")
+        || path != path.trim()
+        || path.split('/').any(|s| {
+            s.is_empty()
+                || s == "."
+                || s == ".."
+                || s.starts_with(' ')
+                || s.ends_with(' ')
+                || s.ends_with('.')
+        })
         || path
             .chars()
             .any(|c| c.is_control() || is_bidi_or_invisible(c))
@@ -147,7 +160,37 @@ fn is_bearer_label(raw_tok: &str) -> bool {
 
 fn scrub_text(raw: &str, max_bytes: usize) -> String {
     let mut cleaned = String::with_capacity(raw.len().min(max_bytes));
-    for ch in raw.chars() {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
         if is_bidi_or_invisible(ch) || ch.is_control() {
             continue;
         }
@@ -290,6 +333,14 @@ struct PersistedDeltaState {
     comments: Vec<DeltaCommentDto>,
 }
 
+fn is_strict_port(port_s: &str) -> bool {
+    !port_s.is_empty()
+        && port_s.len() <= 5
+        && !port_s.starts_with('0')
+        && port_s.bytes().all(|b| b.is_ascii_digit())
+        && port_s.parse::<u16>().is_ok_and(|p| p > 0)
+}
+
 fn parse_relay_host(authority: &str) -> Result<&str, DaemonError> {
     if authority.is_empty() {
         return Err(DaemonError::BadRequest("invalid relay URL".to_owned()));
@@ -305,10 +356,7 @@ fn parse_relay_host(authority: &str) -> Result<&str, DaemonError> {
             let Some(port_s) = after.strip_prefix(':') else {
                 return Err(DaemonError::BadRequest("invalid relay URL".to_owned()));
             };
-            let port: u16 = port_s
-                .parse()
-                .map_err(|_| DaemonError::BadRequest("invalid relay URL".to_owned()))?;
-            if port == 0 {
+            if !is_strict_port(port_s) {
                 return Err(DaemonError::BadRequest("invalid relay URL".to_owned()));
             }
         }
@@ -318,25 +366,28 @@ fn parse_relay_host(authority: &str) -> Result<&str, DaemonError> {
             return Err(DaemonError::BadRequest("invalid relay URL".to_owned()));
         }
         let host = if let Some((h, port_s)) = authority.split_once(':') {
-            if port_s.contains(':') {
-                return Err(DaemonError::BadRequest("invalid relay URL".to_owned()));
-            }
-            let port: u16 = port_s
-                .parse()
-                .map_err(|_| DaemonError::BadRequest("invalid relay URL".to_owned()))?;
-            if port == 0 {
+            if !is_strict_port(port_s) {
                 return Err(DaemonError::BadRequest("invalid relay URL".to_owned()));
             }
             h
         } else {
             authority
         };
-        if host.is_empty()
-            || host.starts_with('.')
-            || host.contains("..")
-            || !host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+        if host.is_empty() || host.ends_with("..") {
+            return Err(DaemonError::BadRequest("invalid relay URL".to_owned()));
+        }
+        let stripped = host.strip_suffix('.').unwrap_or(host);
+        if stripped.is_empty()
+            || stripped.len() > 253
+            || stripped.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
         {
             return Err(DaemonError::BadRequest("invalid relay URL".to_owned()));
         }
@@ -977,5 +1028,40 @@ impl DeltaDaemonState {
                 c.line_1based = shifted.max(1) as usize;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrub_text_strips_ansi_sequences_and_unicode_tags() {
+        let dirty = "\x1b[31malert\x1b[0m \x1b]0;title\x07safe\u{E0001}\u{00AD}";
+        assert_eq!(scrub_text(dirty, 256), "alert safe");
+    }
+
+    #[test]
+    fn delta_validators_reject_strict_port_host_and_path_bypasses() {
+        for bad_path in [
+            " src/lib.rs",
+            "src/lib.rs.",
+            "src/ lib.rs",
+            "src/a\u{E0001}.rs",
+        ] {
+            assert!(validate_rel_path(bad_path).is_err());
+        }
+        for bad_url in [
+            "https://relay.example.org:+443",
+            "https://relay.example.org:00443",
+            "https://[::1]:+443",
+            "https://relay.example.org..",
+            "https://-bad.example.org",
+            "https://bad-.example.org",
+            "https://relay.example.org/p\u{E0001}",
+        ] {
+            assert!(validate_self_hosted_link("thread-1", bad_url).is_err());
+        }
+        assert!(validate_self_hosted_link("thread-1", "https://relay.example.org:8443").is_ok());
     }
 }
