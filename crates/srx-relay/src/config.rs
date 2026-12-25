@@ -102,9 +102,11 @@ impl RelayConfig {
                 detail: format!("relay config exceeds {MAX_CONFIG_BYTES}-byte limit"),
             });
         }
-        if raw.chars().any(crate::is_invisible_format) {
+        if raw.chars().any(|c| {
+            crate::is_invisible_format(c) || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        }) {
             return Err(RelayError::ConfigInvalid {
-                detail: "relay config contains bidirectional or invisible format characters"
+                detail: "relay config contains control, bidirectional, or invisible characters"
                     .to_owned(),
             });
         }
@@ -131,6 +133,15 @@ impl RelayConfig {
                 detail:
                     "relay config path is empty, traverses parent, or contains control/bidi chars"
                         .to_owned(),
+            });
+        }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Ok(parent_meta) = std::fs::symlink_metadata(parent)
+            && (parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir())
+        {
+            return Err(RelayError::ConfigInvalid {
+                detail: "relay config parent directory must not be a symlink".to_owned(),
             });
         }
         let pre_meta =
@@ -193,11 +204,19 @@ impl RelayConfig {
                 detail: format!("unsupported config_version {}", self.config_version),
             });
         }
-        if self.listen_addr.trim().is_empty()
-            || self.listen_addr.parse::<std::net::SocketAddr>().is_err()
-        {
+        if self.listen_addr.trim().is_empty() || self.listen_addr.trim() != self.listen_addr {
+            return Err(RelayError::ConfigInvalid {
+                detail: "listen_addr must be a trimmed socket address".to_owned(),
+            });
+        }
+        let Ok(addr) = self.listen_addr.parse::<std::net::SocketAddr>() else {
             return Err(RelayError::ConfigInvalid {
                 detail: "listen_addr must be a valid socket address".to_owned(),
+            });
+        };
+        if addr.port() == 0 || addr.ip().is_multicast() {
+            return Err(RelayError::ConfigInvalid {
+                detail: "listen_addr port must be non-zero and IP must not be multicast".to_owned(),
             });
         }
         if self.max_client_hello_bytes == 0
@@ -237,5 +256,52 @@ impl RelayConfig {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_port_zero_multicast_listen_addr_and_control_chars_in_toml() {
+        for bad in [
+            "127.0.0.1:0",
+            "[::1]:0",
+            "224.0.0.1:8443",
+            " 127.0.0.1:8443",
+        ] {
+            let cfg = RelayConfig {
+                listen_addr: bad.to_owned(),
+                ..RelayConfig::default()
+            };
+            assert!(cfg.validate().is_err(), "expected rejection for {bad}");
+        }
+
+        let toml_with_esc = "config_version = 1\n# \x1b[31m\nlisten_addr = \"127.0.0.1:8443\"\n";
+        assert!(RelayConfig::parse_toml(toml_with_esc).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_file_rejects_symlink_parent_directory() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-relay-cfg-parent-{}-{nanos}",
+            std::process::id()
+        ));
+        let real_sub = dir.join("real");
+        let _ = std::fs::create_dir_all(&real_sub);
+        let real_cfg = real_sub.join("relay.toml");
+        let body = "config_version = 1\nlisten_addr = \"127.0.0.1:8443\"\nmax_client_hello_bytes = 4096\nhandshake_timeout_ms = 2000\nmax_streams_per_tenant = 32\nmax_bandwidth_mbps = 50\nmailbox_ttl_days = 14\n";
+        let _ = std::fs::write(&real_cfg, body);
+        let link_sub = dir.join("link");
+        let _ = std::os::unix::fs::symlink(&real_sub, &link_sub);
+        assert!(RelayConfig::load_file(&link_sub.join("relay.toml")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
