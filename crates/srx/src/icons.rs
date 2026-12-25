@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -568,8 +568,9 @@ fn cmd_list(
     let include_ui = matches!(set_norm.as_str(), "all" | "ui");
     let include_file = matches!(set_norm.as_str(), "all" | "file");
     if !include_trinity && !include_ui && !include_file {
+        let safe_set = sanitize_terminal_text(set);
         return Err(format!(
-            "Unknown icon set '{set}'. Use all, trinity, ui, or file."
+            "Unknown icon set '{safe_set}'. Use all, trinity, ui, or file."
         ));
     }
 
@@ -682,10 +683,28 @@ const fn file_tint_slug(tint: FileTint) -> &'static str {
     }
 }
 
+const fn is_invisible_or_bidi(c: char) -> bool {
+    is_bidi_control(c)
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 fn sanitize_terminal_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for c in input.chars() {
-        if c.is_control() || is_bidi_control(c) {
+        if c.is_control() || is_invisible_or_bidi(c) {
             out.push('?');
         } else {
             out.push(c);
@@ -750,7 +769,8 @@ fn parse_icon_style(style: &str) -> Result<IconStyle, String> {
         "outline" => Ok(IconStyle::Outline),
         "filled" => Ok(IconStyle::Filled),
         _ => Err(format!(
-            "Unsupported icon style '{style}'. Use outline or filled."
+            "Unsupported icon style '{}'. Use outline or filled.",
+            sanitize_terminal_text(style)
         )),
     }
 }
@@ -763,9 +783,104 @@ fn lookup_semantic_vector(id: &str) -> Option<(&'static str, &'static [u8])> {
         .or_else(|| lookup_file_icon(id).map(|s| (s.id, s.vector)))
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn is_windows_reserved_device_name(segment: &str) -> bool {
+    let trimmed = segment.trim_end_matches([' ', '.']);
+    let stem = trimmed.split('.').next().unwrap_or("");
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn ensure_safe_output_path(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
         return Err("Output path cannot be empty.".to_owned());
+    }
+    let Some(raw) = path.to_str() else {
+        return Err("Output path must be valid UTF-8.".to_owned());
+    };
+    if raw.ends_with('/') || raw.ends_with('\\') {
+        return Err("Output path must name a file, not a directory.".to_owned());
+    }
+    if raw
+        .chars()
+        .any(|c| c.is_control() || is_invisible_or_bidi(c))
+    {
+        return Err(
+            "Output path must not contain control, BiDi, or invisible characters.".to_owned(),
+        );
+    }
+    if path.file_name().is_none() {
+        return Err("Output path must include a file name.".to_owned());
+    }
+    for comp in path.components() {
+        match comp {
+            Component::ParentDir => {
+                return Err("Output path must not contain parent traversal ('..').".to_owned());
+            }
+            Component::Normal(seg) => {
+                if let Some(name) = seg.to_str()
+                    && is_windows_reserved_device_name(name)
+                {
+                    return Err(format!(
+                        "Output path contains reserved device name '{}'.",
+                        sanitize_terminal_text(name)
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        for ancestor in parent.ancestors() {
+            if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+                continue;
+            }
+            if let Ok(meta) = fs::symlink_metadata(ancestor)
+                && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+            {
+                return Err(format!(
+                    "Parent ancestor '{}' must be a regular non-symlink directory.",
+                    ancestor.display()
+                ));
+            }
+        }
     }
 
     if let Ok(meta) = fs::symlink_metadata(path) {
@@ -778,29 +893,24 @@ fn ensure_safe_output_path(path: &Path) -> Result<(), String> {
         if meta.file_type().is_dir() {
             return Err(format!("Output path '{}' is a directory.", path.display()));
         }
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "Output path '{}' must be a regular file.",
+                path.display()
+            ));
+        }
     }
 
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
+        && fs::symlink_metadata(parent).is_err()
     {
-        match fs::symlink_metadata(parent) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err(format!(
-                        "Parent path '{}' must be a regular non-symlink directory.",
-                        parent.display()
-                    ));
-                }
-            }
-            Err(_) => {
-                fs::create_dir_all(parent).map_err(|e| {
-                    format!(
-                        "Failed to create output directory '{}': {e}",
-                        parent.display()
-                    )
-                })?;
-            }
-        }
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "Failed to create output directory '{}': {e}",
+                parent.display()
+            )
+        })?;
     }
 
     Ok(())
@@ -816,8 +926,8 @@ fn cmd_export(
     let optical = parse_optical_size(size)?;
     let icon_style = parse_icon_style(style)?;
     let format_norm = format.trim().to_ascii_lowercase();
-    let (canonical_id, vector) =
-        lookup_semantic_vector(id).ok_or_else(|| format!("Unknown icon ID '{id}'."))?;
+    let (canonical_id, vector) = lookup_semantic_vector(id)
+        .ok_or_else(|| format!("Unknown icon ID '{}'.", sanitize_terminal_text(id)))?;
 
     let payload = match format_norm.as_str() {
         "svg" => {
@@ -830,7 +940,8 @@ fn cmd_export(
         "android" => render_android_vector_drawable(vector, optical, icon_style),
         _ => {
             return Err(format!(
-                "Unsupported export format '{format}'. Use svg or android."
+                "Unsupported export format '{}'. Use svg or android.",
+                sanitize_terminal_text(format)
             ));
         }
     };
@@ -866,7 +977,8 @@ fn write_output_atomic_nofollow(dest: &Path, bytes: &[u8]) -> Result<(), String>
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
+        opts.mode(0o600)
+            .custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
     }
     let mut file = opts
         .open(&tmp)
@@ -878,11 +990,11 @@ fn write_output_atomic_nofollow(dest: &Path, bytes: &[u8]) -> Result<(), String>
     }
     drop(file);
     if let Ok(meta) = fs::symlink_metadata(dest)
-        && meta.file_type().is_symlink()
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
         let _ = fs::remove_file(&tmp);
         return Err(format!(
-            "Refusing to write through symlink '{}'.",
+            "Refusing to overwrite non-regular or symlink target '{}'.",
             dest.display()
         ));
     }
@@ -922,6 +1034,39 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_safe_output_path_rejects_traversal_invisibles_reserved_and_symlink_ancestors()
+    -> Result<(), String> {
+        assert!(ensure_safe_output_path(Path::new("")).is_err());
+        assert!(ensure_safe_output_path(Path::new("../escape.svg")).is_err());
+        assert!(ensure_safe_output_path(Path::new("dir/")).is_err());
+        assert!(ensure_safe_output_path(Path::new("bad\u{200B}name.svg")).is_err());
+        assert!(ensure_safe_output_path(Path::new("bad\u{E0041}tag.svg")).is_err());
+        assert!(ensure_safe_output_path(Path::new("CON")).is_err());
+        assert!(ensure_safe_output_path(Path::new("out/nul.svg")).is_err());
+
+        assert_eq!(
+            sanitize_terminal_text("ok\x1b[31m\u{200B}\u{E0041}"),
+            "ok?[31m??"
+        );
+
+        #[cfg(unix)]
+        {
+            let base = std::env::temp_dir().join(format!("srx-icons-anc-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&base);
+            let real_dir = base.join("real");
+            let link_dir = base.join("link");
+            fs::create_dir_all(&real_dir).map_err(|e| e.to_string())?;
+            std::os::unix::fs::symlink(&real_dir, &link_dir).map_err(|e| e.to_string())?;
+            assert!(
+                write_output_atomic_nofollow(&link_dir.join("nested").join("out.svg"), b"<svg/>")
+                    .is_err()
+            );
+            let _ = fs::remove_dir_all(&base);
+        }
         Ok(())
     }
 }
