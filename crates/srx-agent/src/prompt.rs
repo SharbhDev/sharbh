@@ -20,6 +20,28 @@ pub const MINIMAL_HELLO_TAX_TOKENS: u32 = 1_000;
 pub const MAX_INLINE_SKILL_STUBS: usize = 8;
 /// Maximum combined token budget for inline Zone 0 `SKILL.md` stubs.
 pub const MAX_INLINE_SKILL_TOKENS: u32 = 600;
+/// Maximum byte length for a discovered cross-agent profile name.
+const MAX_PROFILE_NAME_BYTES: usize = 128;
+/// Maximum byte length for a discovered cross-agent profile source directory.
+const MAX_DISCOVERY_SOURCE_DIR_BYTES: usize = 1_024;
+
+const fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
 
 /// Instruction document payload sent either in full or as a digest reference (`V-AGT-06`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -325,20 +347,36 @@ impl CrossAgentDiscovery {
             });
         }
         if name.is_empty()
+            || name.trim() != name
+            || name.len() > MAX_PROFILE_NAME_BYTES
+            || name == "."
+            || name.starts_with('-')
             || name.contains('/')
             || name.contains('\\')
             || name.contains("..")
-            || name.contains('\0')
+            || name
+                .chars()
+                .any(|c| c.is_control() || is_invisible_format(c))
         {
             return Err(AgentError::PolicyDenied {
-                reason: format!("invalid profile name: {name}"),
+                reason: "invalid profile name".to_owned(),
+            });
+        }
+        if source_dir.is_empty()
+            || source_dir.trim() != source_dir
+            || source_dir.len() > MAX_DISCOVERY_SOURCE_DIR_BYTES
+            || source_dir
+                .chars()
+                .any(|c| c.is_control() || is_invisible_format(c))
+        {
+            return Err(AgentError::PolicyDenied {
+                reason: "unsupported discovery directory".to_owned(),
             });
         }
         let normalized_dir = source_dir.replace('\\', "/");
         let trimmed_dir = normalized_dir.trim_end_matches('/');
         let rel_dir = trimmed_dir.strip_prefix("./").unwrap_or(trimmed_dir);
         let valid_dir = !trimmed_dir.is_empty()
-            && !trimmed_dir.contains('\0')
             && !trimmed_dir.split('/').any(|seg| seg == "..")
             && (matches!(
                 rel_dir,
@@ -408,14 +446,36 @@ impl RuleLoader {
 
     /// Returns `true` when `rule` applies to `target_path`.
     pub fn matches_path(rule: &ScopedRule, target_path: &str) -> bool {
+        if target_path.is_empty()
+            || target_path
+                .chars()
+                .any(|c| c.is_control() || is_invisible_format(c))
+        {
+            return false;
+        }
+        let normalized_path = target_path.replace('\\', "/");
+        if normalized_path.split('/').any(|seg| seg == "..") {
+            return false;
+        }
         match &rule.mode {
             RuleApplyMode::AlwaysApply => true,
-            RuleApplyMode::GlobMatch { globs } => {
-                globs.iter().any(|g| simple_glob_match(g, target_path))
-            }
+            RuleApplyMode::GlobMatch { globs } => globs.iter().any(|g| {
+                let norm_glob = g.replace('\\', "/");
+                simple_glob_match(&norm_glob, &normalized_path)
+            }),
             RuleApplyMode::Relevance | RuleApplyMode::Manual => false,
         }
     }
+}
+
+fn has_extension_with_stem(path: &str, ext: &str) -> bool {
+    if ext.is_empty() {
+        return false;
+    }
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    file_name
+        .strip_suffix(&format!(".{ext}"))
+        .is_some_and(|stem| !stem.is_empty())
 }
 
 fn simple_glob_match(pattern: &str, path: &str) -> bool {
@@ -441,11 +501,14 @@ fn simple_glob_match(pattern: &str, path: &str) -> bool {
             });
         }
         if let Some(ext) = suffix.strip_prefix("*.") {
-            return rest.ends_with(&format!(".{ext}"));
+            return has_extension_with_stem(rest, ext);
         }
         return rest.ends_with(&format!("/{suffix}")) || rest == suffix;
     }
     if let Some(suffix) = pattern.strip_prefix("**/*") {
+        if let Some(ext) = suffix.strip_prefix('.') {
+            return has_extension_with_stem(path, ext);
+        }
         return path.ends_with(suffix);
     }
     if let Some(prefix) = pattern.strip_suffix("/**") {
@@ -456,7 +519,7 @@ fn simple_glob_match(pattern: &str, path: &str) -> bool {
         return path == prefix || path.starts_with(&format!("{prefix}/"));
     }
     if let Some(ext) = pattern.strip_prefix("*.") {
-        return path.ends_with(&format!(".{ext}"));
+        return has_extension_with_stem(path, ext);
     }
     path == pattern
 }
@@ -466,4 +529,54 @@ pub fn approx_tokens(text: &str) -> u32 {
     let words = text.split_whitespace().count();
     let chars = text.chars().count().div_ceil(4);
     words.max(chars).min(u32::MAX as usize) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cross_agent_discovery_rejects_controls_bidi_leading_dash_and_untrimmed_inputs() {
+        let disc = CrossAgentDiscovery { enabled: true };
+        for (dir, name) in [
+            (".claude/agents", "bad\nname"),
+            (".claude/agents", "bad\u{202E}name"),
+            (".claude/agents", "-evil"),
+            (".claude/agents", "."),
+            (".claude/agents", " padded "),
+            (" .claude/agents", "ok"),
+            (".claude/agents\u{200B}", "ok"),
+        ] {
+            assert!(
+                disc.load_profile(dir, name, 1).is_err(),
+                "expected rejection for ({dir:?}, {name:?})"
+            );
+        }
+        assert!(disc.load_profile(".claude/agents", "reviewer", 1).is_ok());
+    }
+
+    #[test]
+    fn rule_loader_normalizes_backslashes_and_rejects_traversal_controls_and_bare_ext() {
+        let rule = RuleLoader::from_committed_head(
+            ".srx/rules/rust.md",
+            RuleApplyMode::GlobMatch {
+                globs: vec!["crates/**/*.rs".to_owned()],
+            },
+            "keep safe",
+        );
+        assert!(RuleLoader::matches_path(
+            &rule,
+            r"crates\srx-agent\src\lib.rs"
+        ));
+        assert!(!RuleLoader::matches_path(&rule, "crates/../etc/foo.rs"));
+        assert!(!RuleLoader::matches_path(&rule, "crates/srx-agent/src/.rs"));
+        assert!(!RuleLoader::matches_path(
+            &rule,
+            "crates/srx-agent/foo\n.rs"
+        ));
+        assert!(!RuleLoader::matches_path(
+            &rule,
+            "crates/srx-agent/foo\u{202E}.rs"
+        ));
+    }
 }
