@@ -3283,6 +3283,44 @@ fn decode_hex_32(hex: &str, label: &str) -> Result<[u8; 32], String> {
     Ok(out)
 }
 
+const MAX_SHA256SUMS_ENTRIES: usize = 4_096;
+
+fn is_safe_artifact_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 256
+        || name.starts_with('/')
+        || name.starts_with('\\')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{00AD}'
+                        | '\u{034F}'
+                        | '\u{061C}'
+                        | '\u{180E}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{3164}'
+                        | '\u{FEFF}'
+                        | '\u{E0000}'..='\u{E007F}'
+                )
+        })
+    {
+        return false;
+    }
+    let mut has_segment = false;
+    for seg in name.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.ends_with('.') || seg.ends_with(' ') {
+            return false;
+        }
+        has_segment = true;
+    }
+    has_segment
+}
+
 fn parse_sha256sums_file(text: &str) -> Result<Vec<ReleaseArtifactDigest>, String> {
     let mut out = Vec::new();
     let mut seen_names = BTreeSet::new();
@@ -3291,24 +3329,25 @@ fn parse_sha256sums_file(text: &str) -> Result<Vec<ReleaseArtifactDigest>, Strin
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        if out.len() >= MAX_SHA256SUMS_ENTRIES {
+            return Err(format!(
+                "SHA256SUMS exceeds {MAX_SHA256SUMS_ENTRIES} artifact entries"
+            ));
+        }
         let mut parts = line.splitn(2, char::is_whitespace);
         let Some(hex) = parts.next() else {
             continue;
         };
         let Some(rest) = parts.next() else {
-            return Err(format!("invalid SHA256SUMS line: '{line}'"));
+            return Err("invalid SHA256SUMS line: missing artifact name".to_owned());
         };
         let name = rest.trim().trim_start_matches('*').trim();
-        if name.is_empty()
+        if !is_safe_artifact_name(name)
             || hex.len() != 64
             || !hex.bytes().all(|b| b.is_ascii_hexdigit())
-            || name.starts_with('/')
-            || name.starts_with('\\')
-            || name.as_bytes().get(1) == Some(&b':')
             || name.chars().any(is_unsafe_pqc_cli_char)
-            || name.split(['/', '\\']).any(|seg| seg == "..")
         {
-            return Err(format!("invalid SHA256SUMS entry: '{line}'"));
+            return Err("invalid SHA256SUMS entry".to_owned());
         }
         if name.contains('\\')
             || Path::new(name)
@@ -3317,8 +3356,8 @@ fn parse_sha256sums_file(text: &str) -> Result<Vec<ReleaseArtifactDigest>, Strin
         {
             return Err(format!("unsafe SHA256SUMS path: '{name}'"));
         }
-        let norm_name = name.strip_prefix("./").unwrap_or(name);
-        if norm_name.is_empty() || !seen_names.insert(norm_name.to_owned()) {
+        let norm_name = name.strip_prefix("./").unwrap_or(name).to_ascii_lowercase();
+        if norm_name.is_empty() || !seen_names.insert(norm_name) {
             return Err(format!("duplicate SHA256SUMS artifact entry: '{name}'"));
         }
         out.push(ReleaseArtifactDigest {
@@ -3850,7 +3889,7 @@ fn run_cli_miri(args: &[String]) -> Result<ExitCode, String> {
     let mut exit_code: Option<i32> = None;
     let mut stderr_path: Option<PathBuf> = None;
     let mut tree_stderr_path: Option<PathBuf> = None;
-    let mut duration_ms: u64 = 0;
+    let mut duration_ms: Option<u64> = None;
     let mut eval_utc: Option<String> = None;
     let mut cache_db: Option<PathBuf> = None;
 
@@ -3896,9 +3935,10 @@ fn run_cli_miri(args: &[String]) -> Result<ExitCode, String> {
             }
             "--duration-ms" => {
                 let raw = next_flag(args, &mut i, "--duration-ms")?;
-                duration_ms = raw
+                let parsed = raw
                     .parse::<u64>()
                     .map_err(|_| format!("invalid --duration-ms '{raw}'"))?;
+                set_once(&mut duration_ms, parsed, "--duration-ms")?;
             }
             "--eval-utc" => {
                 set_once(
@@ -3998,7 +4038,7 @@ fn run_cli_miri(args: &[String]) -> Result<ExitCode, String> {
         },
         tree_sha384: Sha384Digest([0u8; 48]),
         eval_utc,
-        duration_ms,
+        duration_ms: duration_ms.unwrap_or(0),
         crate_name,
         stacked_borrows_exit_code,
         stacked_borrows_stderr,
@@ -4168,5 +4208,32 @@ mod batch_af_tests {
         assert!(is_safe_cli_rel_path("crates/srx-verify/src/main.rs"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_sha256sums_rejects_duplicates_traversal_and_control_chars() {
+        let digest = "a".repeat(64);
+        let ok = parse_sha256sums_file(&format!("{digest}  srx-linux.tar.gz\n"));
+        assert!(ok.is_ok());
+
+        // Case-insensitive duplicate artifact names must fail closed.
+        let dup = format!("{digest}  App.tar.gz\n{}  app.tar.gz\n", "b".repeat(64));
+        assert!(parse_sha256sums_file(&dup).is_err());
+
+        // Traversal, absolute paths, backslashes, and control/bidi chars must fail closed.
+        for bad_name in [
+            "../evil.tar.gz",
+            "/etc/passwd",
+            "dir\\file.bin",
+            "bad\u{202E}name.bin",
+            "bad\x1bname.bin",
+            "trailing.",
+        ] {
+            let line = format!("{digest}  {bad_name}\n");
+            assert!(
+                parse_sha256sums_file(&line).is_err(),
+                "expected rejection for {bad_name:?}"
+            );
+        }
     }
 }
