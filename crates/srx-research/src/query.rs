@@ -303,7 +303,7 @@ fn curl_get(url: &str) -> Result<(i64, String), String> {
         return Err(format!("unexpected curl response framing for {url}"));
     };
     let http_status = code_str.trim().parse::<i64>().unwrap_or(0);
-    if http_status >= 400 {
+    if !(200..=299).contains(&http_status) {
         return Err(format!("HTTP {http_status} for {url}"));
     }
     Ok((http_status, body.to_owned()))
@@ -882,6 +882,16 @@ fn extract_attr(block: &str, tag: &str, attr: &str) -> Option<String> {
     Some(slice[attr_start..attr_start + attr_end].to_owned())
 }
 
+fn is_safe_decoded_xml_char(ch: char) -> bool {
+    if ch == '\0' {
+        return false;
+    }
+    if ch.is_control() && !matches!(ch, '\t' | '\n' | '\r') {
+        return false;
+    }
+    !crate::fetch::is_invisible_format(ch)
+}
+
 fn decode_xml(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
@@ -896,9 +906,10 @@ fn decode_xml(input: &str) -> String {
                 "gt" => out.push('>'),
                 "quot" => out.push('"'),
                 "apos" => out.push('\''),
-                _ if ent.starts_with("#x") => {
+                _ if ent.starts_with("#x") || ent.starts_with("#X") => {
                     if let Ok(code) = u32::from_str_radix(&ent[2..], 16)
                         && let Some(ch) = char::from_u32(code)
+                        && is_safe_decoded_xml_char(ch)
                     {
                         out.push(ch);
                     }
@@ -906,6 +917,7 @@ fn decode_xml(input: &str) -> String {
                 _ if ent.starts_with('#') => {
                     if let Ok(code) = ent[1..].parse::<u32>()
                         && let Some(ch) = char::from_u32(code)
+                        && is_safe_decoded_xml_char(ch)
                     {
                         out.push(ch);
                     }
@@ -968,5 +980,11 @@ mod bounded_query_tests {
         };
         let res = run_command_output_bounded(&mut cmd, 1024, 1024, Duration::from_millis(50), "t");
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn decode_xml_drops_control_bidi_and_unicode_tag_entities() {
+        let raw = "Safe&#x20;Title&#x00;&#x1b;&#x202e;&#xE0061;&#X41;&#66;";
+        assert_eq!(super::decode_xml(raw), "Safe TitleAB");
     }
 }
