@@ -80,24 +80,37 @@ pub enum ReportBoundsError {
     UnexpectedFeatureSymptom,
     #[error("report title contains disallowed control characters")]
     InvalidTitleControlChars,
+    #[error("report body contains disallowed control characters")]
+    InvalidBodyControlChars,
     #[error("report label is empty, oversized, or contains control characters")]
     InvalidLabel,
     #[error("report crate_scope is empty, oversized, or contains control characters")]
     InvalidCrateScope,
 }
 
+fn is_disallowed_invisible_or_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0080}'..='\u{009F}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 fn has_disallowed_report_control(s: &str) -> bool {
+    s.chars()
+        .any(|c| c.is_ascii_control() || is_disallowed_invisible_or_bidi(c))
+}
+
+fn has_disallowed_body_control(s: &str) -> bool {
     s.chars().any(|c| {
-        c.is_ascii_control()
-            || matches!(
-                c,
-                '\u{0080}'..='\u{009F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{200E}'
-                    | '\u{200F}'
-                    | '\u{061C}'
-            )
+        (c.is_ascii_control() && !matches!(c, '\n' | '\r' | '\t'))
+            || is_disallowed_invisible_or_bidi(c)
     })
 }
 
@@ -149,6 +162,9 @@ impl ReportDraft {
         if self.rendered_body.trim().is_empty() {
             return Err(ReportBoundsError::EmptyBody);
         }
+        if has_disallowed_body_control(&self.rendered_body) {
+            return Err(ReportBoundsError::InvalidBodyControlChars);
+        }
         let body_len = self.rendered_body.chars().count();
         if body_len > REPORT_BODY_MAX_CHARS {
             return Err(ReportBoundsError::BodyTooLong {
@@ -162,16 +178,20 @@ impl ReportDraft {
                 cap: REPORT_MAX_LABELS,
             });
         }
-        for label in &self.labels {
+        for (idx, label) in self.labels.iter().enumerate() {
             if label.trim().is_empty()
+                || label != label.trim()
                 || label.chars().count() > REPORT_LABEL_MAX_CHARS
                 || has_disallowed_report_control(label)
+                || self.labels[..idx].iter().any(|prev| prev == label)
             {
                 return Err(ReportBoundsError::InvalidLabel);
             }
         }
         if let Some(scope) = &self.crate_scope
             && (scope.trim().is_empty()
+                || scope != scope.trim()
+                || scope.chars().any(char::is_whitespace)
                 || scope.chars().count() > REPORT_CRATE_SCOPE_MAX_CHARS
                 || has_disallowed_report_control(scope))
         {
@@ -206,4 +226,101 @@ pub struct ReportReceipt {
     pub confirmed_body_sha256: Sha256Digest,
     pub issue_url: Option<String>,
     pub offline_bundle_path: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    fn sample_bug_draft() -> ReportDraft {
+        ReportDraft {
+            schema_version: ProtoVersion::CURRENT,
+            kind: ReportKind::Bug,
+            surface: SurfaceKind::Cli,
+            symptom_kind: Some(ReportSymptomKind::WrongResult),
+            title: String::from("Parser rejects valid input"),
+            rendered_body: String::from("## Steps\n\t1. Run command\r\n2. Observe output"),
+            crate_scope: Some(String::from("srx-proto")),
+            labels: vec![String::from("bug"), String::from("proto")],
+        }
+    }
+
+    #[test]
+    fn allows_valid_multiline_body_with_tabs_and_crlf() {
+        let draft = sample_bug_draft();
+        assert_eq!(draft.validate_bounds(), Ok(()));
+    }
+
+    #[test]
+    fn rejects_zero_width_and_unicode_tag_smuggling_in_title() {
+        let mut zwsp = sample_bug_draft();
+        zwsp.title = String::from("Safe\u{200B}title");
+        assert_eq!(
+            zwsp.validate_bounds(),
+            Err(ReportBoundsError::InvalidTitleControlChars)
+        );
+
+        let mut tag = sample_bug_draft();
+        tag.title = String::from("Safe\u{E0001}title");
+        assert_eq!(
+            tag.validate_bounds(),
+            Err(ReportBoundsError::InvalidTitleControlChars)
+        );
+
+        let mut lsep = sample_bug_draft();
+        lsep.title = String::from("Line1\u{2028}Line2");
+        assert_eq!(
+            lsep.validate_bounds(),
+            Err(ReportBoundsError::InvalidTitleControlChars)
+        );
+    }
+
+    #[test]
+    fn rejects_ansi_escape_bidi_and_invisibles_in_rendered_body() {
+        let mut ansi = sample_bug_draft();
+        ansi.rendered_body = String::from("Body \x1b[31mred\x1b[0m");
+        assert_eq!(
+            ansi.validate_bounds(),
+            Err(ReportBoundsError::InvalidBodyControlChars)
+        );
+
+        let mut bidi = sample_bug_draft();
+        bidi.rendered_body = String::from("Body \u{202E}spoof");
+        assert_eq!(
+            bidi.validate_bounds(),
+            Err(ReportBoundsError::InvalidBodyControlChars)
+        );
+
+        let mut tag = sample_bug_draft();
+        tag.rendered_body = String::from("Body \u{E0041}hidden");
+        assert_eq!(
+            tag.validate_bounds(),
+            Err(ReportBoundsError::InvalidBodyControlChars)
+        );
+    }
+
+    #[test]
+    fn rejects_untrimmed_or_duplicate_labels_and_whitespace_crate_scope() {
+        let mut untrimmed_label = sample_bug_draft();
+        untrimmed_label.labels = vec![String::from(" bug ")];
+        assert_eq!(
+            untrimmed_label.validate_bounds(),
+            Err(ReportBoundsError::InvalidLabel)
+        );
+
+        let mut dup_label = sample_bug_draft();
+        dup_label.labels = vec![String::from("bug"), String::from("bug")];
+        assert_eq!(
+            dup_label.validate_bounds(),
+            Err(ReportBoundsError::InvalidLabel)
+        );
+
+        let mut spaced_scope = sample_bug_draft();
+        spaced_scope.crate_scope = Some(String::from("srx-proto extra"));
+        assert_eq!(
+            spaced_scope.validate_bounds(),
+            Err(ReportBoundsError::InvalidCrateScope)
+        );
+    }
 }
