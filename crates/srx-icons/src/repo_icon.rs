@@ -89,6 +89,46 @@ impl fmt::Display for RepoIconError {
 
 impl std::error::Error for RepoIconError {}
 
+fn is_invisible_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200D}'
+            | '\u{2060}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end();
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn is_safe_rel_path(path: &str) -> bool {
     if path.is_empty()
         || path.len() > 256
@@ -97,13 +137,20 @@ fn is_safe_rel_path(path: &str) -> bool {
         || path.starts_with('\\')
         || path.contains('\0')
         || path.contains(':')
-        || path.chars().any(|c| c.is_control() || is_bidi_control(c))
+        || path
+            .chars()
+            .any(|c| c.is_control() || is_bidi_control(c) || is_invisible_format_char(c))
     {
         return false;
     }
-    !path
-        .split(['/', '\\'])
-        .any(|seg| seg == ".." || seg == "." || seg.is_empty())
+    !path.split(['/', '\\']).any(|seg| {
+        seg == ".."
+            || seg == "."
+            || seg.is_empty()
+            || seg.ends_with(' ')
+            || seg.ends_with('.')
+            || is_windows_reserved_device_name(seg)
+    })
 }
 
 /// Validates a repository icon payload against size, dimension, and SVG security guards.
@@ -175,21 +222,23 @@ fn validate_svg(path: &str, bytes: &[u8]) -> Result<ValidatedRepoIcon, RepoIconE
         });
     }
     let text = std::str::from_utf8(bytes).map_err(|_| RepoIconError::InvalidHeader)?;
-    if text
-        .chars()
-        .any(|c| (c.is_control() && !matches!(c, '\t' | '\n' | '\r')) || is_bidi_control(c))
-    {
+    if text.chars().any(|c| {
+        (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+            || is_bidi_control(c)
+            || is_invisible_format_char(c)
+    }) {
         return Err(RepoIconError::UnsafeSvg {
-            detail: "SVG control or bidi character rejected",
+            detail: "SVG control, bidi, or invisible character rejected",
         });
     }
     let lower = text.to_ascii_lowercase();
     scan_svg_tokens(&lower)?;
     validate_svg_entities(&lower)?;
-    validate_svg_css_urls(&lower)?;
+    let css_normalized = strip_css_comments_and_reject_escapes(&lower)?;
+    validate_svg_css_urls(&css_normalized)?;
 
-    let scrubbed = scrub_allowed_svg_xmlns(&lower);
-    let compact: String = lower
+    let scrubbed = scrub_allowed_svg_xmlns(&css_normalized);
+    let compact: String = css_normalized
         .chars()
         .filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\r'))
         .collect();
@@ -221,7 +270,7 @@ fn validate_svg(path: &str, bytes: &[u8]) -> Result<ValidatedRepoIcon, RepoIconE
             detail: "SVG external HTTP reference rejected",
         });
     }
-    if has_protocol_relative_ref(&lower) {
+    if has_protocol_relative_ref(&css_normalized) {
         return Err(RepoIconError::UnsafeSvg {
             detail: "SVG protocol-relative URL rejected",
         });
@@ -398,6 +447,91 @@ fn validate_svg_entities(lower: &str) -> Result<(), RepoIconError> {
         i += 1;
     }
     Ok(())
+}
+
+fn reject_css_backslashes(lower: &str) -> Result<(), RepoIconError> {
+    let mut rest = lower;
+    while let Some(pos) = rest.find("<style") {
+        let after = &rest[pos + 6..];
+        let Some(gt) = after.find('>') else {
+            return Err(RepoIconError::InvalidHeader);
+        };
+        let body = &after[gt + 1..];
+        let Some(close) = body.find("</style") else {
+            return Err(RepoIconError::UnsafeSvg {
+                detail: "SVG unclosed style element rejected",
+            });
+        };
+        if body[..close].contains('\\') {
+            return Err(RepoIconError::UnsafeSvg {
+                detail: "SVG CSS backslash escape rejected",
+            });
+        }
+        rest = &body[close + 7..];
+    }
+
+    let bytes = lower.as_bytes();
+    let mut i = 0usize;
+    while i + 5 < bytes.len() {
+        if &bytes[i..i + 5] == b"style" {
+            let prev_ok = i == 0
+                || bytes[i - 1].is_ascii_whitespace()
+                || matches!(bytes[i - 1], b'/' | b'"' | b'\'');
+            if prev_ok {
+                let mut j = i + 5;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'=') {
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if let Some(&q) = bytes.get(j).filter(|&&b| b == b'"' || b == b'\'') {
+                        j += 1;
+                        let start = j;
+                        while j < bytes.len() && bytes[j] != q {
+                            j += 1;
+                        }
+                        if lower[start..j].contains('\\') {
+                            return Err(RepoIconError::UnsafeSvg {
+                                detail: "SVG inline style backslash escape rejected",
+                            });
+                        }
+                        i = j.saturating_add(1);
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn strip_css_comments_and_reject_escapes(lower: &str) -> Result<String, RepoIconError> {
+    reject_css_backslashes(lower)?;
+    let bytes = lower.as_bytes();
+    let mut out = String::with_capacity(lower.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i..i + 2) == Some(b"/*") {
+            let rest = &lower[i + 2..];
+            let Some(end) = rest.find("*/") else {
+                return Err(RepoIconError::UnsafeSvg {
+                    detail: "SVG unclosed CSS comment rejected",
+                });
+            };
+            i += 2 + end + 2;
+            continue;
+        }
+        let Some(ch) = lower[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Ok(out)
 }
 
 fn validate_svg_css_urls(lower: &str) -> Result<(), RepoIconError> {
@@ -703,4 +837,53 @@ fn validate_ico(path: &str, bytes: &[u8]) -> Result<ValidatedRepoIcon, RepoIconE
         height: max_h,
         byte_len: bytes.len(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn svg_rejects_css_escapes_comments_and_invisibles() {
+        let cases: &[&[u8]] = &[
+            br#"<svg><style>a{fill:u\72l(//evil.example/x.svg)}</style></svg>"#,
+            br#"<svg><style>@\69mport "//evil.example/x.css";</style></svg>"#,
+            br#"<svg><rect style="fill:u\72l(//evil.example/x.svg)"/></svg>"#,
+            br#"<svg><style>a{fill:u/*c*/rl(//evil.example/x.svg)}</style></svg>"#,
+            br#"<svg><style>a{fill:url(/*c*/ //evil.example/x.svg)}</style></svg>"#,
+            "<svg><rect data-x=\"\u{200B}\"/></svg>".as_bytes(),
+            "<svg><rect data-x=\"\u{E0001}\"/></svg>".as_bytes(),
+        ];
+        for bad in cases {
+            assert!(
+                matches!(
+                    validate_repo_icon("logo.svg", bad),
+                    Err(RepoIconError::UnsafeSvg { .. })
+                ),
+                "expected UnsafeSvg for {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+
+    #[test]
+    fn path_rejects_windows_device_names_and_invisibles() {
+        for bad_path in [
+            "CON.svg",
+            "assets/nul.png",
+            "assets/com1.svg",
+            "lo\u{200B}go.svg",
+            "lo\u{E0001}go.svg",
+            "assets/sub /logo.svg",
+            "assets/CON .svg",
+        ] {
+            assert!(
+                matches!(
+                    validate_repo_icon(bad_path, br#"<svg></svg>"#),
+                    Err(RepoIconError::UnsafePath { .. })
+                ),
+                "expected UnsafePath for {bad_path:?}"
+            );
+        }
+    }
 }
