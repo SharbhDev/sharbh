@@ -143,7 +143,9 @@ impl NotebookDocument {
             let id = cell
                 .get("id")
                 .and_then(Value::as_str)
-                .map_or_else(|| format!("cell-{idx}"), sanitize_cell_id);
+                .map(sanitize_cell_id)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("cell-{idx}"));
             let kind = match cell
                 .get("cell_type")
                 .and_then(Value::as_str)
@@ -200,6 +202,7 @@ impl NotebookDocument {
             return Err(NotebookError::TrustIssuerEmpty);
         }
         if grant.granted_by.len() > MAX_GRANT_ISSUER_BYTES
+            || grant.granted_by.trim() != grant.granted_by
             || grant
                 .granted_by
                 .chars()
@@ -209,7 +212,12 @@ impl NotebookDocument {
                 detail: "invalid trust grant issuer".to_owned(),
             });
         }
-        if grant.notebook_blake3 == [0u8; 32] || grant.notebook_blake3 != self.content_blake3 {
+        let digest_diff = grant
+            .notebook_blake3
+            .iter()
+            .zip(self.content_blake3.iter())
+            .fold(0u8, |acc, (&a, &b)| acc | (a ^ b));
+        if grant.notebook_blake3 == [0u8; 32] || core::hint::black_box(digest_diff) != 0 {
             return Err(NotebookError::TrustDigestMismatch);
         }
         if now_ns < grant.issued_at_ns || now_ns >= grant.expires_at_ns {
@@ -263,16 +271,40 @@ fn sanitize_output(out: &Value) -> Option<SanitizedCellOutput> {
         }
         text.truncate(end);
     }
+    let safe_mime = if html_stripped || !is_safe_output_mime(&mime) {
+        "text/plain".to_owned()
+    } else {
+        mime
+    };
     Some(SanitizedCellOutput {
-        mime: if html_stripped {
-            "text/plain".to_owned()
-        } else {
-            mime
-        },
+        mime: safe_mime,
         text,
         html_stripped,
         ansi_stripped,
     })
+}
+
+fn is_safe_output_mime(mime: &str) -> bool {
+    if mime.is_empty()
+        || mime.len() > 128
+        || mime.trim() != mime
+        || mime
+            .chars()
+            .any(|c| c.is_control() || is_unsafe_invisible_or_bidi(c))
+    {
+        return false;
+    }
+    let lower = mime.to_ascii_lowercase();
+    let essence = lower.split(';').next().unwrap_or("").trim();
+    !matches!(
+        essence,
+        "text/html"
+            | "application/javascript"
+            | "text/javascript"
+            | "application/ecmascript"
+            | "image/svg+xml"
+            | "application/xhtml+xml"
+    )
 }
 
 fn is_valid_kernel_name(name: &str) -> bool {
@@ -359,7 +391,7 @@ fn strip_ansi_escapes(input: &str) -> (String, bool) {
             }
             continue;
         }
-        if is_unsafe_invisible_or_bidi(ch) {
+        if (ch.is_control() && ch != '\n' && ch != '\t') || is_unsafe_invisible_or_bidi(ch) {
             stripped = true;
             continue;
         }
@@ -373,4 +405,48 @@ fn strip_html_and_schemes(input: &str) -> (String, bool) {
     let cleaned = neutralize_unsafe_links(&no_html);
     let stripped = html_count > 0 || cleaned != no_html;
     (cleaned, stripped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notebook_strips_c0_controls_downgrades_active_mime_and_falls_back_empty_cell_id()
+    -> Result<(), NotebookError> {
+        let nb = r#"{
+            "nbformat": 4,
+            "cells": [
+                {
+                    "id": "\u200B\u202E",
+                    "cell_type": "code",
+                    "source": "1+1",
+                    "outputs": [
+                        {
+                            "data": {
+                                "application/javascript": "safe\r\u0008alert(1)"
+                            }
+                        }
+                    ]
+                }
+            ]
+        }"#;
+        let doc = NotebookDocument::parse_ipynb(nb)?;
+        assert_eq!(doc.cells[0].id, "cell-0");
+        assert_eq!(doc.cells[0].outputs[0].mime, "text/plain");
+        assert_eq!(doc.cells[0].outputs[0].text, "safealert(1)");
+        assert!(doc.cells[0].outputs[0].ansi_stripped);
+
+        let untrimmed_grant = NotebookTrustGrant {
+            notebook_blake3: doc.content_blake3,
+            granted_by: " alice ".to_owned(),
+            issued_at_ns: 1,
+            expires_at_ns: 100,
+        };
+        assert!(
+            doc.authorize_kernel_spawn(Some(&untrimmed_grant), 50)
+                .is_err()
+        );
+        Ok(())
+    }
 }
