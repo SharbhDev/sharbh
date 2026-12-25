@@ -50,6 +50,14 @@ pub const PQC_XWING_SS_BYTES: usize = 32;
 #[cfg(not(srx_pqc_sys_linked))]
 const PQC_ARCHIVE_MISSING_MSG: &str = "srx-pqc-sys G17.5 archive absent; build libsrx_pqc_sys.a via `cargo xtask pqc verify-archive` and set SRX_PQC_SYS_LIB_DIR";
 
+fn is_all_zero(bytes: &[u8]) -> bool {
+    let mut acc = 0u8;
+    for &b in bytes {
+        acc |= b;
+    }
+    core::hint::black_box(acc) == 0
+}
+
 /// Returns `true` only when the excluded `srx-pqc-sys` static archive is linked at build time.
 pub const fn is_pqc_archive_linked() -> bool {
     cfg!(srx_pqc_sys_linked)
@@ -98,6 +106,11 @@ unsafe extern "C" {
 pub fn compsig_keypair(
     seed64: &[u8; PQC_COMPSIG_KEYGEN_SEED_BYTES],
 ) -> Result<([u8; PQC_COMPSIG_VK_BYTES], [u8; PQC_COMPSIG_SK_BYTES]), SandboxSysError> {
+    if is_all_zero(&seed64[..32]) || is_all_zero(&seed64[32..]) {
+        return Err(SandboxSysError::Unsupported(
+            "compsig keygen seed halves must not be all zeros".to_owned(),
+        ));
+    }
     #[cfg(srx_pqc_sys_linked)]
     {
         let mut vk = [0u8; PQC_COMPSIG_VK_BYTES];
@@ -211,6 +224,11 @@ pub fn compsig_verify(
 pub fn mlkem768_keypair(
     seed64: &[u8; PQC_MLKEM768_KEYGEN_SEED_BYTES],
 ) -> Result<(Vec<u8>, Vec<u8>), SandboxSysError> {
+    if is_all_zero(&seed64[..32]) || is_all_zero(&seed64[32..]) {
+        return Err(SandboxSysError::Unsupported(
+            "ML-KEM-768 keygen seed halves must not be all zeros".to_owned(),
+        ));
+    }
     #[cfg(srx_pqc_sys_linked)]
     {
         let mut ek = vec![0u8; PQC_MLKEM768_EK_BYTES];
@@ -246,6 +264,11 @@ pub fn mlkem768_encapsulate(
             "ML-KEM-768 ek length {} != {PQC_MLKEM768_EK_BYTES}",
             ek.len()
         )));
+    }
+    if is_all_zero(ek) || is_all_zero(seed32) {
+        return Err(SandboxSysError::Unsupported(
+            "ML-KEM-768 encapsulation key and seed must not be all zeros".to_owned(),
+        ));
     }
     #[cfg(srx_pqc_sys_linked)]
     {
@@ -318,6 +341,11 @@ pub fn xwing_combine(
     ct_x: &[u8; 32],
     pk_x: &[u8; 32],
 ) -> Result<[u8; PQC_XWING_SS_BYTES], SandboxSysError> {
+    if is_all_zero(ss_m) || is_all_zero(ss_x) {
+        return Err(SandboxSysError::Unsupported(
+            "X-Wing shared secret components must not be all zeros".to_owned(),
+        ));
+    }
     #[cfg(srx_pqc_sys_linked)]
     {
         let mut out = [0u8; PQC_XWING_SS_BYTES];
@@ -426,6 +454,11 @@ mod tests {
         let ss = [0x33u8; PQC_MLKEM768_SS_BYTES];
         assert!(mlkem768_encapsulate(&[0u8; 8], &seed32).is_err());
         assert!(mlkem768_decapsulate(&[0u8; 8], &[0u8; PQC_MLKEM768_CT_BYTES]).is_err());
+        assert!(compsig_keypair(&[0u8; PQC_COMPSIG_KEYGEN_SEED_BYTES]).is_err());
+        assert!(mlkem768_keypair(&[0u8; PQC_MLKEM768_KEYGEN_SEED_BYTES]).is_err());
+        assert!(mlkem768_encapsulate(&[0x11u8; PQC_MLKEM768_EK_BYTES], &[0u8; 32]).is_err());
+        assert!(xwing_combine(&[0u8; 32], &ss, &ss, &ss).is_err());
+        assert!(xwing_combine(&ss, &[0u8; 32], &ss, &ss).is_err());
         if !is_pqc_archive_linked() {
             assert!(matches!(
                 mlkem768_keypair(&seed64),
