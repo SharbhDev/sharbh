@@ -174,6 +174,9 @@ impl VtBackend for AlacrittyVtBackend {
     }
 
     fn encode_handover(&self, max_bytes: usize) -> Result<Vec<u8>, PtyError> {
+        if max_bytes == 0 {
+            return Err(PtyError::HandoverTooLarge { bytes: 0 });
+        }
         let cap = max_bytes.min(MAX_HANDOVER_BLOB_BYTES);
         let snap = self.snapshot(self.seq_id, cap)?;
         let blob = postcard::to_allocvec(&snap).map_err(|e| PtyError::VtFailure {
@@ -186,16 +189,27 @@ impl VtBackend for AlacrittyVtBackend {
     }
 
     fn restore_handover(&mut self, blob: &[u8]) -> Result<(), PtyError> {
+        if blob.is_empty() {
+            return Err(PtyError::VtFailure {
+                reason: "handover snapshot blob must not be empty".to_owned(),
+            });
+        }
         if blob.len() > MAX_HANDOVER_BLOB_BYTES {
             return Err(PtyError::HandoverTooLarge { bytes: blob.len() });
         }
-        let snap: VtSnapshot = postcard::from_bytes(blob).map_err(|e| PtyError::VtFailure {
-            reason: e.to_string(),
-        })?;
+        let (snap, trailing): (VtSnapshot, &[u8]) =
+            postcard::take_from_bytes(blob).map_err(|e| PtyError::VtFailure {
+                reason: e.to_string(),
+            })?;
+        if !trailing.is_empty() {
+            return Err(PtyError::VtFailure {
+                reason: "handover snapshot contains trailing bytes".to_owned(),
+            });
+        }
         validate_grid_size(snap.size)?;
         if snap.visible_lines.len() > usize::from(snap.size.rows)
             || snap.cursor_col > snap.size.cols
-            || snap.cursor_row > snap.size.rows
+            || snap.cursor_row >= snap.size.rows
         {
             return Err(PtyError::VtFailure {
                 reason: "handover snapshot dimensions or cursor out of bounds".to_owned(),
@@ -333,5 +347,41 @@ mod ghostty_tests {
                 .iter()
                 .any(|l| l.contains("hello ghostty-vt"))
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_handover_rejects_empty_trailing_bytes_and_oob_cursor_row() -> Result<(), PtyError> {
+        let mut vt = AlacrittyBackendFactory {
+            session_cookie: [1u8; 16],
+            hmac_key: [2u8; 32],
+        }
+        .build(GridSize::default())?;
+
+        assert!(vt.encode_handover(0).is_err());
+        assert!(vt.restore_handover(&[]).is_err());
+
+        let mut blob = vt.encode_handover(4_096)?;
+        blob.push(0xFF);
+        assert!(vt.restore_handover(&blob).is_err());
+
+        let bad_cursor = VtSnapshot {
+            seq_id: SeqId(1),
+            size: GridSize::default(),
+            cursor_col: 0,
+            cursor_row: GridSize::default().rows,
+            alt_screen: false,
+            visible_lines: Vec::new(),
+            truncated_before: None,
+        };
+        let bad_blob = postcard::to_allocvec(&bad_cursor).map_err(|e| PtyError::VtFailure {
+            reason: e.to_string(),
+        })?;
+        assert!(vt.restore_handover(&bad_blob).is_err());
+        Ok(())
     }
 }
