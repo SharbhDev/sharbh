@@ -150,7 +150,10 @@ impl TranslationPack {
                 )));
             };
             let key = key_raw.trim();
-            if key.is_empty() || key.len() > 128 || key.chars().any(char::is_control) {
+            if key.is_empty()
+                || key.len() > 128
+                || key.chars().any(srx_proto::is_invisible_or_control)
+            {
                 return Err(SurfaceError::Platform(format!(
                     "invalid translation key on line {}",
                     line_idx + 1
@@ -165,7 +168,9 @@ impl TranslationPack {
             } else {
                 val_trimmed.to_owned()
             };
-            if val.len() > MAX_FORMATTED_I18N_BYTES || val.chars().any(char::is_control) {
+            if val.len() > MAX_FORMATTED_I18N_BYTES
+                || val.chars().any(srx_proto::is_invisible_or_control)
+            {
                 return Err(SurfaceError::Platform(format!(
                     "invalid translation value on line {}",
                     line_idx + 1
@@ -244,6 +249,25 @@ impl I18nCatalog {
 
     /// Registers an external locale pack outside `srx-kit` core.
     pub fn register_pack(&mut self, pack: TranslationPack) -> Result<(), SurfaceError> {
+        if pack.entries.len() > MAX_PACK_ENTRIES {
+            return Err(SurfaceError::PlanCapExceeded {
+                detail: format!("translation pack exceeds {MAX_PACK_ENTRIES} entries"),
+            });
+        }
+        for (k, v) in &pack.entries {
+            if k.is_empty() || k.len() > 128 || k.chars().any(srx_proto::is_invisible_or_control) {
+                return Err(SurfaceError::Platform(
+                    "translation pack contains invalid key".to_owned(),
+                ));
+            }
+            if v.len() > MAX_FORMATTED_I18N_BYTES
+                || v.chars().any(srx_proto::is_invisible_or_control)
+            {
+                return Err(SurfaceError::Platform(
+                    "translation pack contains invalid value".to_owned(),
+                ));
+            }
+        }
         let key = pack.locale.as_str().to_owned();
         if !self.packs.contains_key(&key) && self.packs.len() >= MAX_LOCALE_PACKS {
             return Err(SurfaceError::PlanCapExceeded {
@@ -328,7 +352,7 @@ impl I18nCatalog {
             {
                 let name = &after_open[..close];
                 if let Some((_, value)) = args.iter().find(|(k, _)| *k == name) {
-                    append_bounded_utf8(&mut out, value, MAX_FORMATTED_I18N_BYTES);
+                    append_sanitized_bounded_utf8(&mut out, value, MAX_FORMATTED_I18N_BYTES);
                 } else {
                     append_bounded_utf8(
                         &mut out,
@@ -367,6 +391,18 @@ fn append_bounded_utf8(out: &mut String, piece: &str, max_bytes: usize) {
         end -= 1;
     }
     out.push_str(&piece[..end]);
+}
+
+fn append_sanitized_bounded_utf8(out: &mut String, val: &str, max_bytes: usize) {
+    for ch in val.chars() {
+        if srx_proto::is_invisible_or_control(ch) {
+            continue;
+        }
+        if out.len().saturating_add(ch.len_utf8()) > max_bytes {
+            break;
+        }
+        out.push(ch);
+    }
 }
 
 #[cfg(test)]
@@ -426,5 +462,19 @@ mod tests {
         let formatted = catalog.t_fmt("big", &[("blob", &huge_utf8)]);
         assert!(formatted.len() <= MAX_FORMATTED_I18N_BYTES);
         assert!(formatted.chars().all(|c| c == 'श'));
+    }
+
+    #[test]
+    fn t_fmt_strips_controls_and_pack_rejects_bidi() -> Result<(), SurfaceError> {
+        let locale = LocaleTag::parse("de")?;
+        assert!(TranslationPack::from_kv_text(locale.clone(), "k = v\u{202E}").is_err());
+        let pack = TranslationPack::from_kv_text(locale.clone(), "msg = \"{a} | {b}\"")?;
+        let mut cat = I18nCatalog::new();
+        cat.register_pack(pack)?;
+        cat.set_active_locale(locale);
+
+        let rendered = cat.t_fmt("msg", &[("a", "{b}\u{202E}"), ("b", "INJECTED")]);
+        assert_eq!(rendered, "{b} | INJECTED");
+        Ok(())
     }
 }
