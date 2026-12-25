@@ -9,13 +9,15 @@ use srx_collab::{
     derive_recovery_x25519_keypair, derive_root_ed25519_seed, derive_srx_id, encode_recovery_kit,
     format_srx_id, merge_id_log_dag, sign_bind_intent, sign_id_log_entry, verify_bind_intent,
 };
+#[cfg(unix)]
+use srx_proto::CMD_PING;
 use srx_proto::{
     CMD_ID_DEVICE_ADD, CMD_ID_DEVICE_LIST, CMD_ID_DEVICE_REVOKE, CMD_ID_INIT, CMD_ID_LINK_TV,
-    CMD_ID_RECOVERY_EXPORT, CMD_ID_STATUS, CMD_ID_UNLINK, CMD_ID_VAULT_SYNC, CMD_PING,
-    IdDeviceAddReq, IdDeviceAddResp, IdDeviceListResp, IdDeviceRevokeReq, IdDeviceRevokeResp,
-    IdInitReq, IdInitResp, IdLinkTvReq, IdLinkTvResp, IdLogKind, IdRecoveryExportResp,
-    IdStatusResp, IdUnlinkResp, IdVaultSyncReq, IdVaultSyncResp, SignerRole, SocketPlane,
-    SurfaceKind, VAULT_MASK_ALL_V020, VAULT_MASK_DISPLAY, VaultId,
+    CMD_ID_RECOVERY_EXPORT, CMD_ID_STATUS, CMD_ID_UNLINK, CMD_ID_VAULT_SYNC, IdDeviceAddReq,
+    IdDeviceAddResp, IdDeviceListResp, IdDeviceRevokeReq, IdDeviceRevokeResp, IdInitReq,
+    IdInitResp, IdLinkTvReq, IdLinkTvResp, IdLogKind, IdRecoveryExportResp, IdStatusResp,
+    IdUnlinkResp, IdVaultSyncReq, IdVaultSyncResp, SignerRole, SocketPlane, SurfaceKind,
+    VAULT_MASK_ALL_V020, VAULT_MASK_DISPLAY, VaultId,
 };
 use srx_store::{IdentityRootRow, IdentityStore};
 use std::fs::{self, OpenOptions};
@@ -28,15 +30,8 @@ const MAX_DEVICE_LABEL_BYTES: usize = 128;
 const MAX_REVOKE_REASON_BYTES: usize = 256;
 
 fn is_unsafe_identity_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061C}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{FEFF}'
-        )
+    crate::audit::is_unsafe_path_char(c)
+        || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}')
 }
 
 fn validate_id_state_dir(dir: &Path) -> Result<(), String> {
@@ -365,6 +360,13 @@ fn decode_hex_32(hex: &str) -> Result<[u8; 32], String> {
         };
         *slot = (hi << 4) | lo;
     }
+    if out == [0u8; 32] {
+        return Err(ste_err(
+            "Invalid node ID",
+            "An all-zero node ID is not a valid Ed25519 device key",
+            "Pass a non-zero 64-character hex --node-id value",
+        ));
+    }
     Ok(out)
 }
 
@@ -579,7 +581,14 @@ fn init_from_seed(
 ) -> Result<(), String> {
     validate_id_state_dir(state_dir)?;
     let clean_label = validate_label(label)?;
-    fs::create_dir_all(state_dir).map_err(|e| {
+    let mut dir_builder = fs::DirBuilder::new();
+    dir_builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dir_builder.mode(0o700);
+    }
+    dir_builder.create(state_dir).map_err(|e| {
         ste_err(
             "Cannot create state directory",
             &format!("Directory create failed with {e}"),
@@ -728,9 +737,10 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
         } => {
             let dir = state_dir.unwrap_or(default_dir);
             validate_id_state_dir(&dir)?;
+            let clean_label = validate_label(&label)?;
             if should_use_daemon(&dir, via_daemon, offline)? {
                 let req = IdInitReq {
-                    device_label: label,
+                    device_label: clean_label,
                     export_recovery_kit: true,
                     source_trust_rank: 4,
                 };
@@ -760,7 +770,7 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
                 return Ok(());
             }
             let master_seed = fill_random_32()?;
-            init_from_seed(&dir, &label, &master_seed, json, true)
+            init_from_seed(&dir, &clean_label, &master_seed, json, true)
         }
         IdAction::Status {
             state_dir,
@@ -970,13 +980,14 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
                 json,
             } => {
                 let dir = state_dir.unwrap_or(default_dir);
+                let clean_label = validate_label(&label)?;
                 let surface_kind = parse_surface(&surface)?;
                 let node_bytes = decode_hex_32(&node_id)?;
                 validate_id_state_dir(&dir)?;
                 if should_use_daemon(&dir, via_daemon, offline)? {
                     let req = IdDeviceAddReq {
                         node_id_hex: encode_hex(&node_bytes),
-                        device_label: label,
+                        device_label: clean_label,
                         surface_kind,
                         vault_mask: None,
                     };
@@ -1006,7 +1017,7 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
                     }
                     return Ok(());
                 }
-                add_device(&dir, &label, surface_kind, node_bytes, json)
+                add_device(&dir, &clean_label, surface_kind, node_bytes, json)
             }
             IdDeviceAction::Revoke {
                 node_id,
@@ -1017,12 +1028,13 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
                 json,
             } => {
                 let dir = state_dir.unwrap_or(default_dir);
+                let clean_reason = validate_reason(reason)?;
                 let node_bytes = decode_hex_32(&node_id)?;
                 validate_id_state_dir(&dir)?;
                 if should_use_daemon(&dir, via_daemon, offline)? {
                     let req = IdDeviceRevokeReq {
                         node_id_hex: encode_hex(&node_bytes),
-                        reason,
+                        reason: clean_reason,
                     };
                     let resp: IdDeviceRevokeResp = crate::client::rpc_call(
                         &dir,
@@ -1055,7 +1067,7 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
                     }
                     return Ok(());
                 }
-                revoke_device(&dir, node_bytes, reason, json)
+                revoke_device(&dir, node_bytes, clean_reason, json)
             }
         },
         IdAction::LinkTv {
@@ -1082,10 +1094,11 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
             }
             let dir = state_dir.unwrap_or(default_dir);
             validate_id_state_dir(&dir)?;
+            let clean_label = validate_label(&label)?;
             if should_use_daemon(&dir, via_daemon, offline)? {
                 let req = IdLinkTvReq {
                     pairing_code: trimmed.to_owned(),
-                    device_label: label.clone(),
+                    device_label: clean_label.clone(),
                     tv_node_id_hex: None,
                 };
                 let resp: IdLinkTvResp =
@@ -1114,7 +1127,7 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
                 return Ok(());
             }
             let tv_node = *blake3::hash(trimmed.as_bytes()).as_bytes();
-            add_device(&dir, &label, SurfaceKind::TvKiosk, tv_node, json)
+            add_device(&dir, &clean_label, SurfaceKind::TvKiosk, tv_node, json)
         }
         IdAction::Recovery { action } => match action {
             IdRecoveryAction::Export {
@@ -1389,4 +1402,28 @@ fn revoke_device(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod id_cli_tests {
+    use super::*;
+
+    #[test]
+    fn decode_hex_32_rejects_all_zero_and_accepts_valid_node_id() {
+        assert!(decode_hex_32(&"0".repeat(64)).is_err());
+        let valid = "1".repeat(64);
+        let decoded = decode_hex_32(&valid);
+        assert_eq!(decoded.ok(), Some([0x11u8; 32]));
+    }
+
+    #[test]
+    fn validate_label_and_reason_reject_invisible_and_tag_chars() {
+        assert!(validate_label("Host\u{E0001}").is_err());
+        assert!(validate_label("Host\u{200B}").is_err());
+        assert!(validate_reason(Some("lost\u{202E}key".to_owned())).is_err());
+        assert_eq!(
+            validate_label("  Workstation  ").ok().as_deref(),
+            Some("Workstation")
+        );
+    }
 }
