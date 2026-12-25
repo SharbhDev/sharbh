@@ -131,6 +131,7 @@ impl G2pBackend for LoquiCompatibleG2p {
             if clean.is_empty() {
                 continue;
             }
+            let before_len = phonemes.len();
             for sub in clean.split(['_', '-']).filter(|s| !s.is_empty()) {
                 if let Some(entry) = lexicon_lookup(sub) {
                     phonemes.extend(entry.split(' ').map(str::to_owned));
@@ -138,11 +139,31 @@ impl G2pBackend for LoquiCompatibleG2p {
                     phonemes.extend(oov_phonemize(sub));
                 }
             }
-            phonemes.push("SP".to_owned());
+            if phonemes.len() > before_len {
+                phonemes.push("SP".to_owned());
+            }
         }
         if phonemes.last().is_some_and(|p| p == "SP") {
             let _ = phonemes.pop();
         }
         Ok(phonemes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digit_only_and_non_latin_tokens_do_not_emit_duplicate_or_bare_pauses()
+    -> Result<(), VoiceError> {
+        let g2p = LoquiCompatibleG2p::new();
+        assert!(g2p.phonemize("123 456 789")?.is_empty());
+        let mixed = g2p.phonemize("rust 123 test")?;
+        let sp_count = mixed.iter().filter(|p| p.as_str() == "SP").count();
+        assert_eq!(sp_count, 1);
+        assert_eq!(mixed.first().map(String::as_str), Some("R"));
+        assert_eq!(mixed.last().map(String::as_str), Some("T"));
+        Ok(())
     }
 }
