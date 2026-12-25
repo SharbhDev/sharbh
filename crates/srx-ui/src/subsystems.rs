@@ -42,11 +42,29 @@ pub const MAX_UI_PROCESSES: usize = 512;
 const MAX_MARKETPLACE_QUERY_BYTES: usize = 256;
 const MAX_MARKETPLACE_ID_BYTES: usize = 128;
 const MAX_MARKETPLACE_SUMMARY_BYTES: usize = 512;
+const MAX_WEBVIEW_OUTBOUND_QUEUE: usize = 256;
+const MAX_BROWSER_HISTORY: usize = 256;
+const MAX_OUTPUT_CHANNELS: usize = 64;
+
+fn is_unsafe_ui_invisible(c: char) -> bool {
+    c.is_control()
+        || srx_icons::is_bidi_control(c)
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
 
 fn sanitize_market_text(raw: &str, max_bytes: usize) -> String {
     let stripped: String = raw
         .chars()
-        .filter(|&c| !c.is_control() && !srx_icons::is_bidi_control(c))
+        .filter(|&c| !is_unsafe_ui_invisible(c))
         .collect();
     let (redacted, _) = LinearSecretMatcher::new().redact(&stripped);
     if redacted.len() <= max_bytes {
@@ -116,7 +134,8 @@ impl MarketplacePanelState {
             .map(|r| {
                 let trust_tier = sanitize_market_text(&r.trust_tier, 32);
                 let status = sanitize_market_text(&r.status, 32);
-                let blocked_or_tombstone = trust_tier == "blocked" || status == "tombstone";
+                let blocked_or_tombstone = trust_tier.trim().eq_ignore_ascii_case("blocked")
+                    || status.trim().eq_ignore_ascii_case("tombstone");
                 let install_command = if blocked_or_tombstone {
                     None
                 } else {
@@ -170,7 +189,9 @@ impl MarketplacePanelState {
         let q = self.query.trim().to_ascii_lowercase();
         self.rows
             .iter()
-            .filter(|r| self.include_tombstone || r.status != "tombstone")
+            .filter(|r| {
+                self.include_tombstone || !r.status.trim().eq_ignore_ascii_case("tombstone")
+            })
             .filter(|r| {
                 q.is_empty()
                     || r.id.to_ascii_lowercase().contains(&q)
@@ -183,12 +204,17 @@ impl MarketplacePanelState {
 
     /// Builds a bounded `MarketSearchReq` from current browse controls.
     pub fn build_search_request(&self) -> srx_proto::MarketSearchReq {
+        let query = sanitize_market_text(self.query.trim(), MAX_MARKETPLACE_QUERY_BYTES);
+        let shard_id = self.selected_shard.as_deref().and_then(|raw| {
+            let clean = sanitize_market_text(raw.trim(), MAX_MARKETPLACE_ID_BYTES);
+            (!clean.is_empty()).then_some(clean)
+        });
         srx_proto::MarketSearchReq {
-            query: self.query.clone(),
+            query,
             tap: None,
             class: None,
             facet: None,
-            shard_id: self.selected_shard.clone(),
+            shard_id,
             limit: Some(MAX_MARKETPLACE_ROWS as u16),
             include_tombstone: self.include_tombstone,
         }
@@ -265,15 +291,26 @@ pub struct InlineDebugValue {
 
 /// Checks whether a watch expression appears mutating or credential-sensitive.
 fn is_denied_watch_expr(expr: &str) -> bool {
-    let lower = expr.to_ascii_lowercase();
+    let cleaned: String = expr
+        .chars()
+        .filter(|&c| !is_unsafe_ui_invisible(c))
+        .collect();
+    let lower = cleaned.to_ascii_lowercase();
     let trimmed = lower.trim();
     trimmed.is_empty()
         || trimmed.contains("std::process")
+        || trimmed.contains("std::env")
+        || trimmed.contains("std::fs")
+        || trimmed.contains("command::new")
         || trimmed.contains("fs::remove")
         || trimmed.contains("fs::write")
         || trimmed.contains("env::var")
+        || trimmed.contains("env!(")
         || trimmed.contains("secret")
         || trimmed.contains("password")
+        || trimmed.contains("credential")
+        || trimmed.contains("private_key")
+        || trimmed.contains("bearer")
         || trimmed.contains("token")
         || trimmed.contains("api_key")
         || trimmed.contains("system(")
@@ -497,8 +534,11 @@ pub struct WebviewPanelBridge {
 impl WebviewPanelBridge {
     /// Queues a JSON IPC message for the isolated out-of-process `srx-webview` worker.
     pub fn send_json(&mut self, panel_id: impl Into<String>, payload_json: impl Into<String>) {
-        let panel_id = panel_id.into();
+        let panel_id = sanitize_market_text(&panel_id.into(), MAX_MARKETPLACE_ID_BYTES);
         self.active_panel_id = Some(panel_id.clone());
+        if self.outbound_queue.len() >= MAX_WEBVIEW_OUTBOUND_QUEUE {
+            self.outbound_queue.remove(0);
+        }
         self.outbound_queue.push(WebviewIpcEnvelope {
             panel_id,
             payload_json: payload_json.into(),
@@ -523,6 +563,9 @@ impl SimpleBrowserState {
     pub fn navigate(&mut self, url: &str) -> Result<String, SurfaceError> {
         let validated = PreviewUrlGuard::new().validate(url)?;
         self.current_url = Some(validated.clone());
+        if self.history.len() >= MAX_BROWSER_HISTORY {
+            self.history.remove(0);
+        }
         self.history.push(validated.clone());
         Ok(validated)
     }
@@ -693,7 +736,21 @@ pub struct PluginsPanelState {
 
 impl PluginsPanelState {
     /// Adds a catalog entry capped at [`MAX_PLUGINS_LISTED`].
-    pub fn register(&mut self, entry: PluginListEntry) -> Result<(), SurfaceError> {
+    pub fn register(&mut self, mut entry: PluginListEntry) -> Result<(), SurfaceError> {
+        if !entry.signature_verified {
+            entry.installed = false;
+            entry.enabled = false;
+        } else if !entry.installed {
+            entry.enabled = false;
+        }
+        if let Some(existing) = self
+            .plugins
+            .iter_mut()
+            .find(|p| p.plugin_id == entry.plugin_id)
+        {
+            *existing = entry;
+            return Ok(());
+        }
         if self.plugins.len() >= MAX_PLUGINS_LISTED {
             return Err(SurfaceError::PlanCapExceeded {
                 detail: format!("plugin list cap reached ({MAX_PLUGINS_LISTED})"),
@@ -802,10 +859,17 @@ impl OutputPanelState {
     /// Appends one sanitized, secret-redacted line capped at [`MAX_OUTPUT_PANEL_LINES`].
     pub fn append(&mut self, channel: &str, level: OutputLogLevel, message: &str) {
         let chan = sanitize_market_text(channel.trim(), 64);
-        let key = if chan.is_empty() {
+        let requested_key = if chan.is_empty() {
             "Sharbh".to_owned()
         } else {
             chan
+        };
+        let key = if self.channels.contains_key(&requested_key)
+            || self.channels.len() < MAX_OUTPUT_CHANNELS
+        {
+            requested_key
+        } else {
+            "Sharbh".to_owned()
         };
         let text = sanitize_market_text(message, MAX_OUTPUT_PANEL_LINE_BYTES);
         let buf = self.channels.entry(key.clone()).or_default();
@@ -847,19 +911,25 @@ pub struct TasksPanelState {
 impl TasksPanelState {
     /// Registers a task entry capped at [`MAX_UI_TASKS`].
     pub fn register(&mut self, mut entry: UiTaskEntry) -> Result<(), SurfaceError> {
+        entry.label = sanitize_market_text(&entry.label, 128);
+        entry.group = sanitize_market_text(&entry.group, 64);
+        entry.source = sanitize_market_text(&entry.source, 64);
+        entry.depends_on = entry
+            .depends_on
+            .iter()
+            .map(|d| sanitize_market_text(d, 128))
+            .filter(|d| !d.is_empty())
+            .collect();
+        if let Some(pos) = self.tasks.iter().position(|t| t.label == entry.label) {
+            self.tasks[pos] = entry;
+            return Ok(());
+        }
         if self.tasks.len() >= MAX_UI_TASKS {
             return Err(SurfaceError::PlanCapExceeded {
                 detail: format!("task list cap reached ({MAX_UI_TASKS})"),
             });
         }
-        entry.label = sanitize_market_text(&entry.label, 128);
-        entry.group = sanitize_market_text(&entry.group, 64);
-        entry.source = sanitize_market_text(&entry.source, 64);
-        if let Some(pos) = self.tasks.iter().position(|t| t.label == entry.label) {
-            self.tasks[pos] = entry;
-        } else {
-            self.tasks.push(entry);
-        }
+        self.tasks.push(entry);
         Ok(())
     }
 
@@ -1307,5 +1377,85 @@ mod marketplace_tests {
             kiosk.dispatch_subsystem_action(SubsystemAction::TestToggleWatch),
             Err(SurfaceError::TvKioskReadOnly)
         ));
+    }
+}
+
+#[cfg(test)]
+mod subsystems_hardening_tests {
+    use super::*;
+    use srx_proto::{MarketCatalogRowDto, MarketSearchResp};
+
+    #[test]
+    fn marketplace_strips_install_on_mixed_case_and_invisible_blocked_or_tombstone() {
+        let resp = MarketSearchResp {
+            tap: "hub".to_owned(),
+            snapshot_version: 1,
+            revocation_epoch: 1,
+            total_matched: 2,
+            rows: vec![
+                MarketCatalogRowDto {
+                    coordinate: "hub/a@1".to_owned(),
+                    id: "a".to_owned(),
+                    class: "skill".to_owned(),
+                    version: "1".to_owned(),
+                    summary: "a".to_owned(),
+                    license_spdx: "MIT".to_owned(),
+                    trust_tier: "Block\u{200B}ed".to_owned(),
+                    status: "active".to_owned(),
+                    byte_size: 1,
+                    sha256: "aa".repeat(32),
+                    install_command: Some("srx plugin add hub/a@1".to_owned()),
+                },
+                MarketCatalogRowDto {
+                    coordinate: "hub/b@1".to_owned(),
+                    id: "b".to_owned(),
+                    class: "skill".to_owned(),
+                    version: "1".to_owned(),
+                    summary: "b".to_owned(),
+                    license_spdx: "MIT".to_owned(),
+                    trust_tier: "signed_manifest".to_owned(),
+                    status: "TOMB\u{E0001}STONE".to_owned(),
+                    byte_size: 1,
+                    sha256: "bb".repeat(32),
+                    install_command: Some("srx plugin add hub/b@1".to_owned()),
+                },
+            ],
+            shards: Vec::new(),
+            source: "hub".to_owned(),
+        };
+        let mut panel = MarketplacePanelState::default();
+        panel.apply_search_response(&resp);
+        assert!(panel.rows()[0].install_command.is_none());
+        assert!(panel.rows()[1].install_command.is_none());
+        assert_eq!(panel.visible_rows().len(), 1);
+    }
+
+    #[test]
+    fn plugins_register_disarms_unverified_and_watch_blocks_zwsp_bypass() {
+        let mut plugins = PluginsPanelState::default();
+        assert!(
+            plugins
+                .register(PluginListEntry {
+                    plugin_id: "unverified".to_owned(),
+                    display_name: "Bad".to_owned(),
+                    version: "0.1.0".to_owned(),
+                    signature_verified: false,
+                    installed: true,
+                    enabled: true,
+                    capabilities: Vec::new(),
+                    max_fuel: 100,
+                    max_memory_bytes: 1024,
+                })
+                .is_ok()
+        );
+        let visible = plugins.visible_plugins();
+        assert_eq!(visible.len(), 1);
+        assert!(!visible[0].installed);
+        assert!(!visible[0].enabled);
+
+        let mut debug = DebugPanelState::default();
+        assert!(debug.add_watch("my_sec\u{200B}ret_val").is_err());
+        assert!(debug.add_watch("Command::new(\"sh\")").is_err());
+        assert!(debug.add_watch("counter + 1").is_ok());
     }
 }
