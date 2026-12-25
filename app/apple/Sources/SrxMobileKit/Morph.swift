@@ -192,9 +192,10 @@ public enum SrxMorphPolicy {
     ) -> SrxMorphEffectIntent {
         let hz = telemetry.refreshHz > 0 ? telemetry.refreshHz : 60
         if telemetry.tvKiosk {
+            let kioskHz = telemetry.thermal == .critical ? min(hz, 30) : min(hz, 60)
             return SrxMorphEffectIntent(
                 profile: .f2,
-                targetRefreshHz: min(hz, 60),
+                targetRefreshHz: kioskHz,
                 glassBlurEnabled: false,
                 specularGlowEnabled: false,
                 animationsEnabled: false,

@@ -120,6 +120,7 @@ public struct SharbhRootView: View {
         .task {
             store.updateMorphTelemetry(reduceMotion: reduceMotion)
             await store.refresh()
+            guard !Task.isCancelled else { return }
             store.startSse()
         }
     }
