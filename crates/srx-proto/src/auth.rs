@@ -250,8 +250,11 @@ pub struct ShmRingDesc {
 pub const MAX_SHM_RING_BYTES: u64 = 256 * 1024 * 1024;
 
 impl ShmRingDesc {
-    /// Validates ring kind, size bounds, and slot geometry before mapping.
+    /// Validates ring id, kind, size bounds, and slot geometry before mapping.
     pub fn validate(&self) -> Result<(), ProtoError> {
+        if self.ring_id == 0 {
+            return Err(ProtoError::Codec("SHM ring_id must be non-zero".into()));
+        }
         if self.ring_kind > 2 {
             return Err(ProtoError::Codec("invalid SHM ring kind".into()));
         }
@@ -260,6 +263,11 @@ impl ShmRingDesc {
                 len: usize::try_from(self.byte_len).unwrap_or(usize::MAX),
                 cap: usize::try_from(MAX_SHM_RING_BYTES).unwrap_or(usize::MAX),
             });
+        }
+        if (self.slot_count == 0) != (self.slot_bytes == 0) {
+            return Err(ProtoError::Codec(
+                "SHM ring slot_count and slot_bytes must both be zero or both non-zero".into(),
+            ));
         }
         let slots_total = u64::from(self.slot_count)
             .checked_mul(u64::from(self.slot_bytes))
@@ -285,6 +293,28 @@ pub trait PeerAuthenticator: Send + Sync {
         evidence: &PeerEvidence,
         presented_token: &[u8; 32],
     ) -> Result<PeerContext, ProtoError>;
+}
+
+const MAX_TOFU_PEER_ID_BYTES: usize = 256;
+
+const fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
 }
 
 /// Persisted `V1 -> V2` Trust-On-First-Use PQC envelope pin (`ADR-0010` §5, `G17.5`).
@@ -315,10 +345,12 @@ impl PqcEnvelopeTofuPin {
             });
         }
         let peer_id = peer_id.into();
-        if peer_id.trim().is_empty()
+        if peer_id.is_empty()
+            || peer_id.len() > MAX_TOFU_PEER_ID_BYTES
+            || peer_id.trim() != peer_id
             || peer_id
                 .chars()
-                .any(|c| c.is_ascii_control() || ('\u{0080}'..='\u{009F}').contains(&c))
+                .any(|c| c.is_control() || is_invisible_format(c))
         {
             return Err(ProtoError::PeerAuthFailed {
                 reason: "invalid peer_id",
@@ -383,4 +415,37 @@ pub fn pqc_commitment_blake3_xof(domain: &str, data: &[u8]) -> [u8; 48] {
     let mut out = [0u8; 48];
     hasher.finalize_xof().fill(&mut out);
     out
+}
+
+#[cfg(test)]
+mod auth_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_untrimmed_oversized_or_invisible_peer_ids_and_invalid_shm_geometry() {
+        assert!(PqcEnvelopeTofuPin::from_persisted(" peer-1 ", 1).is_err());
+        assert!(PqcEnvelopeTofuPin::from_persisted("peer\u{202E}1", 1).is_err());
+        assert!(PqcEnvelopeTofuPin::from_persisted("peer\u{E0001}1", 1).is_err());
+        assert!(PqcEnvelopeTofuPin::from_persisted("a".repeat(300), 1).is_err());
+
+        let zero_id = ShmRingDesc {
+            ring_id: 0,
+            ring_kind: 0,
+            byte_len: 4096,
+            slot_count: 0,
+            slot_bytes: 0,
+            sealed_flags: 0,
+        };
+        assert!(zero_id.validate().is_err());
+
+        let mismatched_slots = ShmRingDesc {
+            ring_id: 1,
+            ring_kind: 0,
+            byte_len: 4096,
+            slot_count: 4,
+            slot_bytes: 0,
+            sealed_flags: 0,
+        };
+        assert!(mismatched_slots.validate().is_err());
+    }
 }
