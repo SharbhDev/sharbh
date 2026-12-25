@@ -12,6 +12,22 @@ const MAX_BLAME_SPANS: usize = 16_384;
 const MAX_BLAME_PATH_BYTES: usize = 1_024;
 const MAX_BLAME_META_BYTES: usize = 256;
 
+fn is_disallowed_blame_char(c: char) -> bool {
+    c.is_control()
+        || is_bidi_override(c)
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 /// Calculates a keyed BLAKE3 prompt digest so raw prompts never enter Git or blame logs.
 pub fn compute_prompt_digest(key: &[u8; 32], prompt_bytes: &[u8]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new_keyed(key);
@@ -125,14 +141,15 @@ impl AiBlameStore for InMemoryAiBlameIndex {
         }
         if span.file_path.is_empty()
             || span.file_path.len() > MAX_BLAME_PATH_BYTES
+            || span.file_path.trim() != span.file_path
             || span.file_path.starts_with('/')
             || span.file_path.starts_with('\\')
             || span.file_path.contains('\\')
-            || span.file_path.split('/').any(|s| s == "..")
             || span
                 .file_path
-                .chars()
-                .any(|c| c.is_control() || is_bidi_override(c))
+                .split('/')
+                .any(|s| s.is_empty() || s == "." || s == "..")
+            || span.file_path.chars().any(is_disallowed_blame_char)
         {
             return Err(VcsError::Io("invalid blame file path".to_owned()));
         }
@@ -140,8 +157,10 @@ impl AiBlameStore for InMemoryAiBlameIndex {
             .into_iter()
             .flatten()
         {
-            if meta.len() > MAX_BLAME_META_BYTES
-                || meta.chars().any(|c| c.is_control() || is_bidi_override(c))
+            if meta.is_empty()
+                || meta.len() > MAX_BLAME_META_BYTES
+                || meta.trim() != meta
+                || meta.chars().any(is_disallowed_blame_char)
             {
                 return Err(VcsError::Io("invalid blame metadata field".to_owned()));
             }
@@ -213,5 +232,69 @@ const fn nibble(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AuthorKind;
+    use srx_proto::RepoHashAlgo;
+
+    fn mk_span(file_path: &str, model_id: Option<&str>, tier: Option<&str>) -> AiBlameSpan {
+        AiBlameSpan {
+            change_id: ChangeId([0x22; 16]),
+            commit_oid: Oid {
+                algo: RepoHashAlgo::Sha256,
+                bytes: [0x11; 32],
+            },
+            file_path: file_path.to_owned(),
+            line_start: 1,
+            line_end: 5,
+            author_kind: AuthorKind::Agent,
+            model_id: model_id.map(str::to_owned),
+            session_id: None,
+            turn_seq: None,
+            prompt_digest: Some([0x33; 32]),
+            patch_hash: [0x44; 32],
+            verification_tier: tier.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn rejects_non_canonical_paths_unicode_tags_and_empty_or_untrimmed_meta() {
+        let index = InMemoryAiBlameIndex::new();
+        for bad_path in [
+            "./src/lib.rs",
+            "src/./lib.rs",
+            "src//lib.rs",
+            "src/lib.rs/",
+            " src/lib.rs",
+            "src/lib\u{E0041}.rs",
+        ] {
+            assert!(
+                index.record_span(mk_span(bad_path, None, None)).is_err(),
+                "expected rejection for path {bad_path:?}"
+            );
+        }
+
+        for bad_meta in ["", "   ", " model", "model ", "model\u{E0041}"] {
+            assert!(
+                index
+                    .record_span(mk_span("src/lib.rs", Some(bad_meta), None))
+                    .is_err()
+            );
+            assert!(
+                index
+                    .record_span(mk_span("src/lib.rs", None, Some(bad_meta)))
+                    .is_err()
+            );
+        }
+
+        assert!(
+            index
+                .record_span(mk_span("src/lib.rs", Some("model-1"), Some("tier-1")))
+                .is_ok()
+        );
     }
 }
