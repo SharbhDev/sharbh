@@ -156,7 +156,11 @@ impl MediaStreamRegistry {
         let Some((uri_token_id, uri_path)) = rest.split_once('/') else {
             return Err(MediaStreamError::InvalidUri);
         };
-        if uri_token_id.is_empty() || uri_token_id.chars().any(char::is_control) {
+        if uri_token_id.is_empty()
+            || uri_token_id
+                .chars()
+                .any(|c| c.is_control() || is_invisible_format(c))
+        {
             return Err(MediaStreamError::InvalidUri);
         }
         validate_safe_rel_path(uri_path)?;
@@ -228,7 +232,11 @@ impl MediaStreamRegistry {
 
 /// Parses a single `bytes=start-end` HTTP Range header bounded by `file_len`.
 pub fn parse_range_header(header: &str, file_len: u64) -> Result<MediaByteRange, MediaStreamError> {
-    if file_len == 0 {
+    if file_len == 0
+        || header
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+    {
         return Err(MediaStreamError::InvalidRange {
             header: header.to_owned(),
         });
@@ -295,6 +303,52 @@ pub fn parse_range_header(header: &str, file_len: u64) -> Result<MediaByteRange,
     })
 }
 
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+fn is_invisible_format(ch: char) -> bool {
+    crate::workspace::is_bidi_override(ch)
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{2028}'..='\u{2029}'
+                | '\u{2060}'..='\u{2065}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let base = segment.split('.').next().unwrap_or(segment).trim();
+    WINDOWS_RESERVED_NAMES.contains(&base.to_ascii_lowercase().as_str())
+}
+
+fn is_active_web_mime(mime: &str) -> bool {
+    matches!(
+        mime.to_ascii_lowercase().as_str(),
+        "text/html"
+            | "image/svg+xml"
+            | "application/xhtml+xml"
+            | "text/javascript"
+            | "application/javascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "application/ecmascript"
+            | "text/xml"
+            | "application/xml"
+    )
+}
+
 fn validate_mime_type(mime: &str) -> Result<(), MediaStreamError> {
     if mime.is_empty()
         || mime.len() > MAX_MIME_TYPE_BYTES
@@ -314,6 +368,9 @@ fn validate_mime_type(mime: &str) -> Result<(), MediaStreamError> {
     if !kind.chars().all(valid_char) || !sub.chars().all(valid_char) {
         return Err(MediaStreamError::InvalidMimeType);
     }
+    if is_active_web_mime(mime) {
+        return Err(MediaStreamError::InvalidMimeType);
+    }
     Ok(())
 }
 
@@ -326,12 +383,18 @@ fn validate_safe_rel_path(path: &str) -> Result<(), MediaStreamError> {
         || path.contains(':')
         || path.contains('?')
         || path.contains('#')
+        || path.contains('%')
         || path
             .chars()
-            .any(|c| c.is_control() || crate::workspace::is_bidi_override(c))
-        || path
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+            .any(|c| c.is_control() || is_invisible_format(c))
+        || path.split('/').any(|seg| {
+            seg.is_empty()
+                || seg == "."
+                || seg == ".."
+                || seg.ends_with('.')
+                || seg.ends_with(' ')
+                || is_windows_reserved_name(seg)
+        })
     {
         return Err(MediaStreamError::UnsafePath {
             path: path.to_owned(),
@@ -381,4 +444,39 @@ fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
         diff |= a[i] ^ b[i];
     }
     std::hint::black_box(diff) == 0
+}
+
+#[cfg(test)]
+mod media_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_active_web_mimes_percent_encoding_invisibles_and_reserved_paths() {
+        let mut reg = MediaStreamRegistry::new([0x42; 32]);
+        for bad_mime in [
+            "text/html",
+            "TEXT/HTML",
+            "image/svg+xml",
+            "application/javascript",
+            "application/xhtml+xml",
+        ] {
+            assert!(matches!(
+                reg.issue_token("assets/file.bin", bad_mime, 16, 1_000),
+                Err(MediaStreamError::InvalidMimeType)
+            ));
+        }
+        for bad_path in [
+            "assets/%2e%2e/secret.mp4",
+            "assets/CON.mp4",
+            "assets/clip.mp4.",
+            "assets/clip\u{200B}.mp4",
+            "assets/clip\u{E0001}.mp4",
+        ] {
+            assert!(matches!(
+                reg.issue_token(bad_path, "video/mp4", 16, 1_000),
+                Err(MediaStreamError::UnsafePath { .. })
+            ));
+        }
+        assert!(parse_range_header("bytes=0-3\u{200B}", 16).is_err());
+    }
 }
