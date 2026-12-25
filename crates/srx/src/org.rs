@@ -580,10 +580,7 @@ fn cmd_advisory_import(src: &Path, state_dir: &Path, json: bool) -> Result<(), S
     let nonce = Uuid::now_v7();
     let cas_tmp = cas_dir.join(format!(".tmp-{nonce}"));
     let stream_res = (|| -> Result<(String, u64), String> {
-        let mut out = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&cas_tmp)
+        let mut out = srx_sys::open_new_private_file(&cas_tmp, "temp CAS file")
             .map_err(|e| format!("create temp CAS file '{}': {e}", cas_tmp.display()))?;
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
@@ -626,21 +623,35 @@ fn cmd_advisory_import(src: &Path, state_dir: &Path, json: bool) -> Result<(), S
     };
 
     let cas_path = cas_dir.join(format!("{sha256}.db"));
-    if cas_path.exists() {
-        let _ = fs::remove_file(&cas_tmp);
-    } else if let Err(e) = fs::rename(&cas_tmp, &cas_path) {
-        let _ = fs::remove_file(&cas_tmp);
-        return Err(format!("commit CAS file '{}': {e}", cas_path.display()));
+    match fs::symlink_metadata(&cas_path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            let _ = fs::remove_file(&cas_tmp);
+            return Err(format!(
+                "CAS file '{}' must be a regular non-symlink file",
+                cas_path.display()
+            ));
+        }
+        Ok(_) => {
+            let _ = fs::remove_file(&cas_tmp);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Err(err) = fs::rename(&cas_tmp, &cas_path) {
+                let _ = fs::remove_file(&cas_tmp);
+                return Err(format!("commit CAS file '{}': {err}", cas_path.display()));
+            }
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&cas_tmp);
+            return Err(format!("stat CAS file '{}': {e}", cas_path.display()));
+        }
     }
 
     // Stage an atomic copy in state_dir so rename replaces srx-advisory.db in one step.
     let active_tmp = state_dir.join(format!(".srx-advisory.{nonce}.tmp"));
     let swap_res = (|| -> Result<(), String> {
-        let mut reader = fs::File::open(&cas_path).map_err(|e| format!("reopen CAS file: {e}"))?;
-        let mut writer = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&active_tmp)
+        let (mut reader, _) =
+            open_regular_nofollow(&cas_path, "CAS advisory file", MAX_ADVISORY_DB_BYTES)?;
+        let mut writer = srx_sys::open_new_private_file(&active_tmp, "active temp file")
             .map_err(|e| format!("create active temp file: {e}"))?;
         let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
         loop {
@@ -789,27 +800,43 @@ fn write_json_atomic_0600<T: Serialize>(out: &Path, value: &T) -> Result<(), Str
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .map_err(|e| format!("cannot create parent dir '{}': {e}", parent.display()))?;
+    match fs::symlink_metadata(parent) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+            return Err(format!(
+                "output parent '{}' must be a non-symlink directory",
+                parent.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("cannot create parent dir '{}': {err}", parent.display()))?;
+            let post = fs::symlink_metadata(parent)
+                .map_err(|err| format!("cannot stat parent dir '{}': {err}", parent.display()))?;
+            if post.file_type().is_symlink() || !post.file_type().is_dir() {
+                return Err(format!(
+                    "output parent '{}' must be a non-symlink directory",
+                    parent.display()
+                ));
+            }
+        }
+        Err(e) => {
+            return Err(format!(
+                "cannot stat parent dir '{}': {e}",
+                parent.display()
+            ));
+        }
+    }
     let bytes =
         serde_json::to_vec_pretty(value).map_err(|e| format!("serialize output JSON: {e}"))?;
     let tmp = parent.join(format!(".org-{}.tmp", Uuid::now_v7()));
     let write_res = (|| -> Result<(), String> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
+        let mut file = srx_sys::open_new_private_file(&tmp, "org output temp file")
             .map_err(|e| format!("create temp file '{}': {e}", tmp.display()))?;
         file.write_all(&bytes)
             .map_err(|e| format!("write temp file: {e}"))?;
         file.sync_all()
             .map_err(|e| format!("sync temp file: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))
-                .map_err(|e| format!("chmod temp file: {e}"))?;
-        }
         drop(file);
         fs::rename(&tmp, out).map_err(|e| format!("rename temp file to '{}': {e}", out.display()))
     })();
@@ -1205,5 +1232,55 @@ pub fn cmd_org(action: OrgAction) -> Result<(), String> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_json_atomic_writes_private_file_and_rejects_symlinks() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-org-atomic-{}-{}",
+            std::process::id(),
+            Uuid::now_v7()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let out = dir.join("out.json");
+        let payload = serde_json::json!({ "ok": true });
+        write_json_atomic_0600(&out, &payload).unwrap_or_else(|e| panic!("write json: {e}"));
+        let raw = fs::read_to_string(&out).unwrap_or_else(|e| panic!("read json: {e}"));
+        assert!(raw.contains("\"ok\": true"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(&out)
+                .unwrap_or_else(|e| panic!("stat out: {e}"))
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+
+            let link = dir.join("link.json");
+            std::os::unix::fs::symlink(&out, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(write_json_atomic_0600(&link, &payload).is_err());
+
+            let link_dir = std::env::temp_dir().join(format!(
+                "srx-org-atomic-linkdir-{}-{}",
+                std::process::id(),
+                Uuid::now_v7()
+            ));
+            let _ = fs::remove_file(&link_dir);
+            std::os::unix::fs::symlink(&dir, &link_dir)
+                .unwrap_or_else(|e| panic!("symlink dir: {e}"));
+            assert!(write_json_atomic_0600(&link_dir.join("nested.json"), &payload).is_err());
+            let _ = fs::remove_file(&link_dir);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
