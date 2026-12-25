@@ -65,6 +65,29 @@ pub const MAX_PROBE_TARGETS: usize = 64;
 
 const MAX_PROBE_BODY_BYTES: usize = 256 * 1024;
 const MAX_PROBE_CHUNKS: usize = 4_096;
+const MAX_PROBE_TARGET_NAME_BYTES: usize = 128;
+
+const fn is_invisible_or_tag(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
 
 /// One local engine discovered and fingerprinted on loopback.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,10 +130,12 @@ impl LocalEndpointProbe {
         let mut filtered = Vec::new();
         for (name, port) in targets {
             if port == 0
-                || name.trim().is_empty()
-                || name
-                    .chars()
-                    .any(|c| c.is_control() || crate::http::is_bidi_override(c))
+                || name.is_empty()
+                || name.len() > MAX_PROBE_TARGET_NAME_BYTES
+                || name.trim() != name
+                || name.chars().any(|c| {
+                    c.is_control() || crate::http::is_bidi_override(c) || is_invisible_or_tag(c)
+                })
             {
                 continue;
             }
@@ -191,7 +216,8 @@ async fn fingerprint_endpoint(ip: IpAddr, port: u16, target_name: &str) -> Optio
             let Some(name) = m.get("name").and_then(|v| v.as_str()) else {
                 return false;
             };
-            !name.ends_with(":cloud") && !name.ends_with(":latest-cloud")
+            let lower_name = name.to_ascii_lowercase();
+            !lower_name.ends_with(":cloud") && !lower_name.ends_with(":latest-cloud")
         });
         return has_local.then(|| "ollama".to_owned());
     }
@@ -337,10 +363,10 @@ async fn http_get_bounded(ip: IpAddr, port: u16, path: &str) -> Option<(u16, Vec
             break;
         }
         let remaining = max_raw.saturating_sub(raw.len());
-        if remaining == 0 {
+        if n > remaining {
             return None;
         }
-        raw.extend_from_slice(&chunk[..n.min(remaining)]);
+        raw.extend_from_slice(&chunk[..n]);
     }
 
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
@@ -381,7 +407,10 @@ async fn http_get_bounded(ip: IpAddr, port: u16, path: &str) -> Option<(u16, Vec
         if k.is_empty() || k.bytes().any(|b| b <= 0x20 || b == 0x7F) {
             return None;
         }
-        let val = v.trim();
+        if v.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7F) {
+            return None;
+        }
+        let val = v.trim_matches([' ', '\t']);
         if k.eq_ignore_ascii_case("transfer-encoding") {
             if has_te || !val.eq_ignore_ascii_case("chunked") {
                 return None;
@@ -432,8 +461,11 @@ fn decode_simple_chunked(data: &[u8]) -> Option<Vec<u8>> {
     while pos < data.len() {
         let rel_end = data[pos..].windows(2).position(|w| w == b"\r\n")?;
         let line_end = pos.checked_add(rel_end)?;
-        let size_str = std::str::from_utf8(&data[pos..line_end]).ok()?.trim();
-        let size_hex = size_str.split(';').next()?.trim();
+        let size_line = std::str::from_utf8(&data[pos..line_end]).ok()?;
+        if size_line.contains(['\r', '\n']) {
+            return None;
+        }
+        let size_hex = size_line.split(';').next()?.trim_matches([' ', '\t']);
         if size_hex.is_empty()
             || size_hex.len() > 16
             || !size_hex.bytes().all(|b| b.is_ascii_hexdigit())
@@ -444,10 +476,29 @@ fn decode_simple_chunked(data: &[u8]) -> Option<Vec<u8>> {
         pos = line_end.checked_add(2)?;
         if len == 0 {
             let tail = &data[pos..];
-            if tail == b"\r\n" || tail.ends_with(b"\r\n\r\n") {
+            if tail == b"\r\n" {
                 return Some(out);
             }
-            return None;
+            let term = tail.windows(4).position(|w| w == b"\r\n\r\n")?;
+            if term + 4 != tail.len() {
+                return None;
+            }
+            let trailer_str = std::str::from_utf8(&tail[..term]).ok()?;
+            let mut trailer_count = 0usize;
+            for line in trailer_str.split("\r\n") {
+                trailer_count += 1;
+                if trailer_count > MAX_HTTP_HEADER_COUNT || line.contains(['\r', '\n']) {
+                    return None;
+                }
+                let (tk, tv) = line.split_once(':')?;
+                if tk.is_empty()
+                    || tk.bytes().any(|b| b <= 0x20 || b == 0x7F)
+                    || tv.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7F)
+                {
+                    return None;
+                }
+            }
+            return Some(out);
         }
         chunks += 1;
         if chunks > MAX_PROBE_CHUNKS || len > MAX_PROBE_BODY_BYTES {
@@ -469,4 +520,40 @@ fn decode_simple_chunked(data: &[u8]) -> Option<Vec<u8>> {
         pos = pos.checked_add(2)?;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_targets_rejects_untrimmed_invisible_and_oversized_names() {
+        let probe = LocalEndpointProbe::with_targets(
+            50,
+            vec![
+                (" ollama".to_owned(), 11434),
+                ("ol\u{200B}lama".to_owned(), 11434),
+                ("ol\u{E0001}lama".to_owned(), 11434),
+                ("x".repeat(MAX_PROBE_TARGET_NAME_BYTES + 1), 8080),
+                ("vllm".to_owned(), 8000),
+            ],
+        );
+        assert_eq!(probe.targets, vec![("vllm".to_owned(), 8000)]);
+    }
+
+    #[test]
+    fn decode_simple_chunked_rejects_smuggled_trailers_and_unicode_ws() {
+        assert_eq!(
+            decode_simple_chunked(b"2\r\nhi\r\n0\r\n\r\n"),
+            Some(b"hi".to_vec())
+        );
+        assert_eq!(
+            decode_simple_chunked(b"2\r\nhi\r\n0\r\nX-Tag: ok\r\n\r\n"),
+            Some(b"hi".to_vec())
+        );
+        assert!(decode_simple_chunked(b"2\r\nhi\r\n0\r\nGARBAGE\r\n\r\n").is_none());
+        assert!(decode_simple_chunked(b"2\r\nhi\r\n0\r\nX-Tag: ok\r\n\r\nEXTRA\r\n\r\n").is_none());
+        let nbsp = "2\u{00A0}\r\nhi\r\n0\r\n\r\n";
+        assert!(decode_simple_chunked(nbsp.as_bytes()).is_none());
+    }
 }
