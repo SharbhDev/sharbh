@@ -17,17 +17,20 @@ fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {
 }
 
 fn validate_db_path(path: &Path) -> Result<(), CollabError> {
+    let lossy = path.to_string_lossy();
     if path.as_os_str().is_empty()
+        || path.file_name().is_none()
+        || lossy != lossy.trim()
         || path
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
-        || path
-            .to_string_lossy()
+        || lossy
             .chars()
             .any(|c| c.is_control() || crate::is_invisible_format(c))
     {
         return Err(CollabError::Storage(
-            "collab db path must be non-empty without traversal, control, or BiDi chars".to_owned(),
+            "collab db path must be non-empty without traversal, padding, control, or BiDi chars"
+                .to_owned(),
         ));
     }
     Ok(())
@@ -303,7 +306,8 @@ impl CollabDb {
         if doc_id
             .chars()
             .any(|c| c.is_control() || crate::is_invisible_format(c))
-            || doc_id.trim().is_empty()
+            || doc_id.is_empty()
+            || doc_id != doc_id.trim()
             || doc_id.len() > MAX_DB_DOC_ID_BYTES
         {
             return Err(CollabError::Storage("invalid snapshot doc_id".to_owned()));
@@ -357,10 +361,16 @@ impl CollabDb {
         revoked: bool,
         updated_ns: i64,
     ) -> Result<(), CollabError> {
+        if node_id == &[0u8; 32] {
+            return Err(CollabError::Storage(
+                "zero node_id rejected in upsert_peer".to_owned(),
+            ));
+        }
         if device_label
             .chars()
             .any(|c| c.is_control() || crate::is_invisible_format(c))
-            || device_label.trim().is_empty()
+            || device_label.is_empty()
+            || device_label != device_label.trim()
             || device_label.len() > 256
         {
             return Err(CollabError::Storage("invalid device_label".to_owned()));
@@ -368,7 +378,8 @@ impl CollabDb {
         if surface
             .chars()
             .any(|c| c.is_control() || crate::is_invisible_format(c))
-            || surface.trim().is_empty()
+            || surface.is_empty()
+            || surface != surface.trim()
             || surface.len() > 64
         {
             return Err(CollabError::Storage("invalid surface".to_owned()));
@@ -448,6 +459,11 @@ impl CollabDb {
                     "blob cas_digest must not be all zeros".to_owned(),
                 ));
             }
+            if row.torrent_meta_blake3 == Some([0u8; 32]) {
+                return Err(CollabError::Storage(
+                    "blob torrent_meta_blake3 must not be all zeros".to_owned(),
+                ));
+            }
             if !seen_idx.insert(row.file_idx) {
                 return Err(CollabError::Storage(format!(
                     "duplicate blob file_idx {}",
@@ -471,7 +487,7 @@ impl CollabDb {
             params![root.as_slice()],
         )
         .map_err(|e| CollabError::Storage(format!("clear blob_manifest_files: {e}")))?;
-        for row in rows {
+        for (row, entry) in rows.iter().zip(entries.iter()) {
             let byte_len_i = i64::try_from(row.byte_len)
                 .map_err(|_| CollabError::Storage("byte_len exceeds i64".to_owned()))?;
             let meta_slice = row.torrent_meta_blake3.as_ref().map(<[u8; 32]>::as_slice);
@@ -482,7 +498,7 @@ impl CollabDb {
                 params![
                     row.manifest_root.as_slice(),
                     i64::from(row.file_idx),
-                    row.rel_path,
+                    entry.rel_path,
                     byte_len_i,
                     row.cas_digest.as_slice(),
                     meta_slice,
@@ -644,6 +660,11 @@ impl OfflineSyncReplay for KernelOfflineSyncReplay<'_> {
         op_id: &[u8; 32],
         policy: ConflictPolicy,
     ) -> Result<(), CollabError> {
+        if op_id == &[0u8; 32] {
+            return Err(CollabError::Storage(
+                "zero op_id rejected in resolve_conflict".to_owned(),
+            ));
+        }
         let id_bytes: [u8; 16] = op_id[..16]
             .try_into()
             .map_err(|_| CollabError::Storage("invalid op_id slice".to_owned()))?;
@@ -657,6 +678,43 @@ impl OfflineSyncReplay for KernelOfflineSyncReplay<'_> {
         self.store
             .resolve_sync_item(queue_id, policy, next_state, now_unix_ns())
             .map_err(|e| CollabError::Storage(e.to_string()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collab_db_rejects_zero_peer_padded_fields_and_zero_meta_digest() -> Result<(), String> {
+        assert!(validate_db_path(Path::new(" /tmp/collab.db")).is_err());
+        assert!(validate_db_path(Path::new("/")).is_err());
+
+        let db = CollabDb::open_in_memory().map_err(|e| e.to_string())?;
+        assert!(db.save_snapshot(" doc-1", b"x", 1).is_err());
+        assert!(
+            db.upsert_peer(&[0u8; 32], "dev", "DesktopGui", false, 1)
+                .is_err()
+        );
+        assert!(
+            db.upsert_peer(&[1u8; 32], " dev", "DesktopGui", false, 1)
+                .is_err()
+        );
+        assert!(
+            db.upsert_peer(&[1u8; 32], "dev", "DesktopGui ", false, 1)
+                .is_err()
+        );
+
+        let bad_row = BlobManifestFileRow {
+            manifest_root: [1u8; 32],
+            file_idx: 0,
+            rel_path: "src/lib.rs".to_owned(),
+            byte_len: 10,
+            cas_digest: [2u8; 32],
+            torrent_meta_blake3: Some([0u8; 32]),
+        };
+        assert!(db.put_blob_manifest_files(&[bad_row]).is_err());
         Ok(())
     }
 }
