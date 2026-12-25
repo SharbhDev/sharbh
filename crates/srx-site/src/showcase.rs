@@ -3,6 +3,40 @@
 use crate::markdown::html_escape;
 use crate::routes::UrlResolver;
 
+fn is_safe_href(trimmed: &str) -> bool {
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    if trimmed.starts_with('/')
+        || trimmed.starts_with("./")
+        || trimmed.starts_with("../")
+        || trimmed.starts_with('#')
+    {
+        return true;
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+    {
+        return !rest.is_empty() && !rest.starts_with('/');
+    }
+    let first_delim = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
+    !trimmed[..first_delim].contains(':')
+}
+
+fn sanitize_href(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if is_safe_href(trimmed) {
+        html_escape(trimmed)
+    } else {
+        html_escape(fallback)
+    }
+}
+
 /// Renders the `/showcase/` page demonstrating `F0`–`F4`, Three-Zone contrast locks, and VRR pacing.
 pub fn render_showcase_page(
     _resolver: &UrlResolver,
@@ -13,12 +47,14 @@ pub fn render_showcase_page(
     replay_href: Option<&str>,
     play_href: &str,
 ) -> String {
-    let morph_doc = html_escape(morph_doc_href);
-    let adr = html_escape(adr_href);
-    let surfaces = html_escape(surfaces_href);
-    let contain = html_escape(contain_href);
-    let play = html_escape(play_href);
+    let morph_doc = sanitize_href(morph_doc_href, "/docs/");
+    let adr = sanitize_href(adr_href, "/docs/");
+    let surfaces = sanitize_href(surfaces_href, "/docs/");
+    let contain = sanitize_href(contain_href, "/contain/");
+    let play = sanitize_href(play_href, "/play/");
     let replay_btn = replay_href
+        .map(str::trim)
+        .filter(|u| is_safe_href(u))
         .map(|u| {
             format!(
                 "<a class=\"btn\" href=\"{}\">Offline Receipt Verifier</a>\n",
@@ -110,4 +146,42 @@ pub fn render_showcase_page(
 <p class=\"muted\">Same zero-JS Layer A morph engine across <a href=\"https://sharbh.dev/\">sharbh.dev</a>, <a href=\"https://shulni.dev/\" rel=\"noopener noreferrer\">shulni.dev</a>, and <a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">prangri.dev</a>.</p>\n\
 </section>\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_showcase_page;
+    use crate::routes::UrlResolver;
+
+    #[test]
+    fn showcase_blocks_unsafe_href_schemes_and_protocol_relative_urls() {
+        let resolver = UrlResolver::new("https://sharbh.dev", "");
+        let html = render_showcase_page(
+            &resolver,
+            "javascript:alert(1)",
+            "data:text/html,<script>",
+            "//evil.example/surfaces",
+            "vbscript:msgbox(1)",
+            Some("javascript:alert(2)"),
+            "file:///etc/passwd",
+        );
+        assert!(!html.contains("javascript:"));
+        assert!(!html.contains("data:text/html"));
+        assert!(!html.contains("evil.example"));
+        assert!(!html.contains("vbscript:"));
+        assert!(!html.contains("file://"));
+        assert!(!html.contains("Offline Receipt Verifier"));
+
+        let safe = render_showcase_page(
+            &resolver,
+            "/docs/morph/",
+            "/docs/adr-0021/",
+            "/docs/surfaces/",
+            "/contain/",
+            Some("/replay/"),
+            "/play/",
+        );
+        assert!(safe.contains("href=\"/docs/morph/\""));
+        assert!(safe.contains("href=\"/replay/\""));
+    }
 }
