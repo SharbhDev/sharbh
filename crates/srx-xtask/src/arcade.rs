@@ -262,6 +262,15 @@ fn parse_out_dir(repo_root: &Path, args: &[String]) -> Result<PathBuf, String> {
                 let val = args
                     .get(i)
                     .ok_or_else(|| "Missing value for '--out-dir'.".to_owned())?;
+                if val.trim().is_empty()
+                    || val.chars().any(|c| {
+                        c == '\0'
+                            || c.is_control()
+                            || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+                    })
+                {
+                    return Err("Invalid '--out-dir' value.".to_owned());
+                }
                 let p = PathBuf::from(val);
                 out = if p.is_absolute() {
                     p
@@ -279,6 +288,14 @@ fn parse_out_dir(repo_root: &Path, args: &[String]) -> Result<PathBuf, String> {
 fn cmd_build(repo_root: &Path, out_dir: PathBuf) -> Result<(), String> {
     let sys_manifest = repo_root.join("crates/srx-arcade-sys/Cargo.toml");
     let engine_manifest = repo_root.join("crates/srx-arcade/Cargo.toml");
+    if let Ok(meta) = fs::symlink_metadata(&out_dir)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(format!(
+            "Refusing symlink or non-directory output dir: {}",
+            out_dir.display()
+        ));
+    }
     fs::create_dir_all(&out_dir)
         .map_err(|e| format!("Failed to create {}: {e}", out_dir.display()))?;
 
@@ -365,10 +382,20 @@ fn cmd_check(repo_root: &Path, out_dir: PathBuf) -> Result<(), String> {
 
     let staged_wasm = out_dir.join("srx_arcade.wasm");
     let staged_boot = out_dir.join("boot.js");
-    if !staged_wasm.is_file() || !staged_boot.is_file() {
+    let wasm_bytes = read_regular_bytes_capped(&staged_wasm, MAX_ARCADE_WASM_BYTES)
+        .map_err(|e| format!("Invalid staged arcade WASM artifact: {e}"))?;
+    if !wasm_bytes.starts_with(b"\0asm") {
         return Err(format!(
-            "Staged arcade artifacts missing in {}. Run `cargo xtask arcade build` first.",
-            out_dir.display()
+            "Staged WASM artifact {} is missing valid WebAssembly magic header.",
+            staged_wasm.display()
+        ));
+    }
+    let boot_bytes = read_regular_bytes_capped(&staged_boot, MAX_ARCADE_SOURCE_BYTES)
+        .map_err(|e| format!("Invalid staged arcade boot.js artifact: {e}"))?;
+    if boot_bytes.is_empty() {
+        return Err(format!(
+            "Staged boot.js artifact {} is empty.",
+            staged_boot.display()
         ));
     }
 
@@ -387,8 +414,8 @@ fn cmd_check(repo_root: &Path, out_dir: PathBuf) -> Result<(), String> {
         ));
     }
 
-    let wasm_raw = fs::metadata(&staged_wasm).map(|m| m.len()).unwrap_or(0);
-    let boot_raw = fs::metadata(&staged_boot).map(|m| m.len()).unwrap_or(0);
+    let wasm_raw = wasm_bytes.len();
+    let boot_raw = boot_bytes.len();
     println!(
         "OK: arcade sloc={total_sloc}/{ARCADE_MAX_SLOC} (engine={engine_sloc}, sys={sys_sloc}/{ARCADE_SYS_MAX_SLOC}) glsl={glsl_bytes}/{ARCADE_GLSL_MAX_BYTES} B raw_wasm={wasm_raw} B raw_boot={boot_raw} B"
     );
@@ -436,9 +463,75 @@ fn count_dir_sloc_depth(dir: &Path, depth: usize) -> Result<usize, String> {
     Ok(total)
 }
 
+fn scan_line_code_braces(line: &str, block_comment_depth: &mut usize) -> (bool, usize, usize) {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut has_code = false;
+    let mut opens = 0usize;
+    let mut closes = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while i < bytes.len() {
+        if *block_comment_depth > 0 {
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                *block_comment_depth += 1;
+                i += 2;
+            } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                *block_comment_depth -= 1;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if bytes[i] == b'\\' {
+                escaped = true;
+            } else if bytes[i] == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            break;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            *block_comment_depth += 1;
+            i += 2;
+            continue;
+        }
+        let b = bytes[i];
+        if !b.is_ascii_whitespace() {
+            has_code = true;
+        }
+        if b == b'"' {
+            in_string = true;
+        } else if b == b'\'' {
+            if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                i += 4;
+                continue;
+            }
+            if i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
+                i += 3;
+                continue;
+            }
+        } else if b == b'{' {
+            opens += 1;
+        } else if b == b'}' {
+            closes += 1;
+        }
+        i += 1;
+    }
+    (has_code, opens, closes)
+}
+
 fn count_rust_non_test_sloc(src: &str) -> usize {
     let mut count = 0usize;
-    let mut in_block_comment = false;
+    let mut block_comment_depth = 0usize;
     let mut in_test_mod = false;
     let mut pending_cfg_test = false;
     let mut brace_depth = 0usize;
@@ -446,30 +539,14 @@ fn count_rust_non_test_sloc(src: &str) -> usize {
 
     for raw in src.lines() {
         let trimmed = raw.trim();
-        if in_block_comment {
-            if let Some(idx) = trimmed.find("*/") {
-                in_block_comment = false;
-                let after = trimmed[idx + 2..].trim();
-                if after.is_empty() || after.starts_with("//") {
-                    continue;
-                }
-            } else {
-                continue;
-            }
-        }
-        if trimmed.is_empty() || trimmed.starts_with("//") {
+        let (has_code, opens, closes) = scan_line_code_braces(raw, &mut block_comment_depth);
+        if !has_code {
             continue;
         }
-        if trimmed.starts_with("/*") && !trimmed.contains("*/") {
-            in_block_comment = true;
-            continue;
-        }
-        if !in_test_mod && trimmed == "#[cfg(test)]" {
+        if !in_test_mod && trimmed.starts_with("#[cfg(test)]") {
             pending_cfg_test = true;
             continue;
         }
-        let opens = trimmed.chars().filter(|&c| c == '{').count();
-        let closes = trimmed.chars().filter(|&c| c == '}').count();
         if pending_cfg_test && opens > 0 {
             in_test_mod = true;
             pending_cfg_test = false;
@@ -588,5 +665,33 @@ mod tests {
         };
         let err = run_command_status_bounded(&mut cmd, Duration::from_millis(50), "sleep test");
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn sloc_counter_ignores_braces_in_test_strings_and_nested_comments() {
+        let src = r#"
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn brace_in_str() {
+        let _s = "{{{"; // {{{
+    }
+}
+/* outer /* inner */ still comment */
+pub fn prod_after_test() -> u32 {
+    42
+}
+"#;
+        assert_eq!(super::count_rust_non_test_sloc(src), 3);
+    }
+
+    #[test]
+    fn parse_out_dir_rejects_empty_and_bidi_values() {
+        let root = std::path::Path::new("/tmp/repo");
+        assert!(super::parse_out_dir(root, &["--out-dir".to_owned(), "  ".to_owned()]).is_err());
+        assert!(
+            super::parse_out_dir(root, &["--out-dir".to_owned(), "out\u{202E}dir".to_owned()])
+                .is_err()
+        );
     }
 }
