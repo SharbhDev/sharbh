@@ -1,4 +1,5 @@
 use crate::json::JsonValue;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 pub const MAX_YAML_INPUT_BYTES: usize = 64 * 1024 * 1024;
@@ -33,6 +34,7 @@ pub fn parse_yaml(input: &str) -> Result<JsonValue, String> {
         ));
     }
     let stripped = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+    validate_yaml_source_chars(stripped)?;
     let trimmed = stripped.trim();
     if trimmed.is_empty() {
         return Ok(JsonValue::Null);
@@ -204,7 +206,13 @@ fn is_safe_plain_scalar(s: &str) -> bool {
     ) {
         return false;
     }
-    if s.ends_with(':') || s.contains(": ") || s.contains(" #") {
+    if s.ends_with(':')
+        || s.contains(": ")
+        || s.contains(":\t")
+        || s.contains(" #")
+        || s.contains("\t#")
+        || s == "<<"
+    {
         return false;
     }
     if s.chars().any(|c| {
@@ -280,8 +288,33 @@ struct YamlLine {
     text: String,
 }
 
+fn validate_yaml_source_chars(input: &str) -> Result<(), String> {
+    let bytes = input.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'\r' && bytes.get(idx + 1) != Some(&b'\n') {
+            return Err(format!(
+                "bare carriage return is not allowed in YAML (byte offset {idx})"
+            ));
+        }
+    }
+    for (idx, ch) in input.char_indices() {
+        if ch == '\0'
+            || matches!(ch, '\u{0085}' | '\u{2028}' | '\u{2029}')
+            || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+        {
+            return Err(format!(
+                "disallowed control or line-separator character U+{:04X} at byte offset {idx}",
+                ch as u32
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn tokenize_lines(input: &str) -> Result<Vec<YamlLine>, String> {
     let mut out = Vec::new();
+    let mut seen_doc_start = false;
+    let mut seen_doc_end = false;
     for (idx, raw) in input.lines().enumerate() {
         let line_no = idx + 1;
         let clean_raw = raw.strip_suffix('\r').unwrap_or(raw);
@@ -301,8 +334,28 @@ fn tokenize_lines(input: &str) -> Result<Vec<YamlLine>, String> {
         if body.is_empty() {
             continue;
         }
-        if indent == 0 && (body == "---" || body == "...") {
+        if indent == 0 && body == "---" {
+            if !out.is_empty() || seen_doc_start || seen_doc_end {
+                return Err(format!(
+                    "line {line_no}: multi-document YAML streams are not supported"
+                ));
+            }
+            seen_doc_start = true;
             continue;
+        }
+        if indent == 0 && body == "..." {
+            if seen_doc_end {
+                return Err(format!(
+                    "line {line_no}: duplicate YAML document end marker"
+                ));
+            }
+            seen_doc_end = true;
+            continue;
+        }
+        if seen_doc_end {
+            return Err(format!(
+                "line {line_no}: unexpected YAML content after document end marker"
+            ));
         }
         out.push(YamlLine {
             line_no,
@@ -418,11 +471,13 @@ fn parse_sequence(
         if let Some((first_key, first_val_raw)) = split_key_value(rest) {
             let map_indent = seq_indent + (line_text.len() - rest.len());
             let mut entries = Vec::new();
+            let mut seen_keys = BTreeSet::new();
             let first_val = if first_val_raw.is_empty() {
                 parse_optional_child(lines, pos, map_indent, depth + 1)?
             } else {
                 parse_scalar(first_val_raw, line_no)?
             };
+            seen_keys.insert(first_key.clone());
             entries.push((first_key, first_val));
             while *pos < lines.len()
                 && lines[*pos].indent == map_indent
@@ -441,7 +496,7 @@ fn parse_sequence(
                 } else {
                     parse_scalar(v_raw, next_no)?
                 };
-                if entries.iter().any(|(ek, _)| ek == &k) {
+                if !seen_keys.insert(k.clone()) {
                     return Err(format!("line {next_no}: duplicate mapping key '{k}'"));
                 }
                 entries.push((k, v));
@@ -464,6 +519,7 @@ fn parse_mapping(
         return Err("YAML nesting depth exceeded".to_owned());
     }
     let mut entries = Vec::new();
+    let mut seen_keys = BTreeSet::new();
     while *pos < lines.len()
         && lines[*pos].indent == map_indent
         && !is_seq_marker(&lines[*pos].text)
@@ -481,7 +537,7 @@ fn parse_mapping(
         } else {
             parse_scalar(val_raw, line_no)?
         };
-        if entries.iter().any(|(ek, _)| ek == &key) {
+        if !seen_keys.insert(key.clone()) {
             return Err(format!("line {line_no}: duplicate mapping key '{key}'"));
         }
         entries.push((key, value));
@@ -628,4 +684,43 @@ fn parse_scalar(raw: &str, line_no: usize) -> Result<JsonValue, String> {
         return Ok(JsonValue::Number(f));
     }
     Ok(JsonValue::String(trimmed.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_multi_document_streams_and_content_after_doc_end() {
+        assert!(parse_yaml("---\na: 1\n...\n").is_ok());
+        assert!(parse_yaml("a: 1\n---\nb: 2\n").is_err());
+        assert!(parse_yaml("---\n---\na: 1\n").is_err());
+        assert!(parse_yaml("a: 1\n...\nb: 2\n").is_err());
+    }
+
+    #[test]
+    fn rejects_nul_bare_cr_controls_and_unicode_line_separators() {
+        assert!(parse_yaml("a: ok\0bad\n").is_err());
+        assert!(parse_yaml("a: ok\rbad\n").is_err());
+        assert!(parse_yaml("a: ok\x07bad\n").is_err());
+        assert!(parse_yaml("a: ok\u{2028}bad\n").is_err());
+        assert!(parse_yaml("a: ok\u{2029}bad\n").is_err());
+        assert!(parse_yaml("a: ok\u{0085}bad\n").is_err());
+        // Valid CRLF remains accepted.
+        let parsed = parse_yaml("a: 1\r\nb: 2\r\n");
+        assert!(parsed.is_ok());
+    }
+
+    #[test]
+    fn quotes_merge_key_and_tab_delimited_colons_or_comments() {
+        let mut obj = JsonValue::empty_object();
+        obj.set("k1", JsonValue::String("<<".to_owned()));
+        obj.set("k2", JsonValue::String("a:\tb".to_owned()));
+        obj.set("k3", JsonValue::String("a\t#c".to_owned()));
+        let yaml = to_yaml_pretty(&obj);
+        assert!(yaml.contains("\"<<\""));
+        let reparsed = parse_yaml(&yaml);
+        assert!(reparsed.is_ok());
+        assert_eq!(reparsed.ok(), Some(obj));
+    }
 }
