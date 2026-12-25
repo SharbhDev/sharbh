@@ -11,10 +11,22 @@ pub const MAX_ANCILLARY_FDS: usize = 4;
 /// Maximum byte length of a socket directory path accepted by verification.
 pub const MAX_SOCKET_DIR_PATH_BYTES: usize = 4096;
 
-pub(crate) fn is_bidi_control(c: char) -> bool {
+pub(crate) const fn is_bidi_control(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -153,12 +165,29 @@ mod tests {
 
     #[test]
     fn sanitize_display_path_and_error_display_strip_control_and_bidi() {
-        assert!(is_bidi_control('\u{202E}'));
-        assert!(is_bidi_control('\u{2066}'));
-        assert!(is_bidi_control('\u{061C}'));
+        for ch in [
+            '\u{00AD}',
+            '\u{034F}',
+            '\u{061C}',
+            '\u{115F}',
+            '\u{17B4}',
+            '\u{180E}',
+            '\u{200B}',
+            '\u{2028}',
+            '\u{202E}',
+            '\u{2060}',
+            '\u{2066}',
+            '\u{3164}',
+            '\u{FEFF}',
+            '\u{FFA0}',
+            '\u{E0001}',
+            '\u{E007F}',
+        ] {
+            assert!(is_bidi_control(ch), "expected blocked: U+{:04X}", ch as u32);
+        }
         assert!(!is_bidi_control('a'));
 
-        let dirty = "/tmp/a\x1b[31m\u{202E}b\u{0007}c";
+        let dirty = "/tmp/a\x1b[31m\u{202E}\u{200B}\u{FEFF}\u{E0001}b\u{0007}c";
         assert_eq!(sanitize_display_path(dirty), "/tmp/a[31mbc");
 
         let sym = SysIpcError::SymlinkRejected(dirty.to_owned()).to_string();
@@ -200,6 +229,10 @@ mod tests {
             overlong.as_str(),
             "/tmp/bad\x1bdir",
             "/tmp/bad\u{202E}dir",
+            "/tmp/bad\u{200B}dir",
+            "/tmp/bad\u{FEFF}dir",
+            "/tmp/bad\u{3164}dir",
+            "/tmp/bad\u{E0001}dir",
             "/tmp/../etc",
             "/tmp/./sock",
         ] {
