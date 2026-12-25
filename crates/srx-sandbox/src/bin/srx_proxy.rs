@@ -367,7 +367,12 @@ fn parse_proxy_args(args: &[String]) -> Result<ProxyMode, String> {
 }
 
 fn read_bounded_regular_config(path: &str, flag_name: &str) -> Result<String, String> {
-    if path.is_empty() || path.chars().any(is_bidi_or_invisible_control) {
+    if path.is_empty()
+        || path.chars().any(is_bidi_or_invisible_control)
+        || Path::new(path)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         return Err(format!("invalid {flag_name} path"));
     }
     let meta = fs::symlink_metadata(path)
@@ -399,6 +404,15 @@ fn read_bounded_regular_config(path: &str, flag_name: &str) -> Result<String, St
         return Err(format!(
             "{flag_name} '{path}' must be a regular non-symlink file"
         ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if open_meta.dev() != meta.dev() || open_meta.ino() != meta.ino() {
+            return Err(format!(
+                "{flag_name} '{path}' changed during open (TOCTOU detected)"
+            ));
+        }
     }
     if open_meta.len() > MAX_PROXY_CONFIG_BYTES as u64 {
         return Err(format!(
@@ -528,6 +542,21 @@ fn load_optional_bearer_from_env(name: Option<&str>) -> Result<Option<Zeroizing<
     Ok(Some(val))
 }
 
+fn validate_hub_fetch_fields(url: &str, dest_path: &str) -> Result<(), String> {
+    if url.is_empty() || url.chars().any(is_bidi_or_invisible_control) {
+        return Err("invalid hub fetch url".to_owned());
+    }
+    if dest_path.is_empty()
+        || dest_path.chars().any(is_bidi_or_invisible_control)
+        || Path::new(dest_path)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("invalid dest_path".to_owned());
+    }
+    Ok(())
+}
+
 fn run_hub_fetch(spec_path: &str, cli_pqc_strict_tls: bool) -> ExitCode {
     let raw_spec = match read_bounded_regular_config(spec_path, "--hub-fetch-json") {
         Ok(s) => s,
@@ -545,6 +574,10 @@ fn run_hub_fetch(spec_path: &str, cli_pqc_strict_tls: bool) -> ExitCode {
     };
     if spec.allow_lan_rfc1918 && !matches!(spec.egress_tier, HubEgressTierArg::LanVpnMesh) {
         eprintln!("ERROR: allow_lan_rfc1918 is only permitted with egress_tier 'lan_vpn_mesh'");
+        return ExitCode::FAILURE;
+    }
+    if let Err(err) = validate_hub_fetch_fields(&spec.url, &spec.dest_path) {
+        eprintln!("ERROR: {err}");
         return ExitCode::FAILURE;
     }
     let auth_bearer = match load_optional_bearer_from_env(spec.auth_bearer_env.as_deref()) {
@@ -783,11 +816,9 @@ fn read_broker_resolver_from_stdin() -> Result<InMemoryBrokerResolver, String> {
             "--broker-stdin-json exceeds {MAX_BROKER_STDIN_BYTES} byte limit"
         ));
     }
-    let raw = Zeroizing::new(
-        String::from_utf8(buf.to_vec())
-            .map_err(|e| format!("--broker-stdin-json contains invalid UTF-8: {e}"))?,
-    );
-    parse_broker_map_json(raw.as_str())
+    let raw = std::str::from_utf8(buf.as_slice())
+        .map_err(|e| format!("--broker-stdin-json contains invalid UTF-8: {e}"))?;
+    parse_broker_map_json(raw)
 }
 
 fn main() -> ExitCode {
@@ -1398,6 +1429,20 @@ mod tests {
     fn config_reader_rejects_unicode_tag_and_symlink() -> Result<(), Box<dyn std::error::Error>> {
         assert!(
             super::read_bounded_regular_config("/tmp/bad\u{E0061}.json", "--config-json").is_err()
+        );
+        assert!(
+            super::read_bounded_regular_config("/tmp/bad\u{034F}.json", "--config-json").is_err()
+        );
+        assert!(
+            super::read_bounded_regular_config("/tmp/../escape.json", "--config-json").is_err()
+        );
+        assert!(super::validate_hub_fetch_fields("https://hub.test/a", "/tmp/out.bin").is_ok());
+        assert!(super::validate_hub_fetch_fields("", "/tmp/out.bin").is_err());
+        assert!(
+            super::validate_hub_fetch_fields("https://hub.test/\u{E0061}", "/tmp/out.bin").is_err()
+        );
+        assert!(
+            super::validate_hub_fetch_fields("https://hub.test/a", "/tmp/../escape.bin").is_err()
         );
 
         #[cfg(unix)]
