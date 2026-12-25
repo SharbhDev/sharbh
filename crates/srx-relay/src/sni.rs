@@ -57,6 +57,7 @@ pub fn validate_sni_hostname(host: &str) -> Result<(), RelayError> {
             });
         }
     }
+    let mut last_label = "";
     for label in lower.split('.') {
         if label.is_empty() || label.len() > 63 {
             return Err(RelayError::ConfigInvalid {
@@ -76,6 +77,16 @@ pub fn validate_sni_hostname(host: &str) -> Result<(), RelayError> {
                 detail: "SNI label contains invalid character".to_owned(),
             });
         }
+        last_label = label;
+    }
+    if last_label.bytes().all(|b| b.is_ascii_digit())
+        || last_label
+            .strip_prefix("0x")
+            .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(RelayError::ConfigInvalid {
+            detail: "SNI hostname must not use a numeric top-level label or IP literal".to_owned(),
+        });
     }
     Ok(())
 }
@@ -110,7 +121,10 @@ fn try_parse_client_hello_sni(
         if buf.len() - offset < 5 {
             return Ok(ClientHelloState::NeedMoreBytes);
         }
-        if buf[offset] != 0x16 || buf[offset + 1] != 0x03 || buf[offset + 2] > 0x04 {
+        if buf[offset] != 0x16
+            || buf[offset + 1] != 0x03
+            || !(0x01..=0x03).contains(&buf[offset + 2])
+        {
             return Err(RelayError::ConfigInvalid {
                 detail: "expected TLS handshake record".to_owned(),
             });
@@ -160,7 +174,14 @@ fn try_parse_client_hello_sni(
 fn parse_client_hello_body_sni(body: &[u8]) -> Result<String, RelayError> {
     let mut pos = 0usize;
     // client_version (2) + random (32)
-    pos = advance(body, pos, 34)?;
+    let ver_major = read_u8(body, &mut pos)?;
+    let ver_minor = read_u8(body, &mut pos)?;
+    if ver_major != 0x03 || !(0x01..=0x03).contains(&ver_minor) {
+        return Err(RelayError::ConfigInvalid {
+            detail: "unsupported TLS ClientHello legacy_version".to_owned(),
+        });
+    }
+    pos = advance(body, pos, 32)?;
     // session_id
     let sid_len = read_u8(body, &mut pos)? as usize;
     if sid_len > 32 {
@@ -214,6 +235,11 @@ fn parse_client_hello_body_sni(body: &[u8]) -> Result<String, RelayError> {
             seen_sni_ext = true;
             let mut ep = pos;
             let list_len = read_u16(body, &mut ep)? as usize;
+            if list_len == 0 {
+                return Err(RelayError::ConfigInvalid {
+                    detail: "SNI server_name_list is empty".to_owned(),
+                });
+            }
             let list_end = ep
                 .checked_add(list_len)
                 .filter(|end| *end == data_end)
@@ -229,7 +255,12 @@ fn parse_client_hello_body_sni(body: &[u8]) -> Result<String, RelayError> {
                     .ok_or_else(|| RelayError::ConfigInvalid {
                         detail: "SNI name out of bounds".to_owned(),
                     })?;
-                if name_type == 0x00 {
+                if name_type != 0x00 {
+                    return Err(RelayError::ConfigInvalid {
+                        detail: "unsupported SNI name_type".to_owned(),
+                    });
+                }
+                {
                     if found_sni.is_some() {
                         return Err(RelayError::ConfigInvalid {
                             detail: "duplicate SNI host_name entry".to_owned(),
@@ -384,9 +415,9 @@ impl BlindTlsRelayServer {
     /// Registers one static SNI-to-socket route (zero DNS resolution on accept).
     pub async fn register_route(&self, sni: &str, target: SocketAddr) -> Result<(), RelayError> {
         validate_sni_hostname(sni)?;
-        if target.port() == 0 {
+        if target.port() == 0 || is_forbidden_route_ip(target.ip()) {
             return Err(RelayError::ConfigInvalid {
-                detail: "SNI route target port must be non-zero".to_owned(),
+                detail: "SNI route target address or port is forbidden".to_owned(),
             });
         }
         let key = sni.to_ascii_lowercase();
@@ -525,4 +556,71 @@ fn read_u16(buf: &[u8], pos: &mut usize) -> Result<u16, RelayError> {
     let val = u16::from_be_bytes([buf[*pos], buf[*pos + 1]]);
     *pos = end;
     Ok(val)
+}
+
+fn is_forbidden_route_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast() || v4.is_link_local()
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_unspecified()
+                    || v4.is_multicast()
+                    || v4.is_broadcast()
+                    || v4.is_link_local();
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_unspecified() || v6.is_multicast() || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_numeric_ip_shorthand_ssl3_and_unknown_sni_name_type() {
+        for bad in ["2130706433", "0x7f000001", "127.1", "foo.123"] {
+            assert!(
+                validate_sni_hostname(bad).is_err(),
+                "expected err for {bad}"
+            );
+        }
+        let mut ssl3_rec = build_test_client_hello("relay.example");
+        ssl3_rec[2] = 0x00;
+        assert!(parse_client_hello_sni(&ssl3_rec).is_err());
+
+        let mut ssl3_hello = build_test_client_hello("relay.example");
+        ssl3_hello[10] = 0x00;
+        assert!(parse_client_hello_sni(&ssl3_hello).is_err());
+
+        let mut bad_type = build_test_client_hello("relay.example");
+        if let Some(idx) = bad_type.windows(3).position(|w| w == [0x00, 0x00, 0x0d]) {
+            bad_type[idx] = 0x01;
+        }
+        assert!(parse_client_hello_sni(&bad_type).is_err());
+    }
+
+    #[test]
+    fn route_ip_guard_blocks_unspecified_multicast_and_metadata_link_local() {
+        use std::net::IpAddr;
+        for bad in [
+            "0.0.0.0",
+            "224.0.0.1",
+            "255.255.255.255",
+            "169.254.169.254",
+            "::",
+        ] {
+            if let Ok(ip) = bad.parse::<IpAddr>() {
+                assert!(is_forbidden_route_ip(ip), "expected forbidden for {bad}");
+            }
+        }
+        for ok in ["127.0.0.1", "::1", "10.0.0.5"] {
+            if let Ok(ip) = ok.parse::<IpAddr>() {
+                assert!(!is_forbidden_route_ip(ip), "expected allowed for {ok}");
+            }
+        }
+    }
 }
