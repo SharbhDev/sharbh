@@ -10,6 +10,7 @@ fn is_valid_bin_name(name: &str) -> bool {
         || name == "."
         || name == ".."
         || name.starts_with('-')
+        || name.starts_with('.')
         || name.ends_with('.')
         || crate::is_windows_reserved_name(name)
     {
@@ -25,7 +26,7 @@ fn is_valid_bin_name(name: &str) -> bool {
 /// Appends `.exe` on Windows when missing; returns `name` unchanged on Unix.
 #[must_use]
 pub fn platform_bin_name(name: &str) -> String {
-    if cfg!(windows) && !name.ends_with(".exe") {
+    if cfg!(windows) && !name.to_ascii_lowercase().ends_with(".exe") {
         format!("{name}.exe")
     } else {
         name.to_owned()
@@ -68,17 +69,49 @@ pub fn is_safe_helper_file(path: &Path) -> bool {
     !meta.file_type().is_symlink() && meta.file_type().is_file() && is_safe_executable_meta(&meta)
 }
 
+fn has_unsafe_path_chars_or_parent_dir(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+        || path.to_string_lossy().chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{00AD}'
+                        | '\u{034F}'
+                        | '\u{061C}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{FEFF}'
+                        | '\u{E0000}'..='\u{E007F}'
+                )
+        })
+}
+
 /// Verifies that `path` resolves to a regular executable (following `PATH`/Homebrew symlinks).
 #[must_use]
 pub fn is_safe_path_executable(path: &Path) -> bool {
+    if has_unsafe_path_chars_or_parent_dir(path) {
+        return false;
+    }
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    meta.file_type().is_file() && is_safe_executable_meta(&meta)
+    if !meta.file_type().is_file() || !is_safe_executable_meta(&meta) {
+        return false;
+    }
+    if let Ok(canon) = fs::canonicalize(path)
+        && let Some(parent) = canon.parent()
+        && let Ok(pmeta) = fs::metadata(parent)
+        && !is_not_world_writable(&pmeta)
+    {
+        return false;
+    }
+    true
 }
 
 fn is_safe_path_dir(dir: &Path) -> bool {
-    if !dir.is_absolute() {
+    if !dir.is_absolute() || has_unsafe_path_chars_or_parent_dir(dir) {
         return false;
     }
     let Ok(meta) = fs::metadata(dir) else {
@@ -88,6 +121,9 @@ fn is_safe_path_dir(dir: &Path) -> bool {
 }
 
 fn is_safe_override_dir(dir: &Path) -> bool {
+    if has_unsafe_path_chars_or_parent_dir(dir) {
+        return false;
+    }
     let Ok(meta) = fs::symlink_metadata(dir) else {
         return false;
     };
@@ -433,6 +469,46 @@ mod tests {
             resolve_helper_bin_from("srxd", None, None, Some(path_dir.as_os_str())),
             None
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_leading_dot_bin_name_and_parent_traversal_or_invisible_override_dir() {
+        let root = make_temp_dir("harden-names");
+        let bin = root.join(platform_bin_name("srxd"));
+        write_exec(&bin);
+
+        assert_eq!(
+            resolve_helper_bin_from(".srxd", None, Some(&root), None),
+            None
+        );
+        let trav = root.join("sub").join("..");
+        assert!(!is_safe_override_dir(&trav));
+        assert!(!is_safe_path_dir(&trav));
+        let bidi = root.join("dir\u{202E}bad");
+        assert!(!is_safe_override_dir(&bidi));
+        assert!(!is_safe_path_dir(&bidi));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ww_dir = root.join("ww");
+            let ww_bin = ww_dir.join("srxd");
+            write_exec(&ww_bin);
+            fs::set_permissions(&ww_dir, fs::Permissions::from_mode(0o777))
+                .unwrap_or_else(|e| panic!("chmod ww_dir: {e}"));
+            let safe_path_dir = root.join("safe-bin");
+            fs::create_dir_all(&safe_path_dir).unwrap_or_else(|e| panic!("mkdir safe-bin: {e}"));
+            let link = safe_path_dir.join("srxd");
+            std::os::unix::fs::symlink(&ww_bin, &link)
+                .unwrap_or_else(|e| panic!("symlink ww_bin: {e}"));
+            assert!(!is_safe_path_executable(&link));
+            assert_eq!(
+                resolve_helper_bin_from("srxd", None, None, Some(safe_path_dir.as_os_str())),
+                None
+            );
+        }
 
         let _ = fs::remove_dir_all(&root);
     }
