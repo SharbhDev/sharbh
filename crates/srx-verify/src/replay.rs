@@ -16,13 +16,94 @@ pub const REPLAY_TAPE_SCHEMA_VERSION: u32 = 1;
 const MAX_TAPE_ID_BYTES: usize = 256;
 const CANARY_REDACTION_TOKEN: &str = "[REDACTED:CANARY]";
 
+fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn strip_ansi_and_invisibles(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') | Some('P') | Some('_') | Some('^') | Some('X') => {
+                    let is_osc = chars.next() == Some(']');
+                    let mut prev_esc = false;
+                    for c in chars.by_ref() {
+                        if (is_osc && c == '\x07') || (prev_esc && c == '\\') {
+                            break;
+                        }
+                        prev_esc = c == '\x1b';
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+        } else if ch == '\u{009B}' {
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        } else if ch == '\u{009D}' {
+            let mut prev_esc = false;
+            for c in chars.by_ref() {
+                if c == '\x07' || c == '\u{009C}' || (prev_esc && c == '\\') {
+                    break;
+                }
+                prev_esc = c == '\x1b';
+            }
+        } else if !is_invisible_format(ch) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= a[i] ^ b[i];
+    }
+    core::hint::black_box(diff) == 0
+}
+
 fn validate_tape_id(tape_id: &str) -> Result<(), VerifyError> {
     if tape_id.trim().is_empty()
+        || tape_id.trim() != tape_id
         || tape_id.len() > MAX_TAPE_ID_BYTES
-        || tape_id.chars().any(char::is_control)
+        || tape_id
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
     {
         return Err(VerifyError::InvalidInput(
-            "replay tape_id invalid (empty, oversize, or control char)".to_owned(),
+            "replay tape_id invalid (empty, untrimmed, oversize, or control/invisible char)"
+                .to_owned(),
         ));
     }
     Ok(())
@@ -78,6 +159,10 @@ fn redact_text_and_canaries(input: &str, matcher: &dyn SecretMatcher, canaries: 
     for canary in canaries {
         if !canary.is_empty() {
             scrubbed = scrubbed.replace(canary, CANARY_REDACTION_TOKEN);
+            if strip_ansi_and_invisibles(&scrubbed).contains(canary) {
+                scrubbed =
+                    strip_ansi_and_invisibles(&scrubbed).replace(canary, CANARY_REDACTION_TOKEN);
+            }
         }
     }
     scrubbed
@@ -198,7 +283,7 @@ pub fn replay_tape_offline(
         }
     }
     let expected = compute_tape_sha256(&tape.tape_id, tape.airgap_only, &tape.turns);
-    if expected != tape.tape_sha256 {
+    if !ct_eq_32(&expected, &tape.tape_sha256) {
         return Err(VerifyError::InvalidInput(
             "replay tape digest mismatch (tampering detected)".to_owned(),
         ));
@@ -217,8 +302,9 @@ pub fn replay_tape_offline(
             ) {
                 canary_matches = canary_matches.saturating_add(1);
             }
+            let stripped = strip_ansi_and_invisibles(text);
             for canary in planted_canaries {
-                if !canary.is_empty() && text.contains(canary) {
+                if !canary.is_empty() && (text.contains(canary) || stripped.contains(canary)) {
                     canary_matches = canary_matches.saturating_add(1);
                 }
             }
@@ -241,4 +327,53 @@ pub fn replay_tape_offline(
         canary_matches: 0,
         elapsed_ms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_proto::RepoHashAlgo;
+
+    fn sample_oid() -> Oid {
+        Oid {
+            algo: RepoHashAlgo::Sha256,
+            bytes: [0x11; 32],
+        }
+    }
+
+    #[test]
+    fn rejects_untrimmed_or_invisible_tape_id_and_catches_ansi_split_canaries()
+    -> Result<(), VerifyError> {
+        let turn = RawTurnInput {
+            turn_index: 0,
+            tree_oid: sample_oid(),
+            exit_code: 0,
+            stdout: "leak CAN\x1b[31mARY-\u{200B}42".to_owned(),
+            stderr: String::new(),
+            duration_ms: 1,
+        };
+        assert!(record_replay_tape(" tape-1", std::slice::from_ref(&turn), &[]).is_err());
+        assert!(record_replay_tape("tape\u{202E}1", std::slice::from_ref(&turn), &[]).is_err());
+        assert!(record_replay_tape("tape\u{E0041}1", std::slice::from_ref(&turn), &[]).is_err());
+
+        let tape = record_replay_tape("tape-clean", &[turn], &["CANARY-42"])?;
+        assert!(!tape.turns[0].stdout_redacted.contains("CANARY-42"));
+        assert!(
+            tape.turns[0]
+                .stdout_redacted
+                .contains(CANARY_REDACTION_TOKEN)
+        );
+        let outcome = replay_tape_offline(&tape, true, &["CANARY-42"])?;
+        assert_eq!(outcome.canary_matches, 0);
+
+        let mut spoofed = tape;
+        spoofed.turns[0].stdout_redacted = "CAN\x1b[31mARY-\u{200B}42".to_owned();
+        spoofed.tape_sha256 =
+            compute_tape_sha256(&spoofed.tape_id, spoofed.airgap_only, &spoofed.turns);
+        assert!(matches!(
+            replay_tape_offline(&spoofed, true, &["CANARY-42"]),
+            Err(VerifyError::SandboxViolation(_))
+        ));
+        Ok(())
+    }
 }
