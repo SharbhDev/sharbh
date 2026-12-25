@@ -125,18 +125,31 @@ fn is_unsafe_plugin_path_char(c: char) -> bool {
                 | '\u{200B}'..='\u{200F}'
                 | '\u{202A}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
+                | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
 fn validate_plugin_parent_not_symlink(parent: &Path, label: &str) -> Result<(), String> {
-    if parent != Path::new(".")
-        && let Ok(meta) = fs::symlink_metadata(parent)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
-    {
-        return Err(format!(
-            "{label} parent directory must be a non-symlink directory"
-        ));
+    let mut cur = Some(parent);
+    while let Some(ancestor) = cur {
+        if ancestor.as_os_str().is_empty() || ancestor == Path::new(".") {
+            break;
+        }
+        #[cfg(target_os = "macos")]
+        let skip_os_symlink = matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc"));
+        #[cfg(not(target_os = "macos"))]
+        let skip_os_symlink = false;
+        if !skip_os_symlink
+            && let Ok(meta) = fs::symlink_metadata(ancestor)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+        {
+            return Err(format!(
+                "{label} parent directory must be a non-symlink directory"
+            ));
+        }
+        cur = ancestor.parent();
     }
     Ok(())
 }
@@ -845,6 +858,16 @@ fn is_valid_blake3_prefixed_digest(digest: &str) -> bool {
     hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn is_valid_approve_digest(digest: &str) -> bool {
+    let Some(hex) = digest
+        .strip_prefix("blake3:")
+        .or_else(|| digest.strip_prefix("sha256:"))
+    else {
+        return false;
+    };
+    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Reads non-destructive plugin health counts from `srx-kernel.db` if present.
 pub fn doctor_plugin_summary(state_dir: &Path, safe_mode: bool) -> DoctorPluginSummary {
     let empty = || DoctorPluginSummary {
@@ -1306,8 +1329,8 @@ fn copy_bundle_dir_safe(
                 srx_mcp::MAX_BUNDLE_FILES
             ));
         }
-        *total_bytes = total_bytes.saturating_add(meta.len());
-        if *total_bytes > srx_mcp::MAX_BUNDLE_TOTAL_BYTES {
+        let remaining = srx_mcp::MAX_BUNDLE_TOTAL_BYTES.saturating_sub(*total_bytes);
+        if meta.len() > remaining {
             return Err(format!(
                 "plugin bundle exceeds max total size ({} bytes)",
                 srx_mcp::MAX_BUNDLE_TOTAL_BYTES
@@ -1324,11 +1347,44 @@ fn copy_bundle_dir_safe(
         let src_file = src_opts
             .open(&src_path)
             .map_err(|e| format!("open bundle file {} failed: {e}", src_path.display()))?;
-        let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+        let post_meta = src_file
+            .metadata()
+            .map_err(|e| format!("fstat bundle file {} failed: {e}", src_path.display()))?;
+        if !post_meta.file_type().is_file() {
+            return Err(format!(
+                "plugin bundle contains non-regular file: {}",
+                src_path.display()
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if (meta.dev(), meta.ino()) != (post_meta.dev(), post_meta.ino()) {
+                return Err(format!(
+                    "plugin bundle file changed during open: {}",
+                    src_path.display()
+                ));
+            }
+            if post_meta.nlink() > 1 {
+                return Err(format!(
+                    "plugin bundle contains forbidden hardlink: {}",
+                    src_path.display()
+                ));
+            }
+        }
+        let mut bytes =
+            Vec::with_capacity(usize::try_from(post_meta.len().min(remaining)).unwrap_or(0));
         src_file
-            .take(srx_mcp::MAX_BUNDLE_TOTAL_BYTES + 1)
+            .take(remaining.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|e| format!("read bundle file {} failed: {e}", src_path.display()))?;
+        if (bytes.len() as u64) > remaining {
+            return Err(format!(
+                "plugin bundle exceeds max total size ({} bytes)",
+                srx_mcp::MAX_BUNDLE_TOTAL_BYTES
+            ));
+        }
+        *total_bytes = total_bytes.saturating_add(bytes.len() as u64);
         let mut dst_opts = OpenOptions::new();
         dst_opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -2483,8 +2539,12 @@ fn run_plugin(action: PluginAction, safe_mode: bool) -> Result<(), String> {
             via_daemon,
             json,
         } => {
-            if !digest.starts_with("blake3:") && !digest.starts_with("sha256:") {
-                return Err("digest must start with blake3: or sha256:".to_owned());
+            validate_plugin_id(&plugin_id, false).map_err(|e| format!("{e}"))?;
+            if !is_valid_approve_digest(&digest) {
+                return Err(
+                    "digest must be blake3:<64 lowercase hex> or sha256:<64 lowercase hex>"
+                        .to_owned(),
+                );
             }
             let repo_hash = sha256_bytes(repo.to_string_lossy().as_bytes());
             let cap_hash = format!("sha256:{}", sha256_hex(b""));
@@ -3450,13 +3510,24 @@ fn run_plugin(action: PluginAction, safe_mode: bool) -> Result<(), String> {
             let out_str = out
                 .to_str()
                 .ok_or_else(|| "--out must be valid UTF-8".to_owned())?;
-            if out_str.is_empty() || has_bidi_or_control(out_str) {
-                return Err("--out contains empty or unsafe characters".to_owned());
+            if out_str.is_empty()
+                || has_bidi_or_control(out_str)
+                || out.components().any(|c| matches!(c, Component::ParentDir))
+            {
+                return Err(
+                    "--out contains empty, parent-traversal, or unsafe characters".to_owned(),
+                );
+            }
+            if let Ok(meta) = fs::symlink_metadata(&out)
+                && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+            {
+                return Err("--out must not be a symlink or non-regular file".to_owned());
             }
             let parent = out
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .ok_or_else(|| "--out must have a non-empty parent directory".to_owned())?;
+            validate_plugin_parent_not_symlink(parent, "--out")?;
             let spec = OciPullSpecPayload {
                 oci_ref: uri,
                 dest_path: out_str.to_owned(),
@@ -3570,16 +3641,7 @@ fn parse_oci_egress_tier(raw: &str) -> Result<EgressTier, String> {
 }
 
 fn has_bidi_or_control(s: &str) -> bool {
-    s.chars().any(|c| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{200B}'..='\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{FEFF}'
-            )
-    })
+    s.chars().any(is_unsafe_plugin_path_char)
 }
 
 fn validate_oci_host_entry(host: &str, flag: &str) -> Result<(), String> {
@@ -3587,7 +3649,54 @@ fn validate_oci_host_entry(host: &str, flag: &str) -> Result<(), String> {
         || !host.is_ascii()
         || host.contains("://")
         || host.contains('/')
+        || host.contains('\\')
+        || host.contains('@')
+        || host.contains('?')
+        || host.contains('#')
+        || host.contains('%')
         || host.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!("{flag} value '{host}' must be a bare ASCII host"));
+    }
+    if let Some(after_open) = host.strip_prefix('[') {
+        let Some((ip_str, rest)) = after_open.split_once(']') else {
+            return Err(format!("{flag} value '{host}' has malformed IPv6 brackets"));
+        };
+        if ip_str.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(format!("{flag} value '{host}' has invalid IPv6 address"));
+        }
+        let port_ok = match rest {
+            "" => true,
+            _ => rest
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .is_some_and(|p| p > 0),
+        };
+        if !port_ok {
+            return Err(format!("{flag} value '{host}' has invalid port"));
+        }
+        return Ok(());
+    }
+    let (hostname, port_opt) = match host.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (host, None),
+    };
+    if let Some(port_str) = port_opt
+        && (port_str.is_empty()
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+            || port_str.parse::<u16>().ok().is_none_or(|p| p == 0))
+    {
+        return Err(format!("{flag} value '{host}' has invalid port"));
+    }
+    if hostname.is_empty()
+        || hostname.starts_with('.')
+        || hostname.ends_with('.')
+        || hostname.starts_with('-')
+        || hostname.ends_with('-')
+        || hostname.contains("..")
+        || !hostname
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
     {
         return Err(format!("{flag} value '{host}' must be a bare ASCII host"));
     }
@@ -3606,6 +3715,7 @@ fn write_temp_oci_spec_0600(bytes: &[u8]) -> Result<PathBuf, String> {
         {
             use std::os::unix::fs::OpenOptionsExt as _;
             opts.mode(0o600);
+            opts.custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
         }
         match opts.open(&candidate) {
             Ok(mut file) => {
@@ -4099,5 +4209,79 @@ mod tests {
             Ok(tuf_pin)
         );
         assert!(resolve_crl_tap_trust_root(Some(&pk1), &pk2).is_err());
+    }
+
+    #[test]
+    fn oci_host_validation_and_approve_digest_reject_smuggling_and_malformed_inputs() {
+        use super::{has_bidi_or_control, is_valid_approve_digest, validate_oci_host_entry};
+
+        for ok_host in ["ghcr.io", "registry.example.com:5000", "[2001:db8::1]:443"] {
+            assert!(
+                validate_oci_host_entry(ok_host, "--allow-registry").is_ok(),
+                "expected valid host: {ok_host}"
+            );
+        }
+        for bad_host in [
+            "",
+            "evil.com@ghcr.io",
+            "ghcr.io\\evil.com",
+            "ghcr.io?x=1",
+            "ghcr.io#frag",
+            "ghcr.io%2fevil",
+            ":443",
+            "ghcr.io:0",
+            "ghcr.io:abc",
+            "a..b.io",
+            "-bad.io",
+            "[not-ipv6]:443",
+        ] {
+            assert!(
+                validate_oci_host_entry(bad_host, "--allow-registry").is_err(),
+                "expected host refusal for {bad_host:?}"
+            );
+        }
+
+        assert!(has_bidi_or_control("out\u{E0001}.bin"));
+        assert!(has_bidi_or_control("out\u{FE0F}.bin"));
+        assert!(has_bidi_or_control("out\u{061C}.bin"));
+
+        let hex64 = "a".repeat(64);
+        assert!(is_valid_approve_digest(&format!("blake3:{hex64}")));
+        assert!(is_valid_approve_digest(&format!("sha256:{hex64}")));
+        for bad_digest in [
+            "blake3:short",
+            "sha256:",
+            &format!("sha256:{}", "A".repeat(64)),
+            &format!("sha256:{}g", "a".repeat(63)),
+            &format!("md5:{hex64}"),
+        ] {
+            assert!(
+                !is_valid_approve_digest(bad_digest),
+                "expected digest refusal for {bad_digest:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_plugin_parent_not_symlink_rejects_nested_symlink_ancestor() {
+        use super::{now_unix_ns, validate_plugin_parent_not_symlink};
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!(
+            "srx-plugin-ancestor-test-{}-{}",
+            std::process::id(),
+            now_unix_ns()
+        ));
+        let real_dir = root.join("real");
+        let sym_dir = root.join("sym");
+        assert!(fs::create_dir_all(&real_dir).is_ok());
+        assert!(std::os::unix::fs::symlink(&real_dir, &sym_dir).is_ok());
+
+        assert!(validate_plugin_parent_not_symlink(&sym_dir, "test").is_err());
+        assert!(validate_plugin_parent_not_symlink(&sym_dir.join("nested/sub"), "test").is_err());
+        assert!(validate_plugin_parent_not_symlink(&real_dir.join("nested/sub"), "test").is_ok());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
