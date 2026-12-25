@@ -1016,6 +1016,10 @@ pub fn search_workspace_source(
             stats.skipped_symlinks += 1;
             continue;
         }
+        if has_unsafe_rel_path(rel_clean) {
+            stats.skipped_filter += 1;
+            continue;
+        }
         if is_git_dir_path(rel_clean) {
             stats.skipped_hidden += 1;
             continue;
@@ -1264,10 +1268,33 @@ fn try_reserve_bytes(counter: &AtomicU64, amount: u64, limit: u64) -> bool {
 }
 
 fn is_git_dir_path(rel_clean: &str) -> bool {
-    rel_clean == ".git"
-        || rel_clean.starts_with(".git/")
-        || rel_clean.contains("/.git/")
-        || rel_clean.ends_with("/.git")
+    rel_clean
+        .split('/')
+        .any(|seg| seg.eq_ignore_ascii_case(".git"))
+}
+
+fn has_unsafe_rel_path(rel_clean: &str) -> bool {
+    if rel_clean.is_empty()
+        || rel_clean.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{061C}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{2069}'
+                        | '\u{FEFF}'
+                        | '\u{E0000}'..='\u{E007F}'
+                )
+        })
+    {
+        return true;
+    }
+    let bytes = rel_clean.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return true;
+    }
+    rel_clean.split('/').any(|seg| seg == "..")
 }
 
 fn has_hidden_component(rel_clean: &str) -> bool {
@@ -1395,4 +1422,49 @@ fn ascii_subsequence_ci(query: &[u8], candidate: &[u8]) -> bool {
         }
     }
     qi >= query.len()
+}
+
+#[cfg(test)]
+mod search_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_search_blocks_case_insensitive_git_traversal_and_bidi_paths() {
+        let entries = [
+            WorkspaceEntry {
+                rel_path: ".GIT/config",
+                bytes: b"needle",
+            },
+            WorkspaceEntry {
+                rel_path: "sub/.Git/HEAD",
+                bytes: b"needle",
+            },
+            WorkspaceEntry {
+                rel_path: "../escape.txt",
+                bytes: b"needle",
+            },
+            WorkspaceEntry {
+                rel_path: "C:/Windows/secret.txt",
+                bytes: b"needle",
+            },
+            WorkspaceEntry {
+                rel_path: "src/bad\u{202E}name.rs",
+                bytes: b"needle",
+            },
+            WorkspaceEntry {
+                rel_path: "src/ok.rs",
+                bytes: b"needle",
+            },
+        ];
+        let cfg = WorkspaceSearchConfig {
+            query: SearchQuery::literal("needle"),
+            include_hidden: true,
+            ..WorkspaceSearchConfig::default()
+        };
+        let report = search_workspace_entries(&entries, &[], &cfg);
+        assert_eq!(report.matches.len(), 1);
+        assert_eq!(report.matches[0].rel_path, "src/ok.rs");
+        assert_eq!(report.stats.skipped_hidden, 2);
+        assert_eq!(report.stats.skipped_filter, 3);
+    }
 }
