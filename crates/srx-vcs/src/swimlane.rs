@@ -78,18 +78,8 @@ impl SwimlaneGraph {
             };
 
             let mut edges = Vec::new();
-            // Other continuing lanes remain straight.
-            for (idx, slot) in active.iter().enumerate() {
-                if idx != lane && slot.is_some() {
-                    edges.push(SwimlaneEdge {
-                        from_lane: idx,
-                        to_lane: idx,
-                        kind: SwimlaneEdgeKind::Straight,
-                    });
-                }
-            }
-
-            // Close any duplicate slots that were waiting on this same OID.
+            // Close any duplicate slots that were waiting on this same OID first so merged
+            // lanes do not also emit a continuing Straight edge on the same row.
             for (idx, slot) in active.iter_mut().enumerate() {
                 if idx != lane && slot.as_deref() == Some(commit.oid.as_str()) {
                     edges.push(SwimlaneEdge {
@@ -101,25 +91,45 @@ impl SwimlaneGraph {
                 }
             }
 
+            // Other continuing lanes remain straight.
+            for (idx, slot) in active.iter().enumerate() {
+                if idx != lane && slot.is_some() {
+                    edges.push(SwimlaneEdge {
+                        from_lane: idx,
+                        to_lane: idx,
+                        kind: SwimlaneEdgeKind::Straight,
+                    });
+                }
+            }
+
+            // Deduplicate parents and drop self-parents so corrupt graphs cannot loop or duplicate edges.
+            let mut unique_parents: Vec<&str> = Vec::with_capacity(commit.parents.len());
+            for parent in &commit.parents {
+                if parent != &commit.oid && !unique_parents.contains(&parent.as_str()) {
+                    unique_parents.push(parent.as_str());
+                }
+            }
+
             // Route first parent straight down the current lane; secondary parents branch out.
-            if let Some(first_parent) = commit.parents.first() {
-                active[lane] = Some(first_parent.clone());
+            if let Some(&first_parent) = unique_parents.first() {
+                active[lane] = Some(first_parent.to_owned());
                 edges.push(SwimlaneEdge {
                     from_lane: lane,
                     to_lane: lane,
                     kind: SwimlaneEdgeKind::Straight,
                 });
-                for extra_parent in commit.parents.iter().skip(1) {
+                for &extra_parent in unique_parents.iter().skip(1) {
+                    let extra_parent = extra_parent.to_owned();
                     let target = if let Some(existing) = active
                         .iter()
                         .position(|slot| slot.as_deref() == Some(extra_parent.as_str()))
                     {
                         existing
                     } else if let Some(free) = active.iter().position(Option::is_none) {
-                        active[free] = Some(extra_parent.clone());
+                        active[free] = Some(extra_parent);
                         free
                     } else {
-                        active.push(Some(extra_parent.clone()));
+                        active.push(Some(extra_parent));
                         active.len() - 1
                     };
                     edges.push(SwimlaneEdge {
@@ -351,5 +361,53 @@ fn push_region(regions: &mut Vec<MergeRegion>, next: MergeRegion) {
             prev.append(&mut add)
         }
         (_, other) => regions.push(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commit(oid: &str, parents: &[&str]) -> SwimlaneCommit {
+        SwimlaneCommit {
+            oid: oid.to_owned(),
+            parents: parents.iter().map(|p| (*p).to_owned()).collect(),
+            branch_labels: Vec::new(),
+            summary: oid.to_owned(),
+            author: "dev".to_owned(),
+            timestamp_secs: 1,
+        }
+    }
+
+    #[test]
+    fn merged_lane_emits_merge_in_without_duplicate_straight_edge() {
+        let graph = SwimlaneGraph::build(&[
+            commit("c4", &["c3", "c2"]),
+            commit("c3", &["c1"]),
+            commit("c2", &["c1"]),
+            commit("c1", &[]),
+        ]);
+        let root_edges = &graph.rows[3].edges;
+        assert!(root_edges.contains(&SwimlaneEdge {
+            from_lane: 1,
+            to_lane: 0,
+            kind: SwimlaneEdgeKind::MergeIn,
+        }));
+        assert!(!root_edges.contains(&SwimlaneEdge {
+            from_lane: 1,
+            to_lane: 1,
+            kind: SwimlaneEdgeKind::Straight,
+        }));
+    }
+
+    #[test]
+    fn build_drops_self_parents_and_deduplicates_branch_out_parents() {
+        let graph = SwimlaneGraph::build(&[commit("c2", &["c2", "c1", "p2", "p2"])]);
+        let branch_outs: Vec<_> = graph.rows[0]
+            .edges
+            .iter()
+            .filter(|e| e.kind == SwimlaneEdgeKind::BranchOut)
+            .collect();
+        assert_eq!(branch_outs.len(), 1);
     }
 }
