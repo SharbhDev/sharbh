@@ -155,12 +155,16 @@ impl BridgeConfig {
 
 /// Parses `host:port` for `--relay-upstream` without performing local DNS lookups.
 pub fn parse_host_port(raw: &str) -> Result<(String, u16), RelayError> {
-    let trimmed = raw.trim();
-    if !trimmed.is_ascii()
-        || trimmed
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || crate::is_invisible_format(c))
+    if raw
+        .chars()
+        .any(|c| c.is_control() || crate::is_invisible_format(c))
     {
+        return Err(RelayError::ConfigInvalid {
+            detail: "invalid control or invisible characters in host:port".to_owned(),
+        });
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.is_ascii() || trimmed.chars().any(char::is_whitespace) {
         return Err(RelayError::ConfigInvalid {
             detail: format!("invalid characters in '{trimmed}'"),
         });
@@ -170,15 +174,33 @@ pub fn parse_host_port(raw: &str) -> Result<(String, u16), RelayError> {
             detail: format!("expected host:port, got '{trimmed}'"),
         });
     };
-    let clean_host = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    if clean_host.is_empty() || (!host.starts_with('[') && clean_host.contains(':')) {
-        return Err(RelayError::ConfigInvalid {
-            detail: format!("empty or malformed host in '{trimmed}'"),
-        });
-    }
+    let clean_host = if host.starts_with('[') || host.ends_with(']') {
+        let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+            return Err(RelayError::ConfigInvalid {
+                detail: format!("unbalanced IPv6 brackets in '{trimmed}'"),
+            });
+        };
+        if inner.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(RelayError::ConfigInvalid {
+                detail: format!("invalid IPv6 literal in '{trimmed}'"),
+            });
+        }
+        inner
+    } else {
+        if host.is_empty()
+            || host.len() > 253
+            || host.starts_with('.')
+            || host.contains("..")
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+        {
+            return Err(RelayError::ConfigInvalid {
+                detail: format!("empty or malformed host in '{trimmed}'"),
+            });
+        }
+        host
+    };
     let port = port_str
         .parse::<u16>()
         .map_err(|_| RelayError::ConfigInvalid {
@@ -336,7 +358,37 @@ fn validate_state_dir(dir: &Path) -> Result<(), RelayError> {
 
 fn sanitize_bridge_error(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(MAX_BRIDGE_ERROR_BYTES));
-    for ch in raw.chars() {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
         let mapped = match ch {
             '\r' | '\n' | '\t' => ' ',
             c if c.is_control() || crate::is_invisible_format(c) => continue,
@@ -716,4 +768,37 @@ async fn handle_bridge_conn(
     .map_err(|_| RelayError::Io("bridge write timeout".to_owned()))?;
     write_res.map_err(|e| RelayError::Io(format!("bridge write failed: {e}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod bridge_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn parse_host_port_rejects_unbalanced_brackets_crlf_and_url_chars() {
+        assert_eq!(
+            parse_host_port("[::1]:8443").ok(),
+            Some(("::1".to_owned(), 8443))
+        );
+        assert_eq!(
+            parse_host_port("relay.example.com:443").ok(),
+            Some(("relay.example.com".to_owned(), 443))
+        );
+        for bad in [
+            "[::1:8443",
+            "[not-ipv6]:8443",
+            "evil.com/path:443",
+            "user@evil.com:443",
+            "relay.example.com:443\r\n",
+            "relay.example.com:0",
+        ] {
+            assert!(parse_host_port(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn sanitize_bridge_error_strips_ansi_csi_and_osc_sequences() {
+        let clean = sanitize_bridge_error("\x1b[31merr\x1b[0m \x1b]0;title\x07ok");
+        assert_eq!(clean, "err ok");
+    }
 }
