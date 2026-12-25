@@ -48,6 +48,31 @@ const UNIX_O_NOFOLLOW: i32 = 0o400000;
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0;
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x0800;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Null,
@@ -103,7 +128,13 @@ impl Value {
 pub fn is_bidi_control(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -116,12 +147,18 @@ pub fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, S
             path.display()
         ));
     }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "File {} exceeds {max_bytes} byte limit.",
+            path.display()
+        ));
+    }
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
     }
     let file = opts
         .open(path)
@@ -134,6 +171,16 @@ pub fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, S
             "Opened path is not a regular file: {}",
             path.display()
         ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.dev(), meta.ino()) != (fmeta.dev(), fmeta.ino()) {
+            return Err(format!(
+                "File {} changed between stat and open.",
+                path.display()
+            ));
+        }
     }
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1))
@@ -528,7 +575,8 @@ fn parse_inline_array(
     let mut in_double = false;
     let mut in_single = false;
     let mut escaped = false;
-    for ch in trimmed.chars() {
+    let mut chars = trimmed.chars().peekable();
+    while let Some(ch) = chars.next() {
         if in_double {
             current.push(ch);
             if escaped {
@@ -541,7 +589,13 @@ fn parse_inline_array(
         } else if in_single {
             current.push(ch);
             if ch == '\'' {
-                in_single = false;
+                if chars.peek() == Some(&'\'') {
+                    if let Some(next_q) = chars.next() {
+                        current.push(next_q);
+                    }
+                } else {
+                    in_single = false;
+                }
             }
         } else {
             match ch {
@@ -578,9 +632,12 @@ fn parse_inline_array(
         ));
     }
     let last = current.trim();
-    if !last.is_empty() {
-        items.push(parse_scalar(source_label, last, line_no, col)?);
+    if last.is_empty() {
+        return Err(format!(
+            "{source_label}:{line_no}:{col}: trailing comma inside inline array."
+        ));
     }
+    items.push(parse_scalar(source_label, last, line_no, col)?);
     Ok(Value::Array(items))
 }
 
@@ -665,6 +722,9 @@ fn unescape_double_quoted(inner: &str) -> Result<String, String> {
     let mut out = String::with_capacity(inner.len());
     let mut chars = inner.chars();
     while let Some(ch) = chars.next() {
+        if ch == '"' {
+            return Err("unescaped quote inside double-quoted string.".to_owned());
+        }
         if ch != '\\' {
             out.push(ch);
             continue;
@@ -705,6 +765,9 @@ pub fn json_escape_str(s: &str, out: &mut String) {
 
 /// Minimal strict JSON parser for reading `contracts.json` (ratchet baseline) and coverage JSONL.
 pub fn parse_json(input: &str) -> Result<Value, String> {
+    if (input.len() as u64) > 2 * 1024 * 1024 {
+        return Err("JSON input exceeds 2 MiB limit.".to_owned());
+    }
     let mut p = JsonParser {
         bytes: input.as_bytes(),
         pos: 0,
@@ -787,6 +850,8 @@ impl<'a> JsonParser<'a> {
                         b'"' => out.push('"'),
                         b'\\' => out.push('\\'),
                         b'/' => out.push('/'),
+                        b'b' => out.push('\u{08}'),
+                        b'f' => out.push('\u{0C}'),
                         b'n' => out.push('\n'),
                         b'r' => out.push('\r'),
                         b't' => out.push('\t'),
@@ -807,11 +872,18 @@ impl<'a> JsonParser<'a> {
                         _ => return Err(format!("unsupported JSON escape at offset {}", self.pos)),
                     }
                 }
+                b if b < 0x20 => {
+                    return Err(format!(
+                        "unescaped control byte 0x{b:02x} in JSON string at offset {}",
+                        self.pos - 1
+                    ));
+                }
                 _ => {
                     let start = self.pos - 1;
                     while self.pos < self.bytes.len()
                         && self.bytes[self.pos] != b'"'
                         && self.bytes[self.pos] != b'\\'
+                        && self.bytes[self.pos] >= 0x20
                     {
                         self.pos += 1;
                     }
@@ -894,5 +966,46 @@ impl<'a> JsonParser<'a> {
                 _ => return Err(format!("expected ',' or '}}' at offset {}", self.pos)),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Value, is_bidi_control, parse_json, parse_yaml};
+
+    #[test]
+    fn yaml_rejects_unescaped_quotes_trailing_commas_and_invisible_tags() {
+        assert!(parse_yaml("test.yaml", "a: \"foo\" \"bar\"").is_err());
+        assert!(parse_yaml("test.yaml", "a: [one, ]").is_err());
+        assert!(parse_yaml("test.yaml", "a: ok\u{E0001}").is_err());
+        assert!(parse_yaml("test.yaml", "a: ok\u{200B}").is_err());
+        assert!(parse_yaml("test.yaml", "a: ok\u{FE0F}").is_err());
+        assert!(is_bidi_control('\u{E0001}'));
+        assert!(is_bidi_control('\u{200B}'));
+
+        let parsed = parse_yaml("test.yaml", "a: ['it''s, ok', 'two']");
+        assert_eq!(
+            parsed,
+            Ok(Value::Object(vec![(
+                "a".to_owned(),
+                Value::Array(vec![
+                    Value::String("it's, ok".to_owned()),
+                    Value::String("two".to_owned()),
+                ])
+            )]))
+        );
+    }
+
+    #[test]
+    fn json_rejects_unescaped_controls_and_decodes_bf_escapes() {
+        assert!(parse_json("{\"a\":\"bad\nline\"}").is_err());
+        assert!(parse_json("{\"a\":\"bad\tline\"}").is_err());
+        assert_eq!(
+            parse_json("{\"a\":\"x\\by\\fz\"}"),
+            Ok(Value::Object(vec![(
+                "a".to_owned(),
+                Value::String("x\u{08}y\u{0C}z".to_owned()),
+            )]))
+        );
     }
 }
