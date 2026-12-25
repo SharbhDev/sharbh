@@ -14,6 +14,7 @@ const MAX_RATCHET_STDERR_BYTES: usize = 64 * 1024;
 const RATCHET_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 pub const SURFACES: [&str; 6] = ["desktop", "tui", "web", "mobile", "cli", "tv"];
+const MAX_YAML_DIR_ENTRIES: usize = 512;
 pub const EXPECTED_JOURNEY_IDS: [&str; 17] = [
     "J01", "J02", "J03", "J04", "J05", "J06", "J07", "J08", "J09", "J10", "J11", "J12", "J13",
     "J14", "J15", "J16", "J17",
@@ -140,19 +141,22 @@ pub struct Rect {
 
 impl Rect {
     fn overlaps(&self, other: &Rect) -> bool {
-        self.x < other.x + other.w
-            && self.x + self.w > other.x
-            && self.y < other.y + other.h
-            && self.y + self.h > other.y
+        let (Some(sx2), Some(ox2), Some(sy2), Some(oy2)) = (
+            self.x.checked_add(self.w),
+            other.x.checked_add(other.w),
+            self.y.checked_add(self.h),
+            other.y.checked_add(other.h),
+        ) else {
+            return true;
+        };
+        self.x < ox2 && sx2 > other.x && self.y < oy2 && sy2 > other.y
     }
 
     fn fits_in(&self, width: i64, height: i64) -> bool {
-        self.x >= 0
-            && self.y >= 0
-            && self.w > 0
-            && self.h > 0
-            && self.x + self.w <= width
-            && self.y + self.h <= height
+        let (Some(x2), Some(y2)) = (self.x.checked_add(self.w), self.y.checked_add(self.h)) else {
+            return false;
+        };
+        self.x >= 0 && self.y >= 0 && self.w > 0 && self.h > 0 && x2 <= width && y2 <= height
     }
 }
 
@@ -318,15 +322,43 @@ fn is_single_word_slug(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
+fn is_safe_crate_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s != "."
+        && s != ".."
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn is_safe_test_filename(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.ends_with(".rs")
+        && s != "."
+        && s != ".."
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn require_real_dir(dir: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("Missing directory {}: {e}", dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing symlink or non-directory: {}",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
 pub fn load_repo(repo_root: &Path) -> Result<JourneysRepo, String> {
     let screens_dir = repo_root.join("journeys/screens");
     let flows_dir = repo_root.join("journeys/flows");
-    if !screens_dir.is_dir() {
-        return Err(format!("Missing directory: {}", screens_dir.display()));
-    }
-    if !flows_dir.is_dir() {
-        return Err(format!("Missing directory: {}", flows_dir.display()));
-    }
+    require_real_dir(&screens_dir)?;
+    require_real_dir(&flows_dir)?;
 
     let mut screen_files = BTreeMap::new();
     for entry in collect_yaml_files(&screens_dir)? {
@@ -352,8 +384,16 @@ pub fn load_repo(repo_root: &Path) -> Result<JourneysRepo, String> {
 
 fn collect_yaml_files(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
     let mut files = Vec::new();
+    let mut scanned = 0usize;
     let entries = fs::read_dir(dir).map_err(|e| format!("Cannot read {}: {e}", dir.display()))?;
     for ent in entries {
+        scanned += 1;
+        if scanned > MAX_YAML_DIR_ENTRIES {
+            return Err(format!(
+                "Directory {} exceeds {MAX_YAML_DIR_ENTRIES} entry scan cap.",
+                dir.display()
+            ));
+        }
         let ent = ent.map_err(|e| format!("Cannot read entry in {}: {e}", dir.display()))?;
         let p = ent.path();
         if p.extension().and_then(|e| e.to_str()) == Some("yaml") {
@@ -775,6 +815,27 @@ fn validate_screen_slots(sf: &ScreenFile, sc: &ScreenSpec, errors: &mut Vec<Stri
             ));
         }
     }
+    let slot_parents: BTreeMap<&str, Option<&str>> = sc
+        .slots
+        .iter()
+        .map(|sl| (sl.id.as_str(), sl.parent.as_deref()))
+        .collect();
+    for slot in &sc.slots {
+        let mut cursor = slot.parent.as_deref();
+        let mut visited: BTreeSet<&str> = BTreeSet::new();
+        visited.insert(slot.id.as_str());
+        while let Some(pid) = cursor {
+            if !visited.insert(pid) {
+                errors.push(format!(
+                    "[WF:{}:{}:{}] slot parent cycle detected involving '{pid}'.",
+                    sf.surface, sc.id, slot.id
+                ));
+                break;
+            }
+            cursor = slot_parents.get(pid).copied().flatten();
+        }
+    }
+
     // Sibling slots sharing parent and z_layer must not overlap.
     for i in 0..sc.slots.len() {
         for j in (i + 1)..sc.slots.len() {
@@ -995,6 +1056,20 @@ fn validate_surface_binding(
                 ));
                 return;
             };
+            if !is_safe_crate_name(&tr.krate) {
+                errors.push(format!(
+                    "[WF:{}:{surface}:test_ref] invalid crate name '{}'.",
+                    flow.id, tr.krate
+                ));
+                return;
+            }
+            if !is_safe_test_filename(&tr.test_file) {
+                errors.push(format!(
+                    "[WF:{}:{surface}:test_ref] invalid test_file '{}'.",
+                    flow.id, tr.test_file
+                ));
+                return;
+            }
             let test_path = repo_root
                 .join("crates")
                 .join(&tr.krate)
@@ -1477,5 +1552,75 @@ mod tests {
             empty_errs.iter().any(|e| e.contains("at least one screen")),
             "expected empty screens error, got: {empty_errs:?}"
         );
+    }
+
+    #[test]
+    fn schema_hardening_catches_rect_overflow_parent_cycles_and_traversal_refs() {
+        let huge = Rect {
+            x: i64::MAX,
+            y: 0,
+            w: 4,
+            h: 4,
+        };
+        assert!(!huge.fits_in(1200, 800));
+        assert!(huge.overlaps(&Rect {
+            x: 0,
+            y: 0,
+            w: 4,
+            h: 4,
+        }));
+
+        assert!(is_safe_crate_name("srx-ui"));
+        assert!(!is_safe_crate_name("../srx"));
+        assert!(!is_safe_crate_name("srx/ui"));
+        assert!(is_safe_test_filename("journeys_cli.rs"));
+        assert!(!is_safe_test_filename("../../etc/passwd"));
+        assert!(!is_safe_test_filename("sub/test.rs"));
+
+        let sf = ScreenFile {
+            surface: "cli".to_owned(),
+            canvas_width: 1200,
+            canvas_height: 800,
+            screens: Vec::new(),
+        };
+        let sc = ScreenSpec {
+            id: "s1".to_owned(),
+            title: "Screen".to_owned(),
+            mode: "default".to_owned(),
+            viewport_note: "1200x800".to_owned(),
+            slots: vec![
+                SlotSpec {
+                    id: "a".to_owned(),
+                    label: "A".to_owned(),
+                    role: "primary".to_owned(),
+                    parent: Some("b".to_owned()),
+                    rect: Rect {
+                        x: 0,
+                        y: 0,
+                        w: 40,
+                        h: 40,
+                    },
+                    z_layer: 0,
+                    anchor: "tl".to_owned(),
+                },
+                SlotSpec {
+                    id: "b".to_owned(),
+                    label: "B".to_owned(),
+                    role: "primary".to_owned(),
+                    parent: Some("a".to_owned()),
+                    rect: Rect {
+                        x: 80,
+                        y: 0,
+                        w: 40,
+                        h: 40,
+                    },
+                    z_layer: 0,
+                    anchor: "tl".to_owned(),
+                },
+            ],
+        };
+        let mut errs = Vec::new();
+        validate_screen_slots(&sf, &sc, &mut errs);
+        assert!(errs.iter().any(|e| e.contains("parent cycle")));
     }
 }
