@@ -191,6 +191,9 @@ fn default_workspace_dir(dir: Option<PathBuf>) -> Result<PathBuf, String> {
     };
     if resolved.as_os_str().is_empty()
         || resolved
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || resolved
             .to_string_lossy()
             .chars()
             .any(crate::audit::is_unsafe_path_char)
@@ -198,9 +201,9 @@ fn default_workspace_dir(dir: Option<PathBuf>) -> Result<PathBuf, String> {
         return Err("workspace directory path is empty or contains unsafe characters".to_owned());
     }
     if let Ok(meta) = fs::symlink_metadata(&resolved)
-        && meta.file_type().is_symlink()
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
     {
-        return Err("refusing symlink workspace directory".to_owned());
+        return Err("workspace path must be a non-symlink directory".to_owned());
     }
     Ok(resolved)
 }
@@ -412,6 +415,11 @@ fn count_code_workspace_files(root: &Path) -> usize {
 }
 
 fn write_imported_toml_secure(root: &Path, content: &str) -> Result<PathBuf, String> {
+    let root_meta =
+        fs::symlink_metadata(root).map_err(|err| format!("failed inspecting workspace: {err}"))?;
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return Err("refusing symlink or non-directory workspace root".to_owned());
+    }
     let srx_dir = root.join(".srx");
     match fs::symlink_metadata(&srx_dir) {
         Ok(meta) => {
@@ -430,6 +438,11 @@ fn write_imported_toml_secure(root: &Path, content: &str) -> Result<PathBuf, Str
             builder
                 .create(&srx_dir)
                 .map_err(|err| format!("failed creating .srx dir: {err}"))?;
+            let post_meta = fs::symlink_metadata(&srx_dir)
+                .map_err(|err| format!("failed re-inspecting .srx dir: {err}"))?;
+            if post_meta.file_type().is_symlink() || !post_meta.file_type().is_dir() {
+                return Err("refusing symlink or non-directory .srx path".to_owned());
+            }
         }
         Err(e) => return Err(format!("failed inspecting .srx dir: {e}")),
     }
@@ -835,5 +848,15 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn default_workspace_dir_rejects_parent_traversal_and_regular_files() {
+        assert!(default_workspace_dir(Some(PathBuf::from("/tmp/a/../b"))).is_err());
+        let file =
+            std::env::temp_dir().join(format!("srx-ide-cli-file-test-{}", std::process::id()));
+        let _ = fs::write(&file, b"not a dir");
+        assert!(default_workspace_dir(Some(file.clone())).is_err());
+        let _ = fs::remove_file(&file);
     }
 }
