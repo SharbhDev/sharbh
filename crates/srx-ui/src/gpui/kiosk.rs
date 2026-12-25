@@ -159,6 +159,29 @@ pub fn build_tv_wallboard_model(
     }
 }
 
+const TV_VIEWPORT_MIN_W: f32 = 640.0;
+const TV_VIEWPORT_MIN_H: f32 = 360.0;
+const TV_VIEWPORT_MAX_DIM: f32 = 16_384.0;
+
+#[must_use]
+fn sanitize_tv_viewport_px(window_size_px: (f32, f32)) -> (u32, u32) {
+    let w = if window_size_px.0.is_finite() {
+        window_size_px
+            .0
+            .clamp(TV_VIEWPORT_MIN_W, TV_VIEWPORT_MAX_DIM)
+    } else {
+        TV_VIEWPORT_MIN_W
+    };
+    let h = if window_size_px.1.is_finite() {
+        window_size_px
+            .1
+            .clamp(TV_VIEWPORT_MIN_H, TV_VIEWPORT_MAX_DIM)
+    } else {
+        TV_VIEWPORT_MIN_H
+    };
+    (w as u32, h as u32)
+}
+
 /// Renders the dedicated read-only ten-foot TV kiosk wallboard (`INV-SURF-10`).
 pub fn render_tv_wallboard(
     view: &SharbhDesktopView,
@@ -168,8 +191,7 @@ pub fn render_tv_wallboard(
     let theme_id = view.shell.theme_id();
     let chrome = view.shell.active_theme().chrome();
     let border = chrome_border(theme_id, chrome);
-    let screen_w = window_size_px.0.max(640.0) as u32;
-    let screen_h = window_size_px.1.max(360.0) as u32;
+    let (screen_w, screen_h) = sanitize_tv_viewport_px(window_size_px);
     let model = build_tv_wallboard_model(
         view,
         screen_w,
@@ -413,6 +435,21 @@ mod tests {
         assert_eq!(
             view.paste_into_terminal("echo blocked"),
             Err(SurfaceError::TvKioskReadOnly)
+        );
+    }
+
+    #[test]
+    fn sanitize_tv_viewport_clamps_non_finite_and_oversized_dimensions() {
+        assert_eq!(sanitize_tv_viewport_px((f32::NAN, f32::NAN)), (640, 360));
+        assert_eq!(
+            sanitize_tv_viewport_px((f32::INFINITY, f32::NEG_INFINITY)),
+            (640, 360)
+        );
+        assert_eq!(sanitize_tv_viewport_px((-100.0, 0.0)), (640, 360));
+        assert_eq!(sanitize_tv_viewport_px((1920.0, 1080.0)), (1920, 1080));
+        assert_eq!(
+            sanitize_tv_viewport_px((999_999.0, 999_999.0)),
+            (16_384, 16_384)
         );
     }
 }
