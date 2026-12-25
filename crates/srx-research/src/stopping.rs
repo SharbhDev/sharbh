@@ -52,8 +52,23 @@ impl StoppingRuleConfig {
         if !(0.0..=1.0).contains(&self.marginal_yield_threshold) {
             return Err("marginal_yield_threshold must be in [0.0, 1.0]".to_owned());
         }
-        if self.scoped_axes.is_empty() || self.scoped_axes.iter().any(|a| a.trim().is_empty()) {
+        if self.scoped_axes.is_empty() {
             return Err("scoped_axes must contain non-empty axis names".to_owned());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for axis in &self.scoped_axes {
+            if axis.is_empty()
+                || axis.trim() != axis
+                || axis.len() > 128
+                || axis
+                    .chars()
+                    .any(|c| c.is_control() || crate::fetch::is_invisible_format(c))
+            {
+                return Err(format!("invalid scoped axis name: `{axis}`"));
+            }
+            if !seen.insert(axis.as_str()) {
+                return Err(format!("duplicate scoped axis name: `{axis}`"));
+            }
         }
         Ok(())
     }
@@ -95,17 +110,20 @@ impl StoppingDecision {
         obj.set("should_stop", JsonValue::Bool(self.should_stop));
         obj.set(
             "min_queries",
-            JsonValue::Int(self.config.min_queries as i64),
+            JsonValue::Int(i64::try_from(self.config.min_queries).unwrap_or(i64::MAX)),
         );
         obj.set(
             "max_queries",
-            JsonValue::Int(self.config.max_queries as i64),
+            JsonValue::Int(i64::try_from(self.config.max_queries).unwrap_or(i64::MAX)),
         );
         obj.set(
             "max_citation_hops",
-            JsonValue::Int(self.config.max_citation_hops as i64),
+            JsonValue::Int(i64::try_from(self.config.max_citation_hops).unwrap_or(i64::MAX)),
         );
-        obj.set("window_k", JsonValue::Int(self.config.window_k as i64));
+        obj.set(
+            "window_k",
+            JsonValue::Int(i64::try_from(self.config.window_k).unwrap_or(i64::MAX)),
+        );
         obj.set(
             "marginal_yield_threshold",
             JsonValue::Number(self.config.marginal_yield_threshold),
@@ -116,7 +134,7 @@ impl StoppingDecision {
         );
         let mut cov = JsonValue::empty_object();
         for (k, v) in &self.axis_coverage {
-            cov.set(k, JsonValue::Int(*v as i64));
+            cov.set(k, JsonValue::Int(i64::try_from(*v).unwrap_or(i64::MAX)));
         }
         obj.set("axis_coverage", cov);
         obj.set(
@@ -134,11 +152,15 @@ pub fn compute_marginal_yield(batches: &[BatchObservation], window_k: usize) -> 
     }
     let start = batches.len().saturating_sub(window_k);
     let slice = &batches[start..];
-    let evaluated: u64 = slice.iter().map(|b| b.candidates_evaluated).sum();
+    let evaluated: u128 = slice.iter().fold(0u128, |acc, b| {
+        acc.saturating_add(u128::from(b.candidates_evaluated))
+    });
     if evaluated == 0 {
         return 0.0;
     }
-    let admitted: u64 = slice.iter().map(|b| b.novel_claims_admitted).sum();
+    let admitted: u128 = slice.iter().fold(0u128, |acc, b| {
+        acc.saturating_add(u128::from(b.novel_claims_admitted))
+    });
     let ratio = (admitted as f64 / evaluated as f64).clamp(0.0, 1.0);
     (ratio * 1_000_000.0).round() / 1_000_000.0
 }
@@ -160,6 +182,13 @@ pub fn evaluate_stopping_rule(
         coverage.insert(axis.clone(), 0);
     }
     for (k, v) in axis_coverage_input {
+        if k.is_empty()
+            || k.len() > 128
+            || k.chars()
+                .any(|c| c.is_control() || crate::fetch::is_invisible_format(c))
+        {
+            return Err(format!("invalid axis_coverage key: `{k}`"));
+        }
         coverage.insert(k.clone(), *v);
     }
     let all_axes_covered = config
@@ -209,4 +238,53 @@ pub fn evaluate_stopping_rule(
         axis_coverage: coverage,
         config: config.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_marginal_yield_does_not_overflow_large_u64_batches() {
+        let batches = [
+            BatchObservation {
+                candidates_evaluated: u64::MAX,
+                novel_claims_admitted: u64::MAX / 2,
+            },
+            BatchObservation {
+                candidates_evaluated: u64::MAX,
+                novel_claims_admitted: u64::MAX / 2,
+            },
+        ];
+        let y = compute_marginal_yield(&batches, 2);
+        assert!((y - 0.5).abs() < 1e-6, "got {y}");
+    }
+
+    #[test]
+    fn stopping_rule_rejects_duplicate_or_control_axes_and_saturates_json_ints() {
+        let mut cfg = StoppingRuleConfig {
+            scoped_axes: vec!["foundational".to_owned(), "foundational".to_owned()],
+            ..Default::default()
+        };
+        assert!(cfg.validate().is_err());
+
+        cfg.scoped_axes = vec!["bad\u{202E}axis".to_owned()];
+        assert!(cfg.validate().is_err());
+
+        let ok_cfg = StoppingRuleConfig::default();
+        let mut cov = BTreeMap::new();
+        cov.insert("foundational".to_owned(), u64::MAX);
+        cov.insert("recent".to_owned(), 1);
+        cov.insert("threat".to_owned(), 1);
+        let res = evaluate_stopping_rule(&[], &cov, &ok_cfg, None, false);
+        assert!(res.is_ok());
+        if let Ok(dec) = res {
+            let json = dec.to_json();
+            let cov_obj = json.get("axis_coverage");
+            assert_eq!(
+                cov_obj.and_then(|o| o.get_i64("foundational")),
+                Some(i64::MAX)
+            );
+        }
+    }
 }
