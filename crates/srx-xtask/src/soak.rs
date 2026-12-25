@@ -2,10 +2,11 @@
 
 use crate::bench::{JsonVal, parse_json};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -309,6 +310,23 @@ pub struct SoakCycleSample {
     pub pty_ops: u64,
     pub agent_ops: u64,
     pub collab_ops: u64,
+    /// RSS (KiB) of the long-lived `srx-pty`, `srx-agent`, and `srx-collab` processes, in [`SOAK_SURFACES`] order.
+    pub surface_rss_kib: [u64; 3],
+    /// Open file descriptors of the same processes, when the probe works on this platform.
+    pub surface_open_fds: [Option<u64>; 3],
+}
+
+/// Long-lived surface processes that the soak samples next to `srxd`, in sample order.
+pub const SOAK_SURFACES: [&str; 3] = ["srx-pty", "srx-agent", "srx-collab"];
+
+/// RSS and FD trend of one surface process across the soak.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceSummary {
+    pub name: &'static str,
+    pub rss_slope_kib_per_cycle: f64,
+    pub peak_rss_mib: f64,
+    pub fd_slope_per_cycle: Option<f64>,
+    pub max_open_fds: Option<u64>,
 }
 
 /// Evaluated summary report emitted by [`evaluate_soak_samples`] and [`run_soak`].
@@ -331,6 +349,8 @@ pub struct SoakReport {
     pub failures: Vec<String>,
     /// Build profile of the measured binaries (`release` or `debug`); `None` for offline evaluation.
     pub profile: Option<&'static str>,
+    /// Per-surface trends for `srx-pty`, `srx-agent`, and `srx-collab`.
+    pub surfaces: Vec<SurfaceSummary>,
 }
 
 /// Entrypoint for `cargo xtask bench soak [flags...]`.
@@ -629,6 +649,56 @@ pub fn evaluate_soak_samples(
         failures.push("srx-collab produced 0 ops".to_owned());
     }
 
+    let mut surfaces = Vec::with_capacity(SOAK_SURFACES.len());
+    for (idx, name) in SOAK_SURFACES.iter().copied().enumerate() {
+        if samples.iter().any(|s| s.surface_rss_kib[idx] == 0) {
+            failures.push(format!("{name} RSS was not sampled in every cycle"));
+        }
+        let points: Vec<(f64, f64)> = samples
+            .iter()
+            .map(|s| (f64::from(s.cycle), s.surface_rss_kib[idx] as f64))
+            .collect();
+        let slope = compute_linear_slope(&points);
+        let peak_mib = samples
+            .iter()
+            .map(|s| s.surface_rss_kib[idx])
+            .max()
+            .unwrap_or(0) as f64
+            / ONE_MIB_KIB;
+        let fd_pts: Vec<(f64, f64)> = samples
+            .iter()
+            .filter_map(|s| s.surface_open_fds[idx].map(|fd| (f64::from(s.cycle), fd as f64)))
+            .collect();
+        let fd_slope = (fd_pts.len() >= 2).then(|| compute_linear_slope(&fd_pts));
+        if !slope.is_finite() || slope > budget.max_rss_slope_kib_per_cycle {
+            failures.push(format!(
+                "{name} rss_slope_kib_per_cycle {slope:.3} > {:.3}",
+                budget.max_rss_slope_kib_per_cycle
+            ));
+        }
+        if let Some(fs) = fd_slope
+            && (!fs.is_finite() || fs > budget.max_fd_slope_per_cycle)
+        {
+            failures.push(format!(
+                "{name} fd_slope_per_cycle {fs:.3} > {:.3}",
+                budget.max_fd_slope_per_cycle
+            ));
+        }
+        if peak_mib > budget.max_peak_rss_mib {
+            failures.push(format!(
+                "{name} peak_rss_mib {peak_mib:.2} > {:.2}",
+                budget.max_peak_rss_mib
+            ));
+        }
+        surfaces.push(SurfaceSummary {
+            name,
+            rss_slope_kib_per_cycle: slope,
+            peak_rss_mib: peak_mib,
+            fd_slope_per_cycle: fd_slope,
+            max_open_fds: samples.iter().filter_map(|s| s.surface_open_fds[idx]).max(),
+        });
+    }
+
     let passed = failures.is_empty();
     SoakReport {
         mode,
@@ -647,6 +717,7 @@ pub fn evaluate_soak_samples(
         passed,
         failures,
         profile: None,
+        surfaces,
     }
 }
 
@@ -743,8 +814,148 @@ pub fn probe_process_open_fds(pid: u32) -> Option<u64> {
 
 /// Fails closed on a missing RSS sample. A failed probe must not enter the slope and peak as 0 KiB:
 /// one such sample hides a leak in a short run, and about 2% of samples hide one in a 1,000-cycle run.
-fn require_rss_sample(sample: Option<u64>, cycle: u32, pid: u32) -> Result<u64, String> {
-    sample.ok_or_else(|| format!("srxd RSS probe failed at cycle {cycle} (pid {pid})"))
+fn require_rss_sample(
+    sample: Option<u64>,
+    name: &str,
+    cycle: u32,
+    pid: u32,
+) -> Result<u64, String> {
+    sample.ok_or_else(|| format!("{name} RSS probe failed at cycle {cycle} (pid {pid})"))
+}
+
+/// Longest JSON reply line read from a surface process.
+const MAX_SURFACE_REPLY_BYTES: u64 = 64 * 1024;
+
+/// One long-lived surface process in soak-serve mode: one request line in, one JSON reply line out.
+struct SurfaceProc {
+    name: &'static str,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    replies: mpsc::Receiver<String>,
+}
+
+impl SurfaceProc {
+    fn spawn(name: &'static str, cmd: &mut Command) -> Result<Self, String> {
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| format!("spawn {name} soak serve: {e}"))?;
+        let stdin = child.stdin.take();
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("{name} soak serve has no stdout"))?;
+        // A bounded channel limits memory. If a surface floods stdout, its writes block on the full pipe.
+        let (tx, replies) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = Vec::new();
+                match (&mut reader)
+                    .take(MAX_SURFACE_REPLY_BYTES)
+                    .read_until(b'\n', &mut line)
+                {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {
+                        if tx
+                            .send(String::from_utf8_lossy(&line).into_owned())
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            name,
+            child,
+            stdin,
+            replies,
+        })
+    }
+
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Sends one request and returns the reply. Fails if the process exited or did not reply in time.
+    fn request(&mut self, cycles: u32) -> Result<JsonVal, String> {
+        let name = self.name;
+        let sent = self
+            .stdin
+            .as_mut()
+            .map(|w| writeln!(w, "{cycles}").and_then(|()| w.flush()));
+        if !matches!(sent, Some(Ok(()))) {
+            return Err(self.exit_error("did not accept a soak request"));
+        }
+        let line = match self.replies.recv_timeout(JSON_CMD_TIMEOUT) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                // The reader thread stopped: the surface closed stdout. Wait briefly for its exit status.
+                let _ = self.wait_exit(Duration::from_secs(1));
+                return Err(self.exit_error("closed stdout before a soak reply"));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(self.exit_error("did not reply to a soak request"));
+            }
+        };
+        let reply = parse_json(line.trim()).map_err(|e| format!("Parse JSON from {name}: {e}"))?;
+        // Each reply must report a pass and the requested cycle count.
+        if json_get_bool(&reply, "passed") != Some(true)
+            || json_get_u64(&reply, "cycles") != Some(u64::from(cycles))
+        {
+            return Err(format!(
+                "{name} soak reply does not match the request ({cycles} cycles): {}",
+                line.trim()
+            ));
+        }
+        Ok(reply)
+    }
+
+    fn wait_exit(&mut self, limit: Duration) -> Option<ExitStatus> {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return Some(status);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
+    fn exit_error(&mut self, what: &str) -> String {
+        match self.child.try_wait() {
+            Ok(Some(status)) => format!("{} exited early ({status}); {what}", self.name),
+            _ => format!(
+                "{} {what} (limit {} s)",
+                self.name,
+                JSON_CMD_TIMEOUT.as_secs()
+            ),
+        }
+    }
+
+    /// Closes `stdin` and waits for a clean exit.
+    fn finish(mut self) -> Result<(), String> {
+        drop(self.stdin.take());
+        match self.wait_exit(REAP_TIMEOUT) {
+            Some(status) if status.success() => Ok(()),
+            Some(status) => Err(format!("{} exited with {status} at the end", self.name)),
+            None => Err(format!("{} did not exit after stdin closed", self.name)),
+        }
+    }
+}
+
+impl Drop for SurfaceProc {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+    }
 }
 
 struct TempDirGuard(PathBuf);
@@ -978,6 +1189,23 @@ pub fn run_soak(repo_root: &Path, cfg: &SoakConfig) -> Result<SoakReport, String
         return Err("srxd did not become ready within timeout.".to_owned());
     }
 
+    // Long-lived surface processes: each serves one request per cycle until the soak ends, so a leak
+    // across requests shows in its RSS and FD trend.
+    let mut surfaces = [
+        SurfaceProc::spawn("srx-pty", Command::new(&pty_bin).arg("--soak-serve"))?,
+        SurfaceProc::spawn(
+            "srx-agent",
+            Command::new(&agent_bin).args(["soak", "--serve"]),
+        )?,
+        SurfaceProc::spawn(
+            "srx-collab",
+            Command::new(&collab_bin)
+                .arg("--serve")
+                .arg("--dir")
+                .arg(&collab_dir),
+        )?,
+    ];
+
     let started = Instant::now();
     let mut samples = Vec::new();
     let mut cycle = 0u32;
@@ -1038,35 +1266,23 @@ pub fn run_soak(repo_root: &Path, cfg: &SoakConfig) -> Result<SoakReport, String
             .or_else(|| json_get_u64(&audit_val, "verified"))
             .unwrap_or(0);
 
-        // 2. srx-pty synthetic VT/OSC soak.
-        let pty_val = run_json_cmd(
-            Command::new(&pty_bin).args(["--soak-cycles", &cfg.ops_per_cycle.to_string()]),
-            "srx-pty --soak-cycles",
-        )?;
-        let pty_ops = json_get_u64(&pty_val, "ops").unwrap_or(0);
+        // 2-4. srx-pty VT/OSC, srx-agent prompt/compaction/policy/secret-scrub, and srx-collab
+        // CRDT/COB/SQLite/audit-chain soak requests to the long-lived processes.
+        let mut surface_ops = [0u64; 3];
+        let mut surface_rss_kib = [0u64; 3];
+        let mut surface_open_fds = [None; 3];
+        for (idx, surface) in surfaces.iter_mut().enumerate() {
+            let reply = surface.request(cfg.ops_per_cycle)?;
+            surface_ops[idx] = json_get_u64(&reply, "ops").unwrap_or(0);
+            let pid = surface.pid();
+            surface_rss_kib[idx] =
+                require_rss_sample(probe_process_rss_kib(pid), surface.name, cycle, pid)?;
+            surface_open_fds[idx] = probe_process_open_fds(pid);
+        }
+        let [pty_ops, agent_ops, collab_ops] = surface_ops;
 
-        // 3. srx-agent prompt/compaction/policy/secret-scrub soak.
-        let agent_val = run_json_cmd(
-            Command::new(&agent_bin).args([
-                "soak",
-                "--cycles",
-                &cfg.ops_per_cycle.to_string(),
-                "--json",
-            ]),
-            "srx-agent soak",
-        )?;
-        let agent_ops = json_get_u64(&agent_val, "ops").unwrap_or(0);
-
-        // 4. srx-collab CRDT/COB/SQLite/audit-chain soak.
-        let collab_val = run_json_cmd(
-            Command::new(&collab_bin)
-                .args(["--cycles", &cfg.ops_per_cycle.to_string(), "--dir"])
-                .arg(&collab_dir),
-            "collab_soak",
-        )?;
-        let collab_ops = json_get_u64(&collab_val, "ops").unwrap_or(0);
-
-        let rss_kib = require_rss_sample(probe_process_rss_kib(daemon_pid), cycle, daemon_pid)?;
+        let rss_kib =
+            require_rss_sample(probe_process_rss_kib(daemon_pid), "srxd", cycle, daemon_pid)?;
         let open_fds = probe_process_open_fds(daemon_pid);
 
         samples.push(SoakCycleSample {
@@ -1080,6 +1296,8 @@ pub fn run_soak(repo_root: &Path, cfg: &SoakConfig) -> Result<SoakReport, String
             pty_ops,
             agent_ops,
             collab_ops,
+            surface_rss_kib,
+            surface_open_fds,
         });
 
         cycle = cycle.saturating_add(1);
@@ -1088,6 +1306,10 @@ pub fn run_soak(repo_root: &Path, cfg: &SoakConfig) -> Result<SoakReport, String
         {
             thread::sleep(Duration::from_secs(cfg.sample_interval_secs));
         }
+    }
+
+    for surface in surfaces {
+        surface.finish()?;
     }
 
     let mut report = evaluate_soak_samples(cfg.mode, &samples, &cfg.budget);
@@ -1124,8 +1346,24 @@ pub fn format_soak_report_json(r: &SoakReport) -> String {
         None => "null".to_owned(),
     };
     let failures: Vec<String> = r.failures.iter().map(|f| json_escape(f)).collect();
+    let opt_f64 = |v: Option<f64>| v.map_or_else(|| "null".to_owned(), |x| format!("{x:.4}"));
+    let opt_u64 = |v: Option<u64>| v.map_or_else(|| "null".to_owned(), |x| x.to_string());
+    let surfaces: Vec<String> = r
+        .surfaces
+        .iter()
+        .map(|s| {
+            format!(
+                "{{\"name\":{},\"rss_slope_kib_per_cycle\":{:.4},\"peak_rss_mib\":{:.2},\"fd_slope_per_cycle\":{},\"max_open_fds\":{}}}",
+                json_escape(s.name),
+                s.rss_slope_kib_per_cycle,
+                s.peak_rss_mib,
+                opt_f64(s.fd_slope_per_cycle),
+                opt_u64(s.max_open_fds)
+            )
+        })
+        .collect();
     format!(
-        "{{\"schema\":\"sharbh.soak/v1\",\"mode\":{},\"samples\":{},\"rss_slope_kib_per_cycle\":{:.4},\"rss_slope_mib_per_1000_cycles\":{:.4},\"fd_slope_per_cycle\":{fd_slope},\"peak_rss_mib\":{:.2},\"max_open_fds\":{max_fds},\"final_audit_rows\":{},\"all_audit_chains_valid\":{},\"daemon_ops\":{},\"pty_ops\":{},\"agent_ops\":{},\"collab_ops\":{},\"passed\":{},\"failures\":[{}],\"profile\":{}}}",
+        "{{\"schema\":\"sharbh.soak/v1\",\"mode\":{},\"samples\":{},\"rss_slope_kib_per_cycle\":{:.4},\"rss_slope_mib_per_1000_cycles\":{:.4},\"fd_slope_per_cycle\":{fd_slope},\"peak_rss_mib\":{:.2},\"max_open_fds\":{max_fds},\"final_audit_rows\":{},\"all_audit_chains_valid\":{},\"daemon_ops\":{},\"pty_ops\":{},\"agent_ops\":{},\"collab_ops\":{},\"passed\":{},\"failures\":[{}],\"profile\":{},\"surfaces\":[{}]}}",
         json_escape(r.mode.as_str()),
         r.samples,
         r.rss_slope_kib_per_cycle,
@@ -1140,6 +1378,7 @@ pub fn format_soak_report_json(r: &SoakReport) -> String {
         r.passed,
         failures.join(","),
         r.profile.map_or_else(|| "null".to_owned(), json_escape),
+        surfaces.join(","),
     )
 }
 
@@ -1150,11 +1389,14 @@ mod profile_and_probe_tests {
 
     #[test]
     fn failed_rss_probe_stops_the_soak() {
-        assert_eq!(require_rss_sample(Some(42_168), 3, 77), Ok(42_168));
-        let Err(err) = require_rss_sample(None, 3, 77) else {
+        assert_eq!(require_rss_sample(Some(42_168), "srxd", 3, 77), Ok(42_168));
+        let Err(err) = require_rss_sample(None, "srx-pty", 3, 77) else {
             panic!("a failed probe must stop the soak");
         };
-        assert!(err.contains("cycle 3") && err.contains("pid 77"), "{err}");
+        assert!(
+            err.contains("srx-pty") && err.contains("cycle 3") && err.contains("pid 77"),
+            "{err}"
+        );
     }
 
     #[test]

@@ -47,6 +47,7 @@ fn print_help() {
     println!("  srx-pty [--group-id <hex>]");
     println!("  srx-pty --shell-init <bash|zsh|fish|nushell|sh>");
     println!("  srx-pty --soak-cycles <1..=10000>");
+    println!("  srx-pty --soak-serve");
     println!("  srx-pty --self-test");
     println!("  srx-pty --version");
     println!("  srx-pty --help");
@@ -214,6 +215,64 @@ fn run_self_test() -> Result<(), String> {
 }
 
 const MAX_SOAK_CYCLES: u32 = 10_000;
+/// Longest request line that `--soak-serve` accepts (a decimal cycle count and a newline).
+const MAX_SOAK_LINE_BYTES: u64 = 32;
+
+/// Serves soak requests for `cargo xtask bench soak`. Each `stdin` line holds a cycle count; each reply is one JSON
+/// line on `stdout`. The process stays alive until `stdin` closes, so a leak across requests shows in its RSS.
+fn run_soak_serve() -> ExitCode {
+    use std::io::{BufRead, Read, Write};
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut out = std::io::stdout().lock();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = match (&mut input)
+            .take(MAX_SOAK_LINE_BYTES)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("ERROR: read soak request: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if n == 0 {
+            return ExitCode::SUCCESS;
+        }
+        if line.last() != Some(&b'\n') {
+            eprintln!("ERROR: soak request line is too long or incomplete.");
+            return ExitCode::FAILURE;
+        }
+        let text = String::from_utf8_lossy(&line);
+        let Ok(cycles) = text.trim().parse::<u32>() else {
+            eprintln!(
+                "ERROR: invalid soak request '{}'.",
+                sanitize_err_token(text.trim())
+            );
+            return ExitCode::FAILURE;
+        };
+        match run_soak_cycles(cycles) {
+            Ok(ops) => {
+                let payload = serde_json::json!({
+                    "surface": "srx-pty",
+                    "cycles": cycles,
+                    "ops": ops,
+                    "passed": true,
+                });
+                if writeln!(out, "{payload}").is_err() || out.flush().is_err() {
+                    eprintln!("ERROR: write soak reply failed.");
+                    return ExitCode::FAILURE;
+                }
+            }
+            Err(err) => {
+                eprintln!("ERROR: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+}
 
 fn run_soak_cycles(cycles: u32) -> Result<u64, String> {
     if cycles == 0 || cycles > MAX_SOAK_CYCLES {
@@ -360,6 +419,7 @@ enum CliAction<'a> {
     SelfTest,
     ShellInit(ShellKind),
     SoakCycles(u32),
+    SoakServe,
     Serve { group_id: &'a str },
 }
 
@@ -374,6 +434,7 @@ fn parse_cli_args<'a>(arg_refs: &[&'a str]) -> Result<CliAction<'a>, String> {
             };
             Ok(CliAction::ShellInit(shell))
         }
+        ["--soak-serve"] => Ok(CliAction::SoakServe),
         ["--soak-cycles", raw] => {
             let Ok(cycles) = raw.parse::<u32>() else {
                 return Err(format!(
@@ -424,6 +485,7 @@ fn main() -> ExitCode {
             print!("{}", generate_shell_init(shell));
             return ExitCode::SUCCESS;
         }
+        Ok(CliAction::SoakServe) => return run_soak_serve(),
         Ok(CliAction::SoakCycles(cycles)) => {
             return match run_soak_cycles(cycles) {
                 Ok(ops) => {
@@ -502,6 +564,7 @@ mod tests {
             parse_cli_args(&["--soak-cycles", "10"]),
             Ok(CliAction::SoakCycles(10))
         );
+        assert_eq!(parse_cli_args(&["--soak-serve"]), Ok(CliAction::SoakServe));
         assert_eq!(
             parse_cli_args(&[]),
             Ok(CliAction::Serve {
@@ -524,6 +587,7 @@ mod tests {
         let too_long = "a".repeat(65);
         assert!(parse_cli_args(&["--group-id", too_long.as_str()]).is_err());
         assert!(parse_cli_args(&["--soak-cycles", "0"]).is_err());
+        assert!(parse_cli_args(&["--soak-serve", "1"]).is_err());
         let over_max = (MAX_SOAK_CYCLES + 1).to_string();
         assert!(parse_cli_args(&["--soak-cycles", over_max.as_str()]).is_err());
     }

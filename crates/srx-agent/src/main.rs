@@ -45,6 +45,7 @@ fn print_help() {
     println!("  srx-agent work-wave --stdin-json");
     println!("  srx-agent loop-tick --stdin-json");
     println!("  srx-agent soak --cycles <1..=10000> [--json]");
+    println!("  srx-agent soak --serve");
     println!("  srx-agent acp serve --dry-run");
     println!("  srx-agent --help");
     println!("  srx-agent --version");
@@ -477,14 +478,58 @@ fn run_loop_tick_cli(args: &[String]) -> Result<(), String> {
 
 const MAX_SOAK_CYCLES: u32 = 10_000;
 
+/// Longest request line that `soak --serve` accepts (a decimal cycle count and a newline).
+const MAX_SOAK_LINE_BYTES: u64 = 32;
+
+/// Serves soak requests for `cargo xtask bench soak`. Each `stdin` line holds a cycle count; each reply is one JSON
+/// line on `stdout`. The process stays alive until `stdin` closes, so a leak across requests shows in its RSS.
+fn run_soak_serve() -> Result<(), String> {
+    use std::io::{BufRead, Write};
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut out = std::io::stdout().lock();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = (&mut input)
+            .take(MAX_SOAK_LINE_BYTES)
+            .read_until(b'\n', &mut line)
+            .map_err(|e| format!("read soak request: {e}"))?;
+        if n == 0 {
+            return Ok(());
+        }
+        if line.last() != Some(&b'\n') {
+            return Err("soak request line is too long or incomplete".to_owned());
+        }
+        let text = String::from_utf8_lossy(&line);
+        let cycles: u32 = text
+            .trim()
+            .parse()
+            .map_err(|_| "invalid soak request (expected a cycle count)".to_owned())?;
+        let ops = run_soak_cycles(cycles)?;
+        writeln!(
+            out,
+            "{{\"surface\":\"srx-agent\",\"cycles\":{cycles},\"ops\":{ops},\"passed\":true}}"
+        )
+        .and_then(|()| out.flush())
+        .map_err(|e| format!("write soak reply: {e}"))?;
+    }
+}
+
 fn run_soak_cli(args: &[String], as_json: bool) -> Result<(), String> {
     for arg in args {
         if arg.starts_with("--")
-            && !matches!(arg.as_str(), "--cycles" | "--json")
+            && !matches!(arg.as_str(), "--cycles" | "--json" | "--serve")
             && !arg.starts_with("--cycles=")
         {
             return Err(format!("unknown flag '{arg}'"));
         }
+    }
+    if args.iter().any(|a| a == "--serve") {
+        if args.len() != 1 {
+            return Err("--serve takes no other flags".to_owned());
+        }
+        return run_soak_serve();
     }
     let raw =
         parse_flag(args, "--cycles")?.ok_or_else(|| "missing required --cycles".to_owned())?;

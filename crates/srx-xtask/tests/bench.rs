@@ -437,6 +437,8 @@ fn soak_harness_evaluates_slopes_audit_chain_and_surface_coverage() {
             pty_ops: 24,
             agent_ops: 20,
             collab_ops: 16,
+            surface_rss_kib: [8_192, 12_288 + u64::from(cycle % 2) * 16, 16_384],
+            surface_open_fds: [Some(9), Some(11), Some(14)],
         })
         .collect();
     let budget_72h = SoakBudget::for_mode(SoakMode::Soak72h);
@@ -919,5 +921,83 @@ fn parity_warns_when_llama_flags_are_not_matched() {
     assert_eq!(
         evaluate_parity(&srx, &external).warnings,
         vec!["baseline llama-server flags are unknown (external endpoint)".to_owned()]
+    );
+}
+
+#[test]
+fn soak_harness_checks_each_long_lived_surface() {
+    use srx_xtask::soak::{
+        SOAK_SURFACES, SoakBudget, SoakCycleSample, SoakMode, evaluate_soak_samples,
+        format_soak_report_json,
+    };
+
+    let budget = SoakBudget::for_mode(SoakMode::Soak72h);
+    let healthy: Vec<SoakCycleSample> = (0u32..200u32)
+        .map(|cycle| SoakCycleSample {
+            cycle,
+            elapsed_secs: u64::from(cycle),
+            rss_kib: 40_960,
+            open_fds: Some(18),
+            audit_chain_rows: u64::from(cycle) + 1,
+            audit_chain_ok: true,
+            daemon_ops: 3,
+            pty_ops: 24,
+            agent_ops: 20,
+            collab_ops: 16,
+            surface_rss_kib: [8_192, 12_288, 16_384],
+            surface_open_fds: [Some(9), Some(11), Some(14)],
+        })
+        .collect();
+    let ok = evaluate_soak_samples(SoakMode::Soak72h, &healthy, &budget);
+    assert!(ok.passed, "{:?}", ok.failures);
+    assert_eq!(ok.surfaces.len(), 3);
+    assert_eq!(ok.surfaces[0].name, SOAK_SURFACES[0]);
+    let encoded = format_soak_report_json(&ok);
+    assert!(parse_json(&encoded).is_ok(), "invalid soak JSON: {encoded}");
+    assert!(
+        encoded.contains("\"surfaces\":[{\"name\":\"srx-pty\""),
+        "{encoded}"
+    );
+
+    // A 64 KiB/cycle leak in one surface fails the 72 h budget for that surface only; srxd stays flat.
+    for (idx, name) in SOAK_SURFACES.iter().enumerate() {
+        let mut leak = healthy.clone();
+        for s in &mut leak {
+            s.surface_rss_kib[idx] += u64::from(s.cycle) * 64;
+        }
+        let r = evaluate_soak_samples(SoakMode::Soak72h, &leak, &budget);
+        assert!(!r.passed);
+        assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
+        assert!(
+            r.failures[0].starts_with(&format!("{name} rss_slope_kib_per_cycle")),
+            "{:?}",
+            r.failures
+        );
+    }
+
+    // An FD leak in one surface fails.
+    let mut fd_leak = healthy.clone();
+    for s in &mut fd_leak {
+        s.surface_open_fds[1] = Some(11 + u64::from(s.cycle));
+    }
+    let r = evaluate_soak_samples(SoakMode::Soak72h, &fd_leak, &budget);
+    assert!(
+        r.failures
+            .iter()
+            .any(|f| f.starts_with("srx-agent fd_slope_per_cycle")),
+        "{:?}",
+        r.failures
+    );
+
+    // A surface without RSS samples fails closed.
+    let mut unsampled = healthy.clone();
+    unsampled[5].surface_rss_kib[2] = 0;
+    let r = evaluate_soak_samples(SoakMode::Soak72h, &unsampled, &budget);
+    assert!(
+        r.failures
+            .iter()
+            .any(|f| f == "srx-collab RSS was not sampled in every cycle"),
+        "{:?}",
+        r.failures
     );
 }
