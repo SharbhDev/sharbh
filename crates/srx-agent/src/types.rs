@@ -383,11 +383,7 @@ impl LoopbackProxyTransport {
         stream: bool,
     ) -> Result<(u16, String), LlmError> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        if account.0.chars().any(|c| c == '\0' || c.is_control()) {
-            return Err(LlmError::TransportFailed {
-                detail: "control character in account handle".to_owned(),
-            });
-        }
+        validate_account_handle(&account.0)?;
         let addr = std::net::SocketAddr::new(
             self.host
                 .parse()
@@ -411,24 +407,37 @@ impl LoopbackProxyTransport {
             body.len(),
             account.0
         );
-        let mut sock =
-            tokio::net::TcpStream::connect(addr)
-                .await
-                .map_err(|e| LlmError::TransportFailed {
-                    detail: format!("connect {addr}: {e}"),
-                })?;
-        sock.write_all(http_req.as_bytes())
-            .await
-            .map_err(|e| LlmError::TransportFailed {
-                detail: format!("write request: {e}"),
-            })?;
+        let mut sock = tokio::time::timeout(
+            LOOPBACK_HTTP_IO_TIMEOUT,
+            tokio::net::TcpStream::connect(addr),
+        )
+        .await
+        .map_err(|_| LlmError::TransportFailed {
+            detail: format!("connect {addr} timed out"),
+        })?
+        .map_err(|e| LlmError::TransportFailed {
+            detail: format!("connect {addr}: {e}"),
+        })?;
+        tokio::time::timeout(
+            LOOPBACK_HTTP_IO_TIMEOUT,
+            sock.write_all(http_req.as_bytes()),
+        )
+        .await
+        .map_err(|_| LlmError::TransportFailed {
+            detail: "write request timed out".to_owned(),
+        })?
+        .map_err(|e| LlmError::TransportFailed {
+            detail: format!("write request: {e}"),
+        })?;
         let mut raw = Vec::new();
         let mut buf = [0u8; 4096];
         const MAX_BODY: usize = 4 * 1024 * 1024;
         loop {
-            let n = sock
-                .read(&mut buf)
+            let n = tokio::time::timeout(LOOPBACK_HTTP_IO_TIMEOUT, sock.read(&mut buf))
                 .await
+                .map_err(|_| LlmError::TransportFailed {
+                    detail: "read response timed out".to_owned(),
+                })?
                 .map_err(|e| LlmError::TransportFailed {
                     detail: format!("read response: {e}"),
                 })?;
@@ -468,8 +477,9 @@ impl LoopbackProxyTransport {
             });
         }
         if !(200..300).contains(&status) {
+            let bounded = sanitize_bounded_http_error_body(resp_body);
             return Err(LlmError::TransportFailed {
-                detail: format!("unexpected HTTP status {status}: {resp_body}"),
+                detail: format!("unexpected HTTP status {status}: {bounded}"),
             });
         }
         Ok((status, resp_body.to_owned()))
@@ -1272,4 +1282,91 @@ pub struct MapQueryResponse {
 #[async_trait]
 pub trait MapProvider: Send + Sync + 'static {
     async fn query_map(&self, req: &MapQueryRequest) -> Result<MapQueryResponse, AgentError>;
+}
+
+const LOOPBACK_HTTP_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const MAX_ACCOUNT_HANDLE_BYTES: usize = 256;
+const MAX_HTTP_ERROR_BODY_BYTES: usize = 512;
+
+fn is_unsafe_header_or_log_char(ch: char) -> bool {
+    ch == '\0'
+        || ch.is_control()
+        || matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn validate_account_handle(raw: &str) -> Result<(), LlmError> {
+    if raw.is_empty() || raw.len() > MAX_ACCOUNT_HANDLE_BYTES {
+        return Err(LlmError::TransportFailed {
+            detail: "account handle must be 1..=256 bytes".to_owned(),
+        });
+    }
+    if raw
+        .chars()
+        .any(|c| c.is_whitespace() || is_unsafe_header_or_log_char(c))
+    {
+        return Err(LlmError::TransportFailed {
+            detail: "invalid character in account handle".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn sanitize_bounded_http_error_body(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_HTTP_ERROR_BODY_BYTES));
+    let mut truncated = false;
+    for ch in raw.chars() {
+        let mapped = match ch {
+            '\r' | '\n' | '\t' => ' ',
+            c if is_unsafe_header_or_log_char(c) => continue,
+            c => c,
+        };
+        if out.len().saturating_add(mapped.len_utf8()) > MAX_HTTP_ERROR_BODY_BYTES {
+            truncated = true;
+            break;
+        }
+        out.push(mapped);
+    }
+    if truncated {
+        out.push_str("...");
+    }
+    out
+}
+
+#[cfg(test)]
+mod loopback_transport_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn account_handle_rejects_empty_oversize_whitespace_bidi_and_tags() {
+        assert!(validate_account_handle("").is_err());
+        assert!(validate_account_handle(&"a".repeat(MAX_ACCOUNT_HANDLE_BYTES + 1)).is_err());
+        assert!(validate_account_handle("acct bad").is_err());
+        assert!(validate_account_handle("acct\r\nX-Evil: 1").is_err());
+        assert!(validate_account_handle("acct\u{202E}bad").is_err());
+        assert!(validate_account_handle("acct\u{E0001}bad").is_err());
+        assert!(validate_account_handle("acct_primary-01").is_ok());
+    }
+
+    #[test]
+    fn error_body_sanitizer_bounds_length_and_strips_unsafe_controls() {
+        let noisy = format!(
+            "err\u{001B}[31m\nline2\u{202E}\u{E0020}{}",
+            "x".repeat(MAX_HTTP_ERROR_BODY_BYTES + 128)
+        );
+        let clean = sanitize_bounded_http_error_body(&noisy);
+        assert!(clean.ends_with("..."));
+        assert!(clean.len() <= MAX_HTTP_ERROR_BODY_BYTES + 3);
+        assert!(!clean.contains('\u{001B}'));
+        assert!(!clean.contains('\u{202E}'));
+        assert!(!clean.contains('\u{E0020}'));
+        assert!(!clean.contains('\n'));
+    }
 }
