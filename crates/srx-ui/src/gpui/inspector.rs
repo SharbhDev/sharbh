@@ -574,46 +574,46 @@ fn render_plan_body(
                         )
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id("insp-plan-prop-all")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .bg(rgba8(chrome.bg_recessed))
-                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                            .text_color(rgba8(chrome.accent_primary))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.select_all_proposal_entries();
-                                cx.notify();
-                            }))
-                            .child("All"),
-                    )
-                    .child(
-                        div()
-                            .id("insp-plan-prop-none")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .bg(rgba8(chrome.bg_recessed))
-                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                            .text_color(rgba8(chrome.fg_secondary))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.clear_all_proposal_entries();
-                                cx.notify();
-                            }))
-                            .child("None"),
-                    )
-                    .when(!kiosk, |el| {
-                        el.child(
+            .when(!kiosk, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("insp-plan-prop-all")
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .bg(rgba8(chrome.bg_recessed))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.select_all_proposal_entries();
+                                    cx.notify();
+                                }))
+                                .child("All"),
+                        )
+                        .child(
+                            div()
+                                .id("insp-plan-prop-none")
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .bg(rgba8(chrome.bg_recessed))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_color(rgba8(chrome.fg_secondary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_all_proposal_entries();
+                                    cx.notify();
+                                }))
+                                .child("None"),
+                        )
+                        .child(
                             div()
                                 .id("insp-plan-prop-apply")
                                 .px_2()
@@ -637,24 +637,24 @@ fn render_plan_body(
                                 }))
                                 .child("Apply"),
                         )
-                    })
-                    .child(
-                        div()
-                            .id("insp-plan-prop-discard")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .bg(rgba8(chrome.bg_recessed))
-                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                            .text_color(rgba8(chrome.status_fail))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.discard_active_proposal();
-                                cx.notify();
-                            }))
-                            .child("Discard"),
-                    ),
-            );
+                        .child(
+                            div()
+                                .id("insp-plan-prop-discard")
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .bg(rgba8(chrome.bg_recessed))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_color(rgba8(chrome.status_fail))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.discard_active_proposal();
+                                    cx.notify();
+                                }))
+                                .child("Discard"),
+                        ),
+                )
+            });
         if sel > 0 && sel < total {
             card = card.child(
                 div()
@@ -676,12 +676,14 @@ fn render_plan_body(
                     .px_1()
                     .py_1()
                     .rounded_sm()
-                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_proposal_entry(idx);
-                        cx.notify();
-                    }))
+                    .when(!kiosk, |el| {
+                        el.hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_proposal_entry(idx);
+                                cx.notify();
+                            }))
+                    })
                     .child(
                         div()
                             .text_color(rgba8(if checked {
@@ -1224,13 +1226,13 @@ fn render_debug_body(
                 .rounded_sm()
                 .bg(rgba8(chrome.bg_elevated))
                 .text_xs()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.shell.is_kiosk_tv() {
-                        let _ = this.shell.subsystems_mut().debug.toggle_breakpoint(bp_id);
-                        cx.notify();
-                    }
-                }))
+                .when(!kiosk, |el| {
+                    el.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = this.shell.subsystems_mut().debug.toggle_breakpoint(bp_id);
+                            cx.notify();
+                        }))
+                })
                 .child(
                     div()
                         .text_color(rgba8(chrome.fg_primary))
