@@ -16,15 +16,33 @@ struct LspEntry {
     rss_bytes: u64,
 }
 
+fn is_disallowed_lsp_char(c: char) -> bool {
+    char::is_control(c)
+        || c.is_whitespace()
+        || is_bidi_override(c)
+        || matches!(
+            c,
+            '/' | '\\'
+                | '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 fn validate_lsp_id(value: &str, field: &str) -> Result<(), IndexError> {
-    if value.trim().is_empty()
+    if value.is_empty()
         || value.len() > MAX_LSP_ID_BYTES
-        || value
-            .chars()
-            .any(|c| char::is_control(c) || is_bidi_override(c))
+        || value.trim() != value
+        || value.contains("..")
+        || value.chars().any(is_disallowed_lsp_char)
     {
         return Err(IndexError::InvalidInput(format!(
-            "{field} must be 1..={MAX_LSP_ID_BYTES} bytes and free of control or BiDi characters"
+            "{field} must be 1..={MAX_LSP_ID_BYTES} bytes and free of whitespace, traversal, control, or invisible characters"
         )));
     }
     Ok(())
@@ -138,5 +156,35 @@ impl LspPool for DefaultLspPool {
                     .fold(0u64, |acc, e| acc.saturating_add(e.rss_bytes))
             })
             .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_whitespace_traversal_and_unicode_tag_lsp_ids() {
+        let pool = DefaultLspPool::default();
+        for bad in [
+            " rust",
+            "rust ",
+            "rust analyzer",
+            "../wt",
+            "a/b",
+            "a\\b",
+            "rust\u{E0041}",
+            "rust\u{00AD}",
+        ] {
+            assert!(
+                pool.record_rss(bad, "wt-1", 10).is_err(),
+                "expected rejection for language {bad:?}"
+            );
+            assert!(
+                pool.record_rss("rust", bad, 10).is_err(),
+                "expected rejection for worktree_id {bad:?}"
+            );
+        }
+        assert!(pool.record_rss("rust-analyzer", "wt:1", 10).is_ok());
     }
 }
