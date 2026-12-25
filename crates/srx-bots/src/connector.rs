@@ -87,9 +87,14 @@ impl BrokerTokenRef {
             ));
         }
         validate_ident("keychain_ref", &self.keychain_ref, 256)?;
-        if !self.keychain_ref.starts_with("keychain:") {
+        let Some(keychain_suffix) = self.keychain_ref.strip_prefix("keychain:") else {
             return Err(BotError::BrokerViolation(
                 "keychain_ref must start with 'keychain:'".to_owned(),
+            ));
+        };
+        if keychain_suffix.trim().is_empty() || keychain_suffix.trim() != keychain_suffix {
+            return Err(BotError::BrokerViolation(
+                "keychain_ref must include a non-empty trimmed key identifier".to_owned(),
             ));
         }
         let cleaned_ref: String = self
@@ -116,7 +121,12 @@ impl BrokerTokenRef {
                 "allowed_host must not contain control or BiDi characters".to_owned(),
             ));
         }
-        let host_trimmed = self.allowed_host.trim().to_ascii_lowercase();
+        if self.allowed_host.trim() != self.allowed_host {
+            return Err(BotError::BrokerViolation(
+                "allowed_host must not have leading or trailing whitespace".to_owned(),
+            ));
+        }
+        let host_trimmed = self.allowed_host.to_ascii_lowercase();
         let host = host_trimmed.trim_end_matches('.');
         let invalid_label = host.split('.').any(|lbl| {
             lbl.is_empty() || lbl.len() > 63 || lbl.starts_with('-') || lbl.ends_with('-')
@@ -129,13 +139,19 @@ impl BrokerTokenRef {
                 "allowed_host must be an exact DNS hostname without wildcards or ports".to_owned(),
             ));
         }
+        let numeric_tld = host
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| !tld.is_empty() && tld.bytes().all(|b| b.is_ascii_digit()));
         if !host.contains('.')
             || host == "localhost"
             || host.ends_with(".localhost")
+            || host.ends_with(".localdomain")
             || host.ends_with(".local")
             || host.ends_with(".internal")
             || host.ends_with(".home.arpa")
             || host.ends_with(".lan")
+            || numeric_tld
             || host.parse::<IpAddr>().is_ok()
             || is_non_canonical_numeric_ipv4(host)
         {
@@ -402,9 +418,22 @@ impl RelayBridgeCodec {
         now_secs: i64,
         matcher: &LinearSecretMatcher,
     ) -> Result<VerifiedBridgeEvent, BotError> {
-        validate_ident("bot_id", bot_id, 128)?;
-        validate_ident("channel_id", channel_id, 128)?;
-        validate_ident("sender_id", sender_id, 128)?;
+        for (field, val) in [
+            ("bot_id", bot_id),
+            ("channel_id", channel_id),
+            ("sender_id", sender_id),
+        ] {
+            validate_ident(field, val, 128)?;
+            if matches!(
+                matcher.scan(val.as_bytes()),
+                ScrubStatus::SecretFound { .. }
+            ) || scrub_bot_secrets(val, matcher).1 > 0
+            {
+                return Err(BotError::BrokerViolation(format!(
+                    "literal secret refused in bridge {field}"
+                )));
+            }
+        }
         let verified = self.verifier.verify(
             timestamp_secs,
             event_id,
@@ -424,5 +453,59 @@ impl RelayBridgeCodec {
             secrets_scrubbed,
             trust_rank: TrustRank::UntrustedExternal,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broker_token_ref_rejects_empty_keychain_suffix_untrimmed_localdomain_and_numeric_tld() {
+        let matcher = LinearSecretMatcher::new();
+        for (kc, host) in [
+            ("keychain:", "api.telegram.org"),
+            ("keychain: ", "api.telegram.org"),
+            ("keychain: tok", "api.telegram.org"),
+            ("keychain:tok", " api.telegram.org "),
+            ("keychain:tok", "host.localdomain"),
+            ("keychain:tok", "evil.123"),
+        ] {
+            let token_ref = BrokerTokenRef {
+                broker_socket: PathBuf::from("/run/srx-proxy.sock"),
+                keychain_ref: kc.to_owned(),
+                allowed_host: host.to_owned(),
+            };
+            assert!(
+                matches!(
+                    token_ref.validate(&matcher),
+                    Err(BotError::BrokerViolation(_) | BotError::InvalidInput(_))
+                ),
+                "expected rejection for ({kc:?}, {host:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn relay_bridge_rejects_secret_embedded_in_metadata_identifiers() -> Result<(), BotError> {
+        let matcher = LinearSecretMatcher::new();
+        let cfg = WebhookConfig::new(b"bridge-test-secret".to_vec())?;
+        let mut codec = RelayBridgeCodec::new(cfg);
+        let payload = r#"{"text":"hello"}"#;
+        let sig = codec.sign_payload(1_000, "evt-1", payload)?;
+        let res = codec.verify_inbound(
+            "evt-1",
+            RelayBridgeKind::Slack,
+            "bot-1",
+            "chan-1",
+            "ghp_1234567890abcdefghijklmnop",
+            1_000,
+            payload,
+            &sig,
+            1_005,
+            &matcher,
+        );
+        assert!(matches!(res, Err(BotError::BrokerViolation(_))));
+        Ok(())
     }
 }
