@@ -124,29 +124,27 @@ impl WanFrame {
 /// Validates outbound proxy URLs, allowing only `http://`, `https://`, and `socks5://`
 /// without userinfo, whitespace, control characters, empty host, or invalid port.
 pub fn validate_proxy_url(url: &str) -> Result<(), CollabError> {
-    if url.len() > MAX_PROXY_URL_BYTES
+    if url.is_empty()
+        || url != url.trim()
+        || url.len() > MAX_PROXY_URL_BYTES
         || url
             .chars()
-            .any(|c| c.is_control() || crate::is_invisible_format(c))
+            .any(|c| c.is_control() || c.is_whitespace() || crate::is_invisible_format(c))
     {
         return Err(CollabError::ProxySchemeRejected {
             scheme: "invalid-proxy-url".to_owned(),
         });
     }
-    let trimmed = url.trim();
-    let Some((scheme, rest)) = trimmed.split_once("://") else {
+    let Some((scheme, rest)) = url.split_once("://") else {
         return Err(CollabError::ProxySchemeRejected {
-            scheme: trimmed.to_owned(),
+            scheme: url.to_owned(),
         });
     };
     let lower = scheme.to_ascii_lowercase();
     if !matches!(lower.as_str(), "http" | "https" | "socks5") {
         return Err(CollabError::ProxySchemeRejected { scheme: lower });
     }
-    if rest.is_empty()
-        || rest.contains(['\\', '?', '#'])
-        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
+    if rest.is_empty() || rest.contains(['\\', '?', '#']) {
         return Err(CollabError::ProxySchemeRejected { scheme: lower });
     }
     let authority_end = rest.find('/').unwrap_or(rest.len());
@@ -154,17 +152,17 @@ pub fn validate_proxy_url(url: &str) -> Result<(), CollabError> {
     if authority.is_empty() || authority.contains('@') {
         return Err(CollabError::ProxySchemeRejected { scheme: lower });
     }
-    let (host, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
+    let (is_ipv6, host, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
         let Some((ipv6, tail)) = after_open.split_once(']') else {
             return Err(CollabError::ProxySchemeRejected { scheme: lower });
         };
-        if ipv6.is_empty() {
+        if ipv6.parse::<std::net::Ipv6Addr>().is_err() {
             return Err(CollabError::ProxySchemeRejected { scheme: lower });
         }
         if tail.is_empty() {
-            (ipv6, None)
+            (true, ipv6, None)
         } else if let Some(port_str) = tail.strip_prefix(':') {
-            (ipv6, Some(port_str))
+            (true, ipv6, Some(port_str))
         } else {
             return Err(CollabError::ProxySchemeRejected { scheme: lower });
         }
@@ -172,18 +170,27 @@ pub fn validate_proxy_url(url: &str) -> Result<(), CollabError> {
         if port_str.contains(':') {
             return Err(CollabError::ProxySchemeRejected { scheme: lower });
         }
-        (h, Some(port_str))
+        (false, h, Some(port_str))
     } else {
-        (authority, None)
+        (false, authority, None)
     };
-    if host.is_empty()
-        || host
-            .bytes()
-            .any(|b| !b.is_ascii_alphanumeric() && !matches!(b, b'-' | b'.' | b':'))
+    if !is_ipv6
+        && (host.is_empty()
+            || host.starts_with('.')
+            || host.ends_with('.')
+            || host.starts_with('-')
+            || host.ends_with('-')
+            || host.contains("..")
+            || host
+                .bytes()
+                .any(|b| !b.is_ascii_alphanumeric() && !matches!(b, b'-' | b'.')))
     {
         return Err(CollabError::ProxySchemeRejected { scheme: lower });
     }
     if let Some(port_str) = port_opt {
+        if !(1..=5).contains(&port_str.len()) || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(CollabError::ProxySchemeRejected { scheme: lower });
+        }
         let port = port_str
             .parse::<u16>()
             .map_err(|_| CollabError::ProxySchemeRejected {
@@ -696,5 +703,31 @@ impl HaveBlobRateLimiter {
         }
         history.push(now_ns);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod mesh_proxy_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn validate_proxy_url_enforces_strict_ipv6_brackets_host_and_port_syntax() {
+        for bad in [
+            " http://127.0.0.1:8080",
+            "http://[localhost]:8080",
+            "http://[not-ipv6]:8080",
+            "http://.:8080",
+            "http://a..b.com:8080",
+            "http://-bad.com:8080",
+            "http://proxy.example.com:+8080",
+            "http://proxy.example.com:000080",
+        ] {
+            assert!(
+                validate_proxy_url(bad).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
+        assert!(validate_proxy_url("http://[::1]:8080").is_ok());
+        assert!(validate_proxy_url("socks5://proxy.example.com:1080").is_ok());
     }
 }
