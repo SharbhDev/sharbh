@@ -13,20 +13,41 @@ use std::time::Instant;
 
 const MAX_CLI_VALUE_BYTES: usize = 4_096;
 
-fn is_bidi_override(c: char) -> bool {
+const fn is_bidi_or_invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
+}
+
+fn sanitize_err_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| !c.is_control() && !is_bidi_or_invisible(c))
+        .take(64)
+        .collect()
 }
 
 fn validate_cli_value(raw: &str, flag: &str) -> Result<(), String> {
     if raw.is_empty()
         || raw.len() > MAX_CLI_VALUE_BYTES
-        || raw.chars().any(|c| c.is_control() || is_bidi_override(c))
+        || raw
+            .chars()
+            .any(|c| c.is_control() || is_bidi_or_invisible(c))
     {
         return Err(format!(
-            "invalid {flag} value: empty, oversized, or contains control/BiDi characters"
+            "invalid {flag} value: empty, oversized, or contains control/BiDi/invisible characters"
         ));
     }
     Ok(())
@@ -144,10 +165,16 @@ fn run() -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--help" | "-h" => {
+                if args.len() != 1 {
+                    return Err("unexpected arguments with --help".to_owned());
+                }
                 print_help();
                 return Ok(());
             }
             "--version" | "-V" => {
+                if args.len() != 1 {
+                    return Err("unexpected arguments with --version".to_owned());
+                }
                 println!("srx-ui {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
@@ -179,7 +206,7 @@ fn run() -> Result<(), String> {
                 };
                 frames = raw
                     .parse::<u64>()
-                    .map_err(|_| format!("invalid --frames value: {raw}"))?;
+                    .map_err(|_| format!("invalid --frames value: {}", sanitize_err_token(raw)))?;
                 if frames == 0 || frames > 1_000_000 {
                     return Err("--frames must be between 1 and 1000000".to_owned());
                 }
@@ -190,7 +217,7 @@ fn run() -> Result<(), String> {
                     return Err("missing value for --theme".to_owned());
                 };
                 let _ = parse_theme_slug(slug)
-                    .ok_or_else(|| format!("unknown --theme slug: {slug}"))?;
+                    .ok_or_else(|| format!("unknown --theme slug: {}", sanitize_err_token(slug)))?;
                 cli_theme = Some(slug.clone());
                 i += 1;
             }
@@ -236,7 +263,7 @@ fn run() -> Result<(), String> {
                 i += 1;
             }
             other => {
-                return Err(format!("unknown argument: {other}"));
+                return Err(format!("unknown argument: {}", sanitize_err_token(other)));
             }
         }
         i += 1;
@@ -492,5 +519,49 @@ fn main() -> ExitCode {
             eprintln!("error: {msg}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_cli_value_blocks_invisible_format_and_unicode_tags() {
+        assert!(validate_cli_value("/tmp/srx-ui", "--state-dir").is_ok());
+        assert!(validate_cli_value("", "--state-dir").is_err());
+        for ch in [
+            '\u{00AD}',
+            '\u{034F}',
+            '\u{061C}',
+            '\u{115F}',
+            '\u{17B4}',
+            '\u{180E}',
+            '\u{200B}',
+            '\u{2028}',
+            '\u{202E}',
+            '\u{2060}',
+            '\u{2066}',
+            '\u{3164}',
+            '\u{FEFF}',
+            '\u{FFA0}',
+            '\u{E0001}',
+            '\u{E007F}',
+        ] {
+            let bad = format!("val{ch}x");
+            assert!(
+                validate_cli_value(&bad, "--state-dir").is_err(),
+                "expected rejection for U+{:04X}",
+                ch as u32
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_err_token_strips_control_and_invisible_chars() {
+        assert_eq!(
+            sanitize_err_token("bad\x1b[31m\u{202E}\u{200B}\u{E0001}arg"),
+            "bad[31marg"
+        );
     }
 }
