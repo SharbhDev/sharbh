@@ -342,6 +342,105 @@ fn fresh_client_nonce() -> [u8; 32] {
 }
 
 #[cfg(unix)]
+const MAX_IPC_ERROR_DETAIL_BYTES: usize = 512;
+
+#[cfg(unix)]
+const fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+#[cfg(unix)]
+fn validate_ipc_socket_path(socket_path: &std::path::Path) -> Result<(), ProtoError> {
+    use std::path::Component;
+
+    if socket_path.as_os_str().is_empty() {
+        return Err(ProtoError::PeerAuthFailed {
+            reason: "socket path cannot be empty",
+        });
+    }
+    let lossy = socket_path.to_string_lossy();
+    if lossy != lossy.trim()
+        || lossy
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+    {
+        return Err(ProtoError::PeerAuthFailed {
+            reason: "socket path contains control, invisible, or padded whitespace",
+        });
+    }
+    if socket_path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(ProtoError::PeerAuthFailed {
+            reason: "socket path must not contain parent traversal",
+        });
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sanitize_ipc_error(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let mut clean = String::with_capacity(text.len().min(MAX_IPC_ERROR_DETAIL_BYTES));
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if ch.is_control() || is_invisible_format(ch) {
+            continue;
+        }
+        if clean.len().saturating_add(ch.len_utf8()) > MAX_IPC_ERROR_DETAIL_BYTES {
+            clean.push_str("...");
+            break;
+        }
+        clean.push(ch);
+    }
+    clean
+}
+
+#[cfg(unix)]
 impl LocalRpcClient {
     /// Connects to `socket_path` and completes the framed `ClientHello` handshake.
     pub fn connect(
@@ -349,6 +448,18 @@ impl LocalRpcClient {
         plane: crate::SocketPlane,
     ) -> Result<Self, ProtoError> {
         use std::os::unix::fs::FileTypeExt;
+        validate_ipc_socket_path(socket_path)?;
+        if let Some(parent) = socket_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let parent_meta = std::fs::symlink_metadata(parent)
+                .map_err(|e| ProtoError::Io(format!("stat {}: {e}", parent.display())))?;
+            if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+                return Err(ProtoError::PeerAuthFailed {
+                    reason: "socket parent directory must be a non-symlink directory",
+                });
+            }
+        }
         let meta = std::fs::symlink_metadata(socket_path)
             .map_err(|e| ProtoError::Io(format!("stat {}: {e}", socket_path.display())))?;
         if meta.file_type().is_symlink() {
@@ -422,9 +533,10 @@ impl LocalRpcClient {
                 reason: "server requires reconnect mac",
             });
         }
-        if server_hello.daemon_nonce == [0u8; 32] {
+        if server_hello.daemon_nonce == [0u8; 32] || server_hello.daemon_nonce == hello.client_nonce
+        {
             return Err(ProtoError::PeerAuthFailed {
-                reason: "daemon returned zero nonce",
+                reason: "daemon returned zero or reflected nonce",
             });
         }
 
@@ -489,6 +601,12 @@ impl LocalRpcClient {
                 reason: "response plane mismatch",
             });
         }
+        if resp.proto_version != self.negotiated {
+            return Err(ProtoError::VersionMismatch {
+                peer: resp.proto_version,
+                local: self.negotiated,
+            });
+        }
         if resp.kind != kind {
             return Err(ProtoError::Io(format!(
                 "response kind mismatch: expected {kind:#06x}, got {:#06x}",
@@ -496,7 +614,7 @@ impl LocalRpcClient {
             )));
         }
         if hdr.flags.contains(crate::FrameFlags::ERROR) {
-            let msg = String::from_utf8_lossy(&resp.body_bytes).into_owned();
+            let msg = sanitize_ipc_error(&resp.body_bytes);
             return Err(ProtoError::Io(msg));
         }
         Ok(resp.body_bytes)
@@ -597,5 +715,32 @@ impl LocalRpcClient {
         body_bytes: &[u8],
     ) -> Result<Vec<u8>, ProtoError> {
         self.call_raw(kind, body_bytes.to_vec())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn ipc_socket_path_validator_rejects_traversal_padding_and_invisibles() {
+        assert!(validate_ipc_socket_path(Path::new("/tmp/srx.sock")).is_ok());
+        assert!(validate_ipc_socket_path(Path::new("")).is_err());
+        assert!(validate_ipc_socket_path(Path::new("/tmp/../srx.sock")).is_err());
+        assert!(validate_ipc_socket_path(Path::new(" /tmp/srx.sock")).is_err());
+        assert!(validate_ipc_socket_path(Path::new("/tmp/srx\u{202E}.sock")).is_err());
+        assert!(validate_ipc_socket_path(Path::new("/tmp/srx\u{E0001}.sock")).is_err());
+    }
+
+    #[test]
+    fn sanitize_ipc_error_strips_ansi_controls_and_bounds_length() {
+        let dirty = b"\x1b[31mboom\x1b[0m \x1b]0;hdr\x07ok\x00";
+        assert_eq!(sanitize_ipc_error(dirty), "boom ok");
+
+        let huge = vec![b'a'; MAX_IPC_ERROR_DETAIL_BYTES + 64];
+        let bounded = sanitize_ipc_error(&huge);
+        assert!(bounded.ends_with("..."));
+        assert!(bounded.len() <= MAX_IPC_ERROR_DETAIL_BYTES + 3);
     }
 }
