@@ -9,11 +9,14 @@ use thiserror::Error;
 pub const MAX_AUTHOR_VIEW_BYTES: usize = 16 * 1024;
 
 pub(crate) fn is_valid_identifier(s: &str) -> bool {
-    !s.trim().is_empty()
+    !s.is_empty()
+        && s.trim() == s
         && s.len() <= 256
-        && !s
-            .chars()
-            .any(|c| c.is_control() || crate::is_invisible_format(c))
+        && !s.chars().any(|c| {
+            c.is_control()
+                || crate::is_invisible_format(c)
+                || matches!(c, '\u{2028}'..='\u{2029}' | '\u{3164}')
+        })
 }
 
 /// Explicit RFC 3339 UTC timestamp supplied by callers (zero ambient clock reads inside verifiers).
@@ -64,7 +67,12 @@ impl EvalUtc {
             }
         }
 
-        if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 60 {
+        if !(1..=12).contains(&month)
+            || hour > 23
+            || minute > 59
+            || second > 60
+            || (second == 60 && (hour != 23 || minute != 59))
+        {
             return None;
         }
         let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
@@ -118,7 +126,7 @@ pub struct AuthorView {
 
 /// Decodes an [`AuthorView`] strictly, rejecting oversized payloads, unknown fields, and bad IDs.
 pub fn decode_author_view_json(bytes: &[u8]) -> Result<AuthorView, OracleError> {
-    if bytes.len() > MAX_AUTHOR_VIEW_BYTES {
+    if bytes.len() > MAX_AUTHOR_VIEW_BYTES || bytes.contains(&0) {
         return Err(OracleError::BarrierSchemaViolation);
     }
     let view = serde_json::from_slice::<AuthorView>(bytes)
@@ -233,4 +241,35 @@ pub enum OracleError {
     DetectorInert { detector_id: String },
     #[error("namespace isolation check failed: {reason}")]
     IsolationCheckFailed { reason: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifier_rejects_edge_whitespace_line_separators_and_hangul_filler() {
+        assert!(is_valid_identifier("suite-alpha_01"));
+        assert!(!is_valid_identifier(""));
+        assert!(!is_valid_identifier(" suite-alpha"));
+        assert!(!is_valid_identifier("suite-alpha "));
+        assert!(!is_valid_identifier("suite\u{2028}break"));
+        assert!(!is_valid_identifier("suite\u{2029}break"));
+        assert!(!is_valid_identifier("suite\u{3164}spoof"));
+    }
+
+    #[test]
+    fn eval_utc_only_permits_leap_second_at_23_59_60() {
+        assert!(EvalUtc("2026-06-30T23:59:60Z".to_owned()).is_valid_utc());
+        assert!(!EvalUtc("2026-06-30T12:34:60Z".to_owned()).is_valid_utc());
+        assert!(!EvalUtc("2026-06-30T23:58:60Z".to_owned()).is_valid_utc());
+    }
+
+    #[test]
+    fn decode_author_view_json_rejects_embedded_nul_bytes() {
+        assert_eq!(
+            decode_author_view_json(b"{}\0"),
+            Err(OracleError::BarrierSchemaViolation)
+        );
+    }
 }
