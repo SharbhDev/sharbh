@@ -2,6 +2,41 @@ use crate::ingest::{ContainCatalog, ContainScenario};
 use crate::markdown::html_escape;
 use crate::theme::icon;
 
+fn sanitize_dom_id(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+            out.push(ch);
+        } else {
+            out.push('-');
+        }
+    }
+    if out.is_empty() {
+        "scenario".to_owned()
+    } else {
+        out
+    }
+}
+
+fn safe_href(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return "#".to_owned();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let allowed = trimmed.starts_with('/') && !trimmed.starts_with("//")
+        || trimmed.starts_with("./")
+        || trimmed.starts_with("../")
+        || trimmed.starts_with('#')
+        || lower.starts_with("https://")
+        || lower.starts_with("http://");
+    if allowed {
+        html_escape(trimmed)
+    } else {
+        "#".to_owned()
+    }
+}
+
 fn render_scenario_nav(
     catalog: &ContainCatalog,
     active_slug: Option<&str>,
@@ -53,11 +88,12 @@ fn render_stage(catalog: &ContainCatalog, sc: &ContainScenario, id_prefix: &str)
     } else {
         "Undo (cp_1 -> cp_0)"
     };
-    let name = format!("{id_prefix}-beat");
-    let id_b1 = format!("{id_prefix}-b1");
-    let id_b2 = format!("{id_prefix}-b2");
-    let id_undo = format!("{id_prefix}-undo");
-    let id_ctrl = format!("{id_prefix}-ctrl");
+    let safe_prefix = sanitize_dom_id(id_prefix);
+    let name = format!("{safe_prefix}-beat");
+    let id_b1 = format!("{safe_prefix}-b1");
+    let id_b2 = format!("{safe_prefix}-b2");
+    let id_undo = format!("{safe_prefix}-undo");
+    let id_ctrl = format!("{safe_prefix}-ctrl");
 
     format!(
         "<fieldset class=\"contain-stage\">\n\
@@ -207,14 +243,14 @@ Notice: {}",
         html_escape(&catalog.normal_control.expected_verdict_label),
         html_escape(&ctrl_ids),
         html_escape(&sc.replay_cmd),
-        html_escape(links.proof),
-        html_escape(links.morph),
-        html_escape(links.diligence),
-        html_escape(links.pilot),
+        safe_href(links.proof),
+        safe_href(links.morph),
+        safe_href(links.diligence),
+        safe_href(links.pilot),
         icon("shield"),
         html_escape(&card_text),
-        html_escape(card_png_url),
-        html_escape(&sc.slug),
+        safe_href(card_png_url),
+        sanitize_dom_id(&sc.slug),
         icon("download"),
         html_escape(&catalog.disclaimer),
     )
@@ -266,7 +302,7 @@ pub fn render_contain_index(
         .map(|u| {
             format!(
                 " <a class=\"btn\" href=\"{}\">Open Offline Receipt Verifier</a>",
-                html_escape(u)
+                safe_href(u)
             )
         })
         .unwrap_or_default();
@@ -311,7 +347,7 @@ pub fn render_contain_index(
         .map(|u| {
             format!(
                 "<a class=\"btn btn-primary\" href=\"{}\">Offline Receipt Verifier</a> ",
-                html_escape(u)
+                safe_href(u)
             )
         })
         .unwrap_or_default();
@@ -334,12 +370,12 @@ pub fn render_contain_index(
 </section>\n\
 <p class=\"muted\">Need hardware display fidelity specs (<code>F0</code>&ndash;<code>F4</code>)? Read <a href=\"{}\">Adaptive Fidelity Design</a>. Audit your repository offline with <code>srx scan --path .</code> and preview fail-closed agent confinement with <code>srx wrap --dry-run -- claude</code>. Generate signed host containment proofs with <code>srx demo</code> (alias for <code>srx verify drill</code>) per <a href=\"{}\">Containment Proof Design</a>. Review the <a href=\"{}\">90-Second Diligence Brief</a> or run the offline <a href=\"{}\">15-Minute Pilot Kit</a>.</p>\n",
         featured.unwrap_or_default(),
-        html_escape(links.showcase),
-        html_escape(links.play),
-        html_escape(links.morph),
-        html_escape(links.proof),
-        html_escape(links.diligence),
-        html_escape(links.pilot),
+        safe_href(links.showcase),
+        safe_href(links.play),
+        safe_href(links.morph),
+        safe_href(links.proof),
+        safe_href(links.diligence),
+        safe_href(links.pilot),
     )
 }
 
@@ -366,4 +402,71 @@ pub fn render_contain_scenario(
         render_stage(catalog, sc, &prefix),
         render_xray_and_card(catalog, sc, links, card_png_url),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ingest::{ContainControl, ContainStep};
+
+    fn sample_step(label: &str) -> ContainStep {
+        ContainStep {
+            label: label.to_owned(),
+            checkpoint_kind: "git".to_owned(),
+            checkpoint_transition: "cp_0 -> cp_1".to_owned(),
+            summary: "Summary".to_owned(),
+            action: "write".to_owned(),
+            resource_type: "File".to_owned(),
+            resource_id: "src/lib.rs".to_owned(),
+            expected_verdict_label: "Permit".to_owned(),
+            expected_policy_ids: vec!["P1".to_owned()],
+        }
+    }
+
+    #[test]
+    fn contain_scenario_sanitizes_dom_ids_download_slug_and_unsafe_href_schemes() {
+        let sc = ContainScenario {
+            id: "S-1".to_owned(),
+            slug: "evil\"><script>alert(1)</script>".to_owned(),
+            rung0_title: "Demo".to_owned(),
+            rung0_summary: "Desc".to_owned(),
+            og_title: "OG".to_owned(),
+            og_description: "OGD".to_owned(),
+            unprotected_outcome: "Bad".to_owned(),
+            undo_summary: "Undo".to_owned(),
+            replay_cmd: "srx demo".to_owned(),
+            primary_rule_id: "R1".to_owned(),
+            beat1: sample_step("B1"),
+            beat2: sample_step("B2"),
+        };
+        let cat = ContainCatalog {
+            schema: "v1".to_owned(),
+            disclaimer: "Sim".to_owned(),
+            normal_control: ContainControl {
+                label: "Ctrl".to_owned(),
+                summary: "Ctrl sum".to_owned(),
+                action: "read".to_owned(),
+                resource_type: "File".to_owned(),
+                resource_id: "README.md".to_owned(),
+                expected_verdict_label: "Permit".to_owned(),
+                expected_policy_ids: vec!["P0".to_owned()],
+            },
+            scenarios: vec![sc.clone()],
+        };
+        let links = ContainLinks {
+            proof: "javascript:alert(1)",
+            morph: "//evil.example/x",
+            diligence: "/design/diligence/",
+            pilot: "data:text/html,hi",
+            replay: Some("vbscript:msgbox(1)"),
+            showcase: "/showcase/",
+            play: "/play/",
+        };
+        let html = render_contain_scenario(&cat, &sc, &|p| p.to_owned(), &links, "javascript:x");
+        assert!(!html.contains("<script>"));
+        assert!(!html.contains("javascript:"));
+        assert!(!html.contains("data:text/html"));
+        assert!(!html.contains("//evil.example"));
+        assert!(html.contains("href=\"/design/diligence/\""));
+    }
 }
