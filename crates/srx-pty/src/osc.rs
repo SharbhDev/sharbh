@@ -76,8 +76,11 @@ pub fn validate_osc8_link(uri: &str, visible_label: &str) -> Osc8Verdict {
                 .unwrap_or("");
             if path_part.split('/').any(|seg| seg == "..")
                 || path_part.contains("%2e")
+                || path_part.contains("%2f")
                 || path_part.contains("%5c")
                 || path_part.contains("%00")
+                || path_part.contains("%0d")
+                || path_part.contains("%0a")
             {
                 return Osc8Verdict::Blocked("unsafe_uri");
             }
@@ -118,11 +121,24 @@ fn extract_url_host(url: &str) -> Option<String> {
     if authority.contains('@') {
         return None;
     }
-    let host = if authority.starts_with('[') {
-        let (bracketed, _) = authority.split_once(']')?;
-        bracketed.trim_start_matches('[')
+    let is_valid_port = |p: &str| {
+        (1..=5).contains(&p.len())
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|port| port > 0)
+    };
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        let (bracketed, trailing) = after_open.split_once(']')?;
+        if !trailing.is_empty() && !trailing.strip_prefix(':').is_some_and(is_valid_port) {
+            return None;
+        }
+        bracketed
+    } else if let Some((h, port_str)) = authority.split_once(':') {
+        if !is_valid_port(port_str) {
+            return None;
+        }
+        h
     } else {
-        authority.split(':').next()?
+        authority
     };
     let host = host.trim_end_matches('.');
     if host.is_empty() {
@@ -499,6 +515,8 @@ fn parse_osc7(body: &str, seq_id: SeqId) -> Option<OscEvent> {
                 && !path_lower.contains("%2f")
                 && !path_lower.contains("%5c")
                 && !path_lower.contains("%00")
+                && !path_lower.contains("%0d")
+                && !path_lower.contains("%0a")
         } else {
             false
         }
@@ -555,5 +573,36 @@ const fn hex_nibble(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod osc_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn osc8_and_osc7_block_encoded_slashes_crlf_and_malformed_brackets() {
+        assert_eq!(
+            validate_osc8_link("file:///work/..%2fetc/passwd", "open"),
+            Osc8Verdict::Blocked("unsafe_uri")
+        );
+        assert_eq!(
+            validate_osc8_link("file:///work/a%0d%0ab", "open"),
+            Osc8Verdict::Blocked("unsafe_uri")
+        );
+        assert_eq!(
+            validate_osc8_link("https://[::1]evil/path", "open"),
+            Osc8Verdict::Blocked("unsafe_uri")
+        );
+        assert_eq!(
+            validate_osc8_link("https://example.com:0/path", "open"),
+            Osc8Verdict::Blocked("unsafe_uri")
+        );
+        assert_eq!(
+            validate_osc8_link("https://[::1]:8443/path", "open"),
+            Osc8Verdict::Allow
+        );
+        assert!(parse_osc7("file:///tmp/dir%0d%0a", SeqId(1)).is_none());
+        assert!(parse_osc7("file:///tmp/clean", SeqId(1)).is_some());
     }
 }
