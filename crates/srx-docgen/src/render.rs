@@ -381,15 +381,21 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
             .map(|t| t.render_fonts_table())?,
         "readme_pitch" => {
             let rel = facts.pitch_release.as_ref()?;
-            let dl_base = format!(
-                "https://github.com/SharbhDev/sharbh/releases/download/{}",
-                rel.tag
-            );
+            let tag = sanitize_url_segment(&rel.tag)?;
+            let poster = sanitize_url_segment(&rel.poster_png)?;
+            let mp4 = sanitize_url_segment(&rel.video_mp4)?;
+            let m4a = sanitize_url_segment(&rel.audio_m4a)?;
+            let opus = sanitize_url_segment(&rel.audio_opus)?;
+            let vtt = sanitize_url_segment(&rel.captions_vtt)?;
+            let pptx = sanitize_url_segment(&rel.pptx_file)?;
+            let pdf = sanitize_url_segment(&rel.pdf_file)?;
+            let dl_base = format!("https://github.com/SharbhDev/sharbh/releases/download/{tag}");
             let media_base = "https://sharbh.dev/assets/pitch/media";
-            let prov = rel
-                .narration_source
-                .as_deref()
-                .unwrap_or("Local neural narration");
+            let prov = escape_html_inline(
+                rel.narration_source
+                    .as_deref()
+                    .unwrap_or("Local neural narration"),
+            );
             let mut gallery = String::new();
             for i in 1..=10 {
                 gallery.push_str(&format!(
@@ -400,7 +406,7 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
                 .github_video_url
                 .as_deref()
                 .map(str::trim)
-                .filter(|u| u.starts_with("https://github.com/user-attachments/assets/"))
+                .filter(|u| is_safe_github_attachment_url(u))
             {
                 Some(video_url) => video_url.to_owned(),
                 None => format!(
@@ -409,7 +415,6 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
                      \x20   <img alt=\"Sharbh Trinity narrated 1080p presentation walkthrough cover — click to play video and audio at sharbh.dev/investors/#walkthrough\" src=\"{media_base}/{poster}\" width=\"720\" />\n\
                      \x20 </a>\n\
                      </p>",
-                    poster = rel.poster_png,
                 ),
             };
             format!(
@@ -429,19 +434,56 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
                  <summary><strong>Preview all 10 slides (Register A SVGs)</strong></summary>\n\n\
                  {gallery}\n\
                  </details>",
-                tag = rel.tag,
-                mp4 = rel.video_mp4,
-                m4a = rel.audio_m4a,
-                opus = rel.audio_opus,
-                vtt = rel.captions_vtt,
-                pptx = rel.pptx_file,
-                pdf = rel.pdf_file,
             )
         }
         _ => return None,
     };
 
     Some(out)
+}
+
+fn is_safe_github_attachment_url(url: &str) -> bool {
+    const PREFIX: &str = "https://github.com/user-attachments/assets/";
+    let Some(rest) = url.strip_prefix(PREFIX) else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.len() <= 256
+        && !rest.contains("..")
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn sanitize_url_segment(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 256
+        || trimmed.contains("..")
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
+    {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn escape_html_inline(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '\r' | '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}' => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Strip a leading line-1 `--- ... ---` YAML front-matter block.
@@ -451,7 +493,8 @@ pub(crate) fn strip_frontmatter(text: &str) -> (usize, &str) {
     let Some(first) = lines.next() else {
         return (0, text);
     };
-    if first.trim_end_matches(['\r', '\n']) != "---" {
+    let first_clean = first.strip_prefix('\u{FEFF}').unwrap_or(first);
+    if first_clean.trim_end_matches(['\r', '\n']) != "---" {
         return (0, text);
     }
     let mut offset = first.len();
@@ -532,6 +575,10 @@ pub fn sync_text_with_options(
             continue;
         }
 
+        if let Some(orphan_id) = parse_marker_id(trimmed, SYNC_END_PREFIX) {
+            return Err(format!("orphan sync end marker without start: {orphan_id}"));
+        }
+
         if let Some(id) = parse_marker_id(trimmed, SYNC_START_PREFIX) {
             let end_marker = format!("{SYNC_END_PREFIX}{id} -->");
             let Some(rendered) = render_block(&id, facts) else {
@@ -544,11 +591,22 @@ pub fn sync_text_with_options(
             let mut existing = Vec::new();
             let mut found_end = false;
             while j < lines.len() {
-                if lines[j].trim() == end_marker {
+                let candidate = lines[j].trim();
+                if candidate == end_marker {
                     found_end = true;
                     break;
                 }
-                existing.push(lines[j]);
+                if let Some(nested) = parse_marker_id(candidate, SYNC_START_PREFIX) {
+                    return Err(format!(
+                        "nested sync start marker `{nested}` inside unclosed block `{id}`"
+                    ));
+                }
+                if let Some(other_end) = parse_marker_id(candidate, SYNC_END_PREFIX) {
+                    return Err(format!(
+                        "mismatched sync end marker `{other_end}` inside block `{id}`"
+                    ));
+                }
+                existing.push(lines[j].strip_suffix('\r').unwrap_or(lines[j]));
                 j += 1;
             }
             if !found_end {
@@ -601,7 +659,11 @@ pub fn parse_marker_id(trimmed: &str, prefix: &str) -> Option<String> {
 }
 
 pub(crate) fn update_fence(line: &str, in_fence: &mut bool, marker: &mut String) -> bool {
-    let trimmed = line.trim_start();
+    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 || line.as_bytes().get(leading_spaces) == Some(&b'\t') {
+        return false;
+    }
+    let trimmed = &line[leading_spaces..];
     for ch in ['`', '~'] {
         let count = trimmed.chars().take_while(|&c| c == ch).count();
         if count >= 3 {
@@ -622,4 +684,108 @@ pub(crate) fn update_fence(line: &str, in_fence: &mut bool, marker: &mut String)
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::{DossierStats, PitchReleaseFacts, RoadmapStats};
+
+    fn sample_facts() -> RepoFacts {
+        RepoFacts {
+            version: "0.1.0".to_owned(),
+            workspace_members: vec!["srx-docgen".to_owned()],
+            dossiers: DossierStats {
+                total: 10,
+                supersede: 5,
+                foundation: 2,
+                interop: 2,
+                disqualified: 1,
+                missing_verdict_paths: Vec::new(),
+            },
+            roadmap: RoadmapStats {
+                v010: 10,
+                v020: 5,
+                v030: 5,
+                v040: 5,
+                total: 25,
+                self_host_checkpoint: 10,
+            },
+            spec_count: 10,
+            adrs: Vec::new(),
+            principles: Vec::new(),
+            doors: Vec::new(),
+            feature_doc_count: 5,
+            subsystem_spec_count: 1,
+            paper_count: 10,
+            topic_brief_count: 2,
+            scripts: Vec::new(),
+            tokens: None,
+            narrative: None,
+            pitch_release: None,
+        }
+    }
+
+    #[test]
+    fn rejects_orphan_nested_and_mismatched_sync_markers() {
+        let facts = sample_facts();
+        assert!(sync_text("<!-- srx:sync:end:security_versions -->\n", &facts).is_err());
+        let nested = "<!-- srx:sync:start:security_versions -->\n\
+                      <!-- srx:sync:start:governance_status -->\n\
+                      <!-- srx:sync:end:security_versions -->\n";
+        assert!(sync_text(nested, &facts).is_err());
+        let mismatched = "<!-- srx:sync:start:security_versions -->\n\
+                          <!-- srx:sync:end:governance_status -->\n";
+        assert!(sync_text(mismatched, &facts).is_err());
+    }
+
+    #[test]
+    fn four_space_indented_backticks_do_not_toggle_fence() {
+        let mut in_fence = false;
+        let mut marker = String::new();
+        assert!(!update_fence("    ```rust", &mut in_fence, &mut marker));
+        assert!(!in_fence);
+        assert!(update_fence("   ```rust", &mut in_fence, &mut marker));
+        assert!(in_fence);
+    }
+
+    #[test]
+    fn strip_frontmatter_handles_utf8_bom() {
+        let doc = "\u{FEFF}---\ntitle: Test\n---\nBody\n";
+        let (skipped, body) = strip_frontmatter(doc);
+        assert_eq!(skipped, 3);
+        assert_eq!(body, "Body\n");
+    }
+
+    #[test]
+    fn readme_pitch_rejects_injected_urls_and_escapes_provenance() {
+        let mut facts = sample_facts();
+        facts.pitch_release = Some(PitchReleaseFacts {
+            tag: "v0.1.0".to_owned(),
+            sha256sums_digest: "abc".to_owned(),
+            pptx_file: "deck.pptx".to_owned(),
+            pdf_file: "deck.pdf".to_owned(),
+            narration_source: Some("Local <script>alert(1)</script>".to_owned()),
+            video_mp4: "pitch.mp4".to_owned(),
+            audio_m4a: "pitch.m4a".to_owned(),
+            audio_opus: "pitch.opus".to_owned(),
+            captions_vtt: "pitch.vtt".to_owned(),
+            poster_png: "poster.png".to_owned(),
+            github_video_url: Some(
+                "https://github.com/user-attachments/assets/abc\"><img src=x>".to_owned(),
+            ),
+        });
+        let rendered = render_block("readme_pitch", &facts);
+        assert!(rendered.is_some_and(|s| {
+            !s.contains("<script>")
+                && s.contains("&lt;script&gt;")
+                && !s.contains("<img src=x>")
+                && s.contains("poster.png")
+        }));
+
+        if let Some(rel) = facts.pitch_release.as_mut() {
+            rel.tag = "../evil".to_owned();
+        }
+        assert!(render_block("readme_pitch", &facts).is_none());
+    }
 }
