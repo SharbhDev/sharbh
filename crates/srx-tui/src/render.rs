@@ -147,7 +147,7 @@ fn build_header_line<'a>(
     }
     if app.proximity_view.radio_active && !app.proximity_view.badge_label.is_empty() {
         badge_spans.push(Span::styled(
-            format!("[{}]", app.proximity_view.badge_label),
+            format!("[{}]", app.scrub_text(&app.proximity_view.badge_label)),
             safety_badge_style(app.theme.spec, true, app.output_cap),
         ));
         if app.airgap_view.egress_tier != srx_proto::EgressTier::AirgapLocal
@@ -155,14 +155,14 @@ fn build_header_line<'a>(
             && let Some(summary) = app.proximity_view.dtn_spool_summary()
         {
             badge_spans.push(Span::styled(
-                summary,
+                app.scrub_text(&summary),
                 safety_badge_style(app.theme.spec, true, app.output_cap),
             ));
         }
     }
     if let Some(label) = app.mesh_banner.badge_label() {
         badge_spans.push(Span::styled(
-            format!("[{label}]"),
+            format!("[{}]", app.scrub_text(&label)),
             safety_badge_style(app.theme.spec, !app.mesh_banner.is_alert(), app.output_cap),
         ));
     }
@@ -188,7 +188,7 @@ fn build_header_line<'a>(
     if include_usage
         && (!app.zed_delta.ops.is_empty() || !app.zed_delta.ignored_unsafe_keys.is_empty())
     {
-        badge_spans.push(Span::raw(app.zed_delta.header_badge()));
+        badge_spans.push(Span::raw(app.scrub_text(&app.zed_delta.header_badge())));
     }
     if app.has_pending_approval() {
         badge_spans.push(Span::styled(
@@ -835,17 +835,17 @@ fn render_antigravity_overlay(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
                 Line::from("--- T3 Code Thread Hub ---"),
                 Line::from(format!(
                     "Default Provider: {} | Default Env: {}",
-                    app.settings_model.default_thread_provider,
-                    app.settings_model.default_thread_env_mode
+                    app.scrub_text(&app.settings_model.default_thread_provider),
+                    app.scrub_text(&app.settings_model.default_thread_env_mode)
                 )),
                 Line::from(format!(
                     "Prompt Mode: {} | Auto Checkpoint: {}",
-                    app.settings_model.default_prompt_delivery,
+                    app.scrub_text(&app.settings_model.default_prompt_delivery),
                     app.settings_model.auto_checkpoint_per_turn
                 )),
                 Line::from(format!(
                     "PR Base: {} | Control-Plane Port: {} (+{})",
-                    app.settings_model.default_pr_base_branch,
+                    app.scrub_text(&app.settings_model.default_pr_base_branch),
                     app.settings_model.control_plane_port,
                     app.settings_model.control_plane_port_offset
                 )),
@@ -882,15 +882,18 @@ fn render_antigravity_overlay(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             ("Side Questions (/btw read-only, Esc to close)", lines)
         }
         crate::app::TuiOverlay::AuxPane => {
-            let tab = crate::antigravity::TUI_AUX_TABS[app.aux_tab_index];
+            let tab = crate::antigravity::TUI_AUX_TABS
+                .get(app.aux_tab_index)
+                .copied()
+                .unwrap_or(crate::antigravity::TUI_AUX_TABS[0]);
             let lines = vec![
                 Line::from(format!("Active Tab: {tab} (/aux to cycle)")),
                 Line::from(format!(
                     "Subagents: {}/16 | Attachments: {} | Model: {} ({})",
                     app.subagents.len(),
                     app.attachments.len(),
-                    app.active_model,
-                    app.thinking_level
+                    app.scrub_text(&app.active_model),
+                    app.scrub_text(&app.thinking_level)
                 )),
                 Line::from(
                     "Tabs: Subagents | BackgroundTasks | Artifacts | FilesChanged | Terminals",
@@ -904,7 +907,11 @@ fn render_antigravity_overlay(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
                 lines.push(Line::from(app.scrub_text(&q.question)));
                 for (i, opt) in q.options.iter().enumerate() {
                     let marker = if i == q.selected { ">" } else { " " };
-                    lines.push(Line::from(format!("{marker} [{}] {}", i + 1, opt)));
+                    lines.push(Line::from(format!(
+                        "{marker} [{}] {}",
+                        i + 1,
+                        app.scrub_text(opt)
+                    )));
                 }
             } else {
                 lines.push(Line::from("No pending question."));
@@ -1446,5 +1453,38 @@ mod plugin_render_tests {
         let f4 = render_text(FidelityProfile::Full);
         assert!(f4.contains('╔'));
         assert!(f4.contains('╭'));
+    }
+}
+
+#[cfg(test)]
+mod render_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn aux_pane_out_of_bounds_tab_index_does_not_panic_and_scrubs_overlays() {
+        let mut app = TuiApp::new();
+        app.overlay = crate::app::TuiOverlay::AuxPane;
+        app.aux_tab_index = 999;
+        app.active_model = "gpt\x1b[31m-evil".to_owned();
+        let backend = TestBackend::new(100, 32);
+        let Ok(mut terminal) = Terminal::new(backend);
+        assert!(terminal.draw(|f| render_app(f, &app)).is_ok());
+
+        app.overlay = crate::app::TuiOverlay::AskQuestion;
+        app.pending_question = Some(crate::antigravity::PendingQuestionState {
+            question: "Pick?".to_owned(),
+            options: vec!["ok\x1b]0;pwn\x07opt".to_owned()],
+            selected: 0,
+        });
+        assert!(terminal.draw(|f| render_app(f, &app)).is_ok());
+        let buf_text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(!buf_text.contains("pwn"));
+        assert!(buf_text.contains("okopt"));
     }
 }
