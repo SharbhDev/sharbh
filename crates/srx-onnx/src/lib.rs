@@ -19,7 +19,12 @@ pub const ONNX_STREAM_HASH_BUF_BYTES: usize = 64 * 1024;
 /// Rejects multi-file ONNX external-data sidecars (`*.onnx_data`, `*.onnx.data`, `*.data`)
 /// under `ADR-0017` single-file Lane A rules.
 pub fn is_disallowed_onnx_external_data(rel_path: &str) -> bool {
-    let lower = rel_path.to_ascii_lowercase();
+    let cleaned: String = rel_path
+        .chars()
+        .filter(|&c| !is_invisible_format(c) && !c.is_control())
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches('.');
+    let lower = trimmed.to_ascii_lowercase();
     lower.ends_with(".onnx_data") || lower.ends_with(".onnx.data") || lower.ends_with(".data")
 }
 /// Maximum byte length allowed for a workspace-relative ONNX artifact path.
@@ -39,9 +44,40 @@ const fn is_invisible_format(ch: char) -> bool {
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
     )
 }
 
@@ -284,6 +320,7 @@ impl OnnxRuntimeGuard {
                     || seg == ".."
                     || seg.ends_with('.')
                     || seg.ends_with(' ')
+                    || is_windows_reserved_device_name(seg)
             })
         {
             return Err(OnnxError::ConfinedIo(
@@ -306,6 +343,20 @@ impl OnnxRuntimeGuard {
         let mut file = fs
             .open_read_nofollow_under(&root, rel_path)
             .map_err(|e| OnnxError::ConfinedIo(e.to_string()))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| OnnxError::ConfinedIo(e.to_string()))?;
+        if !meta.file_type().is_file() {
+            return Err(OnnxError::ConfinedIo(
+                "artifact must be a regular file".to_owned(),
+            ));
+        }
+        if meta.len() > max_bytes {
+            return Err(OnnxError::ArtifactTooLarge {
+                rel_path: rel_path.to_owned(),
+                max_bytes,
+            });
+        }
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; ONNX_STREAM_HASH_BUF_BYTES];
         let mut total = 0u64;
@@ -472,4 +523,28 @@ fn hash_embed_384(text: &str) -> Vec<f32> {
         vec[0] = 1.0_f32;
     }
     vec
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_data_detector_strips_invisibles_and_trailing_dots() {
+        assert!(is_disallowed_onnx_external_data("model.onnx_data"));
+        assert!(is_disallowed_onnx_external_data("model.onnx_data\u{200B}"));
+        assert!(is_disallowed_onnx_external_data("model.onnx.data.. "));
+        assert!(is_disallowed_onnx_external_data("weights.data\u{E0001}"));
+        assert!(!is_disallowed_onnx_external_data("model.onnx"));
+    }
+
+    #[test]
+    fn windows_reserved_names_and_hangul_filler_rejected() {
+        assert!(is_windows_reserved_device_name("CON.onnx"));
+        assert!(is_windows_reserved_device_name("nul"));
+        assert!(is_windows_reserved_device_name("LPT9.bin"));
+        assert!(!is_windows_reserved_device_name("model.onnx"));
+        assert!(is_invisible_format('\u{3164}'));
+        assert!(is_invisible_format('\u{FFF9}'));
+    }
 }
