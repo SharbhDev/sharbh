@@ -26,10 +26,11 @@ impl<'de> Deserialize<'de> for WitInterfaceId {
 
 fn is_valid_kebab(s: &str) -> bool {
     !s.is_empty()
+        && s.as_bytes()[0].is_ascii_lowercase()
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !s.starts_with('-')
         && !s.ends_with('-')
+        && !s.contains("--")
 }
 
 fn is_valid_semver(s: &str) -> bool {
@@ -89,8 +90,8 @@ impl WitInterfaceId {
 }
 
 /// Typed host capability declared in a plugin manifest or Codemode plan.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(tag = "kind")]
 pub enum WitCapability {
     BlobRead,
     BlobWrite,
@@ -100,18 +101,44 @@ pub enum WitCapability {
     Custom(WitInterfaceId),
 }
 
+impl<'de> Deserialize<'de> for WitCapability {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", deny_unknown_fields)]
+        enum RawWitCapability {
+            BlobRead,
+            BlobWrite,
+            ToolInvoke { tool_name: String },
+            EventEmit,
+            ClockRead,
+            Custom(WitInterfaceId),
+        }
+        let cap = match RawWitCapability::deserialize(deserializer)? {
+            RawWitCapability::BlobRead => Self::BlobRead,
+            RawWitCapability::BlobWrite => Self::BlobWrite,
+            RawWitCapability::ToolInvoke { tool_name } => Self::ToolInvoke { tool_name },
+            RawWitCapability::EventEmit => Self::EventEmit,
+            RawWitCapability::ClockRead => Self::ClockRead,
+            RawWitCapability::Custom(id) => Self::Custom(id),
+        };
+        cap.validate().map_err(serde::de::Error::custom)?;
+        Ok(cap)
+    }
+}
+
 impl WitCapability {
     /// Validates internal capability bounds and identifiers.
     pub fn validate(&self) -> Result<(), WitError> {
         match self {
             Self::ToolInvoke { tool_name } => {
+                let first = tool_name.as_bytes().first().copied();
+                let last = tool_name.as_bytes().last().copied();
                 if tool_name.is_empty()
                     || tool_name.len() > 64
-                    || tool_name == "."
-                    || tool_name == ".."
                     || tool_name.contains("..")
-                    || tool_name.starts_with(':')
-                    || tool_name.ends_with(':')
+                    || tool_name.contains("::")
+                    || !first.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    || matches!(last, Some(b'.' | b'-' | b':'))
                     || !tool_name.bytes().all(|b| {
                         b.is_ascii_alphanumeric()
                             || b == b'_'
@@ -270,6 +297,34 @@ mod tests {
             validate_blob_size(MAX_PUT_BLOB_BYTES + 1),
             Err(WitError::BlobTooLarge { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_kebab_segments_and_validates_capability_on_deserialize()
+    -> Result<(), serde_json::Error> {
+        for bad_id in [
+            "0ns:pkg/iface@1.0.0",
+            "sharbh:0pkg/iface@1.0.0",
+            "sharbh:core/0iface@1.0.0",
+            "sharbh:core/my--iface@1.0.0",
+        ] {
+            assert!(WitInterfaceId::parse(bad_id).is_err());
+        }
+
+        for bad_tool in [".hidden", "trail.", "-flag", "trail-", "ns::tool"] {
+            let j = format!(r#"{{"kind":"ToolInvoke","tool_name":"{bad_tool}"}}"#);
+            assert!(serde_json::from_str::<WitCapability>(&j).is_err());
+        }
+
+        let valid: WitCapability =
+            serde_json::from_str(r#"{"kind":"ToolInvoke","tool_name":"fs:read_file"}"#)?;
+        assert_eq!(
+            valid,
+            WitCapability::ToolInvoke {
+                tool_name: "fs:read_file".to_owned()
+            }
+        );
         Ok(())
     }
 }
