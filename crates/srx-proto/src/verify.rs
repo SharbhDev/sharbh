@@ -246,9 +246,31 @@ impl VerificationEnvelope {
         } else {
             self.tier
         };
-        !(matches!(prior.verdict, Verdict::Fail)
+        let prior_tier = if matches!(prior.bucket, Bucket::NonDeterministic)
+            && prior.tier > EvidenceTier::Heuristic
+        {
+            EvidenceTier::Heuristic
+        } else {
+            prior.tier
+        };
+        let prior_failed_or_corrupt = matches!(prior.verdict, Verdict::Fail)
+            || matches!(prior.status.to_verdict(), Verdict::Fail)
+            || prior.pre_tree_sha384 != prior.post_tree_sha384
+            || matches!(
+                prior.verdict,
+                Verdict::Unknown {
+                    reason: UnknownReason::DetectorInert | UnknownReason::TreeMutated
+                }
+            )
+            || matches!(
+                prior.status.to_verdict(),
+                Verdict::Unknown {
+                    reason: UnknownReason::DetectorInert | UnknownReason::TreeMutated
+                }
+            );
+        !(prior_failed_or_corrupt
             && matches!(self.verdict, Verdict::Pass)
-            && effective_tier < prior.tier)
+            && effective_tier < prior_tier)
     }
 }
 
@@ -302,4 +324,65 @@ pub struct DistillationRecord {
     pub scrub_pipeline_version: String,
     pub scrub_status: ScrubStatus,
     pub human_consent_actor: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RepoHashAlgo;
+
+    fn sample_envelope(
+        bucket: Bucket,
+        tier: EvidenceTier,
+        status: VerificationStatus,
+    ) -> VerificationEnvelope {
+        let verdict = status.to_verdict();
+        VerificationEnvelope {
+            schema_version: ProtoVersion::CURRENT,
+            envelope_id: [1u8; 16],
+            change_id: ChangeId([2u8; 16]),
+            tree_oid: Oid {
+                algo: RepoHashAlgo::Sha256,
+                bytes: [3u8; 32],
+            },
+            pre_tree_sha384: Sha384Digest([4u8; 48]),
+            post_tree_sha384: Sha384Digest([4u8; 48]),
+            bucket,
+            tier,
+            status,
+            verdict,
+            verifier_id: String::from("test"),
+            tool_version: String::from("1.0.0"),
+            eval_utc: String::from("2026-12-25T00:00:00Z"),
+            duration_ms: 1,
+            evidence_digest: ContentDigest([5u8; 32]),
+            read_only_verified: true,
+            summary: String::from("ok"),
+        }
+    }
+
+    #[test]
+    fn weaker_pass_cannot_override_forged_prior_fail_or_tree_mutation() {
+        let mut forged_prior = sample_envelope(
+            Bucket::Deterministic,
+            EvidenceTier::FormalProof,
+            VerificationStatus::Violated,
+        );
+        forged_prior.verdict = Verdict::Pass;
+
+        let weak_pass = sample_envelope(
+            Bucket::Deterministic,
+            EvidenceTier::DynamicTest,
+            VerificationStatus::Verified,
+        );
+        assert!(!weak_pass.may_override(&forged_prior));
+
+        let mut mutated_prior = sample_envelope(
+            Bucket::Deterministic,
+            EvidenceTier::FormalProof,
+            VerificationStatus::Verified,
+        );
+        mutated_prior.post_tree_sha384 = Sha384Digest([9u8; 48]);
+        assert!(!weak_pass.may_override(&mutated_prior));
+    }
 }
