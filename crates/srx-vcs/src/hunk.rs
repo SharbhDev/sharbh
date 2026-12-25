@@ -190,6 +190,11 @@ fn validate_hunk_payload(hunk: &GutterDiffHunk) -> Result<(), VcsError> {
             "hunk line count does not match line vector length".to_owned(),
         ));
     }
+    if (hunk.old_count > 0 && hunk.old_start == 0) || (hunk.new_count > 0 && hunk.new_start == 0) {
+        return Err(VcsError::Io(
+            "hunk start line must be >= 1 when line count > 0".to_owned(),
+        ));
+    }
     if hunk.old_lines.len() > MAX_GUTTER_DIFF_LINES || hunk.new_lines.len() > MAX_GUTTER_DIFF_LINES
     {
         return Err(VcsError::Io(
@@ -452,6 +457,8 @@ fn is_disallowed_remote_ip(ip: std::net::IpAddr) -> bool {
                 || v4.is_unspecified()
                 || v4.is_private()
                 || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
                 || (a == 100 && (64..=127).contains(&b))
         }
         std::net::IpAddr::V6(v6) => {
@@ -461,10 +468,19 @@ fn is_disallowed_remote_ip(ip: std::net::IpAddr) -> bool {
             let seg0 = v6.segments()[0];
             v6.is_loopback()
                 || v6.is_unspecified()
+                || v6.is_multicast()
                 || (seg0 & 0xfe00) == 0xfc00
                 || (seg0 & 0xffc0) == 0xfe80
         }
     }
+}
+
+fn is_strict_port(port: &str) -> bool {
+    !port.is_empty()
+        && port.len() <= 5
+        && !port.starts_with('0')
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|p| p > 0)
 }
 
 fn parse_remote_host_and_repo(remote_url: &str) -> Result<(String, String), VcsError> {
@@ -492,14 +508,26 @@ fn parse_remote_host_and_repo(remote_url: &str) -> Result<(String, String), VcsE
         let (authority, path) = rest
             .split_once('/')
             .ok_or_else(|| VcsError::Io("remote SSH URL missing repo path".to_owned()))?;
-        let host_port = authority
-            .rsplit_once('@')
-            .map(|(_, h)| h)
-            .unwrap_or(authority);
-        let host = host_port
-            .split_once(':')
-            .map(|(h, _)| h)
-            .unwrap_or(host_port);
+        let host_port = match authority.split_once('@') {
+            Some((user, hp)) => {
+                if user.is_empty() || hp.contains('@') {
+                    return Err(VcsError::Io(
+                        "invalid SSH userinfo in remote URL".to_owned(),
+                    ));
+                }
+                hp
+            }
+            None => authority,
+        };
+        let host = match host_port.split_once(':') {
+            Some((h, port)) => {
+                if !is_strict_port(port) {
+                    return Err(VcsError::Io("invalid SSH remote port".to_owned()));
+                }
+                h
+            }
+            None => host_port,
+        };
         (host.to_owned(), path.to_owned())
     } else if let Some(rest) = trimmed.strip_prefix("git@") {
         let (host, path) = rest
@@ -525,7 +553,7 @@ fn parse_remote_host_and_repo(remote_url: &str) -> Result<(String, String), VcsE
     }
     let bare_host = match clean_host.split_once(':') {
         Some((h, port)) => {
-            if port.contains(':') || port.is_empty() || !port.parse::<u16>().is_ok_and(|p| p > 0) {
+            if !is_strict_port(port) {
                 return Err(VcsError::Io("invalid remote port".to_owned()));
             }
             h
@@ -627,4 +655,52 @@ pub fn build_hosting_permalink(
     };
 
     Ok(format!("{base}{anchor}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permalink_rejects_bad_ssh_ports_userinfo_signed_ports_and_multicast() {
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        for bad in [
+            "https://github.com:+443/org/repo.git",
+            "https://github.com:00443/org/repo.git",
+            "ssh://git@github.com:notaport/org/repo.git",
+            "ssh://git@github.com:0/org/repo.git",
+            "ssh://@github.com/org/repo.git",
+            "ssh://a@b@github.com/org/repo.git",
+            "https://224.0.0.1/org/repo.git",
+            "https://255.255.255.255/org/repo.git",
+        ] {
+            assert!(
+                build_hosting_permalink(bad, rev, "src/lib.rs", None).is_err(),
+                "expected reject: {bad}"
+            );
+        }
+        assert!(
+            build_hosting_permalink(
+                "ssh://git@github.com:22/org/repo.git",
+                rev,
+                "src/lib.rs",
+                None
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn build_hunk_stage_patch_rejects_zero_start_with_nonzero_count() {
+        let bad = GutterDiffHunk {
+            old_start: 0,
+            old_count: 1,
+            new_start: 1,
+            new_count: 1,
+            kind: GutterHunkKind::Modified,
+            old_lines: vec!["a".to_owned()],
+            new_lines: vec!["b".to_owned()],
+        };
+        assert!(build_hunk_stage_patch("src/lib.rs", &bad).is_err());
+    }
 }
