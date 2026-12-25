@@ -536,11 +536,20 @@ fn verify_distinct_threshold(
         )));
     }
     let mut seen = BTreeSet::new();
+    let mut seen_vks: BTreeSet<[u8; 32]> = BTreeSet::new();
     for sig in sigs {
         if !seen.insert(sig.key_id.as_str()) {
             return Err(OrgQuorumError::DuplicateSigner(sig.key_id.clone()));
         }
         verify_one_sig(msg, sig, root)?;
+        if let Some(&vk_bytes) = root.keys.get(&sig.key_id)
+            && !seen_vks.insert(vk_bytes)
+        {
+            return Err(OrgQuorumError::DuplicateSigner(format!(
+                "duplicate verifying key for '{}'",
+                sig.key_id
+            )));
+        }
     }
     if seen.len() < min_required {
         return Err(OrgQuorumError::QuorumInsufficient(format!(
@@ -574,6 +583,16 @@ pub fn verify_org_mdm_v2_signatures(
             "policy_epoch {} < active {}",
             env.policy_epoch, min_policy_epoch
         )));
+    }
+    if env.not_after_ns <= 0 {
+        return Err(OrgQuorumError::InvalidField(
+            "not_after_ns must be positive".to_owned(),
+        ));
+    }
+    if env.max_wall_ns == 0 {
+        return Err(OrgQuorumError::InvalidField(
+            "max_wall_ns must be greater than zero".to_owned(),
+        ));
     }
     if env.cedar_payload.len() > MAX_ORG_MDM_V2_CEDAR_BYTES {
         return Err(OrgQuorumError::InvalidField(format!(
@@ -617,6 +636,11 @@ pub fn verify_org_freeze_v1(
     }
     let allow_empty_val = frame.selector_scope == "global";
     validate_safe_ident("selector_value", &frame.selector_value, allow_empty_val)?;
+    if frame.issued_ns <= 0 {
+        return Err(OrgQuorumError::InvalidField(
+            "freeze issued_ns must be positive".to_owned(),
+        ));
+    }
     if frame.expires_ns <= frame.issued_ns {
         return Err(OrgQuorumError::InvalidField(
             "freeze expires_ns must exceed issued_ns".to_owned(),
@@ -649,6 +673,11 @@ pub fn verify_org_freeze_clear_v1(
             "clear_epoch {} < active_freeze_epoch {}",
             req.clear_epoch, active_freeze_epoch
         )));
+    }
+    if req.issued_ns <= 0 {
+        return Err(OrgQuorumError::InvalidField(
+            "clear issued_ns must be positive".to_owned(),
+        ));
     }
     let msg = org_freeze_clear_v1_signing_bytes(req);
     verify_distinct_threshold(&msg, &req.signatures, root, 2)?;
@@ -715,7 +744,9 @@ pub fn verify_org_quorum_rotate_v1(
     let valid_count = verify_distinct_threshold(&msg, &req.signatures, root, 2)?;
     let immediate = valid_count >= 3;
     if !immediate {
-        let min_effective = now_ns.saturating_add(ORG_QUORUM_COOLDOWN_NS);
+        let min_effective = now_ns.checked_add(ORG_QUORUM_COOLDOWN_NS).ok_or_else(|| {
+            OrgQuorumError::InvalidField("cooldown timestamp overflow".to_owned())
+        })?;
         if req.effective_after_ns < min_effective {
             return Err(OrgQuorumError::CooldownRequired(format!(
                 "effective_after_ns {} < required {min_effective}",
@@ -746,9 +777,15 @@ pub fn validate_org_quorum_trust_root(root: &OrgQuorumTrustRoot) -> Result<(), O
             "trust root keys exceed {MAX_QUORUM_SIGNATURES} entries"
         )));
     }
+    let mut seen_vks: BTreeSet<[u8; 32]> = BTreeSet::new();
     for (key_id, bytes) in &root.keys {
         validate_safe_ident("key_id", key_id, false)?;
         parse_strong_verifying_key(bytes, "verifying_key").map_err(OrgQuorumError::InvalidField)?;
+        if !seen_vks.insert(*bytes) {
+            return Err(OrgQuorumError::DuplicateSigner(format!(
+                "duplicate verifying key in trust root for '{key_id}'"
+            )));
+        }
     }
     Ok(())
 }

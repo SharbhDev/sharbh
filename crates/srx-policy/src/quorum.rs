@@ -767,4 +767,48 @@ permit (
         ));
         Ok(())
     }
+
+    #[test]
+    fn duplicate_verifying_key_alias_and_zero_lease_bounds_fail_closed() {
+        let k1 = SigningKey::from_bytes(&[0x11u8; 32]);
+        let pk1 = k1.verifying_key().to_bytes();
+        let mut aliased = BTreeMap::new();
+        aliased.insert("k1".to_owned(), pk1);
+        aliased.insert("k2".to_owned(), pk1);
+        let dup_root = OrgQuorumTrustRoot {
+            signer_set_epoch: 1,
+            keys: aliased,
+        };
+        assert!(matches!(
+            validate_org_quorum_trust_root(&dup_root),
+            Err(OrgQuorumError::DuplicateSigner(_))
+        ));
+
+        let mut env = OrgMdmEnvelopeV2 {
+            schema_ver: 2,
+            org_scope: "acme".to_owned(),
+            signer_set_epoch: 1,
+            policy_epoch: 10,
+            not_after_ns: 50_000,
+            max_wall_ns: 10_000,
+            cedar_payload: FORBID_CEDAR.to_owned(),
+            signatures: Vec::new(),
+        };
+        env.signatures = vec![
+            sign_org_mdm_v2(&env, "k1", &k1),
+            sign_org_mdm_v2(&env, "k2", &k1),
+        ];
+        assert!(matches!(
+            verify_org_mdm_v2(&env, &dup_root, 10),
+            Err(OrgQuorumError::DuplicateSigner(_))
+        ));
+
+        let (_, good_root) = test_keys_and_root();
+        let mut zero_wall = env;
+        zero_wall.max_wall_ns = 0;
+        assert!(matches!(
+            verify_org_mdm_v2(&zero_wall, &good_root, 10),
+            Err(OrgQuorumError::InvalidField(_))
+        ));
+    }
 }
