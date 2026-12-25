@@ -45,14 +45,18 @@ fn is_invisible_format(c: char) -> bool {
                 | '\u{FEFF}'
                 | '\u{FFA0}'
                 | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
 fn validate_clean_path(path: &Path, label: &str) -> Result<(), String> {
-    if path.as_os_str().is_empty() {
-        return Err(format!("{label} must not be empty"));
+    let raw = path.to_string_lossy();
+    if path.as_os_str().is_empty() || raw.trim().is_empty() || raw != raw.trim() {
+        return Err(format!(
+            "{label} must be non-empty without leading or trailing whitespace"
+        ));
     }
-    if path.to_string_lossy().chars().any(is_invisible_format) {
+    if raw.chars().any(is_invisible_format) {
         return Err(format!("{label} contains control or invisible characters"));
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -74,9 +78,9 @@ fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     }
     let mut diff = 0u8;
     for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+        diff |= core::hint::black_box(x ^ y);
     }
-    diff == 0
+    core::hint::black_box(diff) == 0
 }
 
 fn sanitize_audit_reason(raw: &str) -> String {
@@ -235,6 +239,7 @@ pub struct ProximityWorkerSyncResp {
 pub fn resolve_proximity_worker_bin() -> Result<PathBuf, String> {
     if let Some(raw) = std::env::var_os("SRX_PROXIMITY_BIN").filter(|v| !v.is_empty()) {
         let candidate = PathBuf::from(raw);
+        validate_clean_path(&candidate, "SRX_PROXIMITY_BIN")?;
         if srx_sys::is_safe_helper_file(&candidate) {
             return Ok(candidate);
         }
@@ -857,5 +862,17 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn validate_clean_path_and_ct_eq_block_unicode_tags_and_padding() {
+        assert!(is_invisible_format('\u{E0001}'));
+        assert!(is_invisible_format('\u{E007F}'));
+        assert!(validate_clean_path(Path::new(" /tmp/a"), "bin").is_err());
+        assert!(validate_clean_path(Path::new("/tmp/a "), "bin").is_err());
+        assert!(validate_clean_path(Path::new("/tmp/a\u{E0041}"), "bin").is_err());
+        assert!(validate_clean_path(Path::new("/tmp/srx-proximity"), "bin").is_ok());
+        assert!(ct_eq_bytes(b"sess-123", b"sess-123"));
+        assert!(!ct_eq_bytes(b"sess-123", b"sess-124"));
     }
 }
