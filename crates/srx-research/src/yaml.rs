@@ -307,6 +307,9 @@ fn tokenize_lines(input: &str) -> Result<Vec<YamlLine>, String> {
     for (idx, raw) in input.lines().enumerate() {
         let line_no = idx + 1;
         let clean_raw = raw.strip_suffix('\r').unwrap_or(raw);
+        if clean_raw.contains('\0') {
+            return Err(format!("line {line_no}: NUL byte is not allowed in YAML"));
+        }
         let mut indent = 0usize;
         for ch in clean_raw.chars() {
             if ch == ' ' {
@@ -455,6 +458,9 @@ fn parse_sequence(
                 } else {
                     parse_scalar(v_raw, next_no)?
                 };
+                if entries.iter().any(|(ek, _)| ek == &k) {
+                    return Err(format!("line {next_no}: duplicate mapping key '{k}'"));
+                }
                 entries.push((k, v));
             }
             items.push(JsonValue::Object(entries));
@@ -489,6 +495,9 @@ fn parse_mapping(
         } else {
             parse_scalar(val_raw, line_no)?
         };
+        if entries.iter().any(|(ek, _)| ek == &key) {
+            return Err(format!("line {line_no}: duplicate mapping key '{key}'"));
+        }
         entries.push((key, value));
     }
     Ok(JsonValue::Object(entries))
@@ -631,4 +640,17 @@ fn parse_scalar(raw: &str, line_no: usize) -> Result<JsonValue, String> {
         return Ok(JsonValue::Number(f));
     }
     Ok(JsonValue::String(trimmed.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_yaml_rejects_duplicate_keys_and_nul_bytes() {
+        assert!(parse_yaml("status: ok\nstatus: bad\n").is_err());
+        assert!(parse_yaml("- a: 1\n  a: 2\n").is_err());
+        assert!(parse_yaml("title: hello\0world\n").is_err());
+        assert!(parse_yaml("a: 1\nb: 2\n").is_ok());
+    }
 }
