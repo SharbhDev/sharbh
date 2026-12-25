@@ -19,6 +19,12 @@ pub fn encode_rgba_png_with_dpi(
     rgba: &[u8],
     dpi: Option<u32>,
 ) -> Result<Vec<u8>, PitchError> {
+    const PNG_MAX_DIM: u32 = 0x7FFF_FFFF;
+    if width == 0 || height == 0 || width > PNG_MAX_DIM || height > PNG_MAX_DIM {
+        return Err(PitchError::InvalidSpec(format!(
+            "PNG dimensions {width}x{height} must be in 1..={PNG_MAX_DIM}."
+        )));
+    }
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
@@ -44,8 +50,14 @@ pub fn encode_rgba_png_with_dpi(
         None => None,
     };
 
-    let stride = (width as usize) * 4;
-    let mut raw = Vec::with_capacity((stride + 1) * (height as usize));
+    let stride = (width as usize)
+        .checked_mul(4)
+        .ok_or_else(|| PitchError::InvalidSpec("PNG stride overflow.".to_owned()))?;
+    let raw_cap = stride
+        .checked_add(1)
+        .and_then(|row| row.checked_mul(height as usize))
+        .ok_or_else(|| PitchError::InvalidSpec("PNG raw scanline buffer overflow.".to_owned()))?;
+    let mut raw = Vec::with_capacity(raw_cap);
     for y in 0..height as usize {
         raw.push(0); // filter type 0 (None)
         let row_start = y * stride;
@@ -95,7 +107,11 @@ pub fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
 
 fn write_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) -> Result<(), PitchError> {
     let len = u32::try_from(data.len())
-        .map_err(|_| PitchError::BudgetExceeded("PNG chunk exceeds u32::MAX.".to_owned()))?;
+        .ok()
+        .filter(|&n| n <= 0x7FFF_FFFF)
+        .ok_or_else(|| {
+            PitchError::BudgetExceeded("PNG chunk exceeds 31-bit specification limit.".to_owned())
+        })?;
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(chunk_type);
     out.extend_from_slice(data);
@@ -155,5 +171,13 @@ mod tests {
     fn encode_rgba_png_with_zero_dpi_fails() {
         let px = [0u8, 0, 255, 255];
         assert!(encode_rgba_png_with_dpi(1, 1, &px, Some(0)).is_err());
+    }
+
+    #[test]
+    fn encode_rgba_png_rejects_zero_and_over_31bit_dimensions() {
+        assert!(encode_rgba_png(0, 1, &[]).is_err());
+        assert!(encode_rgba_png(1, 0, &[]).is_err());
+        assert!(encode_rgba_png(0, 0, &[]).is_err());
+        assert!(encode_rgba_png(0x8000_0000, 1, &[]).is_err());
     }
 }
