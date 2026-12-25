@@ -69,15 +69,15 @@ pub struct ReadOnlyDbGuard;
 pub const MAX_SQL_BYTES: usize = 16 * 1024;
 
 fn contains_dollar_quote(s: &str) -> bool {
-    let bytes = s.as_bytes();
+    let chars: Vec<char> = s.chars().collect();
     let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'$' {
+    while i < chars.len() {
+        if chars[i] == '$' {
             let mut j = i + 1;
-            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+            while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
                 j += 1;
             }
-            if j < bytes.len() && bytes[j] == b'$' {
+            if j < chars.len() && chars[j] == '$' {
                 return true;
             }
         }
@@ -90,7 +90,8 @@ impl ReadOnlyDbGuard {
     /// Rejects raw connection URLs or credential snippets passed in place of a proxy alias.
     pub fn validate_proxy_alias(proxy_alias: &str) -> Result<(), DbIntrospectError> {
         let trimmed = proxy_alias.trim();
-        if trimmed.is_empty()
+        if proxy_alias != trimmed
+            || trimmed.is_empty()
             || trimmed == "."
             || trimmed == ".."
             || trimmed.starts_with('.')
@@ -283,6 +284,20 @@ impl ReadOnlyDbGuard {
             "table_to_xml",
             "database_to_xml",
             "cursor_to_xml",
+            "schema_to_xml",
+            "query_to_xmlschema",
+            "table_to_xmlschema",
+            "table_to_xml_and_xmlschema",
+            "database_to_xmlschema",
+            "database_to_xml_and_xmlschema",
+            "schema_to_xmlschema",
+            "schema_to_xml_and_xmlschema",
+            "cursor_to_xmlschema",
+            "pg_import_system_collations",
+            "pg_log_backend_memory_contexts",
+            "pg_drop_replication_slot",
+            "pg_replication_slot_advance",
+            "gin_clean_pending_list",
         ];
 
         let mut prev_lower = String::new();
@@ -297,6 +312,9 @@ impl ReadOnlyDbGuard {
                 || lower.starts_with("pg_try_advisory_")
                 || lower.starts_with("pg_ls_")
                 || lower.starts_with("pg_stat_reset")
+                || lower.starts_with("pg_file_")
+                || lower.starts_with("pg_create_")
+                || lower.starts_with("brin_summarize_")
             {
                 return Err(DbIntrospectError::ReadOnlyViolation);
             }
@@ -331,5 +349,27 @@ mod tests {
 
         let bad_snap = r#"{"session_id":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"handle_alias":"db","objects":[],"trust_rank":"VerifiedArtifact","read_only_verified":true,"captured_ns":0,"extra":1}"#;
         assert!(serde_json::from_str::<DbSchemaSnapshot>(bad_snap).is_err());
+    }
+
+    #[test]
+    fn guard_rejects_untrimmed_alias_unicode_dollar_quote_and_pg_side_effects() {
+        assert!(ReadOnlyDbGuard::validate_proxy_alias(" prod-db").is_err());
+        assert!(ReadOnlyDbGuard::validate_proxy_alias("prod-db\n").is_err());
+        assert!(ReadOnlyDbGuard::validate_proxy_alias("prod-db").is_ok());
+
+        assert!(ReadOnlyDbGuard::validate_read_only_sql("SELECT $é$x$é$").is_err());
+        assert!(
+            ReadOnlyDbGuard::validate_read_only_sql(
+                "SELECT schema_to_xml('public', true, false, '')"
+            )
+            .is_err()
+        );
+        assert!(ReadOnlyDbGuard::validate_read_only_sql("SELECT pg_file_unlink('x')").is_err());
+        assert!(
+            ReadOnlyDbGuard::validate_read_only_sql(
+                "SELECT pg_create_logical_replication_slot('s','p')"
+            )
+            .is_err()
+        );
     }
 }
