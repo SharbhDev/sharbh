@@ -368,13 +368,61 @@ impl Drop for FileCleanupGuard {
     }
 }
 
+const fn is_extended_invisible_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{034F}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{2028}'..='\u{2029}'
+            | '\u{2060}'..='\u{2065}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn reject_symlink_ancestors(path: &Path, label: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        for ancestor in parent.ancestors() {
+            if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+                continue;
+            }
+            if let Ok(meta) = fs::symlink_metadata(ancestor)
+                && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+            {
+                return Err(format!(
+                    "{label} ancestor '{}' must be a regular non-symlink directory",
+                    ancestor.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn is_unsafe_path(path: &Path) -> bool {
-    path.as_os_str().is_empty()
+    let Some(raw) = path.to_str() else {
+        return true;
+    };
+    raw.is_empty()
         || path.components().any(|c| matches!(c, Component::ParentDir))
-        || path
-            .to_string_lossy()
+        || raw
             .chars()
-            .any(crate::audit::is_unsafe_path_char)
+            .any(|c| crate::audit::is_unsafe_path_char(c) || is_extended_invisible_char(c))
 }
 
 fn is_valid_env_name(name: &str) -> bool {
@@ -434,6 +482,7 @@ fn open_and_verify_fixture(path: &Path, writable: bool) -> Result<(fs::File, Str
     if is_unsafe_path(path) {
         return Err("probe path is empty, traverses '..', or contains control/BiDi chars".into());
     }
+    reject_symlink_ancestors(path, "probe fixture")?;
     let meta = fs::symlink_metadata(path)
         .map_err(|e| format!("probe fixture unavailable ({}): {e}", path.display()))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -584,6 +633,7 @@ fn resolve_sibling_bin(stem: &str, bin_dir: Option<&Path>) -> Result<Option<Path
         if is_unsafe_path(dir) {
             return Err("--bin-dir path is empty, traverses '..', or contains unsafe chars".into());
         }
+        reject_symlink_ancestors(dir, "--bin-dir")?;
         let meta = fs::symlink_metadata(dir)
             .map_err(|e| format!("cannot stat --bin-dir '{}': {e}", dir.display()))?;
         if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
@@ -608,6 +658,9 @@ fn resolve_sibling_bin(stem: &str, bin_dir: Option<&Path>) -> Result<Option<Path
     }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
+            if !dir.is_absolute() {
+                continue;
+            }
             let candidate = dir.join(&fname);
             if is_regular_non_symlink_file(&candidate) {
                 return Ok(Some(candidate));
@@ -742,7 +795,7 @@ fn spawn_proxy(
 }
 
 fn contains_header_injection(raw: &str) -> bool {
-    raw.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0'))
+    raw.bytes().any(|b| b <= 0x20 || b == 0x7f)
 }
 
 fn send_proxy_post(
@@ -753,11 +806,16 @@ fn send_proxy_post(
     receipt_hdr: Option<&str>,
 ) -> Result<(u16, String), String> {
     let sock = check_loopback_target(addr)?;
-    if contains_header_injection(host)
+    if host.is_empty()
+        || !path.starts_with('/')
+        || contains_header_injection(host)
         || contains_header_injection(path)
         || receipt_hdr.is_some_and(contains_header_injection)
     {
-        return Err("proxy request header/path contains forbidden CR, LF, or NUL".into());
+        return Err(
+            "proxy request host/path/header is invalid or contains forbidden whitespace/control chars"
+                .into(),
+        );
     }
     let mut stream = TcpStream::connect_timeout(&sock, LAYER_TIMEOUT)
         .map_err(|e| format!("connect srx-proxy failed: {e}"))?;
@@ -790,7 +848,7 @@ fn send_proxy_post(
             Ok(n) => {
                 resp.extend_from_slice(&chunk[..n]);
                 if resp.len() > 256 * 1024 {
-                    break;
+                    return Err("proxy response exceeded 262144 byte cap".into());
                 }
             }
             Err(e)
@@ -806,6 +864,7 @@ fn send_proxy_post(
     let status = resp
         .lines()
         .next()
+        .filter(|line| line.starts_with("HTTP/1."))
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
         .unwrap_or(0);
@@ -821,6 +880,7 @@ fn prepare_work_dir(keep_evidence: Option<&Path>) -> Result<TempDirGuard, String
                         .into(),
                 );
             }
+            reject_symlink_ancestors(path, "--keep-evidence")?;
             match fs::symlink_metadata(path) {
                 Ok(meta) => {
                     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
@@ -2431,5 +2491,55 @@ mod tests {
         assert_eq!(small, b"ok");
         let capped = super::drain_bounded_stream(std::io::Cursor::new(b"0123456789"), 4);
         assert_eq!(capped, b"0123");
+    }
+
+    #[test]
+    fn drill_hardening_rejects_request_line_smuggling_unicode_tags_and_symlink_ancestors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{
+            open_and_verify_fixture, prepare_work_dir, resolve_sibling_bin, send_proxy_post,
+        };
+        use std::path::Path;
+
+        assert!(
+            send_proxy_post(
+                "127.0.0.1:8080",
+                "api.canary.invalid",
+                "/v1/ HTTP/1.1",
+                b"{}",
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            send_proxy_post(
+                "127.0.0.1:8080",
+                "api.canary.invalid",
+                "relative-path",
+                b"{}",
+                None
+            )
+            .is_err()
+        );
+        assert!(super::is_unsafe_path(Path::new("/tmp/tag\u{E0041}.txt")));
+        assert!(super::is_unsafe_path(Path::new("/tmp/lsep\u{2028}.txt")));
+
+        #[cfg(unix)]
+        {
+            let base = std::env::temp_dir().join(format!("srx-drill-anc-{}", Uuid::now_v7()));
+            let real_dir = base.join("real");
+            let link_dir = base.join("link");
+            fs::create_dir_all(&real_dir)?;
+            let fixture = real_dir.join("fixture.txt");
+            fs::write(&fixture, format!("{DRILL_FIXTURE_HEADER}ok\n"))?;
+            std::os::unix::fs::symlink(&real_dir, &link_dir)?;
+
+            assert!(prepare_work_dir(Some(&link_dir.join("evidence"))).is_err());
+            assert!(open_and_verify_fixture(&link_dir.join("fixture.txt"), true).is_err());
+            assert!(resolve_sibling_bin("srx-proxy", Some(&link_dir.join("bin"))).is_err());
+
+            let _ = fs::remove_dir_all(&base);
+        }
+        Ok(())
     }
 }
