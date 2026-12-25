@@ -29,6 +29,10 @@ use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 const MAX_TUI_SESSIONS: usize = 128;
+#[cfg(unix)]
+const MAX_TUI_THREADS: usize = 256;
+#[cfg(unix)]
+const MAX_TUI_MESH_PEERS: usize = 64;
 const MAX_TUI_DAG_LINES: usize = 64;
 const MAX_TUI_MCP_GRANTS: usize = 256;
 #[cfg(unix)]
@@ -122,13 +126,17 @@ fn mesh_wire_to_banner(
         hold_reason: None,
         peers: peers
             .iter()
+            .take(MAX_TUI_MESH_PEERS)
             .map(|p| srx_kit::MeshPeerBadge {
-                peer_short_id: p.peer_short_id.clone(),
+                peer_short_id: crate::app::sanitize_terminal_text(&p.peer_short_id),
                 trust_tier: p
                     .trust_tier
                     .unwrap_or(srx_proto::MeshTrustTier::PersonalFleet),
                 online: p.online,
-                active_device: p.active_device.clone(),
+                active_device: p
+                    .active_device
+                    .as_deref()
+                    .map(crate::app::sanitize_terminal_text),
             })
             .collect(),
     }
@@ -843,8 +851,14 @@ impl DaemonBridge {
             app.worker_diag.mcp_grants = list.grants;
         }
         if let Ok(bytes) = client.call_raw(srx_proto::CMD_THREAD_LIST, Vec::new())
-            && let Ok(threads) = serde_json::from_slice::<Vec<srx_proto::ThreadRecord>>(&bytes)
+            && let Ok(mut threads) = serde_json::from_slice::<Vec<srx_proto::ThreadRecord>>(&bytes)
         {
+            threads.truncate(MAX_TUI_THREADS);
+            for t in &mut threads {
+                t.title = app.scrub_text(&t.title);
+                t.provider = app.scrub_text(&t.provider);
+                t.model = app.scrub_text(&t.model);
+            }
             app.threads = threads;
             if let Some(id) = &app.active_thread_id
                 && !app.threads.iter().any(|t| &t.id == id)
@@ -865,11 +879,11 @@ impl DaemonBridge {
         if let Ok(bytes) = client.call_raw(srx_proto::CMD_SETTINGS_GET, Vec::new())
             && let Ok(s) = serde_json::from_slice::<srx_proto::AntigravitySettingsDto>(&bytes)
         {
-            app.settings_model.default_thread_provider = s.default_thread_provider;
-            app.settings_model.default_thread_env_mode = s.default_thread_env_mode;
-            app.settings_model.default_prompt_delivery = s.default_prompt_delivery;
+            app.settings_model.default_thread_provider = app.scrub_text(&s.default_thread_provider);
+            app.settings_model.default_thread_env_mode = app.scrub_text(&s.default_thread_env_mode);
+            app.settings_model.default_prompt_delivery = app.scrub_text(&s.default_prompt_delivery);
             app.settings_model.auto_checkpoint_per_turn = s.auto_checkpoint_per_turn;
-            app.settings_model.default_pr_base_branch = s.default_pr_base_branch;
+            app.settings_model.default_pr_base_branch = app.scrub_text(&s.default_pr_base_branch);
             app.settings_model.control_plane_port = s.control_plane_port;
             app.settings_model.control_plane_port_offset = s.control_plane_port_offset;
             app.settings_model.t3_untrusted_hooks_blocked = s.t3_untrusted_hooks_blocked;
@@ -2838,5 +2852,30 @@ fn scrub_mcp_status(mcp: &mut McpStatusResp, app: &TuiApp) {
     for tool in &mut mcp.tools {
         tool.name = app.scrub_text(&tool.name);
         tool.description = app.scrub_text(&tool.description);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod daemon_sync_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn mesh_wire_to_banner_caps_peers_and_sanitizes_peer_labels() {
+        let status = MeshStatusWire {
+            enabled: true,
+            paused_until_ns: None,
+        };
+        let peers: Vec<MeshPeerWire> = (0..(MAX_TUI_MESH_PEERS + 12))
+            .map(|i| MeshPeerWire {
+                peer_short_id: format!("peer-{i}\x1b[31m\u{202E}"),
+                trust_tier: Some(srx_proto::MeshTrustTier::PersonalFleet),
+                online: true,
+                active_device: Some("dev\x1b]0;evil\x07ok".to_owned()),
+            })
+            .collect();
+        let banner = mesh_wire_to_banner(&status, &peers, None);
+        assert_eq!(banner.peers.len(), MAX_TUI_MESH_PEERS);
+        assert_eq!(banner.peers[0].peer_short_id, "peer-0");
+        assert_eq!(banner.peers[0].active_device.as_deref(), Some("devok"));
     }
 }
