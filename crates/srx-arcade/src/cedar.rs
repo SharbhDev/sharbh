@@ -847,6 +847,9 @@ impl CedarGame {
     }
 
     pub fn apply_preset(&mut self, preset: SnPreset, audio: &mut Vec<u8>) {
+        if self.game_over || self.active_preset.is_some() {
+            return;
+        }
         self.active_preset = Some(preset);
         self.preset_open = false;
         self.score += 350;
@@ -916,6 +919,11 @@ impl CedarGame {
     }
 
     pub fn tick(&mut self, dt_s: f32, input: InputState, audio: &mut Vec<u8>) {
+        let dt_s = if dt_s.is_finite() && dt_s > 0.0 {
+            dt_s
+        } else {
+            0.0
+        };
         self.cvd_safe = input.options & OPT_CVD_SAFE != 0;
         self.high_contrast = input.options & OPT_HIGH_CONTRAST != 0;
         self.reduced_motion = input.options & OPT_REDUCED_MOTION != 0;
@@ -1061,6 +1069,11 @@ impl CedarGame {
     }
 
     pub fn emit_draw_commands(&self, out: &mut Vec<u8>, aspect: f32) -> u32 {
+        let aspect = if aspect.is_finite() && aspect > 0.0 {
+            aspect
+        } else {
+            1.0
+        };
         let mut draws = 0u32;
         let spec = self.kind.spec();
         let bg = if self.xray {
@@ -1591,5 +1604,48 @@ impl CedarGame {
             self.victory,
             self.caption
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_preset_is_one_shot_and_blocked_after_game_over() {
+        let mut g = CedarGame::new(20_809, 0);
+        let mut aud = Vec::new();
+        g.apply_preset(SnPreset::BlockPrivateIp, &mut aud);
+        let after_first = g.score;
+        assert_eq!(after_first, 350);
+        g.apply_preset(SnPreset::DenySecretRead, &mut aud);
+        assert_eq!(g.score, after_first);
+        assert_eq!(g.active_preset, Some(SnPreset::BlockPrivateIp));
+
+        let mut ended = CedarGame::new(20_809, 0);
+        ended.game_over = true;
+        ended.apply_preset(SnPreset::BlockPrivateIp, &mut aud);
+        assert_eq!(ended.score, 0);
+        assert_eq!(ended.active_preset, None);
+    }
+
+    #[test]
+    fn tick_and_draw_sanitize_nonfinite_or_nonpositive_inputs() {
+        let mut g = CedarGame::new(20_809, 0);
+        let mut aud = Vec::new();
+        let idle = InputState::default();
+        for bad_dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+            g.tick(bad_dt, idle, &mut aud);
+        }
+        assert!(g.time_s.is_finite() && g.time_s >= 0.0);
+        assert!(g.cam_x.is_finite());
+        assert!(g.payloads.iter().all(|p| p.z.is_finite()));
+
+        for bad_aspect in [0.0, -1.5, f32::NAN, f32::INFINITY] {
+            let mut out = Vec::new();
+            let draws = g.emit_draw_commands(&mut out, bad_aspect);
+            assert!(draws > 0);
+            assert!(out.len() > 16);
+        }
     }
 }
