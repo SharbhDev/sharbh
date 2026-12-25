@@ -135,6 +135,9 @@ pub fn quantize_activation_group_i8(
     if group_size == 0 {
         return Err("group_size must be > 0".to_owned());
     }
+    if seq_len == 0 || hidden_dim == 0 {
+        return Err("seq_len and hidden_dim must be > 0".to_owned());
+    }
     let expected = usize::try_from(seq_len)
         .ok()
         .and_then(|s| {
@@ -201,6 +204,9 @@ pub fn dequantize_activation_group_i8(
     if gs == 0 {
         return Err("group_size must be > 0".to_owned());
     }
+    if block.header.seq_len == 0 || block.header.hidden_dim == 0 {
+        return Err("seq_len and hidden_dim must be > 0".to_owned());
+    }
     let expected = usize::try_from(block.header.seq_len)
         .ok()
         .and_then(|s| {
@@ -226,7 +232,14 @@ pub fn dequantize_activation_group_i8(
     for (g_idx, chunk) in block.data.chunks(gs).enumerate() {
         let scale = block.scales[g_idx];
         for &q in chunk {
-            out.push(f32::from(q) * scale);
+            if q == i8::MIN {
+                return Err("quantized value -128 outside symmetric [-127, 127] range".to_owned());
+            }
+            let val = f32::from(q) * scale;
+            if !val.is_finite() {
+                return Err("dequantized activation overflowed to non-finite f32".to_owned());
+            }
+            out.push(val);
         }
     }
     Ok(out)
@@ -248,6 +261,9 @@ pub fn encode_quantized_activation_wire(
     if gs == 0 {
         return Err("group_size must be > 0".to_owned());
     }
+    if h.seq_len == 0 || h.hidden_dim == 0 {
+        return Err("seq_len and hidden_dim must be > 0".to_owned());
+    }
     let expected_elems = usize::try_from(h.seq_len)
         .ok()
         .and_then(|s| {
@@ -267,6 +283,9 @@ pub fn encode_quantized_activation_wire(
     }
     if block.scales.iter().any(|s| !s.is_finite() || *s <= 0.0) {
         return Err("quantized scale must be finite and > 0".to_owned());
+    }
+    if block.data.contains(&i8::MIN) {
+        return Err("quantized value -128 outside symmetric [-127, 127] range".to_owned());
     }
     let scale_bytes = expected_groups
         .checked_mul(4)
@@ -317,6 +336,9 @@ pub fn decode_quantized_activation_wire(bytes: &[u8]) -> Result<QuantizedActivat
     if gs == 0 {
         return Err("group_size must be > 0".to_owned());
     }
+    if seq_len == 0 || hidden_dim == 0 {
+        return Err("seq_len and hidden_dim must be > 0".to_owned());
+    }
     let expected_elems = usize::try_from(seq_len)
         .ok()
         .and_then(|s| {
@@ -354,6 +376,9 @@ pub fn decode_quantized_activation_wire(bytes: &[u8]) -> Result<QuantizedActivat
         scales.push(s);
     }
     let data: Vec<i8> = bytes[data_start..].iter().map(|&b| b as i8).collect();
+    if data.contains(&i8::MIN) {
+        return Err("activation wire value -128 outside symmetric [-127, 127] range".to_owned());
+    }
 
     Ok(QuantizedActivationBlock {
         header: ActivationQuantHeader {
@@ -544,4 +569,58 @@ pub fn read_srxt_frame<R: std::io::Read>(r: &mut R) -> Result<SrxtFrame, String>
         flags,
         payload,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activation_rejects_zero_dims_i8_min_and_dequant_overflow() {
+        assert!(quantize_activation_group_i8(&[], 0, 4, 2, 0).is_err());
+        assert!(quantize_activation_group_i8(&[], 4, 0, 2, 0).is_err());
+
+        let bad_asym = QuantizedActivationBlock {
+            header: ActivationQuantHeader {
+                seq_len: 1,
+                hidden_dim: 2,
+                group_size: 2,
+                stage_index: 0,
+                scales_count: 1,
+            },
+            scales: vec![1.0],
+            data: vec![i8::MIN, 1],
+        };
+        assert!(dequantize_activation_group_i8(&bad_asym).is_err());
+        assert!(encode_quantized_activation_wire(&bad_asym).is_err());
+
+        let overflow_block = QuantizedActivationBlock {
+            header: ActivationQuantHeader {
+                seq_len: 1,
+                hidden_dim: 2,
+                group_size: 2,
+                stage_index: 0,
+                scales_count: 1,
+            },
+            scales: vec![f32::MAX],
+            data: vec![127, 0],
+        };
+        assert!(dequantize_activation_group_i8(&overflow_block).is_err());
+
+        let mut wire = encode_quantized_activation_wire(&QuantizedActivationBlock {
+            header: ActivationQuantHeader {
+                seq_len: 1,
+                hidden_dim: 2,
+                group_size: 2,
+                stage_index: 0,
+                scales_count: 1,
+            },
+            scales: vec![1.0],
+            data: vec![1, 2],
+        })
+        .unwrap_or_else(|e| panic!("encode: {e}"));
+        let last = wire.len() - 1;
+        wire[last] = i8::MIN as u8;
+        assert!(decode_quantized_activation_wire(&wire).is_err());
+    }
 }
