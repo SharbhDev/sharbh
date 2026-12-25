@@ -244,6 +244,10 @@ impl<V: VadEngine> VoiceVadController<V> {
             }
         } else {
             self.consecutive_speech_frames = 0;
+            // Re-anchor idle timer if wall-clock steps backward so auto-close cannot stall.
+            if now_ns < self.last_voice_ns {
+                self.last_voice_ns = now_ns;
+            }
             if now_ns.saturating_sub(self.last_voice_ns) >= IDLE_MIC_CLOSE_NS {
                 self.close_mic(ring);
             }
@@ -259,5 +263,30 @@ impl<V: VadEngine> VoiceVadController<V> {
         } else {
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_regression_reanchors_idle_mic_close_timer() {
+        let mut ctrl = VoiceVadController::new(SileroCompatibleVad::default());
+        let mut ring = PcmPreRollRing::new(VAD_FRAME_SAMPLES);
+        let silent = vec![0i16; VAD_FRAME_SAMPLES];
+
+        // Start at a future-skewed timestamp, then step clock backward.
+        ctrl.enter_standby(10_000_000_000_000);
+        assert_eq!(
+            ctrl.process_frame(&silent, &mut ring, 1_000),
+            VoiceState::VoiceVadStandby
+        );
+        // After IDLE_MIC_CLOSE_NS from the re-anchored clock, mic auto-closes and wipes ring.
+        assert_eq!(
+            ctrl.process_frame(&silent, &mut ring, 1_000 + IDLE_MIC_CLOSE_NS),
+            VoiceState::VoiceOff
+        );
+        assert!(ring.is_empty());
     }
 }
