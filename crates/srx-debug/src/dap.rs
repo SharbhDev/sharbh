@@ -88,13 +88,18 @@ fn parse_dap_headers(header_str: &str) -> Result<usize, DebugError> {
                 "invalid dap header name".to_owned(),
             ));
         }
+        if val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7F) {
+            return Err(DebugError::InvalidFrame(
+                "invalid control character in dap header value".to_owned(),
+            ));
+        }
         if name.eq_ignore_ascii_case("content-length") {
             if content_length.is_some() {
                 return Err(DebugError::InvalidFrame(
                     "duplicate Content-Length header".to_owned(),
                 ));
             }
-            let trimmed = val.trim();
+            let trimmed = val.trim_matches([' ', '\t']);
             if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(DebugError::InvalidFrame(
                     "invalid Content-Length integer".to_owned(),
@@ -146,6 +151,7 @@ pub fn decode_dap_frame(buf: &[u8]) -> Result<Option<(DapMessage, usize)>, Debug
     }
     let msg = serde_json::from_slice::<DapMessage>(&buf[body_start..total_len])
         .map_err(|e| DebugError::InvalidFrame(format!("decode dap json failed: {e}")))?;
+    validate_dap_message(&msg)?;
     Ok(Some((msg, total_len)))
 }
 
@@ -170,7 +176,7 @@ pub fn read_dap_frame_from_reader<R: std::io::Read>(
                 if header.ends_with(b"\r\n\r\n") {
                     break;
                 }
-                if header.len() > MAX_DAP_HEADER_BYTES {
+                if header.len() > MAX_DAP_HEADER_BYTES + 4 {
                     return Err(DebugError::InvalidFrame(
                         "dap header terminator missing within 8 KiB".to_owned(),
                     ));
@@ -194,7 +200,32 @@ pub fn read_dap_frame_from_reader<R: std::io::Read>(
         .map_err(|e| DebugError::InvalidFrame(format!("read dap body failed: {e}")))?;
     let msg = serde_json::from_slice::<DapMessage>(&body)
         .map_err(|e| DebugError::InvalidFrame(format!("decode dap json failed: {e}")))?;
+    validate_dap_message(&msg)?;
     Ok(Some(msg))
+}
+
+fn is_valid_dap_ident(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.trim() == s && !s.chars().any(char::is_control)
+}
+
+fn validate_dap_message(msg: &DapMessage) -> Result<(), DebugError> {
+    match msg {
+        DapMessage::Request { command, .. } | DapMessage::Response { command, .. } => {
+            if !is_valid_dap_ident(command) {
+                return Err(DebugError::InvalidFrame(
+                    "invalid dap command identifier".to_owned(),
+                ));
+            }
+        }
+        DapMessage::Event { event, .. } => {
+            if !is_valid_dap_ident(event) {
+                return Err(DebugError::InvalidFrame(
+                    "invalid dap event identifier".to_owned(),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Requested source breakpoint or non-pausing `logMessage` logpoint.
@@ -393,6 +424,9 @@ impl DapSessionState {
             return;
         };
         if !*success {
+            if command == "setBreakpoints" {
+                let _ = self.pending_bp_requests.remove(request_seq);
+            }
             return;
         }
         match command.as_str() {
@@ -447,5 +481,51 @@ impl DapSessionState {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dap_headers_reject_control_chars_and_unicode_whitespace() {
+        let nul_hdr = b"Content-Length: 2\r\nX-Test: a\0b\r\n\r\n{}";
+        assert!(decode_dap_frame(nul_hdr).is_err());
+
+        let nbsp_hdr = "Content-Length: \u{00A0}2\r\n\r\n{}";
+        assert!(decode_dap_frame(nbsp_hdr.as_bytes()).is_err());
+
+        let empty_cmd =
+            b"Content-Length: 39\r\n\r\n{\"type\":\"request\",\"seq\":1,\"command\":\"\"}";
+        assert!(decode_dap_frame(empty_cmd).is_err());
+    }
+
+    #[test]
+    fn failed_set_breakpoints_response_clears_pending_correlation() {
+        let mut session = DapSessionState::new();
+        let req = session.build_set_breakpoints_request(
+            "src/lib.rs",
+            &[BreakpointSpec {
+                file_path: "src/lib.rs".to_owned(),
+                line: 10,
+                condition: None,
+                log_message: None,
+            }],
+        );
+        let req_seq = match req {
+            DapMessage::Request { seq, .. } => seq,
+            _ => 0,
+        };
+        assert_eq!(session.pending_bp_requests.len(), 1);
+        session.apply_response(&DapMessage::Response {
+            seq: 2,
+            request_seq: req_seq,
+            success: false,
+            command: "setBreakpoints".to_owned(),
+            message: Some("adapter error".to_owned()),
+            body: None,
+        });
+        assert!(session.pending_bp_requests.is_empty());
     }
 }
