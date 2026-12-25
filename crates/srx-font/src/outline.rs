@@ -157,6 +157,9 @@ impl GlyphOutline {
 
     /// Applies horizontal oblique shear for italic styles around `pivot_y`.
     pub fn shear_italic(&mut self, slant_tan: f64, pivot_y: f64) {
+        if !slant_tan.is_finite() || !pivot_y.is_finite() {
+            return;
+        }
         for contour in &mut self.contours {
             for p in &mut contour.0 {
                 let x = f64::from(p.x) + (f64::from(p.y) - pivot_y) * slant_tan;
@@ -167,6 +170,9 @@ impl GlyphOutline {
 
     /// Applies affine scale and translation, clamping to `i16`.
     pub fn scale_and_translate(&mut self, sx: f64, sy: f64, dx: f64, dy: f64) {
+        if !sx.is_finite() || !sy.is_finite() || !dx.is_finite() || !dy.is_finite() {
+            return;
+        }
         for contour in &mut self.contours {
             for p in &mut contour.0 {
                 p.x = round_i16(f64::from(p.x) * sx + dx);
@@ -197,14 +203,20 @@ impl GlyphOutline {
 
     /// Fits outline cleanly inside a box `(x0..x1, y0..y1)` preserving aspect ratio.
     pub fn fit_in_box(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
+        if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+            return;
+        }
+        let tw = x1 - x0;
+        let th = y1 - y0;
+        if tw <= 0.0 || th <= 0.0 {
+            return;
+        }
         let b = self.bbox();
         let w = f64::from(b.x_max) - f64::from(b.x_min);
         let h = f64::from(b.y_max) - f64::from(b.y_min);
         if w <= 1.0 && h <= 1.0 {
             return;
         }
-        let tw = x1 - x0;
-        let th = y1 - y0;
         let sx = if w > 1.0 { tw / w } else { th / h };
         let sy = if h > 1.0 { th / h } else { tw / w };
         let s = sx.min(sy);
@@ -329,6 +341,15 @@ impl GlyphOutline {
 
     /// Expands a single thick segment from `p0` to `p1` into a flat-ended filled quadrilateral.
     pub fn add_stroke_segment(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64) {
+        if !x0.is_finite()
+            || !y0.is_finite()
+            || !x1.is_finite()
+            || !y1.is_finite()
+            || !width.is_finite()
+            || width <= 0.0
+        {
+            return;
+        }
         let dx = x1 - x0;
         let dy = y1 - y0;
         let len = (dx * dx + dy * dy).sqrt();
@@ -944,4 +965,28 @@ pub fn round_i16(v: f64) -> i16 {
     };
     let clamped = r.clamp(f64::from(i16::MIN), f64::from(i16::MAX));
     clamped as i16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transforms_ignore_nonfinite_and_inverted_box_inputs() {
+        let mut outline = GlyphOutline::empty();
+        outline.add_rect(100.0, 100.0, 500.0, 700.0, true);
+        let original = outline.clone();
+
+        outline.fit_in_box(500.0, 100.0, 100.0, 700.0);
+        outline.fit_in_box(0.0, 0.0, f64::NAN, 500.0);
+        outline.shear_italic(f64::NAN, 500.0);
+        outline.scale_and_translate(f64::INFINITY, 1.0, 0.0, 0.0);
+        assert_eq!(outline, original);
+
+        let mut stroke = GlyphOutline::empty();
+        stroke.add_stroke_segment(0.0, 0.0, 100.0, 100.0, 0.0);
+        stroke.add_stroke_segment(0.0, 0.0, 100.0, 100.0, -10.0);
+        stroke.add_stroke_segment(0.0, 0.0, f64::NAN, 100.0, 10.0);
+        assert!(stroke.contours.is_empty());
+    }
 }
