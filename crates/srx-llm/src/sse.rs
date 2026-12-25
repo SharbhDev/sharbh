@@ -123,6 +123,13 @@ impl ChunkedDecoder {
                         } else {
                             &self.line_buf[..]
                         };
+                        if line.iter().any(|&ch| {
+                            ch == b'\r' || ch == 0 || (ch < 0x20 && ch != b'\t') || ch == 0x7F
+                        }) {
+                            return Err(LlmError::TransportFailed {
+                                detail: "disallowed control byte in chunk size line".to_owned(),
+                            });
+                        }
                         let text =
                             std::str::from_utf8(line).map_err(|_| LlmError::TransportFailed {
                                 detail: "invalid UTF-8 in chunk size line".to_owned(),
@@ -781,12 +788,37 @@ fn parse_messages_value(messages_json: &str) -> serde_json::Value {
     }
 }
 
+fn is_invisible_or_tag_model_char(c: char) -> bool {
+    crate::http::is_bidi_override(c)
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 fn validate_provider_model_id(model_id: &str) -> Result<(), LlmError> {
     if model_id.trim().is_empty()
+        || model_id != model_id.trim()
         || model_id.len() > 256
-        || model_id
-            .chars()
-            .any(|c| c.is_control() || crate::http::is_bidi_override(c))
+        || model_id.contains("..")
+        || model_id.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || is_invisible_or_tag_model_char(c)
+                || matches!(c, '?' | '#' | '@' | '\\')
+        })
     {
         return Err(LlmError::TransportFailed {
             detail: "invalid provider model_id".to_owned(),
@@ -1281,4 +1313,56 @@ fn json_u32(val: &serde_json::Value, key: &str) -> u32 {
         .and_then(serde_json::Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod sse_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn chunked_decoder_rejects_embedded_cr_and_control_bytes_in_size_line() {
+        let mut dec = ChunkedDecoder::new(1024);
+        let mut out = Vec::new();
+        assert!(
+            dec.feed(b"5\r;ext\r\nhello\r\n0\r\n\r\n", &mut out)
+                .is_err()
+        );
+
+        let mut dec2 = ChunkedDecoder::new(1024);
+        let mut out2 = Vec::new();
+        assert!(
+            dec2.feed(b"5;ext=\x00\r\nhello\r\n0\r\n\r\n", &mut out2)
+                .is_err()
+        );
+
+        let mut ok_dec = ChunkedDecoder::new(1024);
+        let mut ok_out = Vec::new();
+        assert!(
+            ok_dec
+                .feed(b"5;ext=1\r\nhello\r\n0\r\n\r\n", &mut ok_out)
+                .is_ok()
+        );
+        assert_eq!(ok_out, b"hello");
+        assert!(ok_dec.is_done());
+    }
+
+    #[test]
+    fn validate_provider_model_id_blocks_url_injection_traversal_and_tags() {
+        assert!(validate_provider_model_id("anthropic/claude-3.5-sonnet:20241022").is_ok());
+        assert!(validate_provider_model_id("gpt-4.1-mini").is_ok());
+        for bad in [
+            "../admin",
+            "gemini?key=leak",
+            "gemini#frag",
+            "user@evil.com/model",
+            "model\u{E0061}",
+            "model with space",
+            "model\\bad",
+        ] {
+            assert!(
+                validate_provider_model_id(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
 }
