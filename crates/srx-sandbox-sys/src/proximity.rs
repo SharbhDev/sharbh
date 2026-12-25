@@ -453,12 +453,9 @@ impl MacOsCoreBluetoothLeaf {
         stream: UnixStream,
     ) -> Result<Self, SandboxSysError> {
         config.validate()?;
-        if matches!(
-            auth,
-            ProximityOsAuthorization::Denied | ProximityOsAuthorization::Restricted
-        ) {
+        if auth != ProximityOsAuthorization::Allowed {
             return Err(SandboxSysError::Unsupported(format!(
-                "macOS CoreBluetooth authorization blocked: {auth:?}"
+                "macOS CoreBluetooth authorization must be Allowed (got {auth:?})"
             )));
         }
         Ok(Self {
@@ -665,6 +662,23 @@ mod tests {
             .is_err()
         );
         drop(b2);
+
+        for blocked in [
+            ProximityOsAuthorization::NotDetermined,
+            ProximityOsAuthorization::Unavailable,
+        ] {
+            let (s_a, s_b) = UnixStream::pair()
+                .map_err(|e| SandboxSysError::Unsupported(format!("pair: {e}")))?;
+            assert!(
+                MacOsCoreBluetoothLeaf::from_session_stream_with_auth(
+                    MacOsCoreBluetoothConfig::default(),
+                    blocked,
+                    s_a,
+                )
+                .is_err()
+            );
+            drop(s_b);
+        }
 
         let (tx_s, rx_s) =
             UnixStream::pair().map_err(|e| SandboxSysError::Unsupported(format!("pair: {e}")))?;
