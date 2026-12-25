@@ -109,9 +109,9 @@ pub async fn connect_via_http_proxy(
     target_port: u16,
 ) -> Result<TcpStream, RelayError> {
     check_egress(egress)?;
-    if proxy_addr.port() == 0 {
+    if proxy_addr.port() == 0 || proxy_addr.ip().is_unspecified() {
         return Err(RelayError::ConfigInvalid {
-            detail: "HTTP proxy port must be non-zero".to_owned(),
+            detail: "HTTP proxy address must be specified with non-zero port".to_owned(),
         });
     }
     validate_proxy_target(target_host, target_port)?;
@@ -172,19 +172,35 @@ pub async fn connect_via_http_proxy(
                 ));
             }
         }
-        let status_line = header.split("\r\n").next().unwrap_or_default();
-        let mut parts = status_line.split_whitespace();
+        let mut lines = header.split("\r\n");
+        let status_line = lines.next().unwrap_or_default();
+        let mut parts = status_line.split(' ');
         let version_ok = matches!(parts.next(), Some("HTTP/1.1" | "HTTP/1.0"));
         let code_ok = parts.next() == Some("200");
         if !(version_ok && code_ok) {
-            let safe_status: String = status_line
-                .chars()
-                .filter(|c| !c.is_control() && !crate::is_invisible_format(*c))
-                .take(128)
-                .collect();
+            let safe_status = sanitize_status_line(status_line);
             return Err(RelayError::Io(format!(
                 "HTTP CONNECT rejected: {safe_status}"
             )));
+        }
+        for hdr_line in lines {
+            if hdr_line.is_empty() {
+                break;
+            }
+            if let Some((name, val)) = hdr_line.split_once(':') {
+                let name_low = name.trim().to_ascii_lowercase();
+                if name_low == "transfer-encoding" {
+                    return Err(RelayError::Io(
+                        "HTTP CONNECT 200 response must not carry Transfer-Encoding".to_owned(),
+                    ));
+                }
+                if name_low == "content-length" && val.trim() != "0" {
+                    return Err(RelayError::Io(
+                        "HTTP CONNECT 200 response must not carry non-zero Content-Length"
+                            .to_owned(),
+                    ));
+                }
+            }
         }
         Ok(stream)
     })
@@ -200,9 +216,9 @@ pub async fn connect_via_socks5_domain(
     target_port: u16,
 ) -> Result<TcpStream, RelayError> {
     check_egress(egress)?;
-    if proxy_addr.port() == 0 {
+    if proxy_addr.port() == 0 || proxy_addr.ip().is_unspecified() {
         return Err(RelayError::ConfigInvalid {
-            detail: "SOCKS5 proxy port must be non-zero".to_owned(),
+            detail: "SOCKS5 proxy address must be specified with non-zero port".to_owned(),
         });
     }
     if target_host.starts_with('[') {
@@ -250,10 +266,10 @@ pub async fn connect_via_socks5_domain(
             .read_exact(&mut reply)
             .await
             .map_err(|e| RelayError::Io(e.to_string()))?;
-        if reply[0] != 0x05 || reply[1] != 0x00 {
+        if reply[0] != 0x05 || reply[1] != 0x00 || reply[2] != 0x00 {
             return Err(RelayError::Io(format!(
-                "SOCKS5 CONNECT rejected with code {}",
-                reply[1]
+                "SOCKS5 CONNECT rejected with status {} rsv {}",
+                reply[1], reply[2]
             )));
         }
 
@@ -278,6 +294,11 @@ pub async fn connect_via_socks5_domain(
                     .read_exact(&mut len)
                     .await
                     .map_err(|e| RelayError::Io(e.to_string()))?;
+                if len[0] == 0 {
+                    return Err(RelayError::Io(
+                        "SOCKS5 reply has empty ATYP=0x03 domain".to_owned(),
+                    ));
+                }
                 let mut rest = vec![0u8; usize::from(len[0]) + 2];
                 stream
                     .read_exact(&mut rest)
@@ -295,4 +316,84 @@ pub async fn connect_via_socks5_domain(
     })
     .await
     .map_err(|_| RelayError::Io("SOCKS5 proxy CONNECT timed out".to_owned()))?
+}
+
+fn sanitize_status_line(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(128));
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    for next in chars.by_ref() {
+                        if !('\x20'..='\x2F').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                if !ch.is_control() && !crate::is_invisible_format(ch) {
+                    out.push(ch);
+                    if out.chars().count() >= 128 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod proxy_hardening_tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    #[tokio::test]
+    async fn rejects_unspecified_proxy_addrs_and_strips_ansi_from_status() {
+        let unspec = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080);
+        assert!(
+            connect_via_http_proxy(EgressTier::InternetRelay, unspec, "example.com", 443)
+                .await
+                .is_err()
+        );
+        assert!(
+            connect_via_socks5_domain(EgressTier::InternetRelay, unspec, "example.com", 443)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            sanitize_status_line("HTTP/1.1 403 \x1b[31mDenied\x1b[0m"),
+            "HTTP/1.1 403 Denied"
+        );
+    }
 }
