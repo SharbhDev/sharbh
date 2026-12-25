@@ -13,6 +13,10 @@ static jbyteArray copy_and_free(JNIEnv *env, uint8_t *ptr, size_t len) {
         }
         return (*env)->NewByteArray(env, 0);
     }
+    if (len > (size_t)INT32_MAX) {
+        srx_mobile_free_buf(ptr, len);
+        return NULL;
+    }
     jbyteArray out = (*env)->NewByteArray(env, (jsize)len);
     if (out != NULL) {
         (*env)->SetByteArrayRegion(env, out, 0, (jsize)len, (const jbyte *)ptr);
@@ -51,7 +55,13 @@ Java_dev_sharbh_app_ffi_SrxMobileBridge_nativeSendFrame(
 ) {
     (void)clazz;
     jsize in_len = payload != NULL ? (*env)->GetArrayLength(env, payload) : 0;
+    if (in_len < 0) {
+        return NULL;
+    }
     jbyte *in_bytes = (in_len > 0) ? (*env)->GetByteArrayElements(env, payload, NULL) : NULL;
+    if (in_len > 0 && in_bytes == NULL) {
+        return NULL;
+    }
 
     uint8_t *out_ptr = NULL;
     size_t out_len = 0;
@@ -100,6 +110,9 @@ Java_dev_sharbh_app_ffi_SrxMobileBridge_nativeLifecycle(
 ) {
     (void)env;
     (void)clazz;
+    if (phase < 0 || phase > 255) {
+        return (jint)SRX_MOBILE_ERR_INVALID_ARG;
+    }
     return (jint)srx_mobile_lifecycle((uint64_t)handle, (uint8_t)phase);
 }
 
