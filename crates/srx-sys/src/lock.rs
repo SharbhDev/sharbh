@@ -2,8 +2,26 @@
 
 use crate::{FileLock, SysError};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Component, PathBuf};
 use std::sync::Mutex;
+
+const MAX_LOCK_PATH_BYTES: usize = 4_096;
+const MAX_HELD_LOCKS: usize = 4_096;
+
+fn is_extended_invisible(ch: char) -> bool {
+    crate::is_bidi_or_invisible(ch)
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
 
 #[cfg(unix)]
 type HeldLock = std::os::fd::OwnedFd;
@@ -61,21 +79,36 @@ impl Drop for AdvisoryFileLock {
 impl FileLock for AdvisoryFileLock {
     fn try_lock_exclusive(&self, path: &str) -> Result<bool, SysError> {
         if path.is_empty()
+            || path.len() > MAX_LOCK_PATH_BYTES
+            || path.trim() != path
             || path
                 .chars()
-                .any(|c| c.is_control() || crate::is_bidi_or_invisible(c))
+                .any(|c| c.is_control() || is_extended_invisible(c))
         {
             return Err(SysError::PathTraversal(
-                "lock path is empty or contains control/BiDi/invisible chars".to_owned(),
+                "lock path is empty, untrimmed, oversized, or contains control/BiDi/invisible chars"
+                    .to_owned(),
             ));
         }
         let key = PathBuf::from(path);
+        if key.components().any(|c| matches!(c, Component::ParentDir))
+            || path.split(['/', '\\']).any(|seg| seg == "..")
+        {
+            return Err(SysError::PathTraversal(
+                "lock path must not contain parent directory traversal".to_owned(),
+            ));
+        }
         let mut guard = self
             .held
             .lock()
             .map_err(|_| SysError::Io("lock table poisoned".to_owned()))?;
         if guard.contains_key(&key) {
             return Ok(false);
+        }
+        if guard.len() >= MAX_HELD_LOCKS {
+            return Err(SysError::Io(format!(
+                "held lock table cap ({MAX_HELD_LOCKS}) reached"
+            )));
         }
 
         if let Some(parent) = key.parent()
@@ -240,5 +273,32 @@ mod tests {
 
         drop(inherited_fd);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod path_validation_tests {
+    use super::*;
+
+    #[test]
+    fn try_lock_exclusive_rejects_traversal_untrimmed_oversized_and_unicode_tag_paths() {
+        let locker = AdvisoryFileLock::new();
+        let huge = format!("/tmp/{}", "a".repeat(MAX_LOCK_PATH_BYTES));
+        for bad in [
+            "../evil.lock",
+            "dir\\..\\evil.lock",
+            " /tmp/a.lock",
+            "/tmp/a.lock ",
+            "/tmp/a\u{E0041}.lock",
+            huge.as_str(),
+        ] {
+            assert!(
+                matches!(
+                    locker.try_lock_exclusive(bad),
+                    Err(SysError::PathTraversal(_))
+                ),
+                "expected PathTraversal for {bad:?}"
+            );
+        }
     }
 }
