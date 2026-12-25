@@ -84,7 +84,7 @@ impl SrxdWorkerClient {
     pub async fn connect(
         worker_sock: &Path,
     ) -> Result<(Self, mpsc::Receiver<WorkerFrame>), LlmError> {
-        use std::os::unix::fs::FileTypeExt;
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
         use std::path::Component;
         if worker_sock.as_os_str().is_empty()
             || worker_sock
@@ -93,13 +93,29 @@ impl SrxdWorkerClient {
             || worker_sock
                 .to_string_lossy()
                 .chars()
-                .any(|c| c.is_control() || crate::http::is_bidi_override(c))
+                .any(|c| c.is_control() || is_invisible_format(c))
         {
             return Err(LlmError::TransportFailed {
-                detail:
-                    "worker_sock path is empty or contains traversal, control, or bidi characters"
-                        .to_owned(),
+                detail: "worker_sock path is empty or contains traversal, control, or invisible characters"
+                    .to_owned(),
             });
+        }
+        if let Some(parent) = worker_sock.parent() {
+            for ancestor in parent.ancestors() {
+                if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+                    continue;
+                }
+                if let Ok(ameta) = std::fs::symlink_metadata(ancestor)
+                    && ameta.file_type().is_symlink()
+                {
+                    return Err(LlmError::TransportFailed {
+                        detail: format!(
+                            "worker socket ancestor {} must not be a symlink",
+                            ancestor.display()
+                        ),
+                    });
+                }
+            }
         }
         let meta =
             std::fs::symlink_metadata(worker_sock).map_err(|e| LlmError::TransportFailed {
@@ -109,6 +125,14 @@ impl SrxdWorkerClient {
             return Err(LlmError::TransportFailed {
                 detail: format!(
                     "worker socket {} must be a non-symlink unix socket",
+                    worker_sock.display()
+                ),
+            });
+        }
+        if (meta.permissions().mode() & 0o077) != 0 {
+            return Err(LlmError::TransportFailed {
+                detail: format!(
+                    "worker socket {} must not be group or world accessible",
                     worker_sock.display()
                 ),
             });
@@ -268,6 +292,7 @@ impl SrxdWorkerClient {
             detail: format!("encode rpc: {e}"),
         })?;
         let ext_bytes = encode_req_id(req_id);
+        validate_outbound_frame_budget(&body_bytes, &ext_bytes)?;
         let (tx, rx) = oneshot::channel();
         {
             let mut g = self.pending.lock().map_err(|_| LlmError::TransportFailed {
@@ -324,6 +349,7 @@ impl SrxdWorkerClient {
             detail: format!("encode worker infer: {e}"),
         })?;
         let ext_bytes = encode_req_id(pipe_req_id);
+        validate_outbound_frame_budget(&body_bytes, &ext_bytes)?;
         let (tx, rx) = mpsc::channel(64);
         {
             let mut g = self
@@ -376,14 +402,61 @@ impl SrxdWorkerClient {
 }
 
 /// Extracts `EXT_TAG_REQ_ID` if present in `ext_bytes`.
+const fn is_invisible_format(ch: char) -> bool {
+    crate::http::is_bidi_override(ch)
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{2028}'..='\u{2029}'
+                | '\u{2060}'..='\u{2065}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn validate_outbound_frame_budget(body_bytes: &[u8], ext_bytes: &[u8]) -> Result<(), LlmError> {
+    let est = FRAME_HEADER_LEN
+        .saturating_add(body_bytes.len())
+        .saturating_add(ext_bytes.len());
+    if est > MAX_FRAME_BYTES {
+        return Err(LlmError::TransportFailed {
+            detail: format!("outbound worker RPC exceeds {MAX_FRAME_BYTES} byte frame limit"),
+        });
+    }
+    Ok(())
+}
+
 pub fn extract_req_id(ext_bytes: &[u8]) -> Option<u64> {
     if ext_bytes.is_empty() {
         return None;
     }
     let entries = decode_ext_tlv(ext_bytes, &[EXT_TAG_REQ_ID]).ok()?;
     let entry = entries.into_iter().find(|e| e.tag == EXT_TAG_REQ_ID)?;
+    if entry.flags != 0 {
+        return None;
+    }
     let arr: [u8; 8] = entry.value.as_slice().try_into().ok()?;
-    Some(u64::from_le_bytes(arr))
+    let id = u64::from_le_bytes(arr);
+    (id != 0).then_some(id)
 }
 
 /// Encodes `EXT_TAG_REQ_ID` into `RpcEnvelope::ext_bytes`.
@@ -487,4 +560,28 @@ fn fresh_nonce() -> [u8; 32] {
         out[0] = 1;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_req_id_rejects_zero_and_nonzero_flags() {
+        assert_eq!(extract_req_id(&encode_req_id(42)), Some(42));
+        assert_eq!(extract_req_id(&encode_req_id(0)), None);
+        let flagged = encode_ext_tlv(&[ExtTlvEntry {
+            tag: EXT_TAG_REQ_ID,
+            flags: 1,
+            value: 7u64.to_le_bytes().to_vec(),
+        }])
+        .unwrap_or_default();
+        assert_eq!(extract_req_id(&flagged), None);
+    }
+
+    #[test]
+    fn outbound_frame_budget_rejects_oversized_payload() {
+        assert!(validate_outbound_frame_budget(&[0u8; 64], &[]).is_ok());
+        assert!(validate_outbound_frame_budget(&vec![0u8; MAX_FRAME_BYTES], &[]).is_err());
+    }
 }
