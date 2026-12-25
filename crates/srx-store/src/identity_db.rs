@@ -11,6 +11,11 @@ use std::sync::Mutex;
 
 /// Schema version (`PRAGMA user_version`) for `srx-identity.db`.
 pub const IDENTITY_V1_USER_VERSION: u32 = 1;
+const MAX_IDENTITY_KEY_BYTES: usize = 8_192;
+const MAX_ID_LOG_PARENTS: usize = 64;
+const MAX_ID_LOG_PAYLOAD_BYTES: usize = 65_536;
+const MAX_VAULT_WRAPS_PER_EPOCH: usize = 256;
+const MAX_DEK_STANZA_BYTES: usize = 16_384;
 
 /// Non-rewindable `STRICT` DDL for `srx-identity.db` (`4` tables, `2` `ABORT` triggers).
 pub const IDENTITY_V1_DDL: &str = r#"
@@ -145,9 +150,24 @@ impl IdentityStore {
 
     /// Initializes the single `identity_root` row if absent; rejects conflicting roots.
     pub fn init_root(&self, row: &IdentityRootRow) -> Result<(), KernelError> {
-        if row.genesis_pk.is_empty() {
+        if row.srx_id == [0u8; 32] {
             return Err(KernelError::Storage(
-                "identity genesis_pk must not be empty".to_owned(),
+                "identity srx_id must not be all-zero".to_owned(),
+            ));
+        }
+        if row.pk_rec_x25519 == [0u8; 32] {
+            return Err(KernelError::Storage(
+                "identity pk_rec_x25519 must not be all-zero".to_owned(),
+            ));
+        }
+        if row.min_envelope_ver == 0 {
+            return Err(KernelError::Storage(
+                "identity min_envelope_ver must be at least 1".to_owned(),
+            ));
+        }
+        if row.genesis_pk.is_empty() || row.genesis_pk.len() > MAX_IDENTITY_KEY_BYTES {
+            return Err(KernelError::Storage(
+                "identity genesis_pk length out of bounds".to_owned(),
             ));
         }
         let conn = self.lock()?;
@@ -220,6 +240,31 @@ impl IdentityStore {
 
     /// Appends one signed entry to `id_log_entries` (idempotent on exact duplicate hash).
     pub fn append_id_log(&self, entry: &IdLogEntry) -> Result<(), KernelError> {
+        if entry.entry_hash == [0u8; 32] {
+            return Err(KernelError::Storage(
+                "id_log entry_hash must not be all-zero".to_owned(),
+            ));
+        }
+        if entry.parent_hashes.len() > MAX_ID_LOG_PARENTS {
+            return Err(KernelError::Storage(
+                "id_log parent_hashes exceeds limit".to_owned(),
+            ));
+        }
+        if entry.signer_pk.is_empty() || entry.signer_pk.len() > MAX_IDENTITY_KEY_BYTES {
+            return Err(KernelError::Storage(
+                "id_log signer_pk length out of bounds".to_owned(),
+            ));
+        }
+        if entry.sig.is_empty() || entry.sig.len() > MAX_IDENTITY_KEY_BYTES {
+            return Err(KernelError::Storage(
+                "id_log signature length out of bounds".to_owned(),
+            ));
+        }
+        if entry.payload_jcs.len() > MAX_ID_LOG_PAYLOAD_BYTES {
+            return Err(KernelError::Storage(
+                "id_log payload_jcs exceeds size cap".to_owned(),
+            ));
+        }
         let parent_hashes_hex: Vec<String> =
             entry.parent_hashes.iter().map(encode_hex_32).collect();
         let parent_hashes_jcs = serde_json::to_string(&parent_hashes_hex)
@@ -370,6 +415,38 @@ impl IdentityStore {
         updated_ns: i64,
         wraps: &[([u8; 32], Vec<u8>)],
     ) -> Result<(), KernelError> {
+        if new_epoch == 0 {
+            return Err(KernelError::Storage(
+                "vault new_epoch must be greater than zero".to_owned(),
+            ));
+        }
+        if envelope_ver == 0 {
+            return Err(KernelError::Storage(
+                "vault envelope_ver must be greater than zero".to_owned(),
+            ));
+        }
+        if last_head_hash == [0u8; 32] {
+            return Err(KernelError::Storage(
+                "vault last_head_hash must not be all-zero".to_owned(),
+            ));
+        }
+        if wraps.len() > MAX_VAULT_WRAPS_PER_EPOCH {
+            return Err(KernelError::Storage(
+                "vault wraps exceed per-epoch limit".to_owned(),
+            ));
+        }
+        for (recipient_id, stanza_bytes) in wraps {
+            if *recipient_id == [0u8; 32] {
+                return Err(KernelError::Storage(
+                    "vault wrap recipient_id must not be all-zero".to_owned(),
+                ));
+            }
+            if stanza_bytes.is_empty() || stanza_bytes.len() > MAX_DEK_STANZA_BYTES {
+                return Err(KernelError::Storage(
+                    "vault wrap stanza_bytes length out of bounds".to_owned(),
+                ));
+            }
+        }
         let new_epoch_i64 = i64::try_from(new_epoch)
             .map_err(|_| KernelError::Storage("vault_epoch overflows i64".to_owned()))?;
         let mut conn = self.lock()?;
@@ -574,5 +651,96 @@ fn nibble(b: u8) -> Result<u8, KernelError> {
         b'a'..=b'f' => Ok(b - b'a' + 10),
         b'A'..=b'F' => Ok(b - b'A' + 10),
         _ => Err(KernelError::Storage("invalid hex digit".to_owned())),
+    }
+}
+
+#[cfg(test)]
+mod identity_db_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn identity_store_rejects_zero_keys_zero_epochs_and_oversized_payloads() {
+        let store =
+            IdentityStore::open_in_memory().unwrap_or_else(|e| panic!("open_in_memory: {e}"));
+
+        assert!(
+            store
+                .init_root(&IdentityRootRow {
+                    srx_id: [0u8; 32],
+                    genesis_pk: vec![1u8; 32],
+                    pk_rec_x25519: [2u8; 32],
+                    min_envelope_ver: 1,
+                    created_ns: 1,
+                })
+                .is_err()
+        );
+        assert!(
+            store
+                .init_root(&IdentityRootRow {
+                    srx_id: [1u8; 32],
+                    genesis_pk: vec![1u8; 32],
+                    pk_rec_x25519: [0u8; 32],
+                    min_envelope_ver: 1,
+                    created_ns: 1,
+                })
+                .is_err()
+        );
+        assert!(
+            store
+                .init_root(&IdentityRootRow {
+                    srx_id: [1u8; 32],
+                    genesis_pk: vec![1u8; 32],
+                    pk_rec_x25519: [2u8; 32],
+                    min_envelope_ver: 0,
+                    created_ns: 1,
+                })
+                .is_err()
+        );
+
+        let bad_entry = IdLogEntry {
+            entry_hash: [0u8; 32],
+            parent_hashes: vec![],
+            kind: IdLogKind::Genesis,
+            signer_role: SignerRole::OfflineRoot,
+            signer_pk: vec![1u8; 32],
+            payload_jcs: "{}".to_owned(),
+            sig: vec![2u8; 64],
+        };
+        assert!(store.append_id_log(&bad_entry).is_err());
+
+        let mut empty_sig = bad_entry;
+        empty_sig.entry_hash = [7u8; 32];
+        empty_sig.sig = Vec::new();
+        assert!(store.append_id_log(&empty_sig).is_err());
+
+        assert!(
+            store
+                .rotate_vault_epoch(VaultId::AppearanceWallboard, 0, 1, [1u8; 32], 1, &[])
+                .is_err()
+        );
+        assert!(
+            store
+                .rotate_vault_epoch(
+                    VaultId::AppearanceWallboard,
+                    1,
+                    1,
+                    [1u8; 32],
+                    1,
+                    &[([0u8; 32], vec![1])],
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .rotate_vault_epoch(
+                    VaultId::AppearanceWallboard,
+                    1,
+                    1,
+                    [1u8; 32],
+                    1,
+                    &[([2u8; 32], Vec::new())],
+                )
+                .is_err()
+        );
     }
 }
