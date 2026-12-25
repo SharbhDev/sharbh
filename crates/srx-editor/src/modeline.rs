@@ -42,6 +42,7 @@ fn is_invisible_or_control_modeline(c: char) -> bool {
                 | '\u{FEFF}'
                 | '\u{FFA0}'
                 | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -218,7 +219,15 @@ pub fn parse_and_expand_snippet(template: &str) -> ZedExpandedSnippet {
                 let mut j = i + 1;
                 let mut num_str = String::new();
                 while j < chars.len() && chars[j].1.is_ascii_digit() {
-                    num_str.push(chars[j].1);
+                    if num_str.len() < 10 {
+                        num_str.push(chars[j].1);
+                    } else {
+                        num_str.clear();
+                        while j < chars.len() && chars[j].1.is_ascii_digit() {
+                            j += 1;
+                        }
+                        break;
+                    }
                     j += 1;
                 }
                 if let Ok(index) = num_str.parse::<u32>() {
@@ -482,7 +491,11 @@ fn parse_emacs_modeline(line: &str, out: &mut ModelineSettings) -> bool {
 }
 
 fn parse_strict_tab_size(val: &str) -> Option<usize> {
-    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+    if val.is_empty()
+        || val.len() > 2
+        || val.starts_with('0')
+        || !val.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     let n = val.parse::<usize>().ok()?;
@@ -561,6 +574,13 @@ fn sanitize_lang_token(raw: &str) -> Option<String> {
     if trimmed.is_empty() || trimmed.len() > 32 {
         return None;
     }
+    if !trimmed
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic())
+    {
+        return None;
+    }
     if trimmed
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'+' | b'#'))
@@ -568,5 +588,25 @@ fn sanitize_lang_token(raw: &str) -> Option<String> {
         Some(trimmed.to_ascii_lowercase())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modeline_rejects_unicode_tags_leading_zero_tabs_and_flag_like_languages() {
+        let tagged = parse_modeline(&["// vim: ts=4 et\u{E0001}"], &[]);
+        assert_eq!(tagged, ModelineSettings::default());
+
+        let padded_tab = parse_modeline(&["// vim: ts=0004 ft=--exec"], &[]);
+        assert_eq!(padded_tab.tab_size, None);
+        assert_eq!(padded_tab.language, None);
+
+        let valid = parse_modeline(&["// vim: ts=4 ft=c++ et"], &[]);
+        assert_eq!(valid.tab_size, Some(4));
+        assert_eq!(valid.language.as_deref(), Some("c++"));
+        assert_eq!(valid.hard_tabs, Some(false));
     }
 }
