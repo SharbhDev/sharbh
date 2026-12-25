@@ -121,6 +121,11 @@ fn encode_frame_payload(
     payload: &[u8],
     handshake: bool,
 ) -> Result<Vec<u8>, ProtoError> {
+    if (handshake && flags.contains(FrameFlags::SHM_REF))
+        || flags.contains(FrameFlags::SHM_REF | FrameFlags::WORKER_LARGE_INLINE)
+    {
+        return Err(ProtoError::ReservedFlagsSet(flags.bits()));
+    }
     if flags.contains(FrameFlags::WORKER_LARGE_INLINE) {
         if handshake {
             return Err(ProtoError::ReservedFlagsSet(flags.bits()));
@@ -232,6 +237,11 @@ pub fn decode_frame_header(
     let calc_hdr_crc = compute_header_crc32(&header_bytes[..24]);
     if stored_hdr_crc != calc_hdr_crc {
         return Err(ProtoError::HeaderChecksumMismatch);
+    }
+    if (handshake && flags.contains(FrameFlags::SHM_REF))
+        || flags.contains(FrameFlags::SHM_REF | FrameFlags::WORKER_LARGE_INLINE)
+    {
+        return Err(ProtoError::ReservedFlagsSet(flags.bits()));
     }
     if flags.contains(FrameFlags::WORKER_LARGE_INLINE) {
         if handshake {
@@ -457,6 +467,9 @@ impl SwarmTraceExt {
     pub fn from_tlv_entries(entries: &[ExtTlvEntry]) -> Result<Self, ProtoError> {
         let mut out = Self::default();
         for entry in entries {
+            if (entry.flags & !EXT_TLV_MUST_UNDERSTAND) != 0 {
+                return Err(ProtoError::Codec("unknown extension TLV flags".into()));
+            }
             match entry.tag {
                 EXT_TAG_TRACE_ID => {
                     if out.trace_id.is_some() {
@@ -466,6 +479,11 @@ impl SwarmTraceExt {
                         entry.value.as_slice().try_into().map_err(|_| {
                             ProtoError::Codec("trace_id TLV must be 16 bytes".into())
                         })?;
+                    if bytes == [0u8; 16] {
+                        return Err(ProtoError::Codec(
+                            "trace_id TLV must not be all-zero".into(),
+                        ));
+                    }
                     out.trace_id = Some(bytes);
                 }
                 EXT_TAG_PARENT_SPAN_ID => {
@@ -475,6 +493,11 @@ impl SwarmTraceExt {
                     let bytes: [u8; 8] = entry.value.as_slice().try_into().map_err(|_| {
                         ProtoError::Codec("parent_span_id TLV must be 8 bytes".into())
                     })?;
+                    if bytes == [0u8; 8] {
+                        return Err(ProtoError::Codec(
+                            "parent_span_id TLV must not be all-zero".into(),
+                        ));
+                    }
                     out.parent_span_id = Some(bytes);
                 }
                 EXT_TAG_CAMPAIGN_ID => {
@@ -484,6 +507,11 @@ impl SwarmTraceExt {
                     let bytes: [u8; 16] = entry.value.as_slice().try_into().map_err(|_| {
                         ProtoError::Codec("campaign_id TLV must be 16 bytes".into())
                     })?;
+                    if bytes == [0u8; 16] {
+                        return Err(ProtoError::Codec(
+                            "campaign_id TLV must not be all-zero".into(),
+                        ));
+                    }
                     out.campaign_id = Some(bytes);
                 }
                 EXT_TAG_RUN_ID => {
@@ -495,6 +523,9 @@ impl SwarmTraceExt {
                         .as_slice()
                         .try_into()
                         .map_err(|_| ProtoError::Codec("run_id TLV must be 16 bytes".into()))?;
+                    if bytes == [0u8; 16] {
+                        return Err(ProtoError::Codec("run_id TLV must not be all-zero".into()));
+                    }
                     out.run_id = Some(bytes);
                 }
                 _ => {}
@@ -692,3 +723,66 @@ macro_rules! fixed_bytes_serde {
 
 fixed_bytes_serde!(fixed_bytes_48, 48);
 fixed_bytes_serde!(fixed_bytes_64, 64);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ProtoVersion;
+
+    #[test]
+    fn rejects_conflicting_shm_worker_flags_and_handshake_shm_flag() {
+        let env = RpcEnvelope {
+            proto_version: ProtoVersion::CURRENT,
+            kind: 1,
+            body_bytes: Vec::new(),
+            ext_bytes: Vec::new(),
+        };
+        assert!(matches!(
+            encode_frame(
+                SocketPlane::Worker,
+                FrameFlags::SHM_REF | FrameFlags::WORKER_LARGE_INLINE,
+                0,
+                &env,
+                false,
+            ),
+            Err(ProtoError::ReservedFlagsSet(_))
+        ));
+        assert!(matches!(
+            encode_frame(SocketPlane::Client, FrameFlags::SHM_REF, 0, &env, true),
+            Err(ProtoError::ReservedFlagsSet(_))
+        ));
+    }
+
+    #[test]
+    fn swarm_trace_ext_rejects_all_zero_ids_and_unknown_tlv_flags() {
+        let zero_trace = [ExtTlvEntry {
+            tag: EXT_TAG_TRACE_ID,
+            flags: 0,
+            value: [0u8; 16].to_vec(),
+        }];
+        assert!(matches!(
+            SwarmTraceExt::from_tlv_entries(&zero_trace),
+            Err(ProtoError::Codec(_))
+        ));
+
+        let zero_span = [ExtTlvEntry {
+            tag: EXT_TAG_PARENT_SPAN_ID,
+            flags: 0,
+            value: [0u8; 8].to_vec(),
+        }];
+        assert!(matches!(
+            SwarmTraceExt::from_tlv_entries(&zero_span),
+            Err(ProtoError::Codec(_))
+        ));
+
+        let bad_flag = [ExtTlvEntry {
+            tag: EXT_TAG_RUN_ID,
+            flags: 0x02,
+            value: [1u8; 16].to_vec(),
+        }];
+        assert!(matches!(
+            SwarmTraceExt::from_tlv_entries(&bad_flag),
+            Err(ProtoError::Codec(_))
+        ));
+    }
+}
