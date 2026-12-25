@@ -61,8 +61,7 @@ fn is_pdf_name_delimiter(b: u8) -> bool {
         )
 }
 
-fn find_forbidden_pdf_action(text: &str) -> Option<&'static str> {
-    let bytes = text.as_bytes();
+fn find_forbidden_pdf_action(bytes: &[u8]) -> Option<&'static str> {
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] != b'/' {
@@ -126,8 +125,48 @@ pub struct PdfPreviewOutput {
     pub rendered_page: PdfPageVisual,
 }
 
+fn strip_ansi_sequences(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    let is_osc = chars.peek() == Some(&']');
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if is_osc && c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn scrub_bounded(raw: &str, max_bytes: usize) -> String {
-    let cleaned: String = raw
+    let no_ansi = strip_ansi_sequences(raw);
+    let cleaned: String = no_ansi
         .chars()
         .filter(|c| (!c.is_control() || *c == ' ') && !crate::is_invisible_format(*c))
         .collect();
@@ -174,7 +213,10 @@ fn extract_pdf_title(text: &str) -> String {
         if let Some(inner) = rest.strip_prefix('(')
             && let Some(end) = find_unescaped_close_paren(inner)
         {
-            return scrub_bounded(&inner[..end], 128);
+            let title = scrub_bounded(&inner[..end], 128);
+            if !title.is_empty() {
+                return title;
+            }
         }
     }
     "Untitled PDF".to_owned()
@@ -185,7 +227,12 @@ fn count_pdf_pages(text: &str) -> usize {
     let mut cursor = text;
     while let Some(pos) = cursor.find("/Type") {
         let rest = cursor[pos + 5..].trim_start();
-        if rest.starts_with("/Page") && !rest.starts_with("/Pages") {
+        if let Some(after) = rest.strip_prefix("/Page")
+            && after
+                .as_bytes()
+                .first()
+                .is_none_or(|&b| is_pdf_name_delimiter(b))
+        {
             count = count.saturating_add(1);
         }
         cursor = &cursor[pos + 5..];
@@ -509,8 +556,7 @@ fn scan_pdf_streams(pdf_bytes: &[u8]) -> Result<(), WebviewError> {
                     "decompressed PDF streams exceed {MAX_PDF_TOTAL_DECOMPRESSED_BYTES} B cap"
                 )));
             }
-            let decoded_text = String::from_utf8_lossy(&cur);
-            if let Some(forbidden) = find_forbidden_pdf_action(&decoded_text) {
+            if let Some(forbidden) = find_forbidden_pdf_action(&cur) {
                 return Err(WebviewError::PdfRejected(format!(
                     "active directive {forbidden} is forbidden inside stream"
                 )));
@@ -558,13 +604,13 @@ pub fn render_pdf_visual_preview(
             "malformed PDF version header".to_owned(),
         ));
     }
-    let lossy = String::from_utf8_lossy(pdf_bytes);
-    if let Some(forbidden) = find_forbidden_pdf_action(&lossy) {
+    if let Some(forbidden) = find_forbidden_pdf_action(pdf_bytes) {
         return Err(WebviewError::PdfRejected(format!(
             "active directive {forbidden} is forbidden"
         )));
     }
     scan_pdf_streams(pdf_bytes)?;
+    let lossy = String::from_utf8_lossy(pdf_bytes);
     let page_count = count_pdf_pages(&lossy);
     if page_count > MAX_PDF_PAGES {
         return Err(WebviewError::PdfRejected(format!(
@@ -591,4 +637,24 @@ pub fn render_pdf_visual_preview(
             text_excerpt,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdf_preview_strips_ansi_split_secrets_and_ignores_page_mode_tokens()
+    -> Result<(), WebviewError> {
+        let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Type /PageMode /Type /Page /Title (\x1b[31m\u{200B}) >> (ghp_\x1b[31m1234567890abcdefghijklmnop) endobj";
+        let out = render_pdf_visual_preview(pdf.as_bytes(), 0, 32, 32)?;
+        assert_eq!(out.page_count, 1);
+        assert_eq!(out.title, "Untitled PDF");
+        assert!(!out.rendered_page.text_excerpt.contains("ghp_"));
+        assert!(!out.rendered_page.text_excerpt.contains("[31m"));
+
+        let raw_bad = b"%PDF-1.7\n\xff/Java#53cript (alert)\n";
+        assert!(render_pdf_visual_preview(raw_bad, 0, 32, 32).is_err());
+        Ok(())
+    }
 }
