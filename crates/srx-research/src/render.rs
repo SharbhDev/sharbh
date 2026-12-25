@@ -27,14 +27,25 @@ pub fn render_all(catalog: &Catalog, version: &str) -> RenderedViews {
     RenderedViews { files }
 }
 
+fn is_line_separator(c: char) -> bool {
+    matches!(c, '\r' | '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+}
+
 fn validate_rendered_rel_path(rel: &str) -> Result<(), String> {
     if !rel.starts_with("research/")
-        || rel
-            .chars()
-            .any(|c| c == '\0' || c.is_control() || crate::fetch::is_invisible_format(c))
+        || rel.contains('\\')
+        || rel.chars().any(|c| {
+            c == '\0'
+                || c.is_control()
+                || is_line_separator(c)
+                || crate::fetch::is_invisible_format(c)
+        })
         || !Path::new(rel)
             .components()
             .all(|c| matches!(c, Component::Normal(_)))
+        || rel
+            .split('/')
+            .any(|seg| seg.is_empty() || seg.ends_with('.') || seg.ends_with(' '))
     {
         return Err(format!("invalid rendered relative path: `{rel}`"));
     }
@@ -49,6 +60,7 @@ pub fn write_rendered_views(
     for domain in &catalog.domains {
         crate::fetch::validate_domain_slug(&domain.slug)?;
     }
+    crate::fetch::reject_if_symlink(&root.join("research"))?;
     let views = render_all(catalog, version);
     let mut written = Vec::new();
     for (rel, content) in &views.files {
@@ -103,22 +115,97 @@ fn sorted_all_papers(catalog: &Catalog) -> Vec<&PaperRecord> {
     list
 }
 
+fn sanitize_inline_code(input: &str) -> String {
+    let cleaned = crate::fetch::sanitize_terminal_text(&input.replace(is_line_separator, " "));
+    cleaned.replace('`', "'").replace('|', "\\|")
+}
+
+fn sanitize_markdown_url(raw: &str) -> String {
+    let cleaned = crate::fetch::sanitize_terminal_text(raw);
+    let trimmed = cleaned.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return "#".to_owned();
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() || is_line_separator(ch) || ch == '\\' {
+            continue;
+        }
+        match ch {
+            '(' => out.push_str("%28"),
+            ')' => out.push_str("%29"),
+            '<' => out.push_str("%3C"),
+            '>' => out.push_str("%3E"),
+            '"' => out.push_str("%22"),
+            '|' => out.push_str("%7C"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn sanitize_rel_link(raw: &str) -> String {
+    let cleaned = crate::fetch::sanitize_terminal_text(raw);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.contains("..")
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+    {
+        return "#".to_owned();
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() || is_line_separator(ch) {
+            continue;
+        }
+        match ch {
+            '(' => out.push_str("%28"),
+            ')' => out.push_str("%29"),
+            '<' => out.push_str("%3C"),
+            '>' => out.push_str("%3E"),
+            '"' => out.push_str("%22"),
+            '|' => out.push_str("%7C"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn sanitize_arxiv_id(raw: &str) -> String {
+    let cleaned = crate::fetch::sanitize_terminal_text(raw);
+    let mut out = String::with_capacity(cleaned.len());
+    for ch in cleaned.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | '/') {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn paper_id_link(p: &PaperRecord) -> String {
+    let label = sanitize_inline_code(&p.pinned_id);
     match p.channel {
         SourceChannel::Arxiv => {
-            format!("[`{}`](https://arxiv.org/abs/{})", p.pinned_id, p.pinned_id)
+            let safe_id = sanitize_arxiv_id(&p.pinned_id);
+            format!("[`{label}`](https://arxiv.org/abs/{safe_id})")
         }
-        _ => format!("[`{}`]({})", p.pinned_id, p.abs_url),
+        _ => format!("[`{label}`]({})", sanitize_markdown_url(&p.abs_url)),
     }
 }
 
 fn paper_links_cell(p: &PaperRecord) -> String {
     let primary = match p.channel {
-        SourceChannel::Arxiv => format!("[Abstract](https://arxiv.org/abs/{})", p.pinned_id),
-        _ => format!("[Source]({})", p.abs_url),
+        SourceChannel::Arxiv => {
+            let safe_id = sanitize_arxiv_id(&p.pinned_id);
+            format!("[Abstract](https://arxiv.org/abs/{safe_id})")
+        }
+        _ => format!("[Source]({})", sanitize_markdown_url(&p.abs_url)),
     };
     match &p.pdf_url {
-        Some(pdf) => format!("{primary} / [PDF]({pdf})"),
+        Some(pdf) => format!("{primary} / [PDF]({})", sanitize_markdown_url(pdf)),
         None => primary,
     }
 }
@@ -199,10 +286,14 @@ fn render_readme(catalog: &Catalog, version: &str) -> String {
         let count = catalog.papers.iter().filter(|p| p.domain == d.slug).count();
         let mut refs: Vec<String> = Vec::new();
         for s in &d.specs {
-            refs.push(format!("[`{s}`](../{s})"));
+            let label = sanitize_inline_code(s);
+            let href = sanitize_rel_link(s);
+            refs.push(format!("[`{label}`](../{href})"));
         }
         for a in &d.adrs {
-            refs.push(format!("[`{a}`](../{a})"));
+            let label = sanitize_inline_code(a);
+            let href = sanitize_rel_link(a);
+            refs.push(format!("[`{label}`](../{href})"));
         }
         let refs_joined = if refs.is_empty() {
             "—".to_owned()
@@ -430,8 +521,8 @@ fn render_domain_brief(catalog: &Catalog, domain: &DomainSpec, version: &str) ->
                 crate::fetch::sanitize_terminal_text(&c.claim),
                 crate::fetch::sanitize_terminal_text(&c.evidence),
                 crate::fetch::sanitize_terminal_text(&c.sharbh_implication),
-                c.target_artifact,
-                c.target_artifact
+                sanitize_inline_code(&c.target_artifact),
+                sanitize_rel_link(&c.target_artifact)
             );
         }
         if !p.limitations.is_empty() {
@@ -519,7 +610,7 @@ fn render_bibtex(catalog: &Catalog) -> String {
     );
     let _ = writeln!(out, "% Do not edit manually.");
     for p in papers {
-        let key = p.bibtex_key();
+        let key = sanitize_bibtex_key(&p.bibtex_key());
         let entry_type = match p.channel {
             SourceChannel::IetfRfc | SourceChannel::TechReport => "techreport",
             SourceChannel::Arxiv | SourceChannel::OpenReview => "misc",
@@ -538,7 +629,11 @@ fn render_bibtex(catalog: &Catalog) -> String {
                 }
             }
         };
-        let year = p.published.get(..4).unwrap_or("2026");
+        let year = p
+            .published
+            .get(..4)
+            .filter(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap_or("2026");
         let authors = p
             .authors
             .iter()
@@ -580,9 +675,9 @@ fn render_bibtex(catalog: &Catalog) -> String {
         if let Some(doi) = &p.doi {
             let _ = writeln!(out, "  doi = {{{}}},", escape_bibtex(doi));
         }
-        let safe_url = p
-            .abs_url
-            .replace(['\r', '\n'], "")
+        let safe_url = crate::fetch::sanitize_terminal_text(&p.abs_url)
+            .replace(is_line_separator, "")
+            .replace(['\\', '%'], "")
             .replace('{', "\\{")
             .replace('}', "\\}");
         let _ = writeln!(out, "  url = {{{safe_url}}}");
@@ -591,18 +686,33 @@ fn render_bibtex(catalog: &Catalog) -> String {
     out
 }
 
+fn sanitize_bibtex_key(raw: &str) -> String {
+    let cleaned = crate::fetch::sanitize_terminal_text(raw);
+    let mut out = String::with_capacity(cleaned.len());
+    for ch in cleaned.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | ':') {
+            out.push(ch);
+        }
+    }
+    if out.is_empty() {
+        "entry".to_owned()
+    } else {
+        out
+    }
+}
+
 fn sanitize_table(input: &str) -> String {
-    let cleaned = crate::fetch::sanitize_terminal_text(&input.replace(['\r', '\n'], " "));
+    let cleaned = crate::fetch::sanitize_terminal_text(&input.replace(is_line_separator, " "));
     cleaned.replace('|', "\\|")
 }
 
 fn sanitize_mermaid(input: &str) -> String {
-    let cleaned = crate::fetch::sanitize_terminal_text(&input.replace(['\r', '\n'], " "));
+    let cleaned = crate::fetch::sanitize_terminal_text(&input.replace(is_line_separator, " "));
     let mut out = String::with_capacity(cleaned.len());
     for ch in cleaned.chars() {
         match ch {
             '"' => out.push('\''),
-            '<' | '>' => {}
+            '<' | '>' | '`' => {}
             c => out.push(c),
         }
     }
@@ -610,7 +720,7 @@ fn sanitize_mermaid(input: &str) -> String {
 }
 
 fn escape_bibtex(input: &str) -> String {
-    let cleaned = crate::fetch::sanitize_terminal_text(&input.replace(['\r', '\n'], " "));
+    let cleaned = crate::fetch::sanitize_terminal_text(&input.replace(is_line_separator, " "));
     cleaned
         .replace('\\', "")
         .replace('{', "\\{")
@@ -619,4 +729,100 @@ fn escape_bibtex(input: &str) -> String {
         .replace('%', "\\%")
         .replace('_', "\\_")
         .replace('#', "\\#")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        Adjudication, CATALOG_SCHEMA, ClaimCard, GradeConfidence, Liveness, SharbhRelation,
+        TrustTier,
+    };
+
+    #[test]
+    fn sanitize_markdown_url_blocks_schemes_and_encodes_delimiters() {
+        assert_eq!(sanitize_markdown_url("javascript:alert(1)"), "#");
+        assert_eq!(sanitize_markdown_url("data:text/html,hi"), "#");
+        assert_eq!(
+            sanitize_markdown_url("https://example.org/p(1)|x\u{2028}y"),
+            "https://example.org/p%281%29%7Cxy"
+        );
+        assert_eq!(sanitize_rel_link("../etc/passwd"), "#");
+        assert_eq!(sanitize_rel_link("specs/a(1).md"), "specs/a%281%29.md");
+    }
+
+    #[test]
+    fn sanitize_mermaid_and_bibtex_block_fence_and_brace_breakouts() {
+        assert!(!sanitize_mermaid("ok```\u{2028}evil").contains('`'));
+        assert!(!sanitize_mermaid("ok\u{2028}line").contains('\u{2028}'));
+        assert_eq!(sanitize_bibtex_key("k,evil}\n"), "kevil");
+        assert_eq!(sanitize_bibtex_key("!!!"), "entry");
+    }
+
+    #[test]
+    fn render_all_sanitizes_urls_years_and_claims() {
+        let paper = PaperRecord {
+            canonical_id: "doi:10.1/test".to_owned(),
+            pinned_id: "10.1/test`bad".to_owned(),
+            channel: SourceChannel::Doi,
+            title: "Safe Title".to_owned(),
+            authors: vec!["Alice".to_owned()],
+            published: "20}x-01-01".to_owned(),
+            venue: "Conf".to_owned(),
+            peer_reviewed: true,
+            primary_category: String::new(),
+            abs_url: "https://example.org/a)b\\".to_owned(),
+            pdf_url: Some("javascript:alert(1)".to_owned()),
+            doi: None,
+            code_url: None,
+            domain: "sec".to_owned(),
+            subdomain: "general".to_owned(),
+            sharbh_components: vec!["srx-research".to_owned()],
+            target_artifacts: Vec::new(),
+            relation: SharbhRelation::Adopt,
+            trust_tier: TrustTier::T1,
+            adjudication: Adjudication::PeerReviewed,
+            liveness: Liveness::Active,
+            grade_confidence: GradeConfidence::High,
+            confidence_domains: Vec::new(),
+            summary: "Summary".to_owned(),
+            claims: vec![ClaimCard {
+                id: "C1".to_owned(),
+                claim: "Claim".to_owned(),
+                evidence: "Ev".to_owned(),
+                sharbh_implication: "Imp".to_owned(),
+                target_artifact: "../escape.md".to_owned(),
+            }],
+            limitations: String::new(),
+            cache_pdf_sha256: None,
+            cache_text_sha256: None,
+            admitted_on: "2026-01-01".to_owned(),
+        };
+        let cat = Catalog {
+            schema: CATALOG_SCHEMA.to_owned(),
+            updated: "2026-01-01".to_owned(),
+            domains: vec![DomainSpec {
+                slug: "sec".to_owned(),
+                title: "Sec```Name".to_owned(),
+                specs: vec!["../bad.md".to_owned()],
+                adrs: Vec::new(),
+                components: vec!["srx-research".to_owned()],
+                scope: "Scope".to_owned(),
+                axes: Vec::new(),
+            }],
+            swept: Vec::new(),
+            papers: vec![paper],
+            rejected: Vec::new(),
+        };
+        let views = render_all(&cat, "0.1.0");
+        let brief = views.files.get("research/sec.md").map(String::as_str);
+        assert!(brief.is_some_and(|b| !b.contains("javascript:") && b.contains("](../#)")));
+        let bib = views
+            .files
+            .get("research/references.bib")
+            .map(String::as_str);
+        assert!(bib.is_some_and(|b| b.contains("year = {2026}") && !b.contains("\\}")));
+        assert!(validate_rendered_rel_path("research/foo\\bar.md").is_err());
+        assert!(validate_rendered_rel_path("research/foo. ").is_err());
+    }
 }
