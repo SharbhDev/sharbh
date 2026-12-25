@@ -396,9 +396,13 @@ impl OpenCodeDeskState {
 
     /// Toggles `session_id` in the local pinned list and returns the new ordered IDs.
     pub fn toggle_pin_local(&mut self, session_id: &str) -> Vec<String> {
+        const MAX_PINNED_SESSIONS: usize = 128;
+        if !is_safe_desk_token(session_id, 128) {
+            return self.pinned_ids.clone();
+        }
         if let Some(pos) = self.pinned_ids.iter().position(|id| id == session_id) {
             self.pinned_ids.remove(pos);
-        } else {
+        } else if self.pinned_ids.len() < MAX_PINNED_SESSIONS {
             self.pinned_ids.push(session_id.to_owned());
         }
         self.pinned_ids.clone()
@@ -435,12 +439,18 @@ impl OpenCodeDeskState {
 
     /// Toggles archive state for a session ID.
     pub fn toggle_archive_session(&mut self, session_id: &str) -> bool {
+        const MAX_ARCHIVED_SESSIONS: usize = 2_048;
+        if !is_safe_desk_token(session_id, 128) {
+            return false;
+        }
         if self.archived_session_ids.contains(session_id) {
             self.archived_session_ids.remove(session_id);
             false
-        } else {
+        } else if self.archived_session_ids.len() < MAX_ARCHIVED_SESSIONS {
             self.archived_session_ids.insert(session_id.to_owned());
             true
+        } else {
+            false
         }
     }
 
@@ -496,11 +506,20 @@ impl OpenCodeDeskState {
 
     /// Extracts `@mention` file/symbol tokens from composer text.
     pub fn parse_at_mentions(text: &str) -> Vec<String> {
+        const MAX_AT_MENTIONS: usize = 64;
+        const MAX_MENTION_BYTES: usize = 256;
         let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
         for token in text.split_whitespace() {
+            if out.len() >= MAX_AT_MENTIONS {
+                break;
+            }
             if let Some(rest) = token.strip_prefix('@') {
                 let cleaned = rest.trim_end_matches([',', '.', ';', ':', ')', ']']);
-                if !cleaned.is_empty() && !out.iter().any(|existing| existing == cleaned) {
+                if is_safe_desk_token(cleaned, MAX_MENTION_BYTES)
+                    && !cleaned.contains("..")
+                    && seen.insert(cleaned.to_owned())
+                {
                     out.push(cleaned.to_owned());
                 }
             }
@@ -711,6 +730,30 @@ impl OpenCodeDeskState {
     }
 }
 
+fn is_safe_desk_token(s: &str, max_bytes: usize) -> bool {
+    !s.is_empty()
+        && s.len() <= max_bytes
+        && !s.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{00AD}'
+                        | '\u{034F}'
+                        | '\u{061C}'
+                        | '\u{115F}'..='\u{1160}'
+                        | '\u{17B4}'..='\u{17B5}'
+                        | '\u{180E}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{3164}'
+                        | '\u{FEFF}'
+                        | '\u{FFA0}'
+                        | '\u{E0000}'..='\u{E007F}'
+                )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -769,5 +812,23 @@ mod tests {
         assert_eq!(desk.toggle_send_shortcut(), "Enter");
         assert_eq!(desk.toggle_send_shortcut(), "Mod+Enter");
         assert!(OpenCodeDeskState::palette_actions().len() >= 20);
+    }
+
+    #[test]
+    fn parse_at_mentions_and_pins_enforce_bounds_and_reject_traversal_or_tags() {
+        let mentions = OpenCodeDeskState::parse_at_mentions(
+            "@src/lib.rs @../../etc/passwd @bad\u{E0061}.rs @src/lib.rs",
+        );
+        assert_eq!(mentions, vec!["src/lib.rs".to_owned()]);
+
+        let flood: String = (0..200)
+            .map(|i| format!("@file_{i}.rs"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(OpenCodeDeskState::parse_at_mentions(&flood).len(), 64);
+
+        let mut desk = OpenCodeDeskState::default();
+        assert!(desk.toggle_pin_local("bad\u{E0061}").is_empty());
+        assert!(!desk.toggle_archive_session("bad\n"));
     }
 }
