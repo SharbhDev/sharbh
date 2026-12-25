@@ -16,7 +16,7 @@ use srx_store::AuditStore;
 use srx_sys::{ConfinedDir, NativeFs, OsFs};
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -221,16 +221,23 @@ fn is_local_unix_socket(path: &Path) -> bool {
     }
 }
 
+fn is_unsafe_proximity_char(ch: char) -> bool {
+    crate::audit::is_unsafe_path_char(ch) || matches!(ch, '\u{E0000}'..='\u{E007F}')
+}
+
+fn validate_proximity_path(path: &Path, label: &str) -> Result<(), String> {
+    if path.as_os_str().is_empty()
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+        || path.to_string_lossy().chars().any(is_unsafe_proximity_char)
+    {
+        return Err(format!("invalid {label} path"));
+    }
+    Ok(())
+}
+
 fn resolve_checked_state_dir(override_dir: Option<PathBuf>) -> Result<PathBuf, String> {
     if let Some(dir) = &override_dir {
-        if dir.as_os_str().is_empty()
-            || dir
-                .to_string_lossy()
-                .chars()
-                .any(crate::audit::is_unsafe_path_char)
-        {
-            return Err("invalid --state-dir path".to_owned());
-        }
+        validate_proximity_path(dir, "--state-dir")?;
         let _ = crate::audit::check_optional_state_dir(dir)?;
     }
     let dir = override_dir.unwrap_or_else(crate::default_state_dir);
@@ -365,6 +372,7 @@ fn make_view(state: &PersistedProximityState, now: i64) -> StatusView {
 }
 
 fn hash_regular_file_nofollow(path: &Path) -> Result<(u64, String), String> {
+    validate_proximity_path(path, "payload")?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let parent = if parent.as_os_str().is_empty() {
         Path::new(".")
@@ -774,9 +782,9 @@ pub fn cmd_proximity(cmd: ProximityCommand) -> ExitCode {
                 eprintln!("error: --peer-id must be 64 non-zero ASCII hex chars");
                 return ExitCode::FAILURE;
             }
-            if label.is_empty()
+            if label.trim().is_empty()
                 || label.len() > 64
-                || label.chars().any(crate::audit::is_unsafe_path_char)
+                || label.chars().any(is_unsafe_proximity_char)
             {
                 eprintln!("error: --label must be 1..=64 printable chars");
                 return ExitCode::FAILURE;
@@ -1157,5 +1165,19 @@ mod daemon_rpc_tests {
         };
         let on = format_status_summary_line(&active);
         assert!(on.contains("transport=l2cap_coc dtn_q=5 ctrl=2 bulk=3 tomb=1"));
+    }
+}
+
+#[cfg(test)]
+mod proximity_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn proximity_paths_reject_parent_traversal_and_unicode_tags() {
+        assert!(validate_proximity_path(Path::new(""), "--state-dir").is_err());
+        assert!(validate_proximity_path(Path::new("/tmp/../escape"), "--state-dir").is_err());
+        assert!(validate_proximity_path(Path::new("/tmp/ok\u{E0001}"), "payload").is_err());
+        assert!(validate_proximity_path(Path::new("/tmp/payload.bin"), "payload").is_ok());
+        assert!(hash_regular_file_nofollow(Path::new("../escape.bin")).is_err());
     }
 }
