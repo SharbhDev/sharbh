@@ -8,8 +8,18 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Mandatory overscan safe-area inset percentage on TV wallboards (`INV-SURF-11`).
 pub const TV_OVERSCAN_PERCENT: u32 = 5;
 
+/// Upper bound on TV overscan inset percentage to prevent viewport collapse.
+pub const TV_MAX_OVERSCAN_PERCENT: u8 = 25;
+
 /// Disconnect threshold before TV wallboards escalate to `MutedAsh STALE` (`VER-SURF-49`).
 pub const TV_STALE_THRESHOLD_SECS: u64 = 60;
+
+/// Maximum TV enrollment QR expiry duration in seconds (`24 hours`).
+pub const TV_MAX_ENROLLMENT_EXPIRES_SECS: u64 = 86_400;
+
+const MAX_TV_TITLE_BYTES: usize = 256;
+const MAX_TV_BADGE_BYTES: usize = 64;
+const MAX_TV_FINGERPRINT_BYTES: usize = 128;
 
 /// Cardinal D-pad direction for TV kiosk navigation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -386,16 +396,16 @@ impl NormalizedTileGrid {
         }
         let mut unique_ids = BTreeSet::new();
         for tile in &self.tiles {
-            if !unique_ids.insert(tile.id) {
+            if tile.row_span == 0 || tile.col_span == 0 || !unique_ids.insert(tile.id) {
                 return false;
             }
             let row_ok = tile
                 .row
-                .checked_add(tile.row_span.max(1))
+                .checked_add(tile.row_span)
                 .is_some_and(|end| end <= self.rows);
             let col_ok = tile
                 .col
-                .checked_add(tile.col_span.max(1))
+                .checked_add(tile.col_span)
                 .is_some_and(|end| end <= self.cols);
             if !row_ok || !col_ok {
                 return false;
@@ -502,13 +512,25 @@ fn tarjan_scc_count(adj: &[Vec<usize>]) -> usize {
     sccs
 }
 
-fn scrub_tv_text(matcher: &LinearSecretMatcher, raw: &str) -> String {
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
+fn scrub_tv_text(matcher: &LinearSecretMatcher, raw: &str, max_bytes: usize) -> String {
     let cleaned = crate::secret_compat::strip_unsafe_before_redact(raw);
     let (redacted, _) = matcher.redact(&cleaned);
-    redacted
+    let safe: String = redacted
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
+        .collect();
+    truncate_utf8_bytes(&safe, max_bytes)
 }
 
 /// Read-only sanitized view rendered on public TV wallboards (`VER-SURF-50`).
@@ -535,12 +557,12 @@ impl TvSanitizedView {
         let badge = if stale {
             "STALE".to_owned()
         } else {
-            scrub_tv_text(&matcher, &status_badge.into())
+            scrub_tv_text(&matcher, &status_badge.into(), MAX_TV_BADGE_BYTES)
         };
         Self {
-            title: scrub_tv_text(&matcher, &title.into()),
+            title: scrub_tv_text(&matcher, &title.into(), MAX_TV_TITLE_BYTES),
             status_badge: badge,
-            overscan_margin_pct: overscan_margin_pct.max(5),
+            overscan_margin_pct: overscan_margin_pct.clamp(5, TV_MAX_OVERSCAN_PERCENT),
             stale,
             step_up_challenge,
         }
@@ -570,6 +592,9 @@ impl TvEnrollmentView {
         srx_id_fingerprint: impl Into<String>,
         expires_secs: u64,
     ) -> Result<Self, SurfaceError> {
+        if expires_secs == 0 || expires_secs > TV_MAX_ENROLLMENT_EXPIRES_SECS {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
         let code = pairing_code.into().trim().to_ascii_uppercase();
         let parts: Vec<&str> = code.split('-').collect();
         if parts.len() != 2
@@ -581,14 +606,58 @@ impl TvEnrollmentView {
             return Err(SurfaceError::TvKioskReadOnly);
         }
         let matcher = LinearSecretMatcher::new();
+        let fingerprint = scrub_tv_text(
+            &matcher,
+            &srx_id_fingerprint.into(),
+            MAX_TV_FINGERPRINT_BYTES,
+        );
+        if fingerprint.trim().is_empty() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
         Ok(Self {
             pairing_code: code,
-            srx_id_fingerprint: scrub_tv_text(&matcher, &srx_id_fingerprint.into()),
+            srx_id_fingerprint: fingerprint,
             expires_secs,
             banner: "Pair TV Wallboard (Read-Only Vault 0)".to_owned(),
             read_only_scope_label: "Appearance & Wallboard only — never approves actions"
                 .to_owned(),
             is_enrollment_not_step_up: true,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tv_view_clamps_overscan_and_bounds_text_and_enrollment() {
+        let view = TvSanitizedView::new("t".repeat(512), "b".repeat(128), 99, 0, None);
+        assert_eq!(view.overscan_margin_pct, TV_MAX_OVERSCAN_PERCENT);
+        assert!(view.title.len() <= MAX_TV_TITLE_BYTES);
+        assert!(view.status_badge.len() <= MAX_TV_BADGE_BYTES);
+
+        assert!(TvEnrollmentView::new("ABCD-1234", "fp-1", 0).is_err());
+        assert!(
+            TvEnrollmentView::new("ABCD-1234", "fp-1", TV_MAX_ENROLLMENT_EXPIRES_SECS + 1).is_err()
+        );
+        assert!(TvEnrollmentView::new("ABCD-1234", "   ", 60).is_err());
+        assert!(TvEnrollmentView::new("ABCD-1234", "fp-1", 60).is_ok());
+    }
+
+    #[test]
+    fn tile_grid_rejects_zero_row_or_col_span() {
+        let bad = NormalizedTileGrid {
+            cols: 2,
+            rows: 2,
+            tiles: vec![TileSlot {
+                id: 1,
+                row: 0,
+                col: 0,
+                row_span: 0,
+                col_span: 1,
+            }],
+        };
+        assert!(!bad.verify_dpad_reachability());
     }
 }
