@@ -68,6 +68,7 @@ pub struct VaultOrigin(String);
 
 fn is_valid_vault_port(port: &str) -> bool {
     !port.is_empty()
+        && !port.starts_with('0')
         && port.bytes().all(|b| b.is_ascii_digit())
         && port.parse::<u16>().is_ok_and(|p| p > 0)
 }
@@ -94,13 +95,17 @@ impl VaultOrigin {
         if rest.contains('/') || rest.is_empty() {
             return Err(WebviewError::InvalidVaultOrigin(raw.to_owned()));
         }
+        let mut canonical_authority: Option<String> = None;
         let raw_host = if let Some(after_open) = rest.strip_prefix('[') {
             let Some((v6, trailing)) = after_open.split_once(']') else {
                 return Err(WebviewError::InvalidVaultOrigin(raw.to_owned()));
             };
-            if v6.is_empty() || v6.contains('%') || v6.parse::<std::net::Ipv6Addr>().is_err() {
+            if v6.is_empty() || v6.contains('%') {
                 return Err(WebviewError::InvalidVaultOrigin(raw.to_owned()));
             }
+            let Ok(parsed_v6) = v6.parse::<std::net::Ipv6Addr>() else {
+                return Err(WebviewError::InvalidVaultOrigin(raw.to_owned()));
+            };
             if !trailing.is_empty() {
                 let Some(port) = trailing.strip_prefix(':') else {
                     return Err(WebviewError::InvalidVaultOrigin(raw.to_owned()));
@@ -108,6 +113,9 @@ impl VaultOrigin {
                 if !is_valid_vault_port(port) {
                     return Err(WebviewError::InvalidVaultOrigin(raw.to_owned()));
                 }
+                canonical_authority = Some(format!("[{parsed_v6}]:{port}"));
+            } else {
+                canonical_authority = Some(format!("[{parsed_v6}]"));
             }
             v6
         } else {
@@ -145,10 +153,8 @@ impl VaultOrigin {
         if host.is_empty() {
             return Err(WebviewError::InvalidVaultOrigin(raw.to_owned()));
         }
-        Ok(Self(format!(
-            "{lower_scheme}://{}",
-            rest.to_ascii_lowercase()
-        )))
+        let authority = canonical_authority.unwrap_or_else(|| rest.to_ascii_lowercase());
+        Ok(Self(format!("{lower_scheme}://{authority}")))
     }
 
     pub fn as_str(&self) -> &str {
@@ -259,9 +265,9 @@ impl TrustedChromeVault {
                 "vault password must be 1..={MAX_VAULT_CREDENTIAL_BYTES} bytes"
             )));
         }
-        if password.contains('\0') {
+        if password.chars().any(char::is_control) {
             return Err(WebviewError::Storage(
-                "vault password must not contain NUL bytes".to_owned(),
+                "vault password must not contain control characters".to_owned(),
             ));
         }
         let key = (validated, origin);
@@ -352,5 +358,24 @@ mod tests {
             Some(false)
         );
         assert!(is_vault_domain_blocked("not-a-url", &extra).is_err());
+    }
+
+    #[test]
+    fn vault_rejects_leading_zero_port_control_passwords_and_canonicalizes_ipv6()
+    -> Result<(), WebviewError> {
+        assert!(VaultOrigin::parse("https://example.com:0443").is_err());
+        let a = VaultOrigin::parse("https://[0:0::1]:8443")?;
+        let b = VaultOrigin::parse("https://[::1]:8443")?;
+        assert_eq!(a, b);
+        assert_eq!(a.as_str(), "https://[::1]:8443");
+
+        let mut vault = TrustedChromeVault::new();
+        let profile = BrowserProfileId::parse("default")?;
+        assert!(
+            vault
+                .store_credential(profile, a, "alice".to_owned(), "pass\r\nword".to_owned())
+                .is_err()
+        );
+        Ok(())
     }
 }
