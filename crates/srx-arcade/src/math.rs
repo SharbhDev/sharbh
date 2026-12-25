@@ -33,8 +33,11 @@ impl Vec3 {
     }
 
     pub fn normalize(self) -> Self {
+        if !self.x.is_finite() || !self.y.is_finite() || !self.z.is_finite() {
+            return Self::new(0.0, 1.0, 0.0);
+        }
         let len = (self.dot(self)).sqrt();
-        if len > 1e-6 {
+        if len.is_finite() && len > 1e-6 {
             Self::new(self.x / len, self.y / len, self.z / len)
         } else {
             Self::new(0.0, 1.0, 0.0)
@@ -116,10 +119,33 @@ impl Mat4 {
     }
 
     pub fn perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Self {
-        let f = 1.0 / (fov_y_rad * 0.5).tan();
-        let nf = 1.0 / (near - far);
+        let safe_fov = if fov_y_rad.is_finite()
+            && fov_y_rad > 1e-4
+            && fov_y_rad < core::f32::consts::PI - 1e-4
+        {
+            fov_y_rad
+        } else {
+            core::f32::consts::FRAC_PI_3
+        };
+        let safe_aspect = if aspect.is_finite() {
+            aspect.max(0.1)
+        } else {
+            1.0
+        };
+        let safe_near = if near.is_finite() && near > 1e-4 {
+            near
+        } else {
+            0.1
+        };
+        let safe_far = if far.is_finite() && far > safe_near + 1e-4 {
+            far
+        } else {
+            safe_near + 100.0
+        };
+        let f = 1.0 / (safe_fov * 0.5).tan();
+        let nf = 1.0 / (safe_near - safe_far);
         Self([
-            f / aspect.max(0.1),
+            f / safe_aspect,
             0.0,
             0.0,
             0.0,
@@ -129,18 +155,29 @@ impl Mat4 {
             0.0,
             0.0,
             0.0,
-            (far + near) * nf,
+            (safe_far + safe_near) * nf,
             -1.0,
             0.0,
             0.0,
-            2.0 * far * near * nf,
+            2.0 * safe_far * safe_near * nf,
             0.0,
         ])
     }
 
     pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Self {
         let f = target.delta(eye).normalize();
-        let s = f.cross(up).normalize();
+        let raw_s = f.cross(up);
+        let raw_s_sq = raw_s.dot(raw_s);
+        let s = if raw_s_sq.is_finite() && raw_s_sq > 1e-12 {
+            raw_s.normalize()
+        } else {
+            let fallback_up = if f.y.abs() < 0.9 {
+                Vec3::new(0.0, 1.0, 0.0)
+            } else {
+                Vec3::new(1.0, 0.0, 0.0)
+            };
+            f.cross(fallback_up).normalize()
+        };
         let u = s.cross(f);
         Self([
             s.x,
@@ -270,4 +307,54 @@ pub fn simulate_deutan(rgb: [u8; 3]) -> [u8; 3] {
         (s * 255.0).round().clamp(0.0, 255.0) as u8
     };
     [enc(dr), enc(dg), enc(db)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vec3_normalize_guards_overflow_and_non_finite_inputs() {
+        let huge = Vec3::new(1e30, 1e30, 1e30).normalize();
+        assert!(huge.x.is_finite() && huge.y.is_finite() && huge.z.is_finite());
+
+        let nan_v = Vec3::new(f32::NAN, 1.0, 0.0).normalize();
+        assert_eq!(nan_v, Vec3::new(0.0, 1.0, 0.0));
+
+        let inf_v = Vec3::new(f32::INFINITY, 0.0, 0.0).normalize();
+        assert_eq!(inf_v, Vec3::new(0.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn perspective_stays_finite_for_degenerate_parameters() {
+        let cases = [
+            Mat4::perspective(0.0, 1.5, 0.1, 100.0),
+            Mat4::perspective(core::f32::consts::PI, 1.5, 0.1, 100.0),
+            Mat4::perspective(f32::NAN, f32::INFINITY, 1.0, 1.0),
+            Mat4::perspective(1.0, 0.0, -5.0, -10.0),
+        ];
+        for mat in cases {
+            assert!(
+                mat.0.iter().all(|v| v.is_finite()),
+                "perspective produced non-finite element: {:?}",
+                mat.0
+            );
+            assert!(mat.0[0] > 0.0 && mat.0[5] > 0.0);
+        }
+    }
+
+    #[test]
+    fn look_at_remains_orthonormal_when_view_dir_matches_up() {
+        let m = Mat4::look_at(
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 10.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        assert!(m.0.iter().all(|v| v.is_finite()));
+        let up_len_sq = m.0[1] * m.0[1] + m.0[5] * m.0[5] + m.0[9] * m.0[9];
+        assert!(
+            (up_len_sq - 1.0).abs() < 1e-4,
+            "up row degenerate: {up_len_sq}"
+        );
+    }
 }
