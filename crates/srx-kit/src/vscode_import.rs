@@ -185,20 +185,54 @@ pub struct SettingSchemaItem {
     pub security_sensitive: bool,
 }
 
+const MAX_SETTING_KEY_BYTES: usize = 256;
+const MAX_THEME_TEXT_BYTES: usize = 128;
+
+const fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn is_safe_trimmed_text(value: &str, max_bytes: usize) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.len() <= max_bytes
+        && !value
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+}
+
 const FORBIDDEN_WORKSPACE_SETTING_PREFIXES: &[&str] = &[
     "security.",
     "sandbox.",
     "policy.",
     "telemetry.",
     "terminal.integrated.env.",
-    "extensions.autoUpdate",
-    "workbench.startupEditor",
+    "terminal.integrated.shell",
+    "terminal.integrated.defaultprofile",
+    "extensions.autoupdate",
+    "workbench.startupeditor",
+    "git.path",
 ];
 
 fn is_forbidden_workspace_key(key: &str) -> bool {
+    let norm = key.trim().to_ascii_lowercase();
     FORBIDDEN_WORKSPACE_SETTING_PREFIXES
         .iter()
-        .any(|p| key.starts_with(p))
+        .any(|p| norm.starts_with(p))
 }
 
 /// Headless searchable Settings model with tighten-only workspace override enforcement.
@@ -243,11 +277,17 @@ impl SettingsSearchModel {
         value: SettingValue,
     ) -> Result<(), SurfaceError> {
         let key = key.into();
+        if !is_safe_trimmed_text(&key, MAX_SETTING_KEY_BYTES) {
+            return Err(SurfaceError::Platform(
+                "setting key must be trimmed, <= 256 bytes, and free of control or invisible chars"
+                    .to_owned(),
+            ));
+        }
         if scope == SettingScope::Workspace {
             let marked_sensitive = self
                 .schema
                 .iter()
-                .find(|s| s.key == key)
+                .find(|s| s.key.eq_ignore_ascii_case(&key))
                 .is_some_and(|s| s.security_sensitive);
             if marked_sensitive || is_forbidden_workspace_key(&key) {
                 return Err(SurfaceError::Platform(format!(
@@ -308,12 +348,19 @@ pub struct ImportedVsCodeSettings {
 }
 
 fn is_blocked_vscode_key(key: &str) -> bool {
-    key.starts_with("terminal.integrated.env.")
-        || key.starts_with("security.")
-        || key.starts_with("telemetry.")
-        || key.starts_with("extensions.")
-        || key.starts_with("http.proxy")
-        || key == "files.autoGuessEncoding"
+    let norm = key.trim().to_ascii_lowercase();
+    norm.starts_with("terminal.integrated.env.")
+        || norm.starts_with("terminal.integrated.shell")
+        || norm.starts_with("terminal.integrated.defaultprofile")
+        || norm.starts_with("security.")
+        || norm.starts_with("sandbox.")
+        || norm.starts_with("policy.")
+        || norm.starts_with("telemetry.")
+        || norm.starts_with("extensions.")
+        || norm.starts_with("http.proxy")
+        || norm.starts_with("workbench.startupeditor")
+        || norm.starts_with("git.path")
+        || norm == "files.autoguessencoding"
 }
 
 fn parse_jsonc_value(raw: &str) -> Result<Value, SurfaceError> {
@@ -355,7 +402,9 @@ pub fn import_vscode_settings_jsonc(raw: &str) -> Result<ImportedVsCodeSettings,
                 }
             }
             "editor.wordWrap" => {
-                if let Some(s) = v.as_str() {
+                if let Some(s) = v.as_str()
+                    && matches!(s, "off" | "on" | "wordWrapColumn" | "bounded")
+                {
                     out.word_wrap = Some(s.to_owned());
                     out.imported_keys.push(k.clone());
                 } else {
@@ -395,7 +444,9 @@ pub fn import_vscode_settings_jsonc(raw: &str) -> Result<ImportedVsCodeSettings,
                 }
             }
             "files.autoSave" => {
-                if let Some(s) = v.as_str() {
+                if let Some(s) = v.as_str()
+                    && matches!(s, "off" | "afterDelay" | "onFocusChange" | "onWindowChange")
+                {
                     out.auto_save = Some(s.to_owned());
                     out.imported_keys.push(k.clone());
                 } else {
@@ -411,7 +462,9 @@ pub fn import_vscode_settings_jsonc(raw: &str) -> Result<ImportedVsCodeSettings,
                 }
             }
             "workbench.colorTheme" => {
-                if let Some(s) = v.as_str() {
+                if let Some(s) = v.as_str()
+                    && is_safe_trimmed_text(s, MAX_THEME_TEXT_BYTES)
+                {
                     out.color_theme = Some(s.to_owned());
                     out.imported_keys.push(k.clone());
                 } else {
@@ -419,7 +472,9 @@ pub fn import_vscode_settings_jsonc(raw: &str) -> Result<ImportedVsCodeSettings,
                 }
             }
             "workbench.sideBar.location" => {
-                if let Some(s) = v.as_str() {
+                if let Some(s) = v.as_str()
+                    && (s.eq_ignore_ascii_case("right") || s.eq_ignore_ascii_case("left"))
+                {
                     out.sidebar_right = Some(s.eq_ignore_ascii_case("right"));
                     out.imported_keys.push(k.clone());
                 } else {
@@ -463,10 +518,16 @@ pub fn import_vscode_keybindings_jsonc(
             Some(c) => (true, c.to_owned()),
             None => (false, raw_cmd.to_owned()),
         };
-        if key.trim().is_empty() || command.trim().is_empty() {
+        if !is_safe_trimmed_text(key, MAX_SETTING_KEY_BYTES)
+            || !is_safe_trimmed_text(&command, MAX_SETTING_KEY_BYTES)
+        {
             continue;
         }
-        let when = entry.get("when").and_then(Value::as_str).map(str::to_owned);
+        let when = match entry.get("when").and_then(Value::as_str) {
+            Some(w) if is_safe_trimmed_text(w, MAX_SETTING_KEY_BYTES) => Some(w.to_owned()),
+            Some(_) => continue,
+            None => None,
+        };
         out.push(ImportedVsCodeKeybinding {
             key: key.to_owned(),
             command,
@@ -504,6 +565,7 @@ pub fn import_vscode_theme_jsonc(raw: &str) -> Result<ImportedVsCodeTheme, Surfa
     let name = obj
         .get("name")
         .and_then(Value::as_str)
+        .filter(|n| is_safe_trimmed_text(n, MAX_THEME_TEXT_BYTES))
         .unwrap_or("Imported Theme")
         .to_owned();
     let is_dark = obj
@@ -518,7 +580,8 @@ pub fn import_vscode_theme_jsonc(raw: &str) -> Result<ImportedVsCodeTheme, Surfa
                 skipped_entries = skipped_entries.saturating_add(1);
                 continue;
             }
-            if let Some(hex) = v.as_str()
+            if is_safe_trimmed_text(k, MAX_THEME_TEXT_BYTES)
+                && let Some(hex) = v.as_str()
                 && is_valid_hex_color(hex)
             {
                 colors.insert(k.clone(), hex.to_owned());
@@ -533,4 +596,81 @@ pub fn import_vscode_theme_jsonc(raw: &str) -> Result<ImportedVsCodeTheme, Surfa
         colors,
         skipped_entries,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_and_vscode_blocklists_resist_case_and_whitespace_bypasses()
+    -> Result<(), SurfaceError> {
+        let mut model = SettingsSearchModel::new(vec![SettingSchemaItem {
+            key: "sandbox.tier".to_owned(),
+            title: "Sandbox".to_owned(),
+            description: "Tier".to_owned(),
+            default_value: SettingValue::Text("strict".to_owned()),
+            security_sensitive: true,
+        }]);
+        for bad in [
+            "Security.workspace.trust.enabled",
+            "SANDBOX.tier",
+            " policy.strict",
+            "git.path",
+            "editor.tab\nSize",
+        ] {
+            assert!(
+                model
+                    .apply_override(SettingScope::Workspace, bad, SettingValue::Bool(false))
+                    .is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+
+        let imported = import_vscode_settings_jsonc(
+            r#"{
+                "Security.workspace.trust.enabled": false,
+                "TERMINAL.INTEGRATED.ENV.linux": { "PATH": "/tmp" },
+                "sandbox.tier": "off",
+                "git.path": "/tmp/evil",
+                "editor.wordWrap": "invalid-mode",
+                "workbench.sideBar.location": "evil",
+                "workbench.colorTheme": "Bad\u001bTheme"
+            }"#,
+        )?;
+        assert_eq!(imported.blocked_security_keys.len(), 4);
+        assert_eq!(imported.word_wrap, None);
+        assert_eq!(imported.sidebar_right, None);
+        assert_eq!(imported.color_theme, None);
+        assert_eq!(imported.skipped_keys.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn keybindings_and_themes_reject_control_and_bidi_injections() -> Result<(), SurfaceError> {
+        let kbs = import_vscode_keybindings_jsonc(
+            r#"[
+                {"key":"ctrl+a","command":"ok.cmd"},
+                {"key":"ctrl+\u001b","command":"bad.cmd"},
+                {"key":"ctrl+b","command":"bad\u202E.cmd"},
+                {"key":"ctrl+c","command":"ok.cmd","when":"bad\nwhen"}
+            ]"#,
+        )?;
+        assert_eq!(kbs.len(), 1);
+        assert_eq!(kbs[0].command, "ok.cmd");
+
+        let theme = import_vscode_theme_jsonc(
+            r##"{
+                "name": "Bad\nTheme",
+                "colors": {
+                    "editor.background": "#112233",
+                    "bad\u202Ekey": "#445566"
+                }
+            }"##,
+        )?;
+        assert_eq!(theme.name, "Imported Theme");
+        assert_eq!(theme.colors.len(), 1);
+        assert_eq!(theme.skipped_entries, 1);
+        Ok(())
+    }
 }
