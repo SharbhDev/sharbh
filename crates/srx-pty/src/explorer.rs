@@ -23,18 +23,60 @@ fn is_bidi_or_c1_or_control(ch: char) -> bool {
         '\u{0000}'..='\u{0008}'
             | '\u{000B}'..='\u{001F}'
             | '\u{007F}'..='\u{009F}'
+            | '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
-            | '\u{200E}'
-            | '\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
 fn sanitize_output_line(raw: &str) -> (String, bool) {
     let mut cleaned = String::with_capacity(raw.len().min(MAX_OUTPUT_LINE_BYTES));
     let mut bytes = 0usize;
-    for ch in raw.chars() {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    let is_osc = chars.peek() == Some(&']');
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if is_osc && c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
         if is_bidi_or_c1_or_control(ch) || ch == '\r' || ch == '\n' {
             continue;
         }
@@ -181,7 +223,8 @@ impl OutputChannelRegistry {
     ) -> Result<&mut OutputChannelRing, PtyError> {
         let name = name.into();
         let trimmed = name.trim();
-        if trimmed.is_empty()
+        if name != trimmed
+            || trimmed.is_empty()
             || trimmed.len() > 128
             || trimmed.chars().any(is_bidi_or_c1_or_control)
         {
@@ -287,6 +330,11 @@ impl ProcessExplorerModel {
 
     /// Registers or updates a tracked worker/task process entry.
     pub fn register(&mut self, mut entry: ProcessEntry) -> Result<(), PtyError> {
+        if entry.pid == 0 {
+            return Err(PtyError::VtFailure {
+                reason: "process pid 0 is not allowed".to_owned(),
+            });
+        }
         let (clean, _) = sanitize_output_line(&entry.label);
         entry.label = clean;
         if !self.entries.contains_key(&entry.pid) && self.entries.len() >= MAX_PROCESS_ENTRIES {
@@ -345,6 +393,9 @@ impl ProcessExplorerModel {
 
     /// Validates that a kill request targets a workspace-owned non-daemon process.
     pub fn validate_kill_request(&self, pid: u32) -> Result<ProcessEntry, PtyError> {
+        if pid == 0 {
+            return Err(PtyError::ObserverReadOnly);
+        }
         let Some(entry) = self.entries.get(&pid) else {
             return Err(PtyError::SessionNotFound);
         };
@@ -369,5 +420,41 @@ const fn nibble_hex(n: u8) -> char {
         0..=9 => (b'0' + n) as char,
         10..=15 => (b'a' + (n - 10)) as char,
         _ => '0',
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explorer_strips_ansi_and_invisibles_before_secret_redaction_and_rejects_pid_zero() {
+        let mut ring = OutputChannelRing::new("build", OutputChannelKind::Build);
+        let line = ring.append(
+            OutputLogLevel::Info,
+            "ghp_\x1b[31m1234567890\u{200B}abcdefghijklmnop",
+        );
+        assert!(line.redacted);
+        assert!(!line.text.contains("ghp_"));
+        assert!(!line.text.contains("[31m"));
+
+        let mut reg = OutputChannelRegistry::new();
+        assert!(reg.create(" build", OutputChannelKind::Build).is_err());
+
+        let mut proc_exp = ProcessExplorerModel::new();
+        assert!(
+            proc_exp
+                .register(ProcessEntry {
+                    pid: 0,
+                    label: "group".to_owned(),
+                    role: ProcessRole::Task,
+                    session_id: None,
+                    rss_bytes: 0,
+                    cpu_bps: 0,
+                    owned_by_workspace: true,
+                })
+                .is_err()
+        );
+        assert!(proc_exp.validate_kill_request(0).is_err());
     }
 }
