@@ -213,22 +213,33 @@ impl PickerModal {
     /// Moves selection downward safely.
     pub fn select_next(&mut self) {
         let len = self.filtered().len();
-        if len > 0 {
-            self.selected = (self.selected + 1) % len;
+        if len == 0 {
+            self.selected = 0;
+        } else {
+            let cur = self.selected.min(len - 1);
+            self.selected = (cur + 1) % len;
         }
     }
 
     /// Moves selection upward safely.
     pub fn select_prev(&mut self) {
         let len = self.filtered().len();
-        if len > 0 {
-            self.selected = (self.selected + len - 1) % len;
+        if len == 0 {
+            self.selected = 0;
+        } else {
+            let cur = self.selected.min(len - 1);
+            self.selected = (cur + len - 1) % len;
         }
     }
 
-    /// Returns the currently highlighted item ID.
+    /// Returns the currently highlighted item ID (clamped to filtered results).
     pub fn confirm(&self) -> Option<String> {
-        self.filtered().get(self.selected).map(|it| it.id.clone())
+        let items = self.filtered();
+        if items.is_empty() {
+            return None;
+        }
+        let idx = self.selected.min(items.len() - 1);
+        items.get(idx).map(|it| it.id.clone())
     }
 }
 
@@ -250,19 +261,48 @@ pub struct MultilineComposer {
     pub shell_mode: bool,
 }
 
+/// Maximum byte length accepted inside [`MultilineComposer`].
+pub const MAX_COMPOSER_BYTES: usize = 64 * 1024;
+
+const fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 impl MultilineComposer {
-    /// Inserts a character at the current UTF-8 character cursor.
+    /// Inserts a character at the current UTF-8 character cursor, ignoring unsafe controls.
     pub fn insert_char(&mut self, c: char) {
+        if (c.is_control() && !matches!(c, '\n' | '\t')) || is_invisible_format(c) {
+            return;
+        }
+        if self.text.len().saturating_add(c.len_utf8()) > MAX_COMPOSER_BYTES {
+            return;
+        }
+        let char_len = self.text.chars().count();
+        self.cursor_char = self.cursor_char.min(char_len);
         let byte_idx = self.char_to_byte(self.cursor_char);
         self.text.insert(byte_idx, c);
         self.cursor_char += 1;
-        if self.text == "!" {
-            self.shell_mode = true;
-        }
+        self.shell_mode = self.text.starts_with('!');
     }
 
     /// Deletes the character immediately before the cursor.
     pub fn backspace(&mut self) {
+        let char_len = self.text.chars().count();
+        self.cursor_char = self.cursor_char.min(char_len);
         if self.cursor_char == 0 {
             return;
         }
@@ -270,9 +310,7 @@ impl MultilineComposer {
         let start = self.char_to_byte(self.cursor_char - 1);
         self.text.replace_range(start..end, "");
         self.cursor_char -= 1;
-        if self.text.is_empty() {
-            self.shell_mode = false;
-        }
+        self.shell_mode = self.text.starts_with('!');
     }
 
     pub fn move_left(&mut self) {
@@ -376,7 +414,9 @@ pub struct ScrollableDiffState {
 
 impl ScrollableDiffState {
     pub fn scroll_down(&mut self, max_lines: usize) {
-        if self.scroll_line + 1 < max_lines {
+        if max_lines == 0 {
+            self.scroll_line = 0;
+        } else if self.scroll_line.saturating_add(1) < max_lines {
             self.scroll_line += 1;
         }
     }
@@ -475,5 +515,27 @@ mod tests {
         assert_eq!(submitted.as_deref(), Some("!ls"));
         c.history_prev();
         assert_eq!(c.text, "!ls");
+    }
+
+    #[test]
+    fn picker_clamps_stale_selection_and_composer_tracks_shell_prefix_and_controls() {
+        let mut p = PickerModal::open(PickerKind::SettingsPicker, &[]);
+        p.selected = 12;
+        p.query = "about".to_owned();
+        assert_eq!(p.confirm().as_deref(), Some("about"));
+        p.select_prev();
+        assert_eq!(p.selected, 0);
+
+        let mut c = MultilineComposer::default();
+        c.insert_char('!');
+        c.insert_char('x');
+        c.insert_char('\x1b');
+        c.insert_char('\u{202E}');
+        assert_eq!(c.text, "!x");
+        assert!(c.shell_mode);
+        c.move_left();
+        c.backspace();
+        assert_eq!(c.text, "x");
+        assert!(!c.shell_mode);
     }
 }
