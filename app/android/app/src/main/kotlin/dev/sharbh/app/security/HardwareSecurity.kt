@@ -3,7 +3,8 @@ package dev.sharbh.app.security
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
+import java.security.GeneralSecurityException
+import java.util.Base64
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -24,6 +25,8 @@ object HardwareSecurity {
     private const val DEVICE_KEY_ALIAS = "dev.sharbh.app.device.p256"
     private const val TOKEN_KEY_ALIAS = "dev.sharbh.app.token.aes"
     private const val MAX_PUSH_BOX_BYTES = 2_600
+    private const val GCM_IV_BYTES = 12
+    private const val GCM_TAG_BYTES = 16
 
     /** Signs a pairing challenge with a StrongBox-backed P-256 key (TEE fallback). */
     fun signChallenge(challenge: ByteArray): ByteArray {
@@ -36,13 +39,24 @@ object HardwareSecurity {
         return sig.sign()
     }
 
+    private fun requireApprovalField(name: String, value: String) {
+        require(value.isNotEmpty() && !value.contains('|') && value.none { it.isISOControl() }) {
+            "Invalid approval $name"
+        }
+    }
+
     /** Returns the canonical approval bytes expected by `srx-relay` and `srxd`. */
     fun canonicalApprovalPayload(
         approvalId: String,
         allow: Boolean,
         deviceId: String,
         nonce: String,
-    ): ByteArray = "srx-approve-v1|$approvalId|$allow|$deviceId|$nonce".toByteArray(Charsets.UTF_8)
+    ): ByteArray {
+        requireApprovalField("approvalId", approvalId)
+        requireApprovalField("deviceId", deviceId)
+        requireApprovalField("nonce", nonce)
+        return "srx-approve-v1|$approvalId|$allow|$deviceId|$nonce".toByteArray(Charsets.UTF_8)
+    }
 
     /** Exports the uncompressed 65-byte SEC1 P-256 device public key as lowercase hex. */
     fun publicKeyHex(): String {
@@ -71,21 +85,48 @@ object HardwareSecurity {
     fun encryptToken(plaintext: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateTokenKey())
-        val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-        val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
-        val ctB64 = Base64.encodeToString(ct, Base64.NO_WRAP)
-        return "$ivB64:$ctB64"
+        val plainBytes = plaintext.toByteArray(Charsets.UTF_8)
+        return try {
+            val ct = cipher.doFinal(plainBytes)
+            val encoder = Base64.getEncoder()
+            val ivB64 = encoder.encodeToString(cipher.iv)
+            val ctB64 = encoder.encodeToString(ct)
+            "$ivB64:$ctB64"
+        } finally {
+            plainBytes.fill(0)
+        }
     }
 
-    /** Decrypts a token sealed by [encryptToken]. */
+    /** Decrypts a token sealed by [encryptToken], failing closed with `null` on malformed input. */
     fun decryptToken(sealed: String): String? {
         val parts = sealed.split(':')
-        if (parts.size != 2) return null
-        val iv = Base64.decode(parts[0], Base64.NO_WRAP)
-        val ct = Base64.decode(parts[1], Base64.NO_WRAP)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateTokenKey(), GCMParameterSpec(128, iv))
-        return String(cipher.doFinal(ct), Charsets.UTF_8)
+        if (parts.size != 2 || parts[0].isEmpty() || parts[1].isEmpty()) return null
+        val decoder = Base64.getDecoder()
+        val iv = try {
+            decoder.decode(parts[0])
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        val ct = try {
+            decoder.decode(parts[1])
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        if (iv.size != GCM_IV_BYTES || ct.size < GCM_TAG_BYTES) return null
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateTokenKey(), GCMParameterSpec(128, iv))
+            val plainBytes = cipher.doFinal(ct)
+            try {
+                String(plainBytes, Charsets.UTF_8)
+            } finally {
+                plainBytes.fill(0)
+            }
+        } catch (_: GeneralSecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
     }
 
     /** Prompts the user for biometric confirmation before `Non-Reversible` approvals. */
