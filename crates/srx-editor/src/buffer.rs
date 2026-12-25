@@ -88,8 +88,8 @@ impl MultiCursorState {
         let cap = limit.clamp(1, MAX_MULTI_CURSOR_LIMIT);
         let mut candidate = self.clone();
         candidate.selections.push(selection);
-        candidate.normalize_with_cap(cap);
-        if self.selections.len() >= cap && candidate.selections.len() >= cap {
+        candidate.normalize_with_cap(cap.saturating_add(1));
+        if candidate.selections.len() > cap {
             return Err(BufferError::CursorLimitExceeded { limit: cap });
         }
         *self = candidate;
@@ -425,13 +425,19 @@ impl MultiCursorState {
             merged.push((sel, is_primary));
         }
 
-        if merged.len() > DEFAULT_MULTI_CURSOR_LIMIT {
-            if let Some(p_idx) = merged.iter().position(|&(_, is_p)| is_p)
-                && p_idx >= DEFAULT_MULTI_CURSOR_LIMIT
-            {
-                merged.swap(0, p_idx);
+        let cap = cap.max(1);
+        if merged.len() > cap {
+            let primary_overflow = merged
+                .iter()
+                .position(|&(_, is_p)| is_p)
+                .filter(|&p_idx| p_idx >= cap)
+                .map(|p_idx| merged[p_idx]);
+            if let Some(primary_entry) = primary_overflow {
+                merged.truncate(cap - 1);
+                merged.push(primary_entry);
+            } else {
+                merged.truncate(cap);
             }
-            merged.truncate(cap);
         }
 
         let mut new_primary = 0usize;
@@ -1319,4 +1325,73 @@ pub fn reindent_edits(
         range,
         replacement: out,
     }])
+}
+
+#[cfg(test)]
+mod buffer_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn normalize_with_cap_enforces_small_cap_and_preserves_sorted_primary() {
+        let mut state = MultiCursorState {
+            primary: 3,
+            selections: vec![
+                CursorSelection::caret(CharOffset(2)),
+                CursorSelection::caret(CharOffset(5)),
+                CursorSelection::caret(CharOffset(9)),
+                CursorSelection::caret(CharOffset(15)),
+                CursorSelection::caret(CharOffset(20)),
+            ],
+        };
+        state.normalize_with_cap(3);
+        assert_eq!(state.selections.len(), 3);
+        assert_eq!(state.primary, 2);
+        assert_eq!(state.selections[2].head, CharOffset(15));
+        for pair in state.selections.windows(2) {
+            assert!(pair[0].ordered().0 < pair[1].ordered().0);
+        }
+    }
+
+    #[test]
+    fn try_add_cursor_allows_merging_at_cap_and_rejects_distinct_overflow() {
+        let mut state = MultiCursorState::new(CursorSelection {
+            anchor: CharOffset(0),
+            head: CharOffset(3),
+            preferred_col: None,
+        });
+        assert!(
+            state
+                .try_add_cursor(
+                    CursorSelection {
+                        anchor: CharOffset(10),
+                        head: CharOffset(12),
+                        preferred_col: None,
+                    },
+                    2,
+                )
+                .is_ok()
+        );
+        assert!(
+            state
+                .try_add_cursor(
+                    CursorSelection {
+                        anchor: CharOffset(2),
+                        head: CharOffset(5),
+                        preferred_col: None,
+                    },
+                    2,
+                )
+                .is_ok()
+        );
+        assert_eq!(state.selections.len(), 2);
+        assert_eq!(
+            state.selections[0].ordered(),
+            (CharOffset(0), CharOffset(5))
+        );
+        let err = state.try_add_cursor(CursorSelection::caret(CharOffset(20)), 2);
+        assert!(matches!(
+            err,
+            Err(BufferError::CursorLimitExceeded { limit: 2 })
+        ));
+    }
 }
