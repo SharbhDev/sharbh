@@ -25,6 +25,7 @@ const fn is_invisible_cli_char(ch: char) -> bool {
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{E0000}'..='\u{E007F}'
@@ -183,38 +184,64 @@ fn run_self_test() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(unix)]
-fn run_serve(args: &[String]) -> Result<(), String> {
-    use srx_webview::WebviewIpcServer;
+#[derive(Debug, PartialEq, Eq)]
+struct ServeOptions {
+    sock_path: String,
+    requests: u64,
+    egress_tier: EgressTier,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WebviewCommand {
+    Version,
+    Help,
+    SelfTest,
+    Serve(ServeOptions),
+}
+
+fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
     use std::path::Path;
 
     let mut sock: Option<&str> = None;
-    let mut requests: u64 = 1;
-    let mut egress_tier = EgressTier::AirgapLocal;
+    let mut requests: Option<u64> = None;
+    let mut egress_tier: Option<EgressTier> = None;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
             "--sock" => {
-                sock = args.get(i + 1).map(String::as_str);
+                if sock.is_some() {
+                    return Err("duplicate --sock option".to_owned());
+                }
+                let raw = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --sock".to_owned())?;
+                sock = Some(raw.as_str());
                 i += 1;
             }
             "--requests" => {
+                if requests.is_some() {
+                    return Err("duplicate --requests option".to_owned());
+                }
                 let raw = args
                     .get(i + 1)
                     .ok_or_else(|| "missing value for --requests".to_owned())?;
-                requests = raw
+                let parsed = raw
                     .parse::<u64>()
                     .map_err(|_| format!("invalid --requests value: {}", sanitize_cli_arg(raw)))?;
-                if requests > 10_000 {
+                if parsed > 10_000 {
                     return Err("--requests must be 0..=10000 (0 = serve continuously)".to_owned());
                 }
+                requests = Some(parsed);
                 i += 1;
             }
             "--egress" => {
+                if egress_tier.is_some() {
+                    return Err("duplicate --egress option".to_owned());
+                }
                 let raw = args
                     .get(i + 1)
                     .ok_or_else(|| "missing value for --egress".to_owned())?;
-                egress_tier = match raw.to_ascii_lowercase().as_str() {
+                let parsed = match raw.to_ascii_lowercase().as_str() {
                     "airgap" | "airgap-local" => EgressTier::AirgapLocal,
                     "relay" | "internet" | "internet-relay" => EgressTier::InternetRelay,
                     other => {
@@ -224,6 +251,7 @@ fn run_serve(args: &[String]) -> Result<(), String> {
                         ));
                     }
                 };
+                egress_tier = Some(parsed);
                 i += 1;
             }
             other => {
@@ -248,46 +276,84 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             "invalid --sock path: empty, traversal, control, or invisible character".to_owned(),
         );
     }
-    let server = WebviewIpcServer::bind(Path::new(sock_path)).map_err(|e| e.to_string())?;
-    let engine = IsolatedWebviewEngine::new(None, egress_tier, false);
-    if requests == 0 {
+    Ok(ServeOptions {
+        sock_path: sock_path.to_owned(),
+        requests: requests.unwrap_or(1),
+        egress_tier: egress_tier.unwrap_or(EgressTier::AirgapLocal),
+    })
+}
+
+fn parse_cli_args(args: &[String]) -> Result<WebviewCommand, String> {
+    match args.first().map(String::as_str) {
+        Some("--version") | Some("-V") => {
+            if args.len() != 1 {
+                return Err("unexpected trailing arguments after --version".to_owned());
+            }
+            Ok(WebviewCommand::Version)
+        }
+        Some("--self-test") => {
+            if args.len() != 1 {
+                return Err("unexpected trailing arguments after --self-test".to_owned());
+            }
+            Ok(WebviewCommand::SelfTest)
+        }
+        Some("serve") => Ok(WebviewCommand::Serve(parse_serve_args(&args[1..])?)),
+        Some("--help") | Some("-h") => {
+            if args.len() != 1 {
+                return Err("unexpected trailing arguments after --help".to_owned());
+            }
+            Ok(WebviewCommand::Help)
+        }
+        None => Ok(WebviewCommand::Help),
+        Some(other) => Err(format!("unknown argument: {}", sanitize_cli_arg(other))),
+    }
+}
+
+#[cfg(unix)]
+fn run_serve(opts: ServeOptions) -> Result<(), String> {
+    use srx_webview::WebviewIpcServer;
+    use std::path::Path;
+
+    let server = WebviewIpcServer::bind(Path::new(&opts.sock_path)).map_err(|e| e.to_string())?;
+    let engine = IsolatedWebviewEngine::new(None, opts.egress_tier, false);
+    if opts.requests == 0 {
         loop {
             if let Err(err) = server.serve_one(&engine) {
                 eprintln!("srx-webview request error: {err}");
             }
         }
     }
-    for _ in 0..requests {
+    for _ in 0..opts.requests {
         server.serve_one(&engine).map_err(|e| e.to_string())?;
     }
     println!(
-        "srx-webview serve OK: handled={requests} sock={}",
-        sanitize_cli_arg(sock_path)
+        "srx-webview serve OK: handled={} sock={}",
+        opts.requests,
+        sanitize_cli_arg(&opts.sock_path)
     );
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn run_serve(_args: &[String]) -> Result<(), String> {
+fn run_serve(_opts: ServeOptions) -> Result<(), String> {
     Err("srx-webview serve over UDS requires Unix".to_owned())
 }
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("--version") | Some("-V") => {
+    match parse_cli_args(&args)? {
+        WebviewCommand::Version => {
             println!("srx-webview {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        Some("--self-test") => run_self_test(),
-        Some("serve") => run_serve(&args[1..]),
-        Some("--help") | Some("-h") | None => {
+        WebviewCommand::SelfTest => run_self_test(),
+        WebviewCommand::Serve(opts) => run_serve(opts),
+        WebviewCommand::Help => {
             println!(
                 "Usage: srx-webview [--version | --self-test | serve --sock <path> [--requests <N>]]"
             );
             Ok(())
         }
-        Some(other) => Err(format!("unknown argument: {}", sanitize_cli_arg(other))),
     }
 }
 
@@ -298,5 +364,71 @@ fn main() -> ExitCode {
             eprintln!("error: {msg}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn top_level_flags_reject_trailing_arguments() {
+        assert_eq!(
+            parse_cli_args(&args(&["--version"])),
+            Ok(WebviewCommand::Version)
+        );
+        assert_eq!(
+            parse_cli_args(&args(&["--self-test"])),
+            Ok(WebviewCommand::SelfTest)
+        );
+        assert_eq!(parse_cli_args(&args(&["--help"])), Ok(WebviewCommand::Help));
+        assert!(parse_cli_args(&args(&["--version", "--extra"])).is_err());
+        assert!(parse_cli_args(&args(&["--self-test", "extra"])).is_err());
+        assert!(parse_cli_args(&args(&["--help", "extra"])).is_err());
+    }
+
+    #[test]
+    fn serve_rejects_duplicate_flags_missing_sock_and_hangul_filler() {
+        assert!(parse_cli_args(&args(&["serve", "--sock"])).is_err());
+        assert!(parse_cli_args(&args(&["serve", "--sock", "/tmp/a", "--sock", "/tmp/b"])).is_err());
+        assert!(
+            parse_cli_args(&args(&[
+                "serve",
+                "--sock",
+                "/tmp/a",
+                "--requests",
+                "1",
+                "--requests",
+                "2",
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(&args(&[
+                "serve", "--sock", "/tmp/a", "--egress", "airgap", "--egress", "relay",
+            ]))
+            .is_err()
+        );
+        assert!(parse_cli_args(&args(&["serve", "--sock", "/tmp/a\u{3164}b"])).is_err());
+        assert_eq!(
+            parse_cli_args(&args(&[
+                "serve",
+                "--sock",
+                "/tmp/wv.sock",
+                "--requests",
+                "5",
+                "--egress",
+                "relay",
+            ])),
+            Ok(WebviewCommand::Serve(ServeOptions {
+                sock_path: "/tmp/wv.sock".to_owned(),
+                requests: 5,
+                egress_tier: EgressTier::InternetRelay,
+            }))
+        );
     }
 }
