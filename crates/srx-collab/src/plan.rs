@@ -70,13 +70,85 @@ fn shard_signing_bytes(rel_path: &str, body: &str, author: &[u8; 32]) -> Vec<u8>
     buf
 }
 
+const MAX_PLAN_PATH_BYTES: usize = 512;
+
+fn is_windows_reserved_stem(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn strip_ansi_and_invisibles(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            }
+        }
+        if !crate::is_invisible_format(ch) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn validate_rel_plan_path(rel_path: &str) -> Result<(), CollabError> {
     if rel_path
         .chars()
         .any(|c| c.is_control() || crate::is_invisible_format(c))
         || rel_path.trim().is_empty()
+        || rel_path.trim() != rel_path
+        || rel_path.len() > MAX_PLAN_PATH_BYTES
         || rel_path.contains('\0')
         || rel_path.contains('\\')
+        || rel_path.contains(':')
     {
         return Err(CollabError::Transport("invalid plan shard path".to_owned()));
     }
@@ -92,9 +164,11 @@ fn validate_rel_plan_path(rel_path: &str) -> Result<(), CollabError> {
             || seg == ".."
             || seg.ends_with('.')
             || seg.ends_with(' ')
+            || is_windows_reserved_stem(seg)
             || matches!(
                 lower.as_str(),
                 ".git"
+                    | ".gitmodules"
                     | ".srx"
                     | ".ssh"
                     | ".aws"
@@ -103,6 +177,9 @@ fn validate_rel_plan_path(rel_path: &str) -> Result<(), CollabError> {
                     | ".kube"
                     | ".docker"
                     | ".azure"
+                    | ".netrc"
+                    | ".npmrc"
+                    | ".pypirc"
                     | ".env"
             )
             || lower.starts_with(".env.")
@@ -145,7 +222,7 @@ impl PlanShardIndex {
         available_commits: &BTreeSet<[u8; 32]>,
     ) -> Result<Self, CollabError> {
         let hex = hex_encode(&genesis_commit_oid);
-        if !available_commits.contains(&genesis_commit_oid) {
+        if genesis_commit_oid == [0u8; 32] || !available_commits.contains(&genesis_commit_oid) {
             return Err(CollabError::GenesisMismatch { expected_hex: hex });
         }
         Ok(Self {
@@ -195,6 +272,8 @@ impl PlanShardIndex {
             .chars()
             .any(|c| c.is_control() || crate::is_invisible_format(c))
             || shard_id.trim().is_empty()
+            || shard_id.trim() != shard_id
+            || shard_id.starts_with('-')
             || shard_id.len() > MAX_SHARD_ID_BYTES
         {
             return Err(CollabError::Transport("invalid shard_id".to_owned()));
@@ -365,6 +444,7 @@ impl PlanShardIndex {
         matcher: &LinearSecretMatcher,
     ) -> Result<BTreeMap<String, String>, CollabError> {
         let mut out = BTreeMap::new();
+        let mut seen_lower = BTreeSet::new();
         let all_shards = self.hot_shards.iter().chain(self.cold_shards.iter());
         for (shard_id, shard) in all_shards {
             validate_rel_plan_path(&shard.rel_path)?;
@@ -388,11 +468,7 @@ impl PlanShardIndex {
             .map_err(|_| CollabError::SignatureInvalid {
                 op_id_hex: shard_id.clone(),
             })?;
-            let stripped: String = shard
-                .body
-                .chars()
-                .filter(|c| !crate::is_invisible_format(*c))
-                .collect();
+            let stripped = strip_ansi_and_invisibles(&shard.body);
             if matches!(
                 matcher.scan(shard.body.as_bytes()),
                 ScrubStatus::SecretFound { .. }
@@ -404,7 +480,8 @@ impl PlanShardIndex {
                     "secret detected in plan shard '{shard_id}' (K-INV-12)"
                 )));
             }
-            if out.contains_key(&shard.rel_path) {
+            let lower_path = shard.rel_path.to_ascii_lowercase();
+            if out.contains_key(&shard.rel_path) || !seen_lower.insert(lower_path) {
                 return Err(CollabError::Transport(format!(
                     "duplicate plan shard path '{}'",
                     shard.rel_path
@@ -413,5 +490,66 @@ impl PlanShardIndex {
             out.insert(shard.rel_path.clone(), shard.body.clone());
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_rejects_zero_genesis_reserved_paths_case_collisions_and_ansi_secrets()
+    -> Result<(), CollabError> {
+        let mut commits = BTreeSet::new();
+        commits.insert([0u8; 32]);
+        assert!(PlanShardIndex::new_pinned([0u8; 32], &commits).is_err());
+
+        let genesis = [0x11u8; 32];
+        commits.insert(genesis);
+        let mut idx = PlanShardIndex::new_pinned(genesis, &commits)?;
+        let sk = SigningKey::from_bytes(&[0x33u8; 32]);
+
+        for bad_path in [
+            "plan/CON.md",
+            "plan/nul.txt",
+            "plan/c:evil.md",
+            "plan/.gitmodules",
+            " plan/a.md",
+        ] {
+            assert!(
+                idx.write_signed_shard(&sk, "s1", bad_path, "ok").is_err(),
+                "expected rejection for {bad_path:?}"
+            );
+        }
+        assert!(
+            idx.write_signed_shard(&sk, " s1", "plan/a.md", "ok")
+                .is_err()
+        );
+        assert!(
+            idx.write_signed_shard(&sk, "-s1", "plan/a.md", "ok")
+                .is_err()
+        );
+
+        idx.write_signed_shard(&sk, "s1", "plan/Task.md", "body 1")?;
+        idx.write_signed_shard(&sk, "s2", "plan/task.md", "body 2")?;
+        let mut peers = PeerRegistry::new();
+        peers.register(crate::PeerIdentity {
+            node_id: sk.verifying_key().to_bytes(),
+            device_label: "dev-a".to_owned(),
+            surface: crate::CollabSurfaceKind::DesktopGui,
+            revoked: false,
+        });
+        let matcher = LinearSecretMatcher::new();
+        assert!(idx.export_materialize(&peers, &matcher).is_err());
+
+        let mut idx2 = PlanShardIndex::new_pinned(genesis, &commits)?;
+        idx2.write_signed_shard(
+            &sk,
+            "s3",
+            "plan/ansi.md",
+            "token=ghp_123456\x1b[31m7890abcdefghijklmnop",
+        )?;
+        assert!(idx2.export_materialize(&peers, &matcher).is_err());
+        Ok(())
     }
 }
