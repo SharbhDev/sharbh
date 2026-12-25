@@ -86,6 +86,47 @@ impl NamedPipeSecuritySpec {
     }
 }
 
+fn is_unsafe_ipc_path_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn validate_named_pipe_path(pipe_name: &str) -> Result<(), DaemonError> {
+    const PREFIX: &str = r"\\.\pipe\";
+    let Some(leaf) = pipe_name.strip_prefix(PREFIX) else {
+        return Err(DaemonError::BadRequest(
+            "named pipe path must start with \\\\.\\pipe\\".to_owned(),
+        ));
+    };
+    if leaf.is_empty()
+        || leaf.len() > 240
+        || leaf.contains('/')
+        || leaf.contains('\\')
+        || leaf.contains("..")
+        || leaf.chars().any(is_unsafe_ipc_path_char)
+    {
+        return Err(DaemonError::BadRequest(
+            "named pipe name contains disallowed path or control characters".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Binds a local-only Windows Named Pipe server instance with first-instance enforcement.
 #[cfg(windows)]
 pub fn bind_private_named_pipe(
@@ -93,6 +134,12 @@ pub fn bind_private_named_pipe(
     spec: &NamedPipeSecuritySpec,
 ) -> Result<tokio::net::windows::named_pipe::NamedPipeServer, DaemonError> {
     use tokio::net::windows::named_pipe::ServerOptions;
+    validate_named_pipe_path(pipe_name)?;
+    if !spec.reject_remote_clients {
+        return Err(DaemonError::BadRequest(
+            "named pipe must reject remote clients".to_owned(),
+        ));
+    }
     let mut opts = ServerOptions::new();
     opts.first_pipe_instance(spec.first_pipe_instance)
         .reject_remote_clients(spec.reject_remote_clients);
@@ -351,13 +398,30 @@ fn try_insert_forward(guard: &mut RelayMaps, relay_id: u64, entry: ForwardEntry)
 }
 
 #[cfg(unix)]
+fn validate_socket_path(path: &Path) -> Result<(), DaemonError> {
+    if path.as_os_str().is_empty()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || path.to_string_lossy().chars().any(is_unsafe_ipc_path_char)
+    {
+        return Err(DaemonError::BadRequest(format!(
+            "invalid unix socket path {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn bind_private_socket(path: &Path) -> Result<UnixListener, DaemonError> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    validate_socket_path(path)?;
     if let Some(parent) = path.parent() {
         UnixUdsTransport::verify_private_dir(parent)
             .map_err(|e| DaemonError::Io(format!("verify socket dir {}: {e}", parent.display())))?;
     }
     if let Ok(meta) = std::fs::symlink_metadata(path) {
-        use std::os::unix::fs::FileTypeExt;
         if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
             return Err(DaemonError::Io(format!(
                 "refusing to remove non-socket path {}",
@@ -369,7 +433,14 @@ fn bind_private_socket(path: &Path) -> Result<UnixListener, DaemonError> {
     }
     let listener = UnixListener::bind(path)
         .map_err(|e| DaemonError::Io(format!("bind {}: {e}", path.display())))?;
-    use std::os::unix::fs::PermissionsExt;
+    let post = std::fs::symlink_metadata(path)
+        .map_err(|e| DaemonError::Io(format!("stat bound socket {}: {e}", path.display())))?;
+    if post.file_type().is_symlink() || !post.file_type().is_socket() {
+        return Err(DaemonError::Io(format!(
+            "bound socket path replaced by non-socket {}",
+            path.display()
+        )));
+    }
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| DaemonError::Io(format!("chmod {}: {e}", path.display())))?;
     Ok(listener)
@@ -2766,5 +2837,28 @@ mod named_pipe_spec_tests {
         );
         assert!(name.starts_with(r"\\.\pipe\srxd-"));
         assert!(name.ends_with("-client"));
+        assert!(validate_named_pipe_path(&name).is_ok());
+    }
+
+    #[test]
+    fn named_pipe_path_validation_blocks_remote_traversal_and_tags() {
+        for bad in [
+            r"\\evil-host\pipe\srxd-1-client",
+            r"\\.\pipe\",
+            r"\\.\pipe\..\escape",
+            r"\\.\pipe\sub\pipe",
+            "\\\\.\\pipe\\bad\u{E0061}",
+            "\\\\.\\pipe\\bad\nname",
+        ] {
+            assert!(validate_named_pipe_path(bad).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_path_validation_blocks_parent_traversal_and_tags() {
+        assert!(validate_socket_path(Path::new("/tmp/a/../srxd.sock")).is_err());
+        assert!(validate_socket_path(Path::new("/tmp/srxd\u{E0061}.sock")).is_err());
+        assert!(validate_socket_path(Path::new("/tmp/srxd.sock")).is_ok());
     }
 }
