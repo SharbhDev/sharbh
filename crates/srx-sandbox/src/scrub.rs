@@ -37,7 +37,7 @@ impl StreamingSecretScrubber {
             total_matches = total_matches.saturating_add(match_count);
         }
 
-        let text = String::from_utf8_lossy(&combined);
+        let text = Zeroizing::new(String::from_utf8_lossy(&combined).into_owned());
         for decoded in decode_variants(&text) {
             if let ScrubStatus::SecretFound { match_count } = self.matcher.scan(decoded.as_bytes())
             {
@@ -65,19 +65,99 @@ impl StreamingSecretScrubber {
     }
 }
 
-fn decode_variants(input: &str) -> Vec<String> {
+fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn strip_ansi_and_invisibles(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') | Some('P') | Some('_') | Some('^') | Some('X') => {
+                    let is_osc = chars.next() == Some(']');
+                    let mut prev_esc = false;
+                    for c in chars.by_ref() {
+                        if (is_osc && c == '\x07') || (prev_esc && c == '\\') {
+                            break;
+                        }
+                        prev_esc = c == '\x1b';
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+        } else if ch == '\u{009B}' {
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        } else if ch == '\u{009D}' {
+            let mut prev_esc = false;
+            for c in chars.by_ref() {
+                if c == '\x07' || c == '\u{009C}' || (prev_esc && c == '\\') {
+                    break;
+                }
+                prev_esc = c == '\x1b';
+            }
+        } else if !is_invisible_format(ch) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn decode_variants(input: &str) -> Vec<Zeroizing<String>> {
     let mut out = Vec::new();
+    let stripped = strip_ansi_and_invisibles(input);
+    if stripped != input {
+        out.push(Zeroizing::new(stripped));
+    }
     if input.contains('%') {
-        out.push(decode_url_percent(input));
+        let once = decode_url_percent(input);
+        if once.contains('%') {
+            let twice = decode_url_percent(&once);
+            if twice != once {
+                out.push(Zeroizing::new(twice));
+            }
+        }
+        out.push(Zeroizing::new(once));
     }
     if input.contains("\\u00") {
-        out.push(decode_json_unicode(input));
+        out.push(Zeroizing::new(decode_json_unicode(input)));
     }
     if let Some(hex_decoded) = try_decode_hex_runs(input) {
-        out.push(hex_decoded);
+        out.push(Zeroizing::new(hex_decoded));
     }
     for b64 in try_decode_base64_tokens(input) {
-        out.push(b64);
+        out.push(Zeroizing::new(b64));
     }
     out
 }
@@ -191,5 +271,26 @@ const fn hex_val(byte: u8) -> Option<u8> {
         b'a'..=b'f' => Some(byte - b'a' + 10),
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_ansi_split_invisible_split_and_double_url_encoded_secrets() {
+        let mut ansi_scrubber = StreamingSecretScrubber::new();
+        let status = ansi_scrubber.push_chunk(b"token=ghp_\x1b[31m1234567890abcdefghijklmnop");
+        assert!(matches!(status, ScrubStatus::SecretFound { .. }));
+
+        let mut inv_scrubber = StreamingSecretScrubber::new();
+        let status = inv_scrubber
+            .push_chunk("token=ghp_\u{200B}\u{E0041}1234567890abcdefghijklmnop".as_bytes());
+        assert!(matches!(status, ScrubStatus::SecretFound { .. }));
+
+        let mut url_scrubber = StreamingSecretScrubber::new();
+        let status = url_scrubber.push_chunk(b"token=%2567%2568%2570_1234567890abcdefghijklmnop");
+        assert!(matches!(status, ScrubStatus::SecretFound { .. }));
     }
 }
