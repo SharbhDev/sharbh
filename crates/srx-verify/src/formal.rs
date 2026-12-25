@@ -188,6 +188,26 @@ fn validate_eval_utc(eval_utc: &str) -> Result<(), VerifyError> {
     Ok(())
 }
 
+fn is_unsafe_formal_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 fn validate_formal_text(
     field: &str,
     value: &str,
@@ -204,9 +224,9 @@ fn validate_formal_text(
             "{field} exceeds {max_len} bytes"
         )));
     }
-    if value.chars().any(char::is_control) {
+    if value.chars().any(is_unsafe_formal_char) {
         return Err(VerifyError::InvalidInput(format!(
-            "{field} must not contain control characters"
+            "{field} must not contain control or invisible characters"
         )));
     }
     Ok(())
@@ -214,15 +234,16 @@ fn validate_formal_text(
 
 fn validate_formal_rel_path(path: &str) -> Result<(), VerifyError> {
     validate_formal_text("Verus target_path", path, MAX_FORMAL_PATH_BYTES, false)?;
-    if path.starts_with('/') || path.starts_with('\\') || path.contains(':') {
+    if path != path.trim() || path.starts_with('/') || path.starts_with('\\') || path.contains(':')
+    {
         return Err(VerifyError::InvalidInput(format!(
             "Verus target_path must be a relative path: {path}"
         )));
     }
     for seg in path.split(['/', '\\']) {
-        if seg == ".." {
+        if seg.is_empty() || seg == "." || seg == ".." || seg != seg.trim() {
             return Err(VerifyError::InvalidInput(format!(
-                "Verus target_path must not contain parent traversal: {path}"
+                "Verus target_path contains invalid path segment: {path}"
             )));
         }
     }
@@ -746,4 +767,20 @@ pub fn evaluate_verus_proof(sample: &VerusProofSample) -> Result<VerifyReport, V
         findings,
         metadata,
     })
+}
+
+#[cfg(test)]
+mod formal_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn formal_text_and_path_reject_bidi_tags_and_bad_segments() {
+        assert!(validate_formal_text("harness", "ok\u{E0061}", 64, false).is_err());
+        assert!(validate_formal_text("harness", "ok\u{202E}", 64, false).is_err());
+        assert!(validate_formal_rel_path("crates/srx/src/lib.rs").is_ok());
+        assert!(validate_formal_rel_path("crates/../lib.rs").is_err());
+        assert!(validate_formal_rel_path("crates/ ./lib.rs").is_err());
+        assert!(validate_formal_rel_path("crates//lib.rs").is_err());
+        assert!(validate_formal_rel_path("crates/lib\u{E0061}.rs").is_err());
+    }
 }
