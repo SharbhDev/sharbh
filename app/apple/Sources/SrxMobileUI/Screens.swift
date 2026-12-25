@@ -343,6 +343,7 @@ struct TerminalScreen: View {
     @State private var commandInput = ""
     @State private var outputBuffer = ""
     @State private var activeSocket: TerminalSocket?
+    @State private var streamTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -369,6 +370,8 @@ struct TerminalScreen: View {
                             guard let id = selectedId else { return }
                             Task {
                                 try? await store.client.killSession(sessionId: id)
+                                streamTask?.cancel()
+                                streamTask = nil
                                 activeSocket?.close()
                                 activeSocket = nil
                                 selectedId = nil
@@ -418,6 +421,8 @@ struct TerminalScreen: View {
             }
             .navigationTitle("Terminal")
             .onChange(of: selectedId) { _, next in
+                streamTask?.cancel()
+                streamTask = nil
                 activeSocket?.close()
                 activeSocket = nil
                 outputBuffer = ""
@@ -425,17 +430,25 @@ struct TerminalScreen: View {
                     return
                 }
                 activeSocket = socket
-                Task {
-                    for try await chunk in socket.outputStream() {
-                        outputBuffer.append(chunk)
-                        if outputBuffer.count > 32_768 {
-                            outputBuffer = String(outputBuffer.suffix(32_768))
+                streamTask = Task {
+                    do {
+                        for try await chunk in socket.outputStream() {
+                            guard !Task.isCancelled, activeSocket === socket else { break }
+                            outputBuffer.append(chunk)
+                            if outputBuffer.count > 32_768 {
+                                outputBuffer = String(outputBuffer.suffix(32_768))
+                            }
                         }
+                    } catch {
+                        // Stream closed or cancelled during session switch.
                     }
                 }
             }
             .onDisappear {
+                streamTask?.cancel()
+                streamTask = nil
                 activeSocket?.close()
+                activeSocket = nil
             }
         }
     }
@@ -981,9 +994,9 @@ struct ChatScreen: View {
                                 }
                             }
                         }
-                        .onMove { from, to in
+                        .onMove(perform: store.client.tvKiosk ? nil : { from, to in
                             Task { await store.reorderPins(fromOffsets: from, toOffset: to) }
-                        }
+                        })
                     }
                 }
 
@@ -1027,16 +1040,18 @@ struct ChatScreen: View {
                                 }
                             }
                             Spacer()
-                            if chat.archived && !store.client.tvKiosk {
-                                Button("Restore") {
-                                    Task { await store.unarchiveChat(sessionId: chat.sessionId) }
+                            if !store.client.tvKiosk {
+                                if chat.archived {
+                                    Button("Restore") {
+                                        Task { await store.unarchiveChat(sessionId: chat.sessionId) }
+                                    }
+                                    .buttonStyle(.bordered)
+                                } else {
+                                    Button(store.pinnedIds.contains(chat.sessionId) ? "Unpin" : "Pin") {
+                                        Task { await store.togglePin(sessionId: chat.sessionId) }
+                                    }
+                                    .buttonStyle(.bordered)
                                 }
-                                .buttonStyle(.bordered)
-                            } else {
-                                Button(store.pinnedIds.contains(chat.sessionId) ? "Unpin" : "Pin") {
-                                    Task { await store.togglePin(sessionId: chat.sessionId) }
-                                }
-                                .buttonStyle(.bordered)
                             }
                         }
                     }
@@ -1609,8 +1624,10 @@ struct SettingsScreen: View {
                     Toggle("Show Thinking Blocks", isOn: $store.antigravitySettings.showThinking)
                     Toggle("Two-Phase Revert", isOn: $store.antigravitySettings.twoPhaseRevert)
                     Toggle("Voice Safety Gate (Persisted)", isOn: $store.antigravitySettings.voiceSafetyGate)
-                    Button("Save Antigravity Settings") {
-                        Task { await store.saveAntigravitySettings() }
+                    if !store.client.tvKiosk {
+                        Button("Save Antigravity Settings") {
+                            Task { await store.saveAntigravitySettings() }
+                        }
                     }
                 }
 
