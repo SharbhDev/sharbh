@@ -494,6 +494,68 @@ fn validate_mesh_context(mesh: &MeshPolicyContext) -> Result<(), PolicyError> {
     if let Some(ref role) = mesh.target_peer_role {
         let _ = canonicalize_peer_role(role)?;
     }
+    if let Some(ref shard_id) = mesh.shard_id
+        && !is_valid_mesh_id(shard_id)
+    {
+        return Err(PolicyError::EntityParse("invalid shard_id".to_owned()));
+    }
+    if !is_valid_mesh_trust_tier(&mesh.shard_trust_tier) {
+        return Err(PolicyError::EntityParse(
+            "invalid shard_trust_tier".to_owned(),
+        ));
+    }
+    if !matches!(
+        mesh.shard_donor_profile.as_str(),
+        "Off" | "Opportunistic" | "Dedicated"
+    ) {
+        return Err(PolicyError::EntityParse(
+            "invalid shard_donor_profile".to_owned(),
+        ));
+    }
+    if mesh.shard_rtt_us < 0 || mesh.shard_bandwidth_mbps < 0 {
+        return Err(PolicyError::EntityParse(
+            "shard_rtt_us and shard_bandwidth_mbps must be non-negative".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_identity_context(identity: &IdentityPolicyContext) -> Result<(), PolicyError> {
+    if let Some(ref vault_id) = identity.sync_vault_id
+        && !is_valid_mesh_id(vault_id)
+    {
+        return Err(PolicyError::EntityParse("invalid sync_vault_id".to_owned()));
+    }
+    if let Some(ref kind) = identity.sync_vault_kind
+        && !matches!(
+            kind.as_str(),
+            "AppearanceWallboard" | "Workspace" | "SecurityPolicy" | "Secrets" | "HistoryMemory"
+        )
+    {
+        return Err(PolicyError::EntityParse(format!(
+            "unsupported SyncVault kind `{kind}`"
+        )));
+    }
+    if let Some(ref peer_id) = identity.target_peer_id
+        && !is_valid_mesh_id(peer_id)
+    {
+        return Err(PolicyError::EntityParse(
+            "invalid target_peer_id".to_owned(),
+        ));
+    }
+    if let Some(ref sk) = identity.target_peer_surface_kind
+        && !matches!(
+            sk.as_str(),
+            "Cli" | "Tui" | "DesktopGui" | "Desktop" | "Web" | "Mobile" | "Tablet" | "TvKiosk"
+        )
+    {
+        return Err(PolicyError::EntityParse(
+            "invalid target_peer_surface_kind".to_owned(),
+        ));
+    }
+    if let Some(ref role) = identity.target_peer_role {
+        let _ = canonicalize_peer_role(role)?;
+    }
     Ok(())
 }
 
@@ -1106,6 +1168,9 @@ impl CedarPolicyEngine {
         now_ns: i64,
     ) -> Result<PolicyDecision, PolicyError> {
         validate_mesh_context(mesh)?;
+        if let Some(id_ctx) = identity {
+            validate_identity_context(id_ctx)?;
+        }
         let mut declassified = false;
         if let Some(receipt) = &request.context.declassification {
             let expected_digest = request
@@ -1354,6 +1419,20 @@ fn plugin_entity_attrs(
     let mut m = HashMap::new();
     match attrs {
         Some(a) => {
+            if !is_valid_mesh_id(&a.plugin_id)
+                || !is_valid_mesh_id(&a.cas_digest)
+                || !is_valid_mesh_id(&a.trust_origin)
+                || a.repo_id.len() > MAX_MESH_ID_BYTES
+                || a.repo_id
+                    .chars()
+                    .any(|c| c.is_control() || crate::is_invisible_format(c))
+                || a.granted_caps.len() > 128
+                || a.granted_caps.iter().any(|c| !is_valid_mesh_id(c))
+            {
+                return Err(PolicyError::EntityParse(
+                    "invalid plugin entity attributes".to_owned(),
+                ));
+            }
             m.insert(
                 "pluginId".to_owned(),
                 RestrictedExpression::new_string(a.plugin_id.clone()),
@@ -1602,6 +1681,110 @@ permit (
         assert!(matches!(
             engine.evaluate(&blob_req, 1_000)?.verdict,
             PolicyVerdict::Permit
+        ));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod engine_hardening_tests {
+    use super::*;
+
+    fn peer_req(action: &str, resource_type: &str) -> PolicyRequest {
+        PolicyRequest {
+            principal_type: "User".to_owned(),
+            principal_id: "u1".to_owned(),
+            action: action.to_owned(),
+            resource_type: resource_type.to_owned(),
+            resource_id: "r1".to_owned(),
+            context: PolicyContext {
+                session_id: SessionId([0x02; 16]),
+                autonomy_mode: AutonomyMode::SupervisedWave,
+                sandbox_tier: SandboxTier::Tier2OsSandbox,
+                egress_tier: EgressTier::LanVpnMesh,
+                agent_mode: AgentMode::Build,
+                tainted_by_untrusted_read: false,
+                action_consumes_tainted_input: false,
+                target_is_pinned_llm_provider: false,
+                source_trust_rank: TrustRank::OperatorSigned,
+                action_risk: ActionRisk::ReadOnly,
+                human_approved: true,
+                hardware_biometric_verified: true,
+                voice_confirmed: false,
+                has_verified_tier3_override: false,
+                pinned_allowlist_match: true,
+                room_shared: false,
+                scrubbed_clean: true,
+                surface_kind: SurfaceKind::DesktopGui,
+                peer_role: "Member".to_owned(),
+                peer_verified: true,
+                peer_revoked: false,
+                target_url_scheme: None,
+                target_url_host: None,
+                target_url_path: None,
+                expected_source_digest: None,
+                declassification: None,
+            },
+        }
+    }
+
+    #[test]
+    fn rejects_negative_shard_rtt_invalid_profile_and_spoofed_identity_surface()
+    -> Result<(), PolicyError> {
+        let eng = CedarPolicyEngine::new([1u8; 32])?;
+        let req = peer_req("ServeInferenceShard", "InferenceShard");
+        let neg_rtt = MeshPolicyContext {
+            mesh_allow_infer: true,
+            shard_trust_tier: "PersonalFleet".to_owned(),
+            shard_donor_profile: "Dedicated".to_owned(),
+            shard_link_wired: true,
+            shard_rtt_us: -1,
+            shard_bandwidth_mbps: 10_000,
+            ..MeshPolicyContext::default()
+        };
+        assert!(matches!(
+            eng.evaluate_with_mesh(&req, &neg_rtt, 100),
+            Err(PolicyError::EntityParse(_))
+        ));
+
+        let bad_profile = MeshPolicyContext {
+            shard_donor_profile: "Always".to_owned(),
+            ..MeshPolicyContext::default()
+        };
+        assert!(matches!(
+            eng.evaluate_with_mesh(&req, &bad_profile, 100),
+            Err(PolicyError::EntityParse(_))
+        ));
+
+        let id_req = peer_req("BindIdentity", "Peer");
+        let spoof_id = IdentityPolicyContext {
+            target_peer_surface_kind: Some("tvkiosk".to_owned()),
+            ..IdentityPolicyContext::default()
+        };
+        assert!(matches!(
+            eng.evaluate_with_identity_attrs(&id_req, &spoof_id, 100),
+            Err(PolicyError::EntityParse(_))
+        ));
+
+        let bad_plugin = PluginEntityAttrs {
+            plugin_id: "acme\u{202E}bad".to_owned(),
+            cas_digest: "blake3:abcd".to_owned(),
+            signed: true,
+            revoked: false,
+            quarantined: false,
+            trust_origin: "UserGlobal".to_owned(),
+            repo_id: String::new(),
+            granted_caps: BTreeSet::new(),
+        };
+        let plug_req = peer_req("InvokeTool", "Plugin");
+        assert!(matches!(
+            eng.evaluate_with_plugin_attrs(
+                &plug_req,
+                Some(&bad_plugin),
+                PluginCrlState::Fresh,
+                100
+            ),
+            Err(PolicyError::EntityParse(_))
         ));
         Ok(())
     }
