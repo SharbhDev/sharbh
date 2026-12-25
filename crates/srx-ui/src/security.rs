@@ -45,9 +45,12 @@ impl DeepLinkGuard {
                 url: "deep link exceeds 2048 B cap".to_owned(),
             });
         }
-        if raw.chars().any(|c| c.is_control() || is_bidi_override(c)) {
+        if raw
+            .chars()
+            .any(|c| c.is_control() || is_bidi_override(c) || is_forbidden_invisible(c))
+        {
             return Err(SurfaceError::PreviewHostBlocked {
-                url: "deep link contains control or BiDi characters".to_owned(),
+                url: "deep link contains control, BiDi, or invisible characters".to_owned(),
             });
         }
         if let Some(prev) = self.last_accepted_ms
@@ -125,7 +128,9 @@ impl DropPasteGuard {
     pub fn validate_path(&self, path: &str) -> Result<DropPastePayload, SurfaceError> {
         if path.is_empty()
             || path.len() > MAX_DROPPED_PATH_BYTES
-            || path.chars().any(|c| c.is_control() || is_bidi_override(c))
+            || path
+                .chars()
+                .any(|c| c.is_control() || is_bidi_override(c) || is_forbidden_invisible(c))
         {
             return Err(SurfaceError::Platform(
                 "dropped path empty, oversized, or contains control/BiDi characters".to_owned(),
@@ -234,8 +239,9 @@ impl Osc8LinkGuard {
     /// Validates an OSC 8 target URL (`INV-SURF-24`, `VER-SURF-58`).
     pub fn validate(&self, raw: &str) -> Result<Osc8LinkResult, SurfaceError> {
         if raw.len() > 4096
-            || raw.bytes().any(|b| b < 0x20 || b == 0x7F)
-            || raw.chars().any(char::is_whitespace)
+            || raw.chars().any(|c| {
+                c.is_control() || c.is_whitespace() || matches!(c, '\u{E0000}'..='\u{E007F}')
+            })
         {
             return Err(SurfaceError::PreviewHostBlocked {
                 url: raw.to_owned(),
@@ -253,14 +259,16 @@ impl Osc8LinkGuard {
             });
         }
         let kind = if let Some(rest) = lower.strip_prefix("https://") {
-            if rest.is_empty() || rest.starts_with('/') {
+            let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+            if auth.is_empty() || auth.contains('@') {
                 return Err(SurfaceError::PreviewHostBlocked {
                     url: raw.to_owned(),
                 });
             }
             Osc8LinkKind::Https
         } else if let Some(rest) = lower.strip_prefix("http://") {
-            if rest.is_empty() || rest.starts_with('/') {
+            let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+            if auth.is_empty() || auth.contains('@') {
                 return Err(SurfaceError::PreviewHostBlocked {
                     url: raw.to_owned(),
                 });
@@ -281,6 +289,8 @@ impl Osc8LinkGuard {
                 || path_lower.contains("%2f")
                 || path_lower.contains("%5c")
                 || path_lower.contains("%00")
+                || path_lower.contains("%0d")
+                || path_lower.contains("%0a")
             {
                 return Err(SurfaceError::PreviewHostBlocked {
                     url: raw.to_owned(),
@@ -325,10 +335,14 @@ impl PreviewUrlGuard {
 
     /// Accepts only `<branch>-<hash>.localhost` origins and blocks raw loopback/metadata hosts.
     pub fn validate(&self, url: &str) -> Result<String, SurfaceError> {
-        if url.contains('\\')
-            || url
-                .chars()
-                .any(|c| c.is_control() || is_bidi_override(c) || c.is_whitespace())
+        if url.len() > 4096
+            || url.contains('\\')
+            || url.chars().any(|c| {
+                c.is_control()
+                    || is_bidi_override(c)
+                    || is_forbidden_invisible(c)
+                    || c.is_whitespace()
+            })
         {
             return Err(SurfaceError::PreviewHostBlocked {
                 url: url.to_owned(),
@@ -389,6 +403,17 @@ impl PreviewUrlGuard {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         if !valid_label {
+            return Err(SurfaceError::PreviewHostBlocked {
+                url: url.to_owned(),
+            });
+        }
+        let path_and_query = after_scheme.get(authority.len()..).unwrap_or("");
+        let path_only = path_and_query.split(['?', '#']).next().unwrap_or("");
+        if path_only.split('/').any(|seg| seg == "..")
+            || ["%2e", "%2f", "%5c", "%00", "%0d", "%0a"]
+                .iter()
+                .any(|needle| path_and_query.contains(needle))
+        {
             return Err(SurfaceError::PreviewHostBlocked {
                 url: url.to_owned(),
             });
@@ -546,11 +571,26 @@ impl PreviewRenderer {
     }
 }
 
+const fn is_forbidden_invisible(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200D}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 fn contains_bidi_control(s: &str) -> bool {
     s.chars().any(|ch| {
         matches!(
             ch,
-            '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
         )
     })
 }
@@ -604,4 +644,49 @@ fn strip_jpeg_exif(bytes: &[u8]) -> Vec<u8> {
         i = next;
     }
     out
+}
+
+#[cfg(test)]
+mod security_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn guards_block_unicode_tags_userinfo_spoofing_and_preview_traversal() {
+        let mut dl = DeepLinkGuard::new();
+        assert!(
+            dl.validate("sharbh://v1/open-workspace?a=\u{E0041}", 1000)
+                .is_err()
+        );
+        assert!(
+            dl.validate("sharbh://v1/open-workspace?a=\u{200B}", 1000)
+                .is_err()
+        );
+
+        let dp = DropPasteGuard::new();
+        assert!(dp.validate_path("src/\u{E0041}main.rs").is_err());
+
+        let osc = Osc8LinkGuard::new("/work/repo");
+        assert!(osc.validate("https://trusted.com@evil.com/path").is_err());
+        assert!(osc.validate("https://example.com/\u{E0041}").is_err());
+        assert!(osc.validate("https://example.com/\u{009B}31m").is_err());
+        assert!(osc.validate("file:///work/repo/a%0d%0ab").is_err());
+
+        let preview = PreviewUrlGuard::new();
+        assert!(
+            preview
+                .validate("https://feat-1a2b.localhost/../../admin")
+                .is_err()
+        );
+        assert!(
+            preview
+                .validate("https://feat-1a2b.localhost/%2e%2e/secret")
+                .is_err()
+        );
+        assert!(
+            preview
+                .validate("https://feat-1a2b.localhost/\u{E0041}")
+                .is_err()
+        );
+        assert!(preview.validate("https://feat-1a2b.localhost/app").is_ok());
+    }
 }
