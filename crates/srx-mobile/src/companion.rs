@@ -1138,70 +1138,6 @@ impl MobileIdeSummary {
     }
 }
 
-#[cfg(test)]
-mod ide_summary_tests {
-    use super::*;
-
-    #[test]
-    fn mobile_ide_summary_enforces_fail_closed_defaults_sanitization_and_bounds() {
-        let def = MobileIdeSummary::default();
-        assert!(!def.workspace_trusted);
-        assert!(def.tasks_auto_run_denied);
-        assert_eq!(def.active_profile, "Default");
-        assert_eq!(def.active_locale, "en");
-        assert_eq!(def.problem_errors, 0);
-        assert_eq!(def.problem_warnings, 0);
-        assert_eq!(def.active_breakpoints, 0);
-        assert_eq!(def.tests_passed, 0);
-        assert_eq!(def.tests_failed, 0);
-        assert!(!def.zen_mode);
-
-        let dirty = MobileIdeSummary {
-            workspace_trusted: false,
-            tasks_auto_run_denied: false,
-            active_profile: format!("\x1b[31mDev\u{202E}Role{}", "X".repeat(120)),
-            active_locale: "\u{200B}\x07".to_owned(),
-            problem_errors: 2,
-            problem_warnings: 5,
-            active_breakpoints: 3,
-            tests_passed: 40,
-            tests_failed: 1,
-            zen_mode: true,
-        };
-        let clean = dirty.sanitized();
-        assert!(!clean.workspace_trusted);
-        assert!(clean.tasks_auto_run_denied);
-        assert!(!clean.active_profile.contains('\x1b'));
-        assert!(!clean.active_profile.contains('\u{202E}'));
-        assert!(clean.active_profile.starts_with("DevRole"));
-        assert!(clean.active_profile.len() <= MAX_MOBILE_IDE_LABEL_BYTES);
-        assert_eq!(clean.active_locale, "en");
-
-        let bytes = match dirty.to_json_bytes() {
-            Ok(b) => b,
-            Err(e) => panic!("serialize summary failed: {e}"),
-        };
-        let roundtrip = match MobileIdeSummary::from_json_bytes(&bytes) {
-            Ok(s) => s,
-            Err(e) => panic!("deserialize summary failed: {e}"),
-        };
-        assert_eq!(roundtrip, clean);
-
-        let trusted = MobileIdeSummary {
-            workspace_trusted: true,
-            tasks_auto_run_denied: false,
-            ..MobileIdeSummary::default()
-        };
-        assert!(!trusted.sanitized().tasks_auto_run_denied);
-
-        let oversized = vec![b' '; MAX_MOBILE_IDE_SUMMARY_BYTES + 1];
-        assert!(MobileIdeSummary::from_json_bytes(&oversized).is_err());
-
-        let unknown = br#"{"workspace_trusted":false,"extra":1}"#;
-        assert!(MobileIdeSummary::from_json_bytes(unknown).is_err());
-    }
-}
-
 /// Hard row and shard cap matching `HubDisplayShard` (`<= 100`).
 pub const MAX_MOBILE_MARKET_ROWS: usize = srx_proto::HUB_MAX_DISPLAY_SHARD_ROWS;
 /// Maximum UTF-8 byte length accepted for a mobile marketplace query.
@@ -2016,101 +1952,6 @@ impl MobilePluginState {
     }
 }
 
-#[cfg(test)]
-mod opencode_companion_tests {
-    use super::*;
-
-    #[test]
-    fn pin_order_dedup_toggle_and_reorder() {
-        let mut pins = PinOrderState::default();
-        assert_eq!(
-            pins.replace_dedup(vec![
-                "s1".to_owned(),
-                "s2".to_owned(),
-                "s1".to_owned(),
-                "  ".to_owned(),
-            ]),
-            vec!["s1", "s2"]
-        );
-        assert_eq!(pins.toggle("s3"), vec!["s1", "s2", "s3"]);
-        assert_eq!(pins.move_up("s3"), vec!["s1", "s3", "s2"]);
-        assert_eq!(pins.move_down("s1"), vec!["s3", "s1", "s2"]);
-        assert_eq!(pins.reorder(2, 0), vec!["s2", "s3", "s1"]);
-        assert_eq!(pins.toggle("s3"), vec!["s2", "s1"]);
-    }
-
-    #[test]
-    fn mobile_settings_profile_defaults_and_clamps() {
-        let mut profile = MobileSettingsProfile::default();
-        assert!(profile.require_biometric_tier3);
-        assert!(profile.voice_safety_gate);
-        assert_eq!(profile.compaction_buffer_pct, 20);
-        profile.set_compaction_buffer_pct(0);
-        assert_eq!(profile.compaction_buffer_pct, 5);
-        profile.set_compaction_buffer_pct(90);
-        assert_eq!(profile.compaction_buffer_pct, 50);
-    }
-
-    #[test]
-    fn mobile_thread_hub_state_bounds_defaults_and_selection() {
-        let mut hub = MobileThreadHubState::default();
-        assert_eq!(hub.default_provider, "claude");
-        assert_eq!(hub.default_env_mode, "worktree");
-        assert_eq!(hub.default_prompt_delivery, "steer");
-        assert_eq!(hub.control_plane_port, 3773);
-        assert_eq!(hub.control_plane_port_offset, 0);
-        assert_eq!(hub.effective_control_plane_port(), 3773);
-        assert!(hub.auto_checkpoint_per_turn);
-        assert_eq!(hub.default_pr_base_branch, "main");
-        assert!(hub.show_byo_quota_telemetry);
-        assert_eq!(hub.provider_filter, "all");
-        assert!(hub.require_approval_for_new_devices);
-        assert!(hub.t3_untrusted_hooks_blocked);
-
-        let many: Vec<MobileThreadSummary> = (0..80)
-            .map(|i| MobileThreadSummary {
-                id: format!("thr-{i}"),
-                title: format!("Thread {i}"),
-                provider: if i % 2 == 0 {
-                    "claude".to_owned()
-                } else {
-                    "codex".to_owned()
-                },
-                model: "default".to_owned(),
-                env_mode: "worktree".to_owned(),
-                turn_count: i,
-                queued_count: 0,
-            })
-            .collect();
-        hub.sync_threads(many);
-        assert_eq!(hub.threads.len(), MAX_MOBILE_THREADS);
-        assert_eq!(hub.active_thread_id.as_deref(), Some("thr-0"));
-        assert!(hub.select_thread("thr-5"));
-        assert_eq!(hub.active_thread_id.as_deref(), Some("thr-5"));
-        assert!(!hub.select_thread("thr-missing"));
-        assert_eq!(hub.cycle_default_provider(), "codex");
-        assert_eq!(hub.toggle_env_mode(), "local");
-        assert_eq!(hub.toggle_env_mode(), "worktree");
-        assert_eq!(hub.toggle_prompt_delivery(), "queue");
-        assert_eq!(hub.toggle_prompt_delivery(), "steer");
-        assert!(!hub.toggle_auto_checkpoint());
-        assert!(hub.toggle_auto_checkpoint());
-        hub.set_port_offset(5_000);
-        assert_eq!(hub.control_plane_port_offset, 1_000);
-        assert_eq!(hub.effective_control_plane_port(), 4773);
-        hub.control_plane_port = 0;
-        assert_eq!(hub.effective_control_plane_port(), 4773);
-        hub.set_provider_filter("codex");
-        assert_eq!(hub.provider_filter, "codex");
-        assert_eq!(hub.filtered_threads().len(), MAX_MOBILE_THREADS / 2);
-        hub.set_provider_filter("unknown");
-        assert_eq!(hub.provider_filter, "all");
-        assert_eq!(hub.filtered_threads().len(), MAX_MOBILE_THREADS);
-        hub.set_pending_device_approvals(3);
-        assert_eq!(hub.pending_device_approvals, 3);
-    }
-}
-
 /// Hard upper bound for Thread Hub entries synchronized on mobile surfaces.
 pub const MAX_MOBILE_THREADS: usize = 64;
 
@@ -2484,6 +2325,925 @@ impl MobileDeltaHubState {
             ));
         }
         Ok((thread_id.to_owned(), relay_url.to_owned()))
+    }
+}
+
+/// Maximum file sections stored inside [`MobileDiffTriageState`].
+pub const MAX_MOBILE_DIFF_SECTIONS: usize = 128;
+/// Maximum lines stored inside one [`MobileDiffSection`].
+pub const MAX_MOBILE_DIFF_LINES_PER_SECTION: usize = 400;
+/// Maximum steps stored inside [`MobilePlanChecklistState`].
+pub const MAX_MOBILE_PLAN_STEPS: usize = 128;
+
+/// One risk-classified unified diff section for mobile and tablet review.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MobileDiffSection {
+    pub path: String,
+    pub risk_label: String,
+    pub folded: bool,
+    pub lines: Vec<String>,
+}
+
+impl Default for MobileDiffSection {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            risk_label: srx_kit::DiffHunkRisk::Normal.label().to_owned(),
+            folded: false,
+            lines: Vec::new(),
+        }
+    }
+}
+
+impl MobileDiffSection {
+    /// Recomputes the canonical [`srx_kit::DiffHunkRisk`] for this section.
+    #[must_use]
+    pub fn risk(&self) -> srx_kit::DiffHunkRisk {
+        let joined = self.lines.join("\n");
+        srx_kit::classify_hunk_risk(&self.path, &joined)
+    }
+}
+
+/// Risk-sorted diff triage state with automatic boilerplate folding.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MobileDiffTriageState {
+    pub sections: Vec<MobileDiffSection>,
+    pub truncated: bool,
+}
+
+impl MobileDiffTriageState {
+    /// Parses a unified diff, scrubs Lane B text, classifies risk, and auto-folds boilerplate.
+    #[must_use]
+    pub fn from_unified_diff(diff_utf8: &str) -> Self {
+        let mut raw_sections: Vec<(String, Vec<String>)> = Vec::new();
+        let mut cur_path = "diff".to_owned();
+        let mut cur_lines: Vec<String> = Vec::new();
+        let mut truncated = false;
+
+        for line in diff_utf8.lines() {
+            if let Some(rest) = line.strip_prefix("diff --git ") {
+                if !cur_lines.is_empty() {
+                    if raw_sections.len() < MAX_MOBILE_DIFF_SECTIONS {
+                        raw_sections.push((
+                            std::mem::take(&mut cur_path),
+                            std::mem::take(&mut cur_lines),
+                        ));
+                    } else {
+                        truncated = true;
+                        cur_lines.clear();
+                    }
+                }
+                let next_path = rest
+                    .split_once(" b/")
+                    .map(|(_, b)| b.trim())
+                    .unwrap_or_else(|| rest.trim());
+                cur_path = MobilePostureState::sanitize_lane_b_preview(next_path);
+                if cur_lines.len() < MAX_MOBILE_DIFF_LINES_PER_SECTION {
+                    cur_lines.push(MobilePostureState::sanitize_lane_b_preview(line));
+                } else {
+                    truncated = true;
+                }
+            } else {
+                if cur_path == "diff"
+                    && let Some(path) = line.strip_prefix("+++ b/")
+                {
+                    let clean = MobilePostureState::sanitize_lane_b_preview(path.trim());
+                    if !clean.is_empty() {
+                        cur_path = clean;
+                    }
+                }
+                if cur_lines.len() < MAX_MOBILE_DIFF_LINES_PER_SECTION {
+                    cur_lines.push(MobilePostureState::sanitize_lane_b_preview(line));
+                } else {
+                    truncated = true;
+                }
+            }
+        }
+        if !cur_lines.is_empty() {
+            if raw_sections.len() < MAX_MOBILE_DIFF_SECTIONS {
+                raw_sections.push((cur_path, cur_lines));
+            } else {
+                truncated = true;
+            }
+        }
+
+        let mut sections: Vec<MobileDiffSection> = raw_sections
+            .into_iter()
+            .map(|(path, lines)| {
+                let joined = lines.join("\n");
+                let risk = srx_kit::classify_hunk_risk(&path, &joined);
+                MobileDiffSection {
+                    path,
+                    risk_label: risk.label().to_owned(),
+                    folded: risk == srx_kit::DiffHunkRisk::Boilerplate,
+                    lines,
+                }
+            })
+            .collect();
+        sections.sort_by_key(MobileDiffSection::risk);
+        Self {
+            sections,
+            truncated,
+        }
+    }
+
+    /// Returns `(high, normal, boilerplate)` section counts.
+    #[must_use]
+    pub fn risk_counts(&self) -> (usize, usize, usize) {
+        let mut high = 0usize;
+        let mut normal = 0usize;
+        let mut boilerplate = 0usize;
+        for section in &self.sections {
+            match section.risk() {
+                srx_kit::DiffHunkRisk::High => high += 1,
+                srx_kit::DiffHunkRisk::Normal => normal += 1,
+                srx_kit::DiffHunkRisk::Boilerplate => boilerplate += 1,
+            }
+        }
+        (high, normal, boilerplate)
+    }
+
+    /// Toggles the folded state for `index` and returns the new state.
+    pub fn toggle_fold(&mut self, index: usize) -> bool {
+        let Some(section) = self.sections.get_mut(index) else {
+            return false;
+        };
+        section.folded = !section.folded;
+        section.folded
+    }
+
+    /// Expands all diff sections.
+    pub fn expand_all(&mut self) {
+        for section in &mut self.sections {
+            section.folded = false;
+        }
+    }
+
+    /// Folds all boilerplate diff sections.
+    pub fn fold_boilerplate(&mut self) {
+        for section in &mut self.sections {
+            if section.risk() == srx_kit::DiffHunkRisk::Boilerplate {
+                section.folded = true;
+            }
+        }
+    }
+
+    /// Encodes diff triage state as UTF-8 JSON bytes.
+    pub fn to_json_bytes(&self) -> Result<Vec<u8>, MobileError> {
+        serde_json::to_vec(self).map_err(|e| MobileError::Codec(format!("encode diff triage: {e}")))
+    }
+
+    /// Decodes diff triage state from JSON, sanitizes strings, and recomputes risk labels.
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, MobileError> {
+        let mut decoded: Self = serde_json::from_slice(bytes)
+            .map_err(|e| MobileError::Codec(format!("decode diff triage: {e}")))?;
+        if decoded.sections.len() > MAX_MOBILE_DIFF_SECTIONS {
+            decoded.sections.truncate(MAX_MOBILE_DIFF_SECTIONS);
+            decoded.truncated = true;
+        }
+        for section in &mut decoded.sections {
+            section.path = MobilePostureState::sanitize_lane_b_preview(&section.path);
+            if section.lines.len() > MAX_MOBILE_DIFF_LINES_PER_SECTION {
+                section.lines.truncate(MAX_MOBILE_DIFF_LINES_PER_SECTION);
+                decoded.truncated = true;
+            }
+            for line in &mut section.lines {
+                *line = MobilePostureState::sanitize_lane_b_preview(line);
+            }
+            let risk = section.risk();
+            section.risk_label = risk.label().to_owned();
+        }
+        decoded.sections.sort_by_key(MobileDiffSection::risk);
+        Ok(decoded)
+    }
+}
+
+/// Ambient token, USD spend, and circuit-breaker status mirrored to companion surfaces.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MobileAmbientUsageState {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_usd_micros: u64,
+    pub task_usd_cap_micros: u64,
+    pub breaker_state: String,
+    pub badge_label: String,
+    pub alert: bool,
+}
+
+impl MobileAmbientUsageState {
+    /// Formats a sanitized ambient usage state from raw telemetry values.
+    #[must_use]
+    pub fn from_usage(
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        total_usd_micros: u64,
+        task_usd_cap_micros: u64,
+        breaker_state: &str,
+    ) -> Self {
+        let clean_breaker = MobilePostureState::sanitize_lane_b_preview(breaker_state);
+        let (badge_label, alert) = srx_kit::format_ambient_usage_badge(
+            prompt_tokens,
+            completion_tokens,
+            total_usd_micros,
+            task_usd_cap_micros,
+            &clean_breaker,
+        );
+        Self {
+            prompt_tokens,
+            completion_tokens,
+            total_usd_micros,
+            task_usd_cap_micros,
+            breaker_state: clean_breaker,
+            badge_label,
+            alert,
+        }
+    }
+
+    /// Builds ambient usage state directly from a daemon [`srx_proto::UsageSummaryResp`].
+    #[must_use]
+    pub fn from_usage_resp(resp: &srx_proto::UsageSummaryResp) -> Self {
+        Self::from_usage(
+            resp.prompt_tokens,
+            resp.completion_tokens,
+            resp.total_usd_micros,
+            resp.task_usd_cap_micros,
+            &resp.circuit_breaker_state,
+        )
+    }
+
+    /// Encodes ambient usage state as UTF-8 JSON bytes.
+    pub fn to_json_bytes(&self) -> Result<Vec<u8>, MobileError> {
+        serde_json::to_vec(self)
+            .map_err(|e| MobileError::Codec(format!("encode ambient usage: {e}")))
+    }
+
+    /// Decodes ambient usage state from JSON and recomputes `badge_label` and `alert`.
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, MobileError> {
+        let decoded: Self = serde_json::from_slice(bytes)
+            .map_err(|e| MobileError::Codec(format!("decode ambient usage: {e}")))?;
+        Ok(Self::from_usage(
+            decoded.prompt_tokens,
+            decoded.completion_tokens,
+            decoded.total_usd_micros,
+            decoded.task_usd_cap_micros,
+            &decoded.breaker_state,
+        ))
+    }
+}
+
+/// One selectable proposal step inside [`MobilePlanChecklistState`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MobilePlanStep {
+    pub id: String,
+    pub op_tag: String,
+    pub summary: String,
+    pub selected: bool,
+}
+
+/// Editable Plan Preview checklist with fail-closed taint and declassification gating.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MobilePlanChecklistState {
+    pub steps: Vec<MobilePlanStep>,
+    pub cursor: usize,
+    pub has_tainted_sources: bool,
+    pub declassification_confirmed: bool,
+}
+
+impl MobilePlanChecklistState {
+    /// Creates a bounded, sanitized checklist with declassification unconfirmed by default.
+    #[must_use]
+    pub fn new(steps: Vec<MobilePlanStep>, has_tainted_sources: bool) -> Self {
+        let clean_steps: Vec<MobilePlanStep> = steps
+            .into_iter()
+            .take(MAX_MOBILE_PLAN_STEPS)
+            .map(|step| MobilePlanStep {
+                id: MobilePostureState::sanitize_lane_b_preview(&step.id),
+                op_tag: MobilePostureState::sanitize_lane_b_preview(&step.op_tag),
+                summary: MobilePostureState::sanitize_lane_b_preview(&step.summary),
+                selected: step.selected,
+            })
+            .collect();
+        Self {
+            steps: clean_steps,
+            cursor: 0,
+            has_tainted_sources,
+            declassification_confirmed: false,
+        }
+    }
+
+    /// Moves the selection cursor with modular wrap-around.
+    pub fn move_cursor(&mut self, delta: isize) {
+        let len = self.steps.len();
+        if len == 0 {
+            self.cursor = 0;
+            return;
+        }
+        let len_i = isize::try_from(len).unwrap_or(isize::MAX);
+        let cur_i = isize::try_from(self.cursor.min(len - 1)).unwrap_or(0);
+        let next = (cur_i.saturating_add(delta % len_i) + len_i) % len_i;
+        self.cursor = usize::try_from(next).unwrap_or(0);
+    }
+
+    /// Toggles selection for `index` and returns the new selection state.
+    pub fn toggle_index(&mut self, index: usize) -> Option<bool> {
+        let step = self.steps.get_mut(index)?;
+        step.selected = !step.selected;
+        Some(step.selected)
+    }
+
+    /// Toggles selection for the step under the current cursor.
+    pub fn toggle_cursor(&mut self) -> Option<bool> {
+        self.toggle_index(self.cursor)
+    }
+
+    /// Selects every plan step.
+    pub fn select_all(&mut self) {
+        for step in &mut self.steps {
+            step.selected = true;
+        }
+    }
+
+    /// Clears selection on every plan step.
+    pub fn clear_all(&mut self) {
+        for step in &mut self.steps {
+            step.selected = false;
+        }
+    }
+
+    /// Counts currently selected plan steps.
+    #[must_use]
+    pub fn selected_count(&self) -> usize {
+        self.steps.iter().filter(|s| s.selected).count()
+    }
+
+    /// Returns total step count in the checklist.
+    #[must_use]
+    pub fn total_count(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// Returns IDs of all selected steps in display order.
+    #[must_use]
+    pub fn selected_ids(&self) -> Vec<String> {
+        self.steps
+            .iter()
+            .filter(|s| s.selected)
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// Records explicit operator confirmation for tainted external sources.
+    pub fn confirm_declassification(&mut self) {
+        self.declassification_confirmed = true;
+    }
+
+    /// Returns `true` when at least one step is selected and taint gating is satisfied.
+    #[must_use]
+    pub fn can_apply(&self) -> bool {
+        self.selected_count() > 0 && (!self.has_tainted_sources || self.declassification_confirmed)
+    }
+
+    /// Encodes plan checklist state as UTF-8 JSON bytes.
+    pub fn to_json_bytes(&self) -> Result<Vec<u8>, MobileError> {
+        serde_json::to_vec(self)
+            .map_err(|e| MobileError::Codec(format!("encode plan checklist: {e}")))
+    }
+
+    /// Decodes plan checklist state from JSON, bounds lengths, scrubs text, and clamps cursor.
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, MobileError> {
+        let mut decoded: Self = serde_json::from_slice(bytes)
+            .map_err(|e| MobileError::Codec(format!("decode plan checklist: {e}")))?;
+        decoded.steps.truncate(MAX_MOBILE_PLAN_STEPS);
+        for step in &mut decoded.steps {
+            step.id = MobilePostureState::sanitize_lane_b_preview(&step.id);
+            step.op_tag = MobilePostureState::sanitize_lane_b_preview(&step.op_tag);
+            step.summary = MobilePostureState::sanitize_lane_b_preview(&step.summary);
+        }
+        decoded.cursor = if decoded.steps.is_empty() {
+            0
+        } else {
+            decoded.cursor.min(decoded.steps.len() - 1)
+        };
+        Ok(decoded)
+    }
+}
+
+/// All 12 built-in Antigravity workflows available across mobile companion clients.
+pub const ANTIGRAVITY_MOBILE_WORKFLOWS: &[&str] = &[
+    "/plan",
+    "/fast",
+    "/btw",
+    "/goal",
+    "/compact",
+    "/schedule",
+    "/browser",
+    "/grill-me",
+    "/teamwork",
+    "/learn",
+    "/boost",
+    "/ask",
+];
+
+/// Password-manager vault domains always denied by mobile browser preview controls.
+const MOBILE_BLOCKED_VAULT_DOMAINS: &[&str] = &[
+    "1password.com",
+    "my.1password.com",
+    "bitwarden.com",
+    "vault.bitwarden.com",
+    "lastpass.com",
+    "dashlane.com",
+    "keepersecurity.com",
+    "passwords.google.com",
+    "proton.me",
+];
+
+/// Fail-closed mobile browser URL validator blocking vault domains and non-HTTP(S) schemes.
+#[derive(Clone, Debug, Default)]
+pub struct MobileBrowserGuard;
+
+impl MobileBrowserGuard {
+    /// Checks whether `url` is safe to request from the isolated daemon browser worker.
+    pub fn validate_url(url: &str) -> Result<String, &'static str> {
+        let trimmed = url.trim();
+        if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
+            return Err("invalid browser url");
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let rest = lower
+            .strip_prefix("https://")
+            .or_else(|| lower.strip_prefix("http://"))
+            .ok_or("only http or https urls allowed")?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host = authority
+            .rsplit('@')
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('.');
+        if host.is_empty() {
+            return Err("missing browser host");
+        }
+        for blocked in MOBILE_BLOCKED_VAULT_DOMAINS {
+            if host == *blocked || host.ends_with(&format!(".{blocked}")) {
+                return Err("password manager vault domain blocked");
+            }
+        }
+        Ok(trimmed.to_owned())
+    }
+}
+
+/// Mobile-side Antigravity ADE settings with fail-closed untrusted tighten-only clamping.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AntigravityMobileSettings {
+    pub active_model: String,
+    pub thinking_level: String,
+    pub preset: String,
+    pub sandbox_enabled: bool,
+    pub non_workspace_file_access: String,
+    pub internet_access: String,
+    pub notifications_enabled: bool,
+    pub keep_awake: bool,
+    pub browser_allowlist: Vec<String>,
+}
+
+impl Default for AntigravityMobileSettings {
+    fn default() -> Self {
+        Self {
+            active_model: "local-default".to_owned(),
+            thinking_level: "high".to_owned(),
+            preset: "request_review".to_owned(),
+            sandbox_enabled: true,
+            non_workspace_file_access: "ask".to_owned(),
+            internet_access: "ask".to_owned(),
+            notifications_enabled: true,
+            keep_awake: false,
+            browser_allowlist: Vec::new(),
+        }
+    }
+}
+
+impl AntigravityMobileSettings {
+    fn preset_rank(p: &str) -> u8 {
+        match p {
+            "strict" => 3,
+            "request_review" => 2,
+            "proceed_in_sandbox" => 1,
+            _ => 0,
+        }
+    }
+
+    fn access_rank(a: &str) -> u8 {
+        match a {
+            "deny" => 2,
+            "ask" => 1,
+            _ => 0,
+        }
+    }
+
+    /// Applies an update while refusing to loosen security when `trusted_workspace` is false.
+    pub fn apply_clamped(&mut self, incoming: &Self, trusted_workspace: bool) {
+        self.active_model = incoming.active_model.clone();
+        self.thinking_level = incoming.thinking_level.clone();
+        self.notifications_enabled = incoming.notifications_enabled;
+        self.keep_awake = incoming.keep_awake;
+        if trusted_workspace {
+            self.preset = incoming.preset.clone();
+            self.sandbox_enabled = incoming.sandbox_enabled;
+            self.non_workspace_file_access = incoming.non_workspace_file_access.clone();
+            self.internet_access = incoming.internet_access.clone();
+            self.browser_allowlist = incoming.browser_allowlist.clone();
+        } else {
+            if Self::preset_rank(&incoming.preset) >= Self::preset_rank(&self.preset) {
+                self.preset = incoming.preset.clone();
+            }
+            if incoming.sandbox_enabled {
+                self.sandbox_enabled = true;
+            }
+            if Self::access_rank(&incoming.non_workspace_file_access)
+                >= Self::access_rank(&self.non_workspace_file_access)
+            {
+                self.non_workspace_file_access = incoming.non_workspace_file_access.clone();
+            }
+            if Self::access_rank(&incoming.internet_access)
+                >= Self::access_rank(&self.internet_access)
+            {
+                self.internet_access = incoming.internet_access.clone();
+            }
+        }
+    }
+}
+
+/// Mobile representation of a live `srxd` subagent card.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MobileSubagentCard {
+    pub conversation_id: String,
+    pub type_name: String,
+    pub role: String,
+    pub state: String,
+}
+
+/// Mobile representation of a scheduled cron or one-shot task.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MobileScheduleCard {
+    pub automation_id: String,
+    pub cron_expr: String,
+    pub prompt_text: String,
+    pub enabled: bool,
+}
+
+/// Mobile representation of a discovered `.agents/` customization entry.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MobileCustomizationCard {
+    pub name: String,
+    pub kind: String,
+    pub scope: String,
+    pub trigger: Option<String>,
+}
+
+/// Mobile representation of a digest-pinned `/learn` draft awaiting approval.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MobileLearnDraftCard {
+    pub kind: String,
+    pub slug: String,
+    pub target_rel_path: String,
+    pub confirmed_sha256_hex: String,
+}
+
+/// Mobile representation of an interactive single- or multi-select AskQuestion card.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MobileAskQuestionCard {
+    pub question: String,
+    pub options: Vec<String>,
+    pub multi_select: bool,
+}
+
+/// Pure-Rust adaptive fidelity controller for phone, tablet, and TV companion surfaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileMorphState {
+    pub surface_kind: SurfaceKind,
+    pub morph_engine: MorphPolicyEngine,
+    pub morph_slider: MorphSliderState,
+    pub host_snapshot: HostCapabilitySnapshot,
+    last_effect_intent: EffectIntent,
+}
+
+impl MobileMorphState {
+    /// Creates a new companion morph state bounded for `surface_kind`.
+    pub fn new(surface_kind: SurfaceKind) -> Self {
+        let is_tv = surface_kind == SurfaceKind::TvKiosk;
+        let tier_range = TierRange::new(
+            FidelityProfile::Flat,
+            if is_tv {
+                FidelityProfile::Flat
+            } else {
+                FidelityProfile::Full
+            },
+        );
+        let mut morph_engine = MorphPolicyEngine::new(tier_range);
+        let host_snapshot = HostCapabilitySnapshot {
+            display_refresh_mhz: DEFAULT_REFRESH_MHZ,
+            gpu_kind: GpuAdapterKind::Unified,
+            supports_verified_backdrop_blur: !is_tv,
+            available_ram_bytes: Some(4 * 1024 * 1024 * 1024),
+            power_source: if is_tv {
+                PowerSource::Ac
+            } else {
+                PowerSource::Battery
+            },
+            thermal_state: ThermalLevel::Nominal,
+            remote_session: RemoteKind::Local,
+            true_black_oled: is_tv,
+            health: ProbeHealthMap::all_live(),
+            ..HostCapabilitySnapshot::default()
+        };
+        let mut morph_slider = MorphSliderState::default();
+        let last_effect_intent = morph_engine.evaluate(&host_snapshot, &morph_slider, &[], 0);
+        morph_slider.active_profile = last_effect_intent.profile;
+        Self {
+            surface_kind,
+            morph_engine,
+            morph_slider,
+            host_snapshot,
+            last_effect_intent,
+        }
+    }
+
+    /// Returns the most recently evaluated adaptive fidelity [`EffectIntent`].
+    pub const fn active_intent(&self) -> EffectIntent {
+        self.last_effect_intent
+    }
+
+    /// Re-evaluates adaptive fidelity policy with monotonic timestamp `now_ms`.
+    pub fn evaluate(&mut self, now_ms: u64) -> EffectIntent {
+        let intent =
+            self.morph_engine
+                .evaluate(&self.host_snapshot, &self.morph_slider, &[], now_ms);
+        self.morph_slider.active_profile = intent.profile;
+        self.last_effect_intent = intent;
+        intent
+    }
+
+    /// Updates the Morph Level Slider, rejecting mutations on read-only TV kiosks.
+    pub fn set_morph_slider(
+        &mut self,
+        auto: bool,
+        level_pct: u8,
+        preferred_profile: Option<FidelityProfile>,
+        now_ms: u64,
+    ) -> Result<EffectIntent, MobileError> {
+        if self.surface_kind == SurfaceKind::TvKiosk {
+            return Err(MobileError::TvRemoteConfirmRejected);
+        }
+        self.morph_slider.auto = auto;
+        self.morph_slider.level_pct = level_pct.min(100);
+        self.morph_slider.preferred_profile = if auto { None } else { preferred_profile };
+        self.morph_engine.reset_backoff();
+        Ok(self.evaluate(now_ms))
+    }
+
+    /// Updates reported refresh rate, power, thermal, and RAM telemetry and re-evaluates policy.
+    pub fn update_device_telemetry(
+        &mut self,
+        refresh_mhz: u32,
+        power: PowerSource,
+        thermal: ThermalLevel,
+        available_ram_bytes: Option<u64>,
+        now_ms: u64,
+    ) -> EffectIntent {
+        self.host_snapshot.display_refresh_mhz = if refresh_mhz == 0 {
+            DEFAULT_REFRESH_MHZ
+        } else {
+            refresh_mhz
+        };
+        self.host_snapshot.power_source = power;
+        self.host_snapshot.thermal_state = thermal;
+        self.host_snapshot.available_ram_bytes = available_ram_bytes;
+        self.host_snapshot.health.display = ProbeHealth::Live;
+        self.host_snapshot.health.power = ProbeHealth::Live;
+        self.host_snapshot.health.thermal = ProbeHealth::Live;
+        self.host_snapshot.health.memory = ProbeHealth::Live;
+        self.evaluate(now_ms)
+    }
+
+    /// Records one active rendered frame duration in microseconds and re-evaluates policy.
+    pub fn record_frame_time_us(&mut self, frame_us: u64, now_ms: u64) -> EffectIntent {
+        self.morph_engine.record_frame_time_us(frame_us, now_ms);
+        self.evaluate(now_ms)
+    }
+}
+
+#[cfg(test)]
+mod morph_tests {
+    use super::*;
+
+    #[test]
+    fn mobile_morph_state_enforces_battery_thermal_and_tv_readonly() {
+        let mut phone = MobileMorphState::new(SurfaceKind::Mobile);
+        assert!((phone.active_intent().profile as u8) <= (FidelityProfile::Balanced as u8));
+
+        // On AC with 120 Hz, Nominal thermal, and 6 GiB RAM, stability promotes to Full.
+        let _ = phone.update_device_telemetry(
+            120_000,
+            PowerSource::Ac,
+            ThermalLevel::Nominal,
+            Some(6 * 1024 * 1024 * 1024),
+            0,
+        );
+        let promoted = phone.evaluate(6_000);
+        assert_eq!(promoted.profile, FidelityProfile::Full);
+
+        // Sustained slow frames demote below Full.
+        let mut now_ms = 6_250u64;
+        while now_ms <= 11_250 {
+            let _ = phone.record_frame_time_us(30_000, now_ms);
+            now_ms += 250;
+        }
+        assert!((phone.active_intent().profile as u8) < (FidelityProfile::Full as u8));
+
+        // ThermalLevel::Serious drops immediately to Flat.
+        let thermal = phone.update_device_telemetry(
+            120_000,
+            PowerSource::Ac,
+            ThermalLevel::Serious,
+            Some(6 * 1024 * 1024 * 1024),
+            12_000,
+        );
+        assert_eq!(thermal.profile, FidelityProfile::Flat);
+
+        // TV kiosk stays Flat with true_black_oled and rejects slider mutation.
+        let mut tv = MobileMorphState::new(SurfaceKind::TvKiosk);
+        assert_eq!(tv.active_intent().profile, FidelityProfile::Flat);
+        assert!(tv.host_snapshot.true_black_oled);
+        assert!(matches!(
+            tv.set_morph_slider(false, 100, Some(FidelityProfile::Full), 100),
+            Err(MobileError::TvRemoteConfirmRejected)
+        ));
+    }
+}
+
+#[cfg(test)]
+mod ide_summary_tests {
+    use super::*;
+
+    #[test]
+    fn mobile_ide_summary_enforces_fail_closed_defaults_sanitization_and_bounds() {
+        let def = MobileIdeSummary::default();
+        assert!(!def.workspace_trusted);
+        assert!(def.tasks_auto_run_denied);
+        assert_eq!(def.active_profile, "Default");
+        assert_eq!(def.active_locale, "en");
+        assert_eq!(def.problem_errors, 0);
+        assert_eq!(def.problem_warnings, 0);
+        assert_eq!(def.active_breakpoints, 0);
+        assert_eq!(def.tests_passed, 0);
+        assert_eq!(def.tests_failed, 0);
+        assert!(!def.zen_mode);
+
+        let dirty = MobileIdeSummary {
+            workspace_trusted: false,
+            tasks_auto_run_denied: false,
+            active_profile: format!("\x1b[31mDev\u{202E}Role{}", "X".repeat(120)),
+            active_locale: "\u{200B}\x07".to_owned(),
+            problem_errors: 2,
+            problem_warnings: 5,
+            active_breakpoints: 3,
+            tests_passed: 40,
+            tests_failed: 1,
+            zen_mode: true,
+        };
+        let clean = dirty.sanitized();
+        assert!(!clean.workspace_trusted);
+        assert!(clean.tasks_auto_run_denied);
+        assert!(!clean.active_profile.contains('\x1b'));
+        assert!(!clean.active_profile.contains('\u{202E}'));
+        assert!(clean.active_profile.starts_with("DevRole"));
+        assert!(clean.active_profile.len() <= MAX_MOBILE_IDE_LABEL_BYTES);
+        assert_eq!(clean.active_locale, "en");
+
+        let bytes = match dirty.to_json_bytes() {
+            Ok(b) => b,
+            Err(e) => panic!("serialize summary failed: {e}"),
+        };
+        let roundtrip = match MobileIdeSummary::from_json_bytes(&bytes) {
+            Ok(s) => s,
+            Err(e) => panic!("deserialize summary failed: {e}"),
+        };
+        assert_eq!(roundtrip, clean);
+
+        let trusted = MobileIdeSummary {
+            workspace_trusted: true,
+            tasks_auto_run_denied: false,
+            ..MobileIdeSummary::default()
+        };
+        assert!(!trusted.sanitized().tasks_auto_run_denied);
+
+        let oversized = vec![b' '; MAX_MOBILE_IDE_SUMMARY_BYTES + 1];
+        assert!(MobileIdeSummary::from_json_bytes(&oversized).is_err());
+
+        let unknown = br#"{"workspace_trusted":false,"extra":1}"#;
+        assert!(MobileIdeSummary::from_json_bytes(unknown).is_err());
+    }
+}
+
+#[cfg(test)]
+mod opencode_companion_tests {
+    use super::*;
+
+    #[test]
+    fn pin_order_dedup_toggle_and_reorder() {
+        let mut pins = PinOrderState::default();
+        assert_eq!(
+            pins.replace_dedup(vec![
+                "s1".to_owned(),
+                "s2".to_owned(),
+                "s1".to_owned(),
+                "  ".to_owned(),
+            ]),
+            vec!["s1", "s2"]
+        );
+        assert_eq!(pins.toggle("s3"), vec!["s1", "s2", "s3"]);
+        assert_eq!(pins.move_up("s3"), vec!["s1", "s3", "s2"]);
+        assert_eq!(pins.move_down("s1"), vec!["s3", "s1", "s2"]);
+        assert_eq!(pins.reorder(2, 0), vec!["s2", "s3", "s1"]);
+        assert_eq!(pins.toggle("s3"), vec!["s2", "s1"]);
+    }
+
+    #[test]
+    fn mobile_settings_profile_defaults_and_clamps() {
+        let mut profile = MobileSettingsProfile::default();
+        assert!(profile.require_biometric_tier3);
+        assert!(profile.voice_safety_gate);
+        assert_eq!(profile.compaction_buffer_pct, 20);
+        profile.set_compaction_buffer_pct(0);
+        assert_eq!(profile.compaction_buffer_pct, 5);
+        profile.set_compaction_buffer_pct(90);
+        assert_eq!(profile.compaction_buffer_pct, 50);
+    }
+
+    #[test]
+    fn mobile_thread_hub_state_bounds_defaults_and_selection() {
+        let mut hub = MobileThreadHubState::default();
+        assert_eq!(hub.default_provider, "claude");
+        assert_eq!(hub.default_env_mode, "worktree");
+        assert_eq!(hub.default_prompt_delivery, "steer");
+        assert_eq!(hub.control_plane_port, 3773);
+        assert_eq!(hub.control_plane_port_offset, 0);
+        assert_eq!(hub.effective_control_plane_port(), 3773);
+        assert!(hub.auto_checkpoint_per_turn);
+        assert_eq!(hub.default_pr_base_branch, "main");
+        assert!(hub.show_byo_quota_telemetry);
+        assert_eq!(hub.provider_filter, "all");
+        assert!(hub.require_approval_for_new_devices);
+        assert!(hub.t3_untrusted_hooks_blocked);
+
+        let many: Vec<MobileThreadSummary> = (0..80)
+            .map(|i| MobileThreadSummary {
+                id: format!("thr-{i}"),
+                title: format!("Thread {i}"),
+                provider: if i % 2 == 0 {
+                    "claude".to_owned()
+                } else {
+                    "codex".to_owned()
+                },
+                model: "default".to_owned(),
+                env_mode: "worktree".to_owned(),
+                turn_count: i,
+                queued_count: 0,
+            })
+            .collect();
+        hub.sync_threads(many);
+        assert_eq!(hub.threads.len(), MAX_MOBILE_THREADS);
+        assert_eq!(hub.active_thread_id.as_deref(), Some("thr-0"));
+        assert!(hub.select_thread("thr-5"));
+        assert_eq!(hub.active_thread_id.as_deref(), Some("thr-5"));
+        assert!(!hub.select_thread("thr-missing"));
+        assert_eq!(hub.cycle_default_provider(), "codex");
+        assert_eq!(hub.toggle_env_mode(), "local");
+        assert_eq!(hub.toggle_env_mode(), "worktree");
+        assert_eq!(hub.toggle_prompt_delivery(), "queue");
+        assert_eq!(hub.toggle_prompt_delivery(), "steer");
+        assert!(!hub.toggle_auto_checkpoint());
+        assert!(hub.toggle_auto_checkpoint());
+        hub.set_port_offset(5_000);
+        assert_eq!(hub.control_plane_port_offset, 1_000);
+        assert_eq!(hub.effective_control_plane_port(), 4773);
+        hub.control_plane_port = 0;
+        assert_eq!(hub.effective_control_plane_port(), 4773);
+        hub.set_provider_filter("codex");
+        assert_eq!(hub.provider_filter, "codex");
+        assert_eq!(hub.filtered_threads().len(), MAX_MOBILE_THREADS / 2);
+        hub.set_provider_filter("unknown");
+        assert_eq!(hub.provider_filter, "all");
+        assert_eq!(hub.filtered_threads().len(), MAX_MOBILE_THREADS);
+        hub.set_pending_device_approvals(3);
+        assert_eq!(hub.pending_device_approvals, 3);
     }
 }
 
@@ -2934,411 +3694,6 @@ mod posture_tests {
     }
 }
 
-/// Maximum file sections stored inside [`MobileDiffTriageState`].
-pub const MAX_MOBILE_DIFF_SECTIONS: usize = 128;
-/// Maximum lines stored inside one [`MobileDiffSection`].
-pub const MAX_MOBILE_DIFF_LINES_PER_SECTION: usize = 400;
-/// Maximum steps stored inside [`MobilePlanChecklistState`].
-pub const MAX_MOBILE_PLAN_STEPS: usize = 128;
-
-/// One risk-classified unified diff section for mobile and tablet review.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct MobileDiffSection {
-    pub path: String,
-    pub risk_label: String,
-    pub folded: bool,
-    pub lines: Vec<String>,
-}
-
-impl Default for MobileDiffSection {
-    fn default() -> Self {
-        Self {
-            path: String::new(),
-            risk_label: srx_kit::DiffHunkRisk::Normal.label().to_owned(),
-            folded: false,
-            lines: Vec::new(),
-        }
-    }
-}
-
-impl MobileDiffSection {
-    /// Recomputes the canonical [`srx_kit::DiffHunkRisk`] for this section.
-    #[must_use]
-    pub fn risk(&self) -> srx_kit::DiffHunkRisk {
-        let joined = self.lines.join("\n");
-        srx_kit::classify_hunk_risk(&self.path, &joined)
-    }
-}
-
-/// Risk-sorted diff triage state with automatic boilerplate folding.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct MobileDiffTriageState {
-    pub sections: Vec<MobileDiffSection>,
-    pub truncated: bool,
-}
-
-impl MobileDiffTriageState {
-    /// Parses a unified diff, scrubs Lane B text, classifies risk, and auto-folds boilerplate.
-    #[must_use]
-    pub fn from_unified_diff(diff_utf8: &str) -> Self {
-        let mut raw_sections: Vec<(String, Vec<String>)> = Vec::new();
-        let mut cur_path = "diff".to_owned();
-        let mut cur_lines: Vec<String> = Vec::new();
-        let mut truncated = false;
-
-        for line in diff_utf8.lines() {
-            if let Some(rest) = line.strip_prefix("diff --git ") {
-                if !cur_lines.is_empty() {
-                    if raw_sections.len() < MAX_MOBILE_DIFF_SECTIONS {
-                        raw_sections.push((
-                            std::mem::take(&mut cur_path),
-                            std::mem::take(&mut cur_lines),
-                        ));
-                    } else {
-                        truncated = true;
-                        cur_lines.clear();
-                    }
-                }
-                let next_path = rest
-                    .split_once(" b/")
-                    .map(|(_, b)| b.trim())
-                    .unwrap_or_else(|| rest.trim());
-                cur_path = MobilePostureState::sanitize_lane_b_preview(next_path);
-                if cur_lines.len() < MAX_MOBILE_DIFF_LINES_PER_SECTION {
-                    cur_lines.push(MobilePostureState::sanitize_lane_b_preview(line));
-                } else {
-                    truncated = true;
-                }
-            } else {
-                if cur_path == "diff"
-                    && let Some(path) = line.strip_prefix("+++ b/")
-                {
-                    let clean = MobilePostureState::sanitize_lane_b_preview(path.trim());
-                    if !clean.is_empty() {
-                        cur_path = clean;
-                    }
-                }
-                if cur_lines.len() < MAX_MOBILE_DIFF_LINES_PER_SECTION {
-                    cur_lines.push(MobilePostureState::sanitize_lane_b_preview(line));
-                } else {
-                    truncated = true;
-                }
-            }
-        }
-        if !cur_lines.is_empty() {
-            if raw_sections.len() < MAX_MOBILE_DIFF_SECTIONS {
-                raw_sections.push((cur_path, cur_lines));
-            } else {
-                truncated = true;
-            }
-        }
-
-        let mut sections: Vec<MobileDiffSection> = raw_sections
-            .into_iter()
-            .map(|(path, lines)| {
-                let joined = lines.join("\n");
-                let risk = srx_kit::classify_hunk_risk(&path, &joined);
-                MobileDiffSection {
-                    path,
-                    risk_label: risk.label().to_owned(),
-                    folded: risk == srx_kit::DiffHunkRisk::Boilerplate,
-                    lines,
-                }
-            })
-            .collect();
-        sections.sort_by_key(MobileDiffSection::risk);
-        Self {
-            sections,
-            truncated,
-        }
-    }
-
-    /// Returns `(high, normal, boilerplate)` section counts.
-    #[must_use]
-    pub fn risk_counts(&self) -> (usize, usize, usize) {
-        let mut high = 0usize;
-        let mut normal = 0usize;
-        let mut boilerplate = 0usize;
-        for section in &self.sections {
-            match section.risk() {
-                srx_kit::DiffHunkRisk::High => high += 1,
-                srx_kit::DiffHunkRisk::Normal => normal += 1,
-                srx_kit::DiffHunkRisk::Boilerplate => boilerplate += 1,
-            }
-        }
-        (high, normal, boilerplate)
-    }
-
-    /// Toggles the folded state for `index` and returns the new state.
-    pub fn toggle_fold(&mut self, index: usize) -> bool {
-        let Some(section) = self.sections.get_mut(index) else {
-            return false;
-        };
-        section.folded = !section.folded;
-        section.folded
-    }
-
-    /// Expands all diff sections.
-    pub fn expand_all(&mut self) {
-        for section in &mut self.sections {
-            section.folded = false;
-        }
-    }
-
-    /// Folds all boilerplate diff sections.
-    pub fn fold_boilerplate(&mut self) {
-        for section in &mut self.sections {
-            if section.risk() == srx_kit::DiffHunkRisk::Boilerplate {
-                section.folded = true;
-            }
-        }
-    }
-
-    /// Encodes diff triage state as UTF-8 JSON bytes.
-    pub fn to_json_bytes(&self) -> Result<Vec<u8>, MobileError> {
-        serde_json::to_vec(self).map_err(|e| MobileError::Codec(format!("encode diff triage: {e}")))
-    }
-
-    /// Decodes diff triage state from JSON, sanitizes strings, and recomputes risk labels.
-    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, MobileError> {
-        let mut decoded: Self = serde_json::from_slice(bytes)
-            .map_err(|e| MobileError::Codec(format!("decode diff triage: {e}")))?;
-        if decoded.sections.len() > MAX_MOBILE_DIFF_SECTIONS {
-            decoded.sections.truncate(MAX_MOBILE_DIFF_SECTIONS);
-            decoded.truncated = true;
-        }
-        for section in &mut decoded.sections {
-            section.path = MobilePostureState::sanitize_lane_b_preview(&section.path);
-            if section.lines.len() > MAX_MOBILE_DIFF_LINES_PER_SECTION {
-                section.lines.truncate(MAX_MOBILE_DIFF_LINES_PER_SECTION);
-                decoded.truncated = true;
-            }
-            for line in &mut section.lines {
-                *line = MobilePostureState::sanitize_lane_b_preview(line);
-            }
-            let risk = section.risk();
-            section.risk_label = risk.label().to_owned();
-        }
-        decoded.sections.sort_by_key(MobileDiffSection::risk);
-        Ok(decoded)
-    }
-}
-
-/// Ambient token, USD spend, and circuit-breaker status mirrored to companion surfaces.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct MobileAmbientUsageState {
-    pub prompt_tokens: u64,
-    pub completion_tokens: u64,
-    pub total_usd_micros: u64,
-    pub task_usd_cap_micros: u64,
-    pub breaker_state: String,
-    pub badge_label: String,
-    pub alert: bool,
-}
-
-impl MobileAmbientUsageState {
-    /// Formats a sanitized ambient usage state from raw telemetry values.
-    #[must_use]
-    pub fn from_usage(
-        prompt_tokens: u64,
-        completion_tokens: u64,
-        total_usd_micros: u64,
-        task_usd_cap_micros: u64,
-        breaker_state: &str,
-    ) -> Self {
-        let clean_breaker = MobilePostureState::sanitize_lane_b_preview(breaker_state);
-        let (badge_label, alert) = srx_kit::format_ambient_usage_badge(
-            prompt_tokens,
-            completion_tokens,
-            total_usd_micros,
-            task_usd_cap_micros,
-            &clean_breaker,
-        );
-        Self {
-            prompt_tokens,
-            completion_tokens,
-            total_usd_micros,
-            task_usd_cap_micros,
-            breaker_state: clean_breaker,
-            badge_label,
-            alert,
-        }
-    }
-
-    /// Builds ambient usage state directly from a daemon [`srx_proto::UsageSummaryResp`].
-    #[must_use]
-    pub fn from_usage_resp(resp: &srx_proto::UsageSummaryResp) -> Self {
-        Self::from_usage(
-            resp.prompt_tokens,
-            resp.completion_tokens,
-            resp.total_usd_micros,
-            resp.task_usd_cap_micros,
-            &resp.circuit_breaker_state,
-        )
-    }
-
-    /// Encodes ambient usage state as UTF-8 JSON bytes.
-    pub fn to_json_bytes(&self) -> Result<Vec<u8>, MobileError> {
-        serde_json::to_vec(self)
-            .map_err(|e| MobileError::Codec(format!("encode ambient usage: {e}")))
-    }
-
-    /// Decodes ambient usage state from JSON and recomputes `badge_label` and `alert`.
-    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, MobileError> {
-        let decoded: Self = serde_json::from_slice(bytes)
-            .map_err(|e| MobileError::Codec(format!("decode ambient usage: {e}")))?;
-        Ok(Self::from_usage(
-            decoded.prompt_tokens,
-            decoded.completion_tokens,
-            decoded.total_usd_micros,
-            decoded.task_usd_cap_micros,
-            &decoded.breaker_state,
-        ))
-    }
-}
-
-/// One selectable proposal step inside [`MobilePlanChecklistState`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct MobilePlanStep {
-    pub id: String,
-    pub op_tag: String,
-    pub summary: String,
-    pub selected: bool,
-}
-
-/// Editable Plan Preview checklist with fail-closed taint and declassification gating.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct MobilePlanChecklistState {
-    pub steps: Vec<MobilePlanStep>,
-    pub cursor: usize,
-    pub has_tainted_sources: bool,
-    pub declassification_confirmed: bool,
-}
-
-impl MobilePlanChecklistState {
-    /// Creates a bounded, sanitized checklist with declassification unconfirmed by default.
-    #[must_use]
-    pub fn new(steps: Vec<MobilePlanStep>, has_tainted_sources: bool) -> Self {
-        let clean_steps: Vec<MobilePlanStep> = steps
-            .into_iter()
-            .take(MAX_MOBILE_PLAN_STEPS)
-            .map(|step| MobilePlanStep {
-                id: MobilePostureState::sanitize_lane_b_preview(&step.id),
-                op_tag: MobilePostureState::sanitize_lane_b_preview(&step.op_tag),
-                summary: MobilePostureState::sanitize_lane_b_preview(&step.summary),
-                selected: step.selected,
-            })
-            .collect();
-        Self {
-            steps: clean_steps,
-            cursor: 0,
-            has_tainted_sources,
-            declassification_confirmed: false,
-        }
-    }
-
-    /// Moves the selection cursor with modular wrap-around.
-    pub fn move_cursor(&mut self, delta: isize) {
-        let len = self.steps.len();
-        if len == 0 {
-            self.cursor = 0;
-            return;
-        }
-        let len_i = isize::try_from(len).unwrap_or(isize::MAX);
-        let cur_i = isize::try_from(self.cursor.min(len - 1)).unwrap_or(0);
-        let next = (cur_i.saturating_add(delta % len_i) + len_i) % len_i;
-        self.cursor = usize::try_from(next).unwrap_or(0);
-    }
-
-    /// Toggles selection for `index` and returns the new selection state.
-    pub fn toggle_index(&mut self, index: usize) -> Option<bool> {
-        let step = self.steps.get_mut(index)?;
-        step.selected = !step.selected;
-        Some(step.selected)
-    }
-
-    /// Toggles selection for the step under the current cursor.
-    pub fn toggle_cursor(&mut self) -> Option<bool> {
-        self.toggle_index(self.cursor)
-    }
-
-    /// Selects every plan step.
-    pub fn select_all(&mut self) {
-        for step in &mut self.steps {
-            step.selected = true;
-        }
-    }
-
-    /// Clears selection on every plan step.
-    pub fn clear_all(&mut self) {
-        for step in &mut self.steps {
-            step.selected = false;
-        }
-    }
-
-    /// Counts currently selected plan steps.
-    #[must_use]
-    pub fn selected_count(&self) -> usize {
-        self.steps.iter().filter(|s| s.selected).count()
-    }
-
-    /// Returns total step count in the checklist.
-    #[must_use]
-    pub fn total_count(&self) -> usize {
-        self.steps.len()
-    }
-
-    /// Returns IDs of all selected steps in display order.
-    #[must_use]
-    pub fn selected_ids(&self) -> Vec<String> {
-        self.steps
-            .iter()
-            .filter(|s| s.selected)
-            .map(|s| s.id.clone())
-            .collect()
-    }
-
-    /// Records explicit operator confirmation for tainted external sources.
-    pub fn confirm_declassification(&mut self) {
-        self.declassification_confirmed = true;
-    }
-
-    /// Returns `true` when at least one step is selected and taint gating is satisfied.
-    #[must_use]
-    pub fn can_apply(&self) -> bool {
-        self.selected_count() > 0 && (!self.has_tainted_sources || self.declassification_confirmed)
-    }
-
-    /// Encodes plan checklist state as UTF-8 JSON bytes.
-    pub fn to_json_bytes(&self) -> Result<Vec<u8>, MobileError> {
-        serde_json::to_vec(self)
-            .map_err(|e| MobileError::Codec(format!("encode plan checklist: {e}")))
-    }
-
-    /// Decodes plan checklist state from JSON, bounds lengths, scrubs text, and clamps cursor.
-    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, MobileError> {
-        let mut decoded: Self = serde_json::from_slice(bytes)
-            .map_err(|e| MobileError::Codec(format!("decode plan checklist: {e}")))?;
-        decoded.steps.truncate(MAX_MOBILE_PLAN_STEPS);
-        for step in &mut decoded.steps {
-            step.id = MobilePostureState::sanitize_lane_b_preview(&step.id);
-            step.op_tag = MobilePostureState::sanitize_lane_b_preview(&step.op_tag);
-            step.summary = MobilePostureState::sanitize_lane_b_preview(&step.summary);
-        }
-        decoded.cursor = if decoded.steps.is_empty() {
-            0
-        } else {
-            decoded.cursor.min(decoded.steps.len() - 1)
-        };
-        Ok(decoded)
-    }
-}
-
 #[cfg(test)]
 mod ux_parity_tests {
     use super::*;
@@ -3504,197 +3859,6 @@ diff --git a/policies/main.cedar b/policies/main.cedar
     }
 }
 
-/// All 12 built-in Antigravity workflows available across mobile companion clients.
-pub const ANTIGRAVITY_MOBILE_WORKFLOWS: &[&str] = &[
-    "/plan",
-    "/fast",
-    "/btw",
-    "/goal",
-    "/compact",
-    "/schedule",
-    "/browser",
-    "/grill-me",
-    "/teamwork",
-    "/learn",
-    "/boost",
-    "/ask",
-];
-
-/// Password-manager vault domains always denied by mobile browser preview controls.
-const MOBILE_BLOCKED_VAULT_DOMAINS: &[&str] = &[
-    "1password.com",
-    "my.1password.com",
-    "bitwarden.com",
-    "vault.bitwarden.com",
-    "lastpass.com",
-    "dashlane.com",
-    "keepersecurity.com",
-    "passwords.google.com",
-    "proton.me",
-];
-
-/// Fail-closed mobile browser URL validator blocking vault domains and non-HTTP(S) schemes.
-#[derive(Clone, Debug, Default)]
-pub struct MobileBrowserGuard;
-
-impl MobileBrowserGuard {
-    /// Checks whether `url` is safe to request from the isolated daemon browser worker.
-    pub fn validate_url(url: &str) -> Result<String, &'static str> {
-        let trimmed = url.trim();
-        if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
-            return Err("invalid browser url");
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        let rest = lower
-            .strip_prefix("https://")
-            .or_else(|| lower.strip_prefix("http://"))
-            .ok_or("only http or https urls allowed")?;
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        let host = authority
-            .rsplit('@')
-            .next()
-            .unwrap_or("")
-            .split(':')
-            .next()
-            .unwrap_or("")
-            .trim_end_matches('.');
-        if host.is_empty() {
-            return Err("missing browser host");
-        }
-        for blocked in MOBILE_BLOCKED_VAULT_DOMAINS {
-            if host == *blocked || host.ends_with(&format!(".{blocked}")) {
-                return Err("password manager vault domain blocked");
-            }
-        }
-        Ok(trimmed.to_owned())
-    }
-}
-
-/// Mobile-side Antigravity ADE settings with fail-closed untrusted tighten-only clamping.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct AntigravityMobileSettings {
-    pub active_model: String,
-    pub thinking_level: String,
-    pub preset: String,
-    pub sandbox_enabled: bool,
-    pub non_workspace_file_access: String,
-    pub internet_access: String,
-    pub notifications_enabled: bool,
-    pub keep_awake: bool,
-    pub browser_allowlist: Vec<String>,
-}
-
-impl Default for AntigravityMobileSettings {
-    fn default() -> Self {
-        Self {
-            active_model: "local-default".to_owned(),
-            thinking_level: "high".to_owned(),
-            preset: "request_review".to_owned(),
-            sandbox_enabled: true,
-            non_workspace_file_access: "ask".to_owned(),
-            internet_access: "ask".to_owned(),
-            notifications_enabled: true,
-            keep_awake: false,
-            browser_allowlist: Vec::new(),
-        }
-    }
-}
-
-impl AntigravityMobileSettings {
-    fn preset_rank(p: &str) -> u8 {
-        match p {
-            "strict" => 3,
-            "request_review" => 2,
-            "proceed_in_sandbox" => 1,
-            _ => 0,
-        }
-    }
-
-    fn access_rank(a: &str) -> u8 {
-        match a {
-            "deny" => 2,
-            "ask" => 1,
-            _ => 0,
-        }
-    }
-
-    /// Applies an update while refusing to loosen security when `trusted_workspace` is false.
-    pub fn apply_clamped(&mut self, incoming: &Self, trusted_workspace: bool) {
-        self.active_model = incoming.active_model.clone();
-        self.thinking_level = incoming.thinking_level.clone();
-        self.notifications_enabled = incoming.notifications_enabled;
-        self.keep_awake = incoming.keep_awake;
-        if trusted_workspace {
-            self.preset = incoming.preset.clone();
-            self.sandbox_enabled = incoming.sandbox_enabled;
-            self.non_workspace_file_access = incoming.non_workspace_file_access.clone();
-            self.internet_access = incoming.internet_access.clone();
-            self.browser_allowlist = incoming.browser_allowlist.clone();
-        } else {
-            if Self::preset_rank(&incoming.preset) >= Self::preset_rank(&self.preset) {
-                self.preset = incoming.preset.clone();
-            }
-            if incoming.sandbox_enabled {
-                self.sandbox_enabled = true;
-            }
-            if Self::access_rank(&incoming.non_workspace_file_access)
-                >= Self::access_rank(&self.non_workspace_file_access)
-            {
-                self.non_workspace_file_access = incoming.non_workspace_file_access.clone();
-            }
-            if Self::access_rank(&incoming.internet_access)
-                >= Self::access_rank(&self.internet_access)
-            {
-                self.internet_access = incoming.internet_access.clone();
-            }
-        }
-    }
-}
-
-/// Mobile representation of a live `srxd` subagent card.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MobileSubagentCard {
-    pub conversation_id: String,
-    pub type_name: String,
-    pub role: String,
-    pub state: String,
-}
-
-/// Mobile representation of a scheduled cron or one-shot task.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MobileScheduleCard {
-    pub automation_id: String,
-    pub cron_expr: String,
-    pub prompt_text: String,
-    pub enabled: bool,
-}
-
-/// Mobile representation of a discovered `.agents/` customization entry.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MobileCustomizationCard {
-    pub name: String,
-    pub kind: String,
-    pub scope: String,
-    pub trigger: Option<String>,
-}
-
-/// Mobile representation of a digest-pinned `/learn` draft awaiting approval.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MobileLearnDraftCard {
-    pub kind: String,
-    pub slug: String,
-    pub target_rel_path: String,
-    pub confirmed_sha256_hex: String,
-}
-
-/// Mobile representation of an interactive single- or multi-select AskQuestion card.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MobileAskQuestionCard {
-    pub question: String,
-    pub options: Vec<String>,
-    pub multi_select: bool,
-}
-
 #[cfg(test)]
 mod antigravity_companion_tests {
     use super::*;
@@ -3732,169 +3896,5 @@ mod antigravity_companion_tests {
         assert_eq!(s.preset, "strict");
         assert_eq!(s.non_workspace_file_access, "deny");
         assert_eq!(ANTIGRAVITY_MOBILE_WORKFLOWS.len(), 12);
-    }
-}
-
-/// Pure-Rust adaptive fidelity controller for phone, tablet, and TV companion surfaces.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MobileMorphState {
-    pub surface_kind: SurfaceKind,
-    pub morph_engine: MorphPolicyEngine,
-    pub morph_slider: MorphSliderState,
-    pub host_snapshot: HostCapabilitySnapshot,
-    last_effect_intent: EffectIntent,
-}
-
-impl MobileMorphState {
-    /// Creates a new companion morph state bounded for `surface_kind`.
-    pub fn new(surface_kind: SurfaceKind) -> Self {
-        let is_tv = surface_kind == SurfaceKind::TvKiosk;
-        let tier_range = TierRange::new(
-            FidelityProfile::Flat,
-            if is_tv {
-                FidelityProfile::Flat
-            } else {
-                FidelityProfile::Full
-            },
-        );
-        let mut morph_engine = MorphPolicyEngine::new(tier_range);
-        let host_snapshot = HostCapabilitySnapshot {
-            display_refresh_mhz: DEFAULT_REFRESH_MHZ,
-            gpu_kind: GpuAdapterKind::Unified,
-            supports_verified_backdrop_blur: !is_tv,
-            available_ram_bytes: Some(4 * 1024 * 1024 * 1024),
-            power_source: if is_tv {
-                PowerSource::Ac
-            } else {
-                PowerSource::Battery
-            },
-            thermal_state: ThermalLevel::Nominal,
-            remote_session: RemoteKind::Local,
-            true_black_oled: is_tv,
-            health: ProbeHealthMap::all_live(),
-            ..HostCapabilitySnapshot::default()
-        };
-        let mut morph_slider = MorphSliderState::default();
-        let last_effect_intent = morph_engine.evaluate(&host_snapshot, &morph_slider, &[], 0);
-        morph_slider.active_profile = last_effect_intent.profile;
-        Self {
-            surface_kind,
-            morph_engine,
-            morph_slider,
-            host_snapshot,
-            last_effect_intent,
-        }
-    }
-
-    /// Returns the most recently evaluated adaptive fidelity [`EffectIntent`].
-    pub const fn active_intent(&self) -> EffectIntent {
-        self.last_effect_intent
-    }
-
-    /// Re-evaluates adaptive fidelity policy with monotonic timestamp `now_ms`.
-    pub fn evaluate(&mut self, now_ms: u64) -> EffectIntent {
-        let intent =
-            self.morph_engine
-                .evaluate(&self.host_snapshot, &self.morph_slider, &[], now_ms);
-        self.morph_slider.active_profile = intent.profile;
-        self.last_effect_intent = intent;
-        intent
-    }
-
-    /// Updates the Morph Level Slider, rejecting mutations on read-only TV kiosks.
-    pub fn set_morph_slider(
-        &mut self,
-        auto: bool,
-        level_pct: u8,
-        preferred_profile: Option<FidelityProfile>,
-        now_ms: u64,
-    ) -> Result<EffectIntent, MobileError> {
-        if self.surface_kind == SurfaceKind::TvKiosk {
-            return Err(MobileError::TvRemoteConfirmRejected);
-        }
-        self.morph_slider.auto = auto;
-        self.morph_slider.level_pct = level_pct.min(100);
-        self.morph_slider.preferred_profile = if auto { None } else { preferred_profile };
-        self.morph_engine.reset_backoff();
-        Ok(self.evaluate(now_ms))
-    }
-
-    /// Updates reported refresh rate, power, thermal, and RAM telemetry and re-evaluates policy.
-    pub fn update_device_telemetry(
-        &mut self,
-        refresh_mhz: u32,
-        power: PowerSource,
-        thermal: ThermalLevel,
-        available_ram_bytes: Option<u64>,
-        now_ms: u64,
-    ) -> EffectIntent {
-        self.host_snapshot.display_refresh_mhz = if refresh_mhz == 0 {
-            DEFAULT_REFRESH_MHZ
-        } else {
-            refresh_mhz
-        };
-        self.host_snapshot.power_source = power;
-        self.host_snapshot.thermal_state = thermal;
-        self.host_snapshot.available_ram_bytes = available_ram_bytes;
-        self.host_snapshot.health.display = ProbeHealth::Live;
-        self.host_snapshot.health.power = ProbeHealth::Live;
-        self.host_snapshot.health.thermal = ProbeHealth::Live;
-        self.host_snapshot.health.memory = ProbeHealth::Live;
-        self.evaluate(now_ms)
-    }
-
-    /// Records one active rendered frame duration in microseconds and re-evaluates policy.
-    pub fn record_frame_time_us(&mut self, frame_us: u64, now_ms: u64) -> EffectIntent {
-        self.morph_engine.record_frame_time_us(frame_us, now_ms);
-        self.evaluate(now_ms)
-    }
-}
-
-#[cfg(test)]
-mod morph_tests {
-    use super::*;
-
-    #[test]
-    fn mobile_morph_state_enforces_battery_thermal_and_tv_readonly() {
-        let mut phone = MobileMorphState::new(SurfaceKind::Mobile);
-        assert!((phone.active_intent().profile as u8) <= (FidelityProfile::Balanced as u8));
-
-        // On AC with 120 Hz, Nominal thermal, and 6 GiB RAM, stability promotes to Full.
-        let _ = phone.update_device_telemetry(
-            120_000,
-            PowerSource::Ac,
-            ThermalLevel::Nominal,
-            Some(6 * 1024 * 1024 * 1024),
-            0,
-        );
-        let promoted = phone.evaluate(6_000);
-        assert_eq!(promoted.profile, FidelityProfile::Full);
-
-        // Sustained slow frames demote below Full.
-        let mut now_ms = 6_250u64;
-        while now_ms <= 11_250 {
-            let _ = phone.record_frame_time_us(30_000, now_ms);
-            now_ms += 250;
-        }
-        assert!((phone.active_intent().profile as u8) < (FidelityProfile::Full as u8));
-
-        // ThermalLevel::Serious drops immediately to Flat.
-        let thermal = phone.update_device_telemetry(
-            120_000,
-            PowerSource::Ac,
-            ThermalLevel::Serious,
-            Some(6 * 1024 * 1024 * 1024),
-            12_000,
-        );
-        assert_eq!(thermal.profile, FidelityProfile::Flat);
-
-        // TV kiosk stays Flat with true_black_oled and rejects slider mutation.
-        let mut tv = MobileMorphState::new(SurfaceKind::TvKiosk);
-        assert_eq!(tv.active_intent().profile, FidelityProfile::Flat);
-        assert!(tv.host_snapshot.true_black_oled);
-        assert!(matches!(
-            tv.set_morph_slider(false, 100, Some(FidelityProfile::Full), 100),
-            Err(MobileError::TvRemoteConfirmRejected)
-        ));
     }
 }
