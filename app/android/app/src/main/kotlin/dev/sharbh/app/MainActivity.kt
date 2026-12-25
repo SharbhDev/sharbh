@@ -26,6 +26,8 @@ import dev.sharbh.app.ui.SharbhApp
 import okhttp3.Call
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 private const val PREFS_NAME = "sharbh_prefs"
 private const val PREF_GATEWAY_URL = "gateway_url"
@@ -35,9 +37,9 @@ class MainActivity : FragmentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var bridge: SrxMobileBridge? = null
     private lateinit var client: GatewayClient
-    private var sseCall: Call? = null
+    private val sseCall = AtomicReference<Call?>(null)
     private val sseStopped = AtomicBoolean(false)
-    private var sseGeneration = 0
+    private val sseGeneration = AtomicInteger(0)
 
     private var worktrees by mutableStateOf<List<WorktreeRecord>>(emptyList())
     private var runs by mutableStateOf<List<RunRecord>>(emptyList())
@@ -71,7 +73,7 @@ class MainActivity : FragmentActivity() {
                     else -> null
                 }
                 if (phase != null) {
-                    bridge?.setLifecycle(phase)
+                    runCatching { bridge?.setLifecycle(phase) }
                 }
             },
         )
@@ -96,7 +98,7 @@ class MainActivity : FragmentActivity() {
                             if (ok) {
                                 Thread {
                                     val deviceId = pairs.firstOrNull { !it.revoked && it.surface != "tv" }?.id
-                                    val signedOk = if (deviceId != null) {
+                                    if (deviceId != null) {
                                         runCatching {
                                             val nonce = UUID.randomUUID().toString()
                                             val payload = HardwareSecurity.canonicalApprovalPayload(
@@ -118,11 +120,8 @@ class MainActivity : FragmentActivity() {
                                                 signatureHex = sigHex,
                                                 biometricVerified = true,
                                             )
-                                        }.isSuccess
+                                        }
                                     } else {
-                                        false
-                                    }
-                                    if (!signedOk) {
                                         runCatching { client.decideApproval(approvalId, true) }
                                     }
                                     refreshSnapshot()
@@ -176,22 +175,26 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun restartLiveStream() {
-        sseGeneration += 1
-        val myGen = sseGeneration
+        val myGen = sseGeneration.incrementAndGet()
         sseStopped.set(false)
-        sseCall?.cancel()
-        sseCall = null
+        sseCall.getAndSet(null)?.cancel()
         refreshSnapshot()
         if (client.token.isEmpty()) return
         Thread {
             var backoffMs = 1_000L
-            while (!sseStopped.get() && sseGeneration == myGen) {
+            while (!sseStopped.get() && sseGeneration.get() == myGen) {
                 val call = runCatching { client.openSseCall() }.getOrNull() ?: break
-                sseCall = call
+                sseCall.getAndSet(call)?.cancel()
+                if (sseStopped.get() || sseGeneration.get() != myGen) {
+                    call.cancel()
+                    sseCall.compareAndSet(call, null)
+                    break
+                }
                 val ok = runCatching {
                     client.readSse(call) { snap ->
                         backoffMs = 1_000L
                         mainHandler.post {
+                            if (sseStopped.get() || sseGeneration.get() != myGen) return@post
                             worktrees = snap.worktrees
                             runs = snap.runs
                             sessions = snap.sessions
@@ -209,9 +212,14 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 }.isSuccess
-                if (sseStopped.get() || sseGeneration != myGen) break
+                sseCall.compareAndSet(call, null)
+                if (sseStopped.get() || sseGeneration.get() != myGen) break
                 if (!ok) {
-                    mainHandler.post { daemonConnected = false }
+                    mainHandler.post {
+                        if (!sseStopped.get() && sseGeneration.get() == myGen) {
+                            daemonConnected = false
+                        }
+                    }
                 }
                 if (runCatching { Thread.sleep(backoffMs) }.isFailure) break
                 backoffMs = (backoffMs * 2L).coerceAtMost(30_000L)
@@ -224,10 +232,10 @@ class MainActivity : FragmentActivity() {
 
     override fun onDestroy() {
         sseStopped.set(true)
-        sseCall?.cancel()
-        sseCall = null
-        client.close()
-        bridge?.close()
+        sseGeneration.incrementAndGet()
+        sseCall.getAndSet(null)?.cancel()
+        runCatching { client.close() }
+        runCatching { bridge?.close() }
         bridge = null
         super.onDestroy()
     }
