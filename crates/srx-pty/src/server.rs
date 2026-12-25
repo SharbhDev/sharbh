@@ -379,9 +379,15 @@ impl UnixPtyServer {
     /// Binds a `0o600` Unix socket at `socket_path` after rejecting symlinked parents/leaves.
     pub fn bind(socket_path: impl Into<PathBuf>) -> Result<Self, PtyError> {
         let path = socket_path.into();
+        let lossy = path.to_string_lossy();
+        let bad_file_name = path.file_name().is_none_or(|name| {
+            let s = name.to_string_lossy();
+            s.is_empty() || s != s.trim() || s.ends_with('.')
+        });
         if path.as_os_str().is_empty()
-            || path
-                .to_string_lossy()
+            || bad_file_name
+            || lossy != lossy.trim()
+            || lossy
                 .chars()
                 .any(|c| c.is_control() || crate::is_invisible_format(c))
             || path.components().any(|c| matches!(c, Component::ParentDir))
@@ -472,6 +478,9 @@ impl UnixPtyServer {
         let digest = hasher.finalize();
         let mut out = [0u8; 32];
         out.copy_from_slice(&digest);
+        if out == [0u8; 32] || out == *client_nonce {
+            out[0] ^= 0x01;
+        }
         out
     }
 
@@ -484,16 +493,17 @@ impl UnixPtyServer {
         let _ = stream.set_write_timeout(Some(SOCKET_IO_TIMEOUT));
 
         let mut rx_seq = srx_proto::StreamSeqTracker::new();
-        let (_h, hello_env) =
+        let (hello_hdr, hello_env) =
             read_wire_frame(&mut stream, true, &mut rx_seq).map_err(|e| PtyError::VtFailure {
                 reason: format!("read ClientHello frame failed: {e}"),
             })?;
-        if hello_env.kind != KIND_CLIENT_HELLO {
+        if hello_env.kind != KIND_CLIENT_HELLO || hello_hdr.flags.contains(FrameFlags::RESPONSE) {
             return Err(PtyError::ReconnectAuthFailed);
         }
         let hello: ClientHello = postcard::from_bytes(&hello_env.body_bytes)
             .map_err(|_| PtyError::ReconnectAuthFailed)?;
-        if (hello.plane != SocketPlane::Worker && hello.plane != SocketPlane::Client)
+        if hello_hdr.plane != hello.plane
+            || (hello.plane != SocketPlane::Worker && hello.plane != SocketPlane::Client)
             || hello.auth != HandshakeAuth::ReconnectChallenge
             || hello.client_nonce == [0u8; 32]
             || hello.min_ver.major != hello.max_ver.major
@@ -536,11 +546,14 @@ impl UnixPtyServer {
             reason: format!("write ServerHello failed: {e}"),
         })?;
 
-        let (_rh, ready_env) =
+        let (ready_hdr, ready_env) =
             read_wire_frame(&mut stream, true, &mut rx_seq).map_err(|e| PtyError::VtFailure {
                 reason: format!("read Ready frame failed: {e}"),
             })?;
-        if ready_env.kind != KIND_READY {
+        if ready_env.kind != KIND_READY
+            || ready_hdr.plane != hello.plane
+            || ready_hdr.flags.contains(FrameFlags::RESPONSE)
+        {
             return Err(PtyError::ReconnectAuthFailed);
         }
         let ready: Ready = postcard::from_bytes(&ready_env.body_bytes)
@@ -554,7 +567,12 @@ impl UnixPtyServer {
         )?;
 
         let mut tx_seq = 1u64;
-        while let Ok((_hdr, env)) = read_wire_frame(&mut stream, false, &mut rx_seq) {
+        while let Ok((hdr, env)) = read_wire_frame(&mut stream, false, &mut rx_seq) {
+            if hdr.plane != hello.plane || hdr.flags.contains(FrameFlags::RESPONSE) {
+                return Err(PtyError::VtFailure {
+                    reason: "unexpected frame plane or response flag from client".to_owned(),
+                });
+            }
             if env.proto_version != negotiated {
                 return Err(PtyError::ProtocolSkewRejected {
                     daemon: env.proto_version,
@@ -591,7 +609,12 @@ impl UnixPtyServer {
 #[cfg(unix)]
 impl Drop for UnixPtyServer {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.socket_path);
+        if let Ok(meta) = fs::symlink_metadata(&self.socket_path)
+            && !meta.file_type().is_symlink()
+            && meta.file_type().is_socket()
+        {
+            let _ = fs::remove_file(&self.socket_path);
+        }
     }
 }
 
@@ -627,7 +650,10 @@ pub fn verify_reconnect_handshake(
     if hello.auth != HandshakeAuth::ReconnectChallenge {
         return Err(PtyError::ReconnectAuthFailed);
     }
-    if hello.client_nonce == [0u8; 32] || *daemon_nonce == [0u8; 32] {
+    if hello.client_nonce == [0u8; 32]
+        || *daemon_nonce == [0u8; 32]
+        || hello.client_nonce == *daemon_nonce
+    {
         return Err(PtyError::ReconnectAuthFailed);
     }
     if hello.min_ver.major != hello.max_ver.major || hello.min_ver.minor > hello.max_ver.minor {
@@ -668,4 +694,57 @@ pub fn encode_manifests(manifests: &[SessionManifest]) -> Result<Vec<u8>, PtyErr
     postcard::to_allocvec(manifests).map_err(|e| PtyError::VtFailure {
         reason: e.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_reconnect_handshake_rejects_reflected_nonce() -> Result<(), String> {
+        let secret = ReconnectSecret::from_bytes([0x42; 32]);
+        let nonce = [0xAA; 32];
+        let v = ProtoVersion::CURRENT;
+        let hello = ClientHello {
+            min_ver: v,
+            max_ver: v,
+            plane: SocketPlane::Client,
+            client_nonce: nonce,
+            client_caps: 0,
+            auth: HandshakeAuth::ReconnectChallenge,
+        };
+        let mac = secret
+            .compute_challenge_mac(&nonce, &nonce)
+            .map_err(|e| e.to_string())?;
+        let ready = Ready {
+            negotiated: v,
+            reconnect_mac: Some(mac),
+        };
+        assert_eq!(
+            verify_reconnect_handshake(&secret, &hello, v, &nonce, &ready),
+            Err(PtyError::ReconnectAuthFailed)
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_pty_server_rejects_padded_and_invisible_paths_and_guards_drop() -> Result<(), String> {
+        let base = std::env::temp_dir().join(format!("srx-pty-srv-guard-{}", std::process::id()));
+        fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+
+        assert!(UnixPtyServer::bind(base.join(" padded.sock")).is_err());
+        assert!(UnixPtyServer::bind(base.join("tag\u{E0001}.sock")).is_err());
+
+        let sock = base.join("live.sock");
+        let srv = UnixPtyServer::bind(&sock).map_err(|e| e.to_string())?;
+        fs::remove_file(&sock).map_err(|e| e.to_string())?;
+        fs::write(&sock, b"keep-me").map_err(|e| e.to_string())?;
+        drop(srv);
+
+        assert!(sock.exists(), "Drop must not unlink a swapped regular file");
+        let _ = fs::remove_file(&sock);
+        let _ = fs::remove_dir(&base);
+        Ok(())
+    }
 }
