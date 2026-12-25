@@ -161,6 +161,18 @@ fn validate_authority(authority: &str, raw: &str) -> Result<(), WebviewError> {
             rule: "non_canonical_numeric_host".to_owned(),
         });
     }
+    let has_numeric_tld = host_trimmed.contains('.')
+        && host_trimmed.parse::<std::net::Ipv4Addr>().is_err()
+        && host_trimmed
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| !tld.is_empty() && tld.bytes().all(|b| b.is_ascii_digit()));
+    if has_numeric_tld {
+        return Err(WebviewError::SsrfDenied {
+            target: raw.to_owned(),
+            rule: "numeric_tld_host".to_owned(),
+        });
+    }
     Ok(())
 }
 
@@ -245,7 +257,10 @@ fn validate_single_hop(
     let host = extract_url_host(url)?;
     let lower_host = host.trim_end_matches('.').to_ascii_lowercase();
 
-    if lower_host.ends_with(".localhost") || is_loopback_host_or_ip(&lower_host) {
+    if lower_host.ends_with(".localhost")
+        || lower_host.ends_with(".localdomain")
+        || is_loopback_host_or_ip(&lower_host)
+    {
         if !LoopbackPreviewProxy::is_valid_flat_localhost(&lower_host) {
             return Err(WebviewError::PreviewProxyRequired(url.to_owned()));
         }
@@ -406,12 +421,65 @@ fn find_tag_end(bytes: &[u8], from: usize) -> usize {
     bytes.len()
 }
 
-fn strip_html_and_scrub(raw: &str, max_bytes: usize) -> String {
-    let bytes = raw.as_bytes();
+fn strip_ansi_sequences(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn find_comment_end(bytes: &[u8], from: usize) -> usize {
+    let mut i = from;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b'-' && bytes[i + 1] == b'-' && bytes[i + 2] == b'>' {
+            return i + 3;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn strip_html_and_scrub(raw: &str, max_bytes: usize) -> String {
+    let no_ansi = strip_ansi_sequences(raw);
+    let bytes = no_ansi.as_bytes();
+    let mut out = String::with_capacity(no_ansi.len());
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'<' {
+            if bytes.get(i..i + 4) == Some(b"<!--") {
+                i = find_comment_end(bytes, i + 4);
+                push_single_space(&mut out);
+                continue;
+            }
             let block_tag: Option<&[u8]> = if starts_with_ascii_tag(bytes, i + 1, b"script") {
                 Some(b"script")
             } else if starts_with_ascii_tag(bytes, i + 1, b"style") {
@@ -432,7 +500,7 @@ fn strip_html_and_scrub(raw: &str, max_bytes: usize) -> String {
             push_single_space(&mut out);
             continue;
         }
-        let Some(ch) = raw.get(i..).and_then(|s| s.chars().next()) else {
+        let Some(ch) = no_ansi.get(i..).and_then(|s| s.chars().next()) else {
             break;
         };
         i += ch.len_utf8();
@@ -456,7 +524,8 @@ fn strip_html_and_scrub(raw: &str, max_bytes: usize) -> String {
 }
 
 fn scrub_url_bounded(raw: &str, max_bytes: usize) -> String {
-    let cleaned: String = raw
+    let no_ansi = strip_ansi_sequences(raw);
+    let cleaned: String = no_ansi
         .chars()
         .filter(|c| !c.is_control() && !crate::is_invisible_format(*c))
         .collect();
@@ -533,5 +602,26 @@ mod tests {
             strip_html_and_scrub("  hello\t\n<p>world</p>  ", 160),
             "hello world"
         );
+    }
+
+    #[test]
+    fn strip_html_removes_comments_and_ansi_split_secrets_and_blocks_numeric_tld() {
+        assert_eq!(
+            strip_html_and_scrub("before<!-- a > hidden -->after", 160),
+            "before after"
+        );
+        let ansi_tok = "tok ghp_123456\x1b[31m7890abcdefghijklmnop";
+        let clean = strip_html_and_scrub(ansi_tok, 160);
+        assert!(!clean.contains("ghp_123456"));
+        assert!(!clean.contains("[31m"));
+
+        assert!(super::extract_url_origin("https://evil.123/path").is_err());
+        let card = super::sanitize_link_preview_card(
+            "https://example.org/ghp_123456\x1b[31m7890abcdefghijklmnop",
+            "Title",
+            "Desc",
+        );
+        assert!(!card.url.contains("ghp_123456"));
+        assert!(!card.url.contains("[31m"));
     }
 }
