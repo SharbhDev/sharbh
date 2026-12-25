@@ -37,7 +37,7 @@ impl StreamingSecretScrubber {
             total_matches = total_matches.saturating_add(match_count);
         }
 
-        let text = String::from_utf8_lossy(&combined);
+        let text = Zeroizing::new(String::from_utf8_lossy(&combined).into_owned());
         for decoded in decode_variants(&text) {
             if let ScrubStatus::SecretFound { match_count } = self.matcher.scan(decoded.as_bytes())
             {
@@ -136,7 +136,10 @@ fn strip_ansi_and_invisible(input: &str) -> Zeroizing<String> {
                         let _ = chars.next();
                     }
                 }
-                _ => {}
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
             }
             continue;
         }
@@ -327,5 +330,21 @@ mod tests {
                 "expected SecretFound for obfuscated sample {sample:?}"
             );
         }
+    }
+
+    #[test]
+    fn detects_ansi_split_invisible_split_and_double_url_encoded_secrets() {
+        let mut ansi_scrubber = StreamingSecretScrubber::new();
+        let status = ansi_scrubber.push_chunk(b"token=ghp_\x1b[31m1234567890abcdefghijklmnop");
+        assert!(matches!(status, ScrubStatus::SecretFound { .. }));
+
+        let mut inv_scrubber = StreamingSecretScrubber::new();
+        let status = inv_scrubber
+            .push_chunk("token=ghp_\u{200B}\u{E0041}1234567890abcdefghijklmnop".as_bytes());
+        assert!(matches!(status, ScrubStatus::SecretFound { .. }));
+
+        let mut url_scrubber = StreamingSecretScrubber::new();
+        let status = url_scrubber.push_chunk(b"token=%2567%2568%2570_1234567890abcdefghijklmnop");
+        assert!(matches!(status, ScrubStatus::SecretFound { .. }));
     }
 }
