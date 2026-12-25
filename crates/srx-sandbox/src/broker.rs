@@ -16,17 +16,26 @@ pub const MAX_BROKER_REF_BYTES: usize = 512;
 pub const MAX_BROKER_SECRET_BYTES: usize = 64 * 1024;
 
 /// Returns `true` for ASCII C0/DEL, C1 controls, BiDi override/isolate markers, and zero-width chars.
-pub(crate) fn is_bidi_or_invisible_control(ch: char) -> bool {
+pub(crate) const fn is_bidi_or_invisible_control(ch: char) -> bool {
     matches!(
         ch,
         '\u{0000}'..='\u{001F}'
             | '\u{007F}'
             | '\u{0080}'..='\u{009F}'
+            | '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -70,6 +79,7 @@ impl BrokerSecretRef {
 
 fn validate_segment(label: &str, seg: &str) -> Result<(), SandboxError> {
     if seg.is_empty()
+        || seg.len() > 128
         || seg == "."
         || seg == ".."
         || seg.starts_with('-')
@@ -110,7 +120,7 @@ fn validate_segment(label: &str, seg: &str) -> Result<(), SandboxError> {
 fn validate_aws_region(region: &str) -> Result<(), SandboxError> {
     let bytes = region.as_bytes();
     if !(2..=32).contains(&bytes.len())
-        || !bytes[0].is_ascii_alphanumeric()
+        || !bytes[0].is_ascii_lowercase()
         || !bytes[bytes.len() - 1].is_ascii_alphanumeric()
         || !region.contains('-')
         || region.contains("--")
@@ -257,5 +267,18 @@ impl BrokerSecretResolver for InMemoryBrokerResolver {
             .ok_or_else(|| {
                 SandboxError::PolicyDenied(format!("broker reference not found: {label}"))
             })
+    }
+}
+
+#[cfg(test)]
+mod broker_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unicode_tags_hangul_fillers_and_numeric_aws_regions() {
+        assert!(parse_broker_secret_ref("op://vault/item/field\u{E0001}").is_err());
+        assert!(parse_broker_secret_ref("keychain://svc/acc\u{3164}").is_err());
+        assert!(parse_broker_secret_ref("aws://12-34/my-secret").is_err());
+        assert!(parse_broker_secret_ref("aws://us-east-1/my-secret").is_ok());
     }
 }
