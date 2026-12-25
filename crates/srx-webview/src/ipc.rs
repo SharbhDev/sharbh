@@ -118,6 +118,11 @@ pub fn dispatch_ipc_json(engine: &IsolatedWebviewEngine, raw_json: &[u8]) -> Web
             "request frame exceeds {MAX_IPC_FRAME_BYTES} bytes"
         )));
     }
+    if raw_json.contains(&0) {
+        return WebviewIpcResponse::failure(WebviewError::Ipc(
+            "IPC request frame must not contain NUL bytes".to_owned(),
+        ));
+    }
     if let Err(err) = crate::precheck_json_depth(raw_json, crate::MAX_JSON_NESTING_DEPTH) {
         return WebviewIpcResponse::failure(err);
     }
@@ -162,11 +167,35 @@ pub fn dispatch_ipc_request(
                     ),
                 });
             }
+            if url.len() > crate::preview::MAX_URL_BYTES {
+                return WebviewIpcResponse::failure(WebviewError::SsrfDenied {
+                    target: url.chars().take(128).collect(),
+                    rule: format!("url_exceeded_max_{}", crate::preview::MAX_URL_BYTES),
+                });
+            }
             if elements.len() > crate::profile::MAX_SNAPSHOT_REFS {
                 return WebviewIpcResponse::failure(WebviewError::Ipc(format!(
                     "navigate element seed count exceeds {}",
                     crate::profile::MAX_SNAPSHOT_REFS
                 )));
+            }
+            for seed in &elements {
+                if seed.role.len() > 256
+                    || seed.accessible_name.len() > 512
+                    || seed
+                        .role
+                        .chars()
+                        .any(|c| c.is_control() || crate::is_invisible_format(c))
+                    || seed
+                        .accessible_name
+                        .chars()
+                        .any(|c| c.is_control() || crate::is_invisible_format(c))
+                {
+                    return WebviewIpcResponse::failure(WebviewError::Ipc(
+                        "navigate element seed contains control/invisible chars or exceeds bounds"
+                            .to_owned(),
+                    ));
+                }
             }
             let specs: Vec<FrameElementSpec> = elements
                 .into_iter()
@@ -270,6 +299,18 @@ mod unix_uds {
     use std::path::{Component, Path, PathBuf};
     use std::time::Duration;
 
+    fn is_system_root_symlink(path: &Path) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = path;
+            false
+        }
+    }
+
     fn validate_sock_path(path: &Path) -> Result<(), WebviewError> {
         if path.as_os_str().is_empty()
             || path.components().any(|c| matches!(c, Component::ParentDir))
@@ -282,6 +323,21 @@ mod unix_uds {
                 "invalid IPC socket path: {}",
                 path.display()
             )));
+        }
+        if let Some(parent) = path.parent() {
+            for ancestor in parent.ancestors() {
+                if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+                    continue;
+                }
+                if let Ok(meta) = fs::symlink_metadata(ancestor)
+                    && meta.file_type().is_symlink()
+                {
+                    return Err(WebviewError::Ipc(format!(
+                        "refusing symlink ancestor in IPC socket path: {}",
+                        ancestor.display()
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -465,6 +521,12 @@ mod unix_uds {
                     sock_path.display()
                 )));
             }
+            if (meta.permissions().mode() & 0o077) != 0 {
+                return Err(WebviewError::Ipc(format!(
+                    "refusing group/world-accessible IPC socket: {}",
+                    sock_path.display()
+                )));
+            }
             let mut stream = UnixStream::connect(sock_path).map_err(|e| {
                 WebviewError::Ipc(format!(
                     "connect socket {} failed: {e}",
@@ -503,3 +565,47 @@ mod unix_uds {
 
 #[cfg(unix)]
 pub use unix_uds::{WebviewIpcClient, WebviewIpcServer};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_rejects_nul_frames_and_control_chars_in_element_seeds() {
+        let engine = IsolatedWebviewEngine::default();
+        let nul_resp = dispatch_ipc_json(&engine, b"{\"op\":\"Ping\"}\0");
+        assert!(!nul_resp.ok);
+
+        let prof =
+            BrowserProfileId::parse("ipc-test").unwrap_or_else(|e| panic!("profile id: {e}"));
+        let bad_seed_resp = dispatch_ipc_request(
+            &engine,
+            WebviewIpcRequest::Navigate {
+                profile: prof,
+                url: "https://example.org".to_owned(),
+                resolved_ips: Vec::new(),
+                elements: vec![IpcElementSeed {
+                    role: "button\u{202E}".to_owned(),
+                    accessible_name: "Save".to_owned(),
+                }],
+            },
+        );
+        assert!(!bad_seed_resp.ok);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn client_rejects_group_or_world_accessible_socket() {
+        use std::os::unix::fs::PermissionsExt;
+        use uuid::Uuid;
+
+        let sock = std::env::temp_dir().join(format!("srx-ipc-mode-{}.sock", Uuid::now_v7()));
+        let _server = WebviewIpcServer::bind(&sock).unwrap_or_else(|e| panic!("bind: {e}"));
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o660))
+            .unwrap_or_else(|e| panic!("chmod: {e}"));
+        assert!(matches!(
+            WebviewIpcClient::send(&sock, &WebviewIpcRequest::Ping),
+            Err(WebviewError::Ipc(_))
+        ));
+    }
+}
