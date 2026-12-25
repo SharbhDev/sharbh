@@ -414,6 +414,32 @@ impl ProximityPosture {
     }
 }
 
+/// Single-use signed override receipt authorizing tainted or opaque bundle export (`ADR-0017`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AirgapExportReceipt {
+    pub receipt_id: String,
+    #[serde(with = "crate::codec::fixed_bytes_48")]
+    pub manifest_commitment_xof48: [u8; 48],
+    pub issuer_key_id: String,
+    pub org_mdm_authorized: bool,
+    pub created_unix_ns: i64,
+    pub export_ttl_ns: i64,
+}
+
+impl AirgapExportReceipt {
+    /// Validates receipt TTL positivity, non-future creation time, overflow safety, and expiry.
+    pub fn validate_timing(&self, now_ns: i64) -> bool {
+        if self.export_ttl_ns <= 0 || self.created_unix_ns <= 0 || self.created_unix_ns > now_ns {
+            return false;
+        }
+        match self.created_unix_ns.checked_add(self.export_ttl_ns) {
+            Some(expires_ns) => now_ns <= expires_ns,
+            None => false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod proximity_tests {
     use super::*;
@@ -438,31 +464,5 @@ mod proximity_tests {
             ProximityPosture::PairedTeamDtn.as_cedar_str(),
             "PairedTeamDtn"
         );
-    }
-}
-
-/// Single-use signed override receipt authorizing tainted or opaque bundle export (`ADR-0017`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AirgapExportReceipt {
-    pub receipt_id: String,
-    #[serde(with = "crate::codec::fixed_bytes_48")]
-    pub manifest_commitment_xof48: [u8; 48],
-    pub issuer_key_id: String,
-    pub org_mdm_authorized: bool,
-    pub created_unix_ns: i64,
-    pub export_ttl_ns: i64,
-}
-
-impl AirgapExportReceipt {
-    /// Validates receipt TTL positivity, non-future creation time, overflow safety, and expiry.
-    pub fn validate_timing(&self, now_ns: i64) -> bool {
-        if self.export_ttl_ns <= 0 || self.created_unix_ns <= 0 || self.created_unix_ns > now_ns {
-            return false;
-        }
-        match self.created_unix_ns.checked_add(self.export_ttl_ns) {
-            Some(expires_ns) => now_ns <= expires_ns,
-            None => false,
-        }
     }
 }

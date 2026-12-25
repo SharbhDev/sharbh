@@ -2437,6 +2437,284 @@ pub struct ProtectedSaveAuditResponse {
     pub event_id: String,
 }
 
+/// Pinned signer key identifier and lowercase Ed25519 signature hex (`SEAM-03`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrgKeySig {
+    pub key_id: String,
+    pub signature_hex: String,
+}
+
+/// Signed multi-key `OrgMdm` v2 overlay envelope (`CMD_ORG_MDM_RELOAD`, `0x00B3`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrgMdmEnvelopeV2 {
+    pub schema_ver: u32,
+    pub org_scope: String,
+    pub signer_set_epoch: u64,
+    pub policy_epoch: u64,
+    pub not_after_ns: i64,
+    pub max_wall_ns: u64,
+    pub cedar_payload: String,
+    pub signatures: Vec<OrgKeySig>,
+}
+
+/// Signed `1-of-3` emergency freeze frame (`CMD_ORG_FREEZE`, `0x00B4`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmergencyFreezeFrameV1 {
+    pub schema_ver: u32,
+    pub org_scope: String,
+    pub signer_set_epoch: u64,
+    pub policy_epoch: u64,
+    pub selector_scope: String,
+    pub selector_value: String,
+    pub reason_code: u16,
+    pub issued_ns: i64,
+    pub expires_ns: i64,
+    pub signature: OrgKeySig,
+}
+
+/// Signed `2-of-3` request to clear a sticky emergency freeze (`CMD_ORG_FREEZE_CLEAR`, `0x00B5`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrgFreezeClearReq {
+    pub schema_ver: u32,
+    pub org_scope: String,
+    pub signer_set_epoch: u64,
+    pub clear_epoch: u64,
+    pub issued_ns: i64,
+    pub signatures: Vec<OrgKeySig>,
+}
+
+/// Signed quorum rotation request (`CMD_ORG_QUORUM_ROTATE`, `0x00B6`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrgQuorumRotateReq {
+    pub schema_ver: u32,
+    pub org_scope: String,
+    pub signer_set_epoch: u64,
+    pub remove_key_id: String,
+    pub add_key_id: String,
+    pub add_verifying_key_hex: String,
+    pub effective_after_ns: i64,
+    pub signatures: Vec<OrgKeySig>,
+}
+
+/// Schema version for [`SpendLeaseV1`].
+pub const SPEND_LEASE_V1_SCHEMA_VER: u32 = 1;
+
+/// Signed per-agent spend lease DTO (`CUJ 2`, links to `FinOpsExtV1.spend_lease_id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpendLeaseV1 {
+    pub schema_ver: u32,
+    pub lease_id: String,
+    pub org_scope: String,
+    pub signer_set_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_center: Option<String>,
+    pub principal_scope: String,
+    pub budget_micro_usd: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_request_micro_usd: Option<u64>,
+    pub issued_ns: i64,
+    pub expires_ns: i64,
+    #[serde(default)]
+    pub allow_local_fallback: bool,
+    pub signature: OrgKeySig,
+}
+
+/// Current sticky freeze and dual-anchor lease status response (`SEAM-03`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrgFreezeStatusResp {
+    pub frozen: bool,
+    pub active_policy_epoch: u64,
+    pub signer_set_epoch: u64,
+    pub not_after_ns: Option<i64>,
+    pub remaining_wall_ns: Option<u64>,
+    pub grace_mode: String,
+}
+
+// ---------------------------------------------------------------------------
+// Clean-room Zed Delta provenance & collaboration RPC DTOs (0x00B8..=0x00BF)
+// ---------------------------------------------------------------------------
+
+/// Serialized immutable causal provenance operation returned by `CMD_DELTA_SNAPSHOT`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaOpDto {
+    pub op_id: u64,
+    pub parent_op_ids: Vec<u64>,
+    pub thread_id: String,
+    pub turn_id: u64,
+    pub worktree_id: String,
+    pub author_kind: String,
+    pub author_label: String,
+    pub acp_source: Option<String>,
+    pub change_id_hex: String,
+    pub patch_hash_hex: String,
+    pub prompt_digest_hex: String,
+    pub file_path: String,
+    pub line_start: usize,
+    pub line_end: usize,
+    pub line_delta: isize,
+    pub summary: String,
+    pub timestamp_ns: u64,
+}
+
+/// Lightweight virtual worktree snapshot returned by `CMD_DELTA_SNAPSHOT`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaWorktreeDto {
+    pub id: String,
+    pub name: String,
+    pub base_op_id: u64,
+    pub head_op_id: u64,
+    pub parent_worktree_id: Option<String>,
+    pub thread_id: String,
+    pub active_files: Vec<String>,
+    pub materialized_git_branch: Option<String>,
+}
+
+/// Line-anchored review comment returned by `CMD_DELTA_SNAPSHOT`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaCommentDto {
+    pub id: u64,
+    pub thread_id: String,
+    pub file_path: String,
+    pub line_1based: usize,
+    pub op_id: u64,
+    pub author: String,
+    pub body: String,
+    pub resolved: bool,
+}
+
+/// Response payload for `CMD_DELTA_SNAPSHOT` (`0x00B8`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaSnapshotResp {
+    pub active_worktree_id: String,
+    pub ops: Vec<DeltaOpDto>,
+    pub worktrees: Vec<DeltaWorktreeDto>,
+    pub comments: Vec<DeltaCommentDto>,
+}
+
+/// Request payload for `CMD_DELTA_RECORD_OP` (`0x00B9`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaRecordOpReq {
+    #[serde(default)]
+    pub parent_op_ids: Vec<u64>,
+    pub thread_id: String,
+    pub turn_id: u64,
+    pub worktree_id: String,
+    pub author_kind: String,
+    pub author_label: String,
+    #[serde(default)]
+    pub acp_source: Option<String>,
+    pub change_id_hex: String,
+    #[serde(default)]
+    pub diff_bytes_b64: String,
+    #[serde(default)]
+    pub prompt_text: String,
+    pub file_path: String,
+    pub line_start: usize,
+    pub line_end: usize,
+    pub line_delta: isize,
+    pub summary: String,
+    pub timestamp_ns: u64,
+}
+
+/// Response payload for `CMD_DELTA_RECORD_OP` (`0x00B9`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaRecordOpResp {
+    pub op_id: u64,
+    pub patch_hash_hex: String,
+    pub prompt_digest_hex: String,
+    pub summary: String,
+}
+
+/// Request payload for `CMD_DELTA_WORKTREE_FORK` (`0x00BA`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaForkReq {
+    pub name: String,
+    pub from_op_id: u64,
+    pub thread_id: String,
+}
+
+/// Request payload for `CMD_DELTA_WORKTREE_SWITCH` (`0x00BB`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaSwitchReq {
+    pub worktree_id: String,
+}
+
+/// Request payload for `CMD_DELTA_REWIND` (`0x00BC`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaRewindReq {
+    pub worktree_id: String,
+    pub target_op_id: u64,
+}
+
+/// Request payload for `CMD_DELTA_BLAME` (`0x00BD`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaBlameReq {
+    pub file_path: String,
+    pub line_1based: usize,
+}
+
+/// Response payload for `CMD_DELTA_BLAME` (`0x00BD`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaBlameResp {
+    pub op: Option<DeltaOpDto>,
+}
+
+/// Request payload for `CMD_DELTA_COMMENT` (`0x00BE`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaCommentReq {
+    pub action: String,
+    #[serde(default)]
+    pub comment_id: Option<u64>,
+    #[serde(default)]
+    pub thread_id: String,
+    #[serde(default)]
+    pub file_path: String,
+    #[serde(default)]
+    pub line_1based: usize,
+    #[serde(default)]
+    pub op_id: u64,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub resolved: bool,
+}
+
+/// Request payload for `CMD_DELTA_SHARE` (`0x00BF`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaShareReq {
+    pub thread_id: String,
+    pub relay_url: String,
+}
+
+/// Response payload for `CMD_DELTA_SHARE` (`0x00BF`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaShareResp {
+    pub link: String,
+}
+
 #[cfg(test)]
 mod editor_tests {
     use super::*;
@@ -2666,106 +2944,6 @@ mod editor_tests {
     }
 }
 
-/// Pinned signer key identifier and lowercase Ed25519 signature hex (`SEAM-03`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OrgKeySig {
-    pub key_id: String,
-    pub signature_hex: String,
-}
-
-/// Signed multi-key `OrgMdm` v2 overlay envelope (`CMD_ORG_MDM_RELOAD`, `0x00B3`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OrgMdmEnvelopeV2 {
-    pub schema_ver: u32,
-    pub org_scope: String,
-    pub signer_set_epoch: u64,
-    pub policy_epoch: u64,
-    pub not_after_ns: i64,
-    pub max_wall_ns: u64,
-    pub cedar_payload: String,
-    pub signatures: Vec<OrgKeySig>,
-}
-
-/// Signed `1-of-3` emergency freeze frame (`CMD_ORG_FREEZE`, `0x00B4`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmergencyFreezeFrameV1 {
-    pub schema_ver: u32,
-    pub org_scope: String,
-    pub signer_set_epoch: u64,
-    pub policy_epoch: u64,
-    pub selector_scope: String,
-    pub selector_value: String,
-    pub reason_code: u16,
-    pub issued_ns: i64,
-    pub expires_ns: i64,
-    pub signature: OrgKeySig,
-}
-
-/// Signed `2-of-3` request to clear a sticky emergency freeze (`CMD_ORG_FREEZE_CLEAR`, `0x00B5`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OrgFreezeClearReq {
-    pub schema_ver: u32,
-    pub org_scope: String,
-    pub signer_set_epoch: u64,
-    pub clear_epoch: u64,
-    pub issued_ns: i64,
-    pub signatures: Vec<OrgKeySig>,
-}
-
-/// Signed quorum rotation request (`CMD_ORG_QUORUM_ROTATE`, `0x00B6`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OrgQuorumRotateReq {
-    pub schema_ver: u32,
-    pub org_scope: String,
-    pub signer_set_epoch: u64,
-    pub remove_key_id: String,
-    pub add_key_id: String,
-    pub add_verifying_key_hex: String,
-    pub effective_after_ns: i64,
-    pub signatures: Vec<OrgKeySig>,
-}
-
-/// Schema version for [`SpendLeaseV1`].
-pub const SPEND_LEASE_V1_SCHEMA_VER: u32 = 1;
-
-/// Signed per-agent spend lease DTO (`CUJ 2`, links to `FinOpsExtV1.spend_lease_id`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SpendLeaseV1 {
-    pub schema_ver: u32,
-    pub lease_id: String,
-    pub org_scope: String,
-    pub signer_set_epoch: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost_center: Option<String>,
-    pub principal_scope: String,
-    pub budget_micro_usd: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_request_micro_usd: Option<u64>,
-    pub issued_ns: i64,
-    pub expires_ns: i64,
-    #[serde(default)]
-    pub allow_local_fallback: bool,
-    pub signature: OrgKeySig,
-}
-
-/// Current sticky freeze and dual-anchor lease status response (`SEAM-03`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OrgFreezeStatusResp {
-    pub frozen: bool,
-    pub active_policy_epoch: u64,
-    pub signer_set_epoch: u64,
-    pub not_after_ns: Option<i64>,
-    pub remaining_wall_ns: Option<u64>,
-    pub grace_mode: String,
-}
-
 #[cfg(test)]
 mod delta_rpc_tests {
     use super::*;
@@ -2858,184 +3036,6 @@ mod delta_rpc_tests {
         };
         assert_eq!(back, snap);
     }
-}
-
-// ---------------------------------------------------------------------------
-// Clean-room Zed Delta provenance & collaboration RPC DTOs (0x00B8..=0x00BF)
-// ---------------------------------------------------------------------------
-
-/// Serialized immutable causal provenance operation returned by `CMD_DELTA_SNAPSHOT`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaOpDto {
-    pub op_id: u64,
-    pub parent_op_ids: Vec<u64>,
-    pub thread_id: String,
-    pub turn_id: u64,
-    pub worktree_id: String,
-    pub author_kind: String,
-    pub author_label: String,
-    pub acp_source: Option<String>,
-    pub change_id_hex: String,
-    pub patch_hash_hex: String,
-    pub prompt_digest_hex: String,
-    pub file_path: String,
-    pub line_start: usize,
-    pub line_end: usize,
-    pub line_delta: isize,
-    pub summary: String,
-    pub timestamp_ns: u64,
-}
-
-/// Lightweight virtual worktree snapshot returned by `CMD_DELTA_SNAPSHOT`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaWorktreeDto {
-    pub id: String,
-    pub name: String,
-    pub base_op_id: u64,
-    pub head_op_id: u64,
-    pub parent_worktree_id: Option<String>,
-    pub thread_id: String,
-    pub active_files: Vec<String>,
-    pub materialized_git_branch: Option<String>,
-}
-
-/// Line-anchored review comment returned by `CMD_DELTA_SNAPSHOT`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaCommentDto {
-    pub id: u64,
-    pub thread_id: String,
-    pub file_path: String,
-    pub line_1based: usize,
-    pub op_id: u64,
-    pub author: String,
-    pub body: String,
-    pub resolved: bool,
-}
-
-/// Response payload for `CMD_DELTA_SNAPSHOT` (`0x00B8`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaSnapshotResp {
-    pub active_worktree_id: String,
-    pub ops: Vec<DeltaOpDto>,
-    pub worktrees: Vec<DeltaWorktreeDto>,
-    pub comments: Vec<DeltaCommentDto>,
-}
-
-/// Request payload for `CMD_DELTA_RECORD_OP` (`0x00B9`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaRecordOpReq {
-    #[serde(default)]
-    pub parent_op_ids: Vec<u64>,
-    pub thread_id: String,
-    pub turn_id: u64,
-    pub worktree_id: String,
-    pub author_kind: String,
-    pub author_label: String,
-    #[serde(default)]
-    pub acp_source: Option<String>,
-    pub change_id_hex: String,
-    #[serde(default)]
-    pub diff_bytes_b64: String,
-    #[serde(default)]
-    pub prompt_text: String,
-    pub file_path: String,
-    pub line_start: usize,
-    pub line_end: usize,
-    pub line_delta: isize,
-    pub summary: String,
-    pub timestamp_ns: u64,
-}
-
-/// Response payload for `CMD_DELTA_RECORD_OP` (`0x00B9`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaRecordOpResp {
-    pub op_id: u64,
-    pub patch_hash_hex: String,
-    pub prompt_digest_hex: String,
-    pub summary: String,
-}
-
-/// Request payload for `CMD_DELTA_WORKTREE_FORK` (`0x00BA`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaForkReq {
-    pub name: String,
-    pub from_op_id: u64,
-    pub thread_id: String,
-}
-
-/// Request payload for `CMD_DELTA_WORKTREE_SWITCH` (`0x00BB`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaSwitchReq {
-    pub worktree_id: String,
-}
-
-/// Request payload for `CMD_DELTA_REWIND` (`0x00BC`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaRewindReq {
-    pub worktree_id: String,
-    pub target_op_id: u64,
-}
-
-/// Request payload for `CMD_DELTA_BLAME` (`0x00BD`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaBlameReq {
-    pub file_path: String,
-    pub line_1based: usize,
-}
-
-/// Response payload for `CMD_DELTA_BLAME` (`0x00BD`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaBlameResp {
-    pub op: Option<DeltaOpDto>,
-}
-
-/// Request payload for `CMD_DELTA_COMMENT` (`0x00BE`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaCommentReq {
-    pub action: String,
-    #[serde(default)]
-    pub comment_id: Option<u64>,
-    #[serde(default)]
-    pub thread_id: String,
-    #[serde(default)]
-    pub file_path: String,
-    #[serde(default)]
-    pub line_1based: usize,
-    #[serde(default)]
-    pub op_id: u64,
-    #[serde(default)]
-    pub author: String,
-    #[serde(default)]
-    pub body: String,
-    #[serde(default)]
-    pub resolved: bool,
-}
-
-/// Request payload for `CMD_DELTA_SHARE` (`0x00BF`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaShareReq {
-    pub thread_id: String,
-    pub relay_url: String,
-}
-
-/// Response payload for `CMD_DELTA_SHARE` (`0x00BF`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeltaShareResp {
-    pub link: String,
 }
 
 #[cfg(test)]
