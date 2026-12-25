@@ -45,6 +45,7 @@ const fn is_invisible_or_bidi(ch: char) -> bool {
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{2069}'
             | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -54,9 +55,43 @@ fn has_control_or_bidi(raw: &str) -> bool {
 }
 
 fn sanitize_text(raw: &str) -> String {
-    raw.chars()
-        .filter(|&c| !c.is_control() && !is_invisible_or_bidi(c))
-        .collect()
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') | Some('P') | Some('_') | Some('^') | Some('X') => {
+                    let is_osc = chars.next() == Some(']');
+                    while let Some(next) = chars.next() {
+                        if is_osc && next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if !ch.is_control() && !is_invisible_or_bidi(ch) {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn is_valid_tap_id(raw: &str) -> bool {
@@ -83,6 +118,7 @@ fn validate_shard_id(raw: &str) -> Result<(), DaemonError> {
     if bytes.is_empty()
         || bytes.len() > 128
         || bytes[0] == b'.'
+        || raw.ends_with('.')
         || raw.contains("..")
         || raw.contains('/')
         || raw.contains('\\')
@@ -194,6 +230,15 @@ fn read_confined_regular_bounded(
         return Err(DaemonError::Policy(format!(
             "marketplace {label} must be a regular non-symlink file"
         )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened_meta.dev(), opened_meta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(DaemonError::Policy(format!(
+                "marketplace {label} changed between stat and open"
+            )));
+        }
     }
     let mut out = Vec::new();
     file.take((max_bytes as u64).saturating_add(1))
@@ -584,4 +629,20 @@ pub fn handle_market_search(
         shards,
         source: "verified_snapshot".to_owned(),
     })
+}
+
+#[cfg(test)]
+mod market_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_text_and_shard_id_strip_ansi_unicode_tags_and_trailing_dots() {
+        assert_eq!(
+            sanitize_text("\x1b[31mplug\x1b[0m\x1b]0;spoof\x07\u{202E}\u{E0041}-v1"),
+            "plug-v1"
+        );
+        assert!(has_control_or_bidi("query\u{E0041}"));
+        assert!(validate_shard_id("shard-01.").is_err());
+        assert!(validate_shard_id("shard-01").is_ok());
+    }
 }
