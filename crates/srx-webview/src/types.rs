@@ -109,7 +109,7 @@ pub fn parse_element_handle_index(handle: &str) -> Result<usize, WebviewError> {
     let Some(digits) = handle.strip_prefix("@e") else {
         return Err(WebviewError::InvalidElementHandle(handle.to_owned()));
     };
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return Err(WebviewError::InvalidElementHandle(handle.to_owned()));
     }
     let idx = digits
@@ -230,4 +230,26 @@ pub trait WebviewHost: Send + Sync {
         target: &ElementRef,
         action_json: &str,
     ) -> Result<(), SurfaceError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_element_handle_index_requires_canonical_positive_integer() -> Result<(), WebviewError>
+    {
+        assert_eq!(parse_element_handle_index("@e1")?, 1);
+        assert_eq!(parse_element_handle_index("@e42")?, 42);
+        for bad in ["@e", "@e0", "@e01", "@e0007", "@e-1", "@e+1", "e1", "@e1a"] {
+            assert!(
+                matches!(
+                    parse_element_handle_index(bad),
+                    Err(WebviewError::InvalidElementHandle(_))
+                ),
+                "expected InvalidElementHandle for {bad:?}"
+            );
+        }
+        Ok(())
+    }
 }
