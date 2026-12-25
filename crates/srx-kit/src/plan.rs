@@ -420,7 +420,9 @@ pub fn sanitize_mermaid_block(raw: &str) -> Result<String, SurfaceError> {
     let mut kept = Vec::new();
     for line in raw.lines() {
         if line.chars().any(|c| {
-            (c.is_control() && c != '\t') || crate::secret_compat::is_bidi_or_invisible_control(c)
+            (c.is_control() && c != '\t')
+                || crate::secret_compat::is_bidi_or_invisible_control(c)
+                || matches!(c, '\u{E0000}'..='\u{E007F}')
         }) {
             continue;
         }
@@ -587,10 +589,10 @@ fn find_mermaid_edge_op(line: &str) -> Option<(usize, usize)> {
             continue;
         }
         if !in_quotes {
-            if line[i..].starts_with("-.->") {
+            if bytes[i..].starts_with(b"-.->") {
                 return Some((i, 4));
             }
-            if line[i..].starts_with("-->") || line[i..].starts_with("==>") {
+            if bytes[i..].starts_with(b"-->") || bytes[i..].starts_with(b"==>") {
                 return Some((i, 3));
             }
         }
@@ -680,6 +682,11 @@ fn is_dangerous_mermaid_segment(segment: &str) -> bool {
         || compact.contains("vbscript:")
         || compact.contains("data:")
         || compact.contains("file:")
+        || compact.contains("http://")
+        || compact.contains("https://")
+        || compact.contains("ftp://")
+        || compact.contains("onerror=")
+        || compact.contains("onload=")
         || compact.contains("url(")
         || compact.contains("expression(")
         || compact.contains("@import")
@@ -791,7 +798,9 @@ impl PlanProposalReviewModel {
             let clean: String = raw
                 .chars()
                 .filter(|c| {
-                    !c.is_control() && !crate::secret_compat::is_bidi_or_invisible_control(*c)
+                    !c.is_control()
+                        && !crate::secret_compat::is_bidi_or_invisible_control(*c)
+                        && !matches!(*c, '\u{E0000}'..='\u{E007F}')
                 })
                 .collect();
             let trimmed = clean.trim();
@@ -1173,5 +1182,32 @@ flowchart TD
         assert_eq!(model.selected_count(), 0);
         model.select_all();
         assert_eq!(model.selected_count(), 5);
+    }
+}
+
+#[cfg(test)]
+mod plan_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn parse_mermaid_handles_multibyte_utf8_labels_without_panicking() {
+        let src = "flowchart LR\n  A[αβγ] --> B[δεζ]\n  B -.-> C[日本語]\n";
+        let Ok(board) = parse_mermaid_flowchart_to_board(src) else {
+            panic!("utf8 mermaid should parse");
+        };
+        assert_eq!(board.nodes.len(), 3);
+        assert_eq!(board.edges.len(), 2);
+    }
+
+    #[test]
+    fn sanitize_mermaid_drops_urls_event_handlers_and_unicode_tags() {
+        let raw = "flowchart TD\nA[ok] --> B[fine]\nC[https://evil.example] --> D\nE[x\u{E0001}] --> F\nG[onerror=alert(1)]\n";
+        let Ok(clean) = sanitize_mermaid_block(raw) else {
+            panic!("sanitize should succeed");
+        };
+        assert!(clean.contains("A[ok] --> B[fine]"));
+        assert!(!clean.contains("evil.example"));
+        assert!(!clean.contains('\u{E0001}'));
+        assert!(!clean.contains("onerror="));
     }
 }
