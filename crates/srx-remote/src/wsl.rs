@@ -73,14 +73,17 @@ pub fn verify_wsl_launch(
         ));
     };
     if raw_path.is_empty()
+        || raw_path.len() > 4_096
+        || raw_path.trim() != raw_path
         || raw_path == "/"
         || raw_path.ends_with('/')
         || !raw_path.starts_with('/')
         || raw_path.contains('\\')
+        || raw_path.contains("//")
         || raw_path
             .chars()
             .any(|c| c.is_control() || is_bidi_or_invisible(c))
-        || raw_path.split('/').any(|seg| seg == "..")
+        || raw_path.split('/').any(|seg| seg == "." || seg == "..")
         || spec
             .relay_binary_path
             .components()
@@ -208,9 +211,9 @@ pub fn verify_wsl_challenge(
             "WSL auth challenge nonce must not be all-zero".to_owned(),
         ));
     }
-    if verifying_key.to_bytes() == [0u8; 32] {
+    if verifying_key.to_bytes() == [0u8; 32] || verifying_key.is_weak() {
         return Err(RemoteError::SignatureInvalid(
-            "WSL verifying key must not be all-zero".to_owned(),
+            "WSL verifying key must not be all-zero or weak small-order".to_owned(),
         ));
     }
     let msg = challenge_bytes(challenge);
@@ -224,4 +227,53 @@ pub fn verify_wsl_challenge(
     verifying_key
         .verify_strict(&msg, &sig)
         .map_err(|_| RemoteError::SignatureInvalid("WSL vsock Ed25519 mismatch".to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_wsl_challenge_rejects_weak_identity_ed25519_key() -> Result<(), RemoteError> {
+        let sk = SigningKey::from_bytes(&[0x55; 32]);
+        let secret = b"wsl-vsock-shared-secret-32-bytes";
+        let challenge = WslAuthChallenge {
+            nonce: [0x22; 32],
+            cid: 2,
+            port: 7842,
+        };
+        let resp = sign_wsl_challenge(&sk, secret, &challenge)?;
+
+        let mut weak_bytes = [0u8; 32];
+        weak_bytes[0] = 1;
+        let weak_vk = VerifyingKey::from_bytes(&weak_bytes)
+            .map_err(|_| RemoteError::SignatureInvalid("identity point decode".to_owned()))?;
+        assert!(matches!(
+            verify_wsl_challenge(&weak_vk, secret, &challenge, &resp),
+            Err(RemoteError::SignatureInvalid(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn verify_wsl_launch_rejects_non_canonical_dot_double_slash_or_untrimmed_paths() {
+        let bin = b"relay-binary";
+        let digest = Sha256Digest(sha256_bytes(bin));
+        for bad in [
+            "/usr//bin/srx-relay",
+            "/usr/./bin/srx-relay",
+            " /usr/bin/srx-relay",
+            "/usr/bin/srx-relay ",
+            &format!("/{}", "a".repeat(4_097)),
+        ] {
+            let spec = WslDistroSpec {
+                name: "ubuntu".to_owned(),
+                relay_binary_path: PathBuf::from(bad),
+                expected_sha256: digest,
+                binding: WslTransportBinding::Vsock { cid: 2, port: 7842 },
+                run_login_shell_profile: false,
+            };
+            assert!(verify_wsl_launch(&spec, bin).is_err());
+        }
+    }
 }
