@@ -238,6 +238,25 @@ impl SafeWorktreeBootstrapRunner {
             || (file_name.starts_with("credentials") && lower.contains(".cargo/"))
     }
 
+    fn is_invisible_format(ch: char) -> bool {
+        is_bidi_override(ch)
+            || matches!(
+                ch,
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{115F}'..='\u{1160}'
+                    | '\u{17B4}'..='\u{17B5}'
+                    | '\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{FEFF}'
+                    | '\u{FFA0}'
+                    | '\u{E0000}'..='\u{E007F}'
+            )
+    }
+
     fn is_forbidden_structural_path(rel: &str) -> Result<(), String> {
         if rel.is_empty()
             || rel.len() > MAX_BOOTSTRAP_PATH_BYTES
@@ -247,9 +266,13 @@ impl SafeWorktreeBootstrapRunner {
             || rel.contains('\0')
             || rel.contains(':')
             || rel.bytes().any(|b| b < 0x20 || b == 0x7f)
-            || rel.chars().any(|c| c.is_control() || is_bidi_override(c))
+            || rel
+                .chars()
+                .any(|c| c.is_control() || Self::is_invisible_format(c))
         {
-            return Err("absolute, control, drive, or backslash path rejected".to_owned());
+            return Err(
+                "absolute, control, invisible, drive, or backslash path rejected".to_owned(),
+            );
         }
         let lower = rel.to_ascii_lowercase();
         for seg in lower.split('/') {
@@ -443,19 +466,51 @@ impl WorktreeBootstrapRunner for SafeWorktreeBootstrapRunner {
         // Phase 2: snapshot pre-existing targets and restore them on mid-batch write error.
         let mut backups: Vec<(String, Option<Vec<u8>>)> = Vec::with_capacity(staged_files.len());
         for (rel, bytes) in &staged_files {
-            let prev = NativeFs
-                .read_capped_under(
-                    &dst_confined,
-                    rel,
-                    (self.max_file_bytes as u64).saturating_add(1),
-                )
-                .ok();
+            let dst_target = worktree.join(rel);
+            let prev = match fs::symlink_metadata(&dst_target) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                        return Err(VcsError::BootstrapPathRejected {
+                            path: rel.clone(),
+                            reason: "existing destination target is not a regular file".to_owned(),
+                        });
+                    }
+                    let cap = (self.max_file_bytes as u64).saturating_add(1);
+                    let existing = NativeFs
+                        .read_capped_under(&dst_confined, rel, cap)
+                        .map_err(|e| VcsError::BootstrapPathRejected {
+                            path: rel.clone(),
+                            reason: format!("cannot snapshot existing target: {e}"),
+                        })?;
+                    if existing.len() > self.max_file_bytes {
+                        return Err(VcsError::BootstrapPathRejected {
+                            path: rel.clone(),
+                            reason: "existing destination target exceeds backup byte limit"
+                                .to_owned(),
+                        });
+                    }
+                    Some(existing)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    return Err(VcsError::BootstrapPathRejected {
+                        path: rel.clone(),
+                        reason: format!("cannot stat destination target: {e}"),
+                    });
+                }
+            };
             if let Err(err) = NativeFs.write_atomic_under(&dst_confined, rel, bytes) {
                 for (prior_rel, prior_bytes) in backups.iter().rev() {
                     if let Some(old_data) = prior_bytes {
                         let _ = NativeFs.write_atomic_under(&dst_confined, prior_rel, old_data);
                     } else {
-                        let _ = fs::remove_file(worktree.join(prior_rel));
+                        let prior_path = worktree.join(prior_rel);
+                        if let Ok(m) = fs::symlink_metadata(&prior_path)
+                            && !m.file_type().is_symlink()
+                            && m.file_type().is_file()
+                        {
+                            let _ = fs::remove_file(&prior_path);
+                        }
                         remove_empty_parents(worktree, prior_rel);
                     }
                 }
@@ -476,6 +531,12 @@ fn remove_empty_parents(root: &Path, rel: &str) {
             break;
         }
         let abs = root.join(parent);
+        let Ok(meta) = fs::symlink_metadata(&abs) else {
+            break;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            break;
+        }
         if fs::remove_dir(&abs).is_err() {
             break;
         }
@@ -486,7 +547,9 @@ fn remove_empty_parents(root: &Path, rel: &str) {
 fn looks_like_toml(raw: &str) -> bool {
     raw.lines().any(|line| {
         let t = line.trim();
-        t == "[[entries]]" || t.starts_with("paths =") || t.starts_with("include =")
+        t == "[[entries]]"
+            || t.split_once('=')
+                .is_some_and(|(k, _)| matches!(k.trim(), "paths" | "include"))
     })
 }
 
@@ -514,7 +577,7 @@ fn parse_linelist_entries(raw: &str) -> Result<Vec<BootstrapEntry>, VcsError> {
 
 fn parse_toml_entries(raw: &str) -> Result<Vec<BootstrapEntry>, VcsError> {
     let mut entries = Vec::new();
-    let mut current: Option<(Option<String>, BootstrapLinkKind, bool)> = None;
+    let mut current: Option<(Option<String>, Option<BootstrapLinkKind>, Option<bool>)> = None;
 
     for raw_line in raw.lines() {
         let line = raw_line.trim();
@@ -522,7 +585,7 @@ fn parse_toml_entries(raw: &str) -> Result<Vec<BootstrapEntry>, VcsError> {
             continue;
         }
         if line == "[[entries]]" {
-            if let Some((path_opt, link_kind, sandbox_template)) = current.take() {
+            if let Some((path_opt, link_kind_opt, sandbox_opt)) = current.take() {
                 let Some(relative_path) = path_opt else {
                     return Err(VcsError::BootstrapPathRejected {
                         path: ".worktreeinclude".to_owned(),
@@ -537,11 +600,11 @@ fn parse_toml_entries(raw: &str) -> Result<Vec<BootstrapEntry>, VcsError> {
                 }
                 entries.push(BootstrapEntry {
                     relative_path,
-                    link_kind,
-                    sandbox_template,
+                    link_kind: link_kind_opt.unwrap_or(BootstrapLinkKind::Copy),
+                    sandbox_template: sandbox_opt.unwrap_or(false),
                 });
             }
-            current = Some((None, BootstrapLinkKind::Copy, false));
+            current = Some((None, None, None));
             continue;
         }
         if line.starts_with('[') {
@@ -570,8 +633,14 @@ fn parse_toml_entries(raw: &str) -> Result<Vec<BootstrapEntry>, VcsError> {
                     *path_opt = Some(parse_toml_string(val)?);
                 }
                 "link_kind" => {
+                    if link_kind.is_some() {
+                        return Err(VcsError::BootstrapPathRejected {
+                            path: ".worktreeinclude".to_owned(),
+                            reason: "duplicate link_kind key in TOML [[entries]] block".to_owned(),
+                        });
+                    }
                     let s = parse_toml_string(val)?;
-                    *link_kind = match s.as_str() {
+                    *link_kind = Some(match s.as_str() {
                         "copy" | "Copy" => BootstrapLinkKind::Copy,
                         "symlink" | "Symlink" => BootstrapLinkKind::Symlink,
                         other => {
@@ -580,10 +649,17 @@ fn parse_toml_entries(raw: &str) -> Result<Vec<BootstrapEntry>, VcsError> {
                                 reason: format!("invalid link_kind '{other}'"),
                             });
                         }
-                    };
+                    });
                 }
                 "sandbox_template" => {
-                    *sandbox_template = match val {
+                    if sandbox_template.is_some() {
+                        return Err(VcsError::BootstrapPathRejected {
+                            path: ".worktreeinclude".to_owned(),
+                            reason: "duplicate sandbox_template key in TOML [[entries]] block"
+                                .to_owned(),
+                        });
+                    }
+                    *sandbox_template = Some(match val {
                         "true" => true,
                         "false" => false,
                         _ => {
@@ -592,7 +668,7 @@ fn parse_toml_entries(raw: &str) -> Result<Vec<BootstrapEntry>, VcsError> {
                                 reason: format!("invalid sandbox_template boolean '{val}'"),
                             });
                         }
-                    };
+                    });
                 }
                 other => {
                     return Err(VcsError::BootstrapPathRejected {
@@ -624,7 +700,7 @@ fn parse_toml_entries(raw: &str) -> Result<Vec<BootstrapEntry>, VcsError> {
         }
     }
 
-    if let Some((path_opt, link_kind, sandbox_template)) = current.take() {
+    if let Some((path_opt, link_kind_opt, sandbox_opt)) = current.take() {
         let Some(relative_path) = path_opt else {
             return Err(VcsError::BootstrapPathRejected {
                 path: ".worktreeinclude".to_owned(),
@@ -639,8 +715,8 @@ fn parse_toml_entries(raw: &str) -> Result<Vec<BootstrapEntry>, VcsError> {
         }
         entries.push(BootstrapEntry {
             relative_path,
-            link_kind,
-            sandbox_template,
+            link_kind: link_kind_opt.unwrap_or(BootstrapLinkKind::Copy),
+            sandbox_template: sandbox_opt.unwrap_or(false),
         });
     }
     Ok(entries)
@@ -648,18 +724,30 @@ fn parse_toml_entries(raw: &str) -> Result<Vec<BootstrapEntry>, VcsError> {
 
 fn parse_toml_string(raw: &str) -> Result<String, VcsError> {
     let trimmed = raw.trim();
-    let inner = trimmed
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| {
-            trimmed
-                .strip_prefix('\'')
-                .and_then(|s| s.strip_suffix('\''))
-        })
-        .ok_or_else(|| VcsError::BootstrapPathRejected {
+    let (quote, inner) =
+        if let Some(s) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            ('"', s)
+        } else if let Some(s) = trimmed
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+        {
+            ('\'', s)
+        } else {
+            return Err(VcsError::BootstrapPathRejected {
+                path: ".worktreeinclude".to_owned(),
+                reason: format!("expected quoted TOML string, found '{trimmed}'"),
+            });
+        };
+    if inner.contains(quote)
+        || inner
+            .chars()
+            .any(|c| c.is_control() || SafeWorktreeBootstrapRunner::is_invisible_format(c))
+    {
+        return Err(VcsError::BootstrapPathRejected {
             path: ".worktreeinclude".to_owned(),
-            reason: format!("expected quoted TOML string, found '{trimmed}'"),
-        })?;
+            reason: "TOML string contains embedded quote or control/invisible character".to_owned(),
+        });
+    }
     Ok(inner.to_owned())
 }
 
@@ -681,4 +769,53 @@ fn parse_toml_string_array(raw: &str) -> Result<Vec<String>, VcsError> {
         out.push(parse_toml_string(p)?);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_proto::RepoHashAlgo;
+
+    fn sample_oid() -> Oid {
+        let mut bytes = [0u8; 32];
+        bytes[..20].fill(0x11);
+        Oid {
+            algo: RepoHashAlgo::Sha1,
+            bytes,
+        }
+    }
+
+    #[test]
+    fn bootstrap_rejects_zero_width_and_unicode_tag_paths() {
+        let runner = SafeWorktreeBootstrapRunner::new();
+        for bad in [".env\u{200B}", ".git\u{E0001}/config", "cfg\u{FEFF}.toml"] {
+            let spec = WorktreeBootstrapSpec {
+                head_oid: sample_oid(),
+                manifest_path: ".worktreeinclude".to_owned(),
+                entries: vec![BootstrapEntry {
+                    relative_path: bad.to_owned(),
+                    link_kind: BootstrapLinkKind::Copy,
+                    sandbox_template: false,
+                }],
+            };
+            assert!(
+                runner.validate_spec(&spec).is_err(),
+                "expected reject {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn toml_manifest_parses_tight_assignment_and_rejects_dup_keys_and_embedded_quotes() {
+        let oid = sample_oid();
+        let parsed =
+            SafeWorktreeBootstrapRunner::parse_manifest(oid, "paths=[\"config/app.toml\"]");
+        assert!(parsed.is_ok());
+
+        let dup = "[[entries]]\npath = \"a.txt\"\nlink_kind = \"copy\"\nlink_kind = \"copy\"";
+        assert!(SafeWorktreeBootstrapRunner::parse_manifest(oid, dup).is_err());
+
+        let embedded = "paths = [\"a\"b.txt\"]";
+        assert!(SafeWorktreeBootstrapRunner::parse_manifest(oid, embedded).is_err());
+    }
 }
