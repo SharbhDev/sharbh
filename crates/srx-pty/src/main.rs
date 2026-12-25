@@ -26,6 +26,7 @@ const fn is_invisible_format(ch: char) -> bool {
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{E0000}'..='\u{E007F}'
@@ -352,19 +353,65 @@ fn run_soak_cycles(cycles: u32) -> Result<u64, String> {
     Ok(total_ops)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CliAction<'a> {
+    Help,
+    Version,
+    SelfTest,
+    ShellInit(ShellKind),
+    SoakCycles(u32),
+    Serve { group_id: &'a str },
+}
+
+fn parse_cli_args<'a>(arg_refs: &[&'a str]) -> Result<CliAction<'a>, String> {
+    match arg_refs {
+        ["--help"] | ["-h"] => Ok(CliAction::Help),
+        ["--version"] | ["-V"] => Ok(CliAction::Version),
+        ["--self-test"] => Ok(CliAction::SelfTest),
+        ["--shell-init", name] => {
+            let Some(shell) = ShellKind::parse(name) else {
+                return Err(format!("unsupported shell '{}'.", sanitize_err_token(name)));
+            };
+            Ok(CliAction::ShellInit(shell))
+        }
+        ["--soak-cycles", raw] => {
+            let Ok(cycles) = raw.parse::<u32>() else {
+                return Err(format!(
+                    "invalid --soak-cycles value '{}'.",
+                    sanitize_err_token(raw)
+                ));
+            };
+            if cycles == 0 || cycles > MAX_SOAK_CYCLES {
+                return Err(format!("--soak-cycles must be in 1..={MAX_SOAK_CYCLES}"));
+            }
+            Ok(CliAction::SoakCycles(cycles))
+        }
+        [] => Ok(CliAction::Serve {
+            group_id: "0000000000000000",
+        }),
+        ["--group-id", id] => {
+            if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("--group-id must be 1..=64 ASCII hex digits.".to_owned());
+            }
+            Ok(CliAction::Serve { group_id: id })
+        }
+        _ => Err("invalid arguments. Run `srx-pty --help` for usage.".to_owned()),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let group_id = match arg_refs.as_slice() {
-        ["--help"] | ["-h"] => {
+    let group_id = match parse_cli_args(&arg_refs) {
+        Ok(CliAction::Help) => {
             print_help();
             return ExitCode::SUCCESS;
         }
-        ["--version"] | ["-V"] => {
+        Ok(CliAction::Version) => {
             println!("srx-pty {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        ["--self-test"] => {
+        Ok(CliAction::SelfTest) => {
             return match run_self_test() {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
@@ -373,22 +420,11 @@ fn main() -> ExitCode {
                 }
             };
         }
-        ["--shell-init", name] => {
-            let Some(shell) = ShellKind::parse(name) else {
-                eprintln!("ERROR: unsupported shell '{}'.", sanitize_err_token(name));
-                return ExitCode::FAILURE;
-            };
+        Ok(CliAction::ShellInit(shell)) => {
             print!("{}", generate_shell_init(shell));
             return ExitCode::SUCCESS;
         }
-        ["--soak-cycles", raw] => {
-            let Ok(cycles) = raw.parse::<u32>() else {
-                eprintln!(
-                    "ERROR: invalid --soak-cycles value '{}'.",
-                    sanitize_err_token(raw)
-                );
-                return ExitCode::FAILURE;
-            };
+        Ok(CliAction::SoakCycles(cycles)) => {
             return match run_soak_cycles(cycles) {
                 Ok(ops) => {
                     let payload = serde_json::json!({
@@ -406,16 +442,9 @@ fn main() -> ExitCode {
                 }
             };
         }
-        [] => "0000000000000000",
-        ["--group-id", id] => {
-            if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                eprintln!("ERROR: --group-id must be 1..=64 ASCII hex digits.");
-                return ExitCode::FAILURE;
-            }
-            id
-        }
-        _ => {
-            eprintln!("ERROR: invalid arguments. Run `srx-pty --help` for usage.");
+        Ok(CliAction::Serve { group_id }) => group_id,
+        Err(err) => {
+            eprintln!("ERROR: {err}");
             return ExitCode::FAILURE;
         }
     };
@@ -450,5 +479,60 @@ fn main() -> ExitCode {
             eprintln!("ERROR: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CliAction, MAX_SOAK_CYCLES, parse_cli_args, sanitize_err_token};
+    use srx_pty::ShellKind;
+
+    #[test]
+    fn parses_supported_cli_modes() {
+        assert_eq!(parse_cli_args(&["--help"]), Ok(CliAction::Help));
+        assert_eq!(parse_cli_args(&["-h"]), Ok(CliAction::Help));
+        assert_eq!(parse_cli_args(&["--version"]), Ok(CliAction::Version));
+        assert_eq!(parse_cli_args(&["-V"]), Ok(CliAction::Version));
+        assert_eq!(parse_cli_args(&["--self-test"]), Ok(CliAction::SelfTest));
+        assert_eq!(
+            parse_cli_args(&["--shell-init", "zsh"]),
+            Ok(CliAction::ShellInit(ShellKind::Zsh))
+        );
+        assert_eq!(
+            parse_cli_args(&["--soak-cycles", "10"]),
+            Ok(CliAction::SoakCycles(10))
+        );
+        assert_eq!(
+            parse_cli_args(&[]),
+            Ok(CliAction::Serve {
+                group_id: "0000000000000000"
+            })
+        );
+        assert_eq!(
+            parse_cli_args(&["--group-id", "deadBEEF01"]),
+            Ok(CliAction::Serve {
+                group_id: "deadBEEF01"
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_group_id_soak_cycles_and_trailing_args() {
+        assert!(parse_cli_args(&["--help", "extra"]).is_err());
+        assert!(parse_cli_args(&["--group-id", ""]).is_err());
+        assert!(parse_cli_args(&["--group-id", "zzzz"]).is_err());
+        let too_long = "a".repeat(65);
+        assert!(parse_cli_args(&["--group-id", too_long.as_str()]).is_err());
+        assert!(parse_cli_args(&["--soak-cycles", "0"]).is_err());
+        let over_max = (MAX_SOAK_CYCLES + 1).to_string();
+        assert!(parse_cli_args(&["--soak-cycles", over_max.as_str()]).is_err());
+    }
+
+    #[test]
+    fn sanitize_err_token_strips_hangul_filler_control_and_bidi() {
+        assert_eq!(
+            sanitize_err_token("\x1b[31m\u{202E}sh\u{3164}\u{200B}"),
+            "[31msh"
+        );
     }
 }
