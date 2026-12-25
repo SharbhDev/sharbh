@@ -944,6 +944,8 @@ impl ThreeWayMergeDoc {
 
     /// Materializes merged text using diff3 markers for unresolved conflicts.
     pub fn materialize(&self, ours_label: &str, theirs_label: &str) -> String {
+        let safe_ours = sanitize_conflict_label(ours_label, "ours");
+        let safe_theirs = sanitize_conflict_label(theirs_label, "theirs");
         let mut out = String::new();
         for region in &self.regions {
             match region {
@@ -957,7 +959,7 @@ impl ThreeWayMergeDoc {
                 } => match resolution {
                     MergeResolution::Unresolved => {
                         out.push_str("<<<<<<< ");
-                        out.push_str(ours_label);
+                        out.push_str(&safe_ours);
                         out.push('\n');
                         push_lines(&mut out, ours);
                         out.push_str("||||||| base\n");
@@ -965,7 +967,7 @@ impl ThreeWayMergeDoc {
                         out.push_str("=======\n");
                         push_lines(&mut out, theirs);
                         out.push_str(">>>>>>> ");
-                        out.push_str(theirs_label);
+                        out.push_str(&safe_theirs);
                         out.push('\n');
                     }
                     MergeResolution::Ours => push_lines(&mut out, ours),
@@ -996,5 +998,94 @@ fn push_lines(out: &mut String, lines: &[String]) {
     for line in lines {
         out.push_str(line);
         out.push('\n');
+    }
+}
+
+const MAX_CONFLICT_LABEL_BYTES: usize = 256;
+
+fn is_invisible_or_bidi_label_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn sanitize_conflict_label(raw: &str, fallback: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len().min(MAX_CONFLICT_LABEL_BYTES));
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\x1b' {
+            i += 1;
+            if i < chars.len() && chars[i] == '[' {
+                i += 1;
+                while i < chars.len() {
+                    let b = chars[i];
+                    i += 1;
+                    if ('@'..='~').contains(&b) {
+                        break;
+                    }
+                }
+            } else if i < chars.len() && chars[i] == ']' {
+                i += 1;
+                while i < chars.len() {
+                    if chars[i] == '\x07' {
+                        i += 1;
+                        break;
+                    }
+                    if chars[i] == '\x1b' && i + 1 < chars.len() && chars[i + 1] == '\\' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+            } else if i < chars.len() {
+                i += 1;
+            }
+            continue;
+        }
+        if ch.is_control() || is_invisible_or_bidi_label_char(ch) {
+            i += 1;
+            continue;
+        }
+        if out.len() + ch.len_utf8() > MAX_CONFLICT_LABEL_BYTES {
+            break;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        fallback.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod diff_label_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn materialize_sanitizes_newlines_ansi_and_tags_in_conflict_labels() {
+        let doc = compute_three_way_merge("a\n", "b\n", "c\n");
+        let rendered = doc.materialize("HEAD\n=======\nfake\x1b[31m\u{E0061}", "   \u{202E}\r\n");
+        assert!(rendered.starts_with("<<<<<<< HEAD=======fake\n"));
+        assert!(rendered.contains(">>>>>>> theirs\n"));
+        assert!(!rendered.contains('\x1b'));
+        assert!(!rendered.contains('\u{E0061}'));
     }
 }
