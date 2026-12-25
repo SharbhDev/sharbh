@@ -19,6 +19,9 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static INIT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub const INIT_SCHEMA: &str = "sharbh.init-receipt/v1";
 
@@ -263,9 +266,9 @@ fn check_target_paths(
     for target in [policy_file, config_file] {
         match fs::symlink_metadata(target) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || meta.file_type().is_dir() {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                     return Err(format!(
-                        "refusing symlink or directory target '{}'",
+                        "refusing non-regular or symlink target '{}'",
                         strip_terminal_hazards(&target.to_string_lossy())
                     ));
                 }
@@ -289,28 +292,130 @@ fn check_target_paths(
     Ok(())
 }
 
-fn write_regular_file_nofollow(path: &Path, content: &str) -> Result<(), String> {
+fn write_regular_file_nofollow(path: &Path, content: &str, force: bool) -> Result<(), String> {
+    if !force {
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o644);
+            opts.custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
+        }
+        let mut file = opts.open(path).map_err(|e| {
+            format!(
+                "failed to create '{}': {e}",
+                strip_terminal_hazards(&path.to_string_lossy())
+            )
+        })?;
+        let meta = file.metadata().map_err(|e| {
+            format!(
+                "failed to stat '{}': {e}",
+                strip_terminal_hazards(&path.to_string_lossy())
+            )
+        })?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "refusing non-regular target '{}'",
+                strip_terminal_hazards(&path.to_string_lossy())
+            ));
+        }
+        file.write_all(content.as_bytes()).map_err(|e| {
+            format!(
+                "failed to write '{}': {e}",
+                strip_terminal_hazards(&path.to_string_lossy())
+            )
+        })?;
+        file.sync_all().map_err(|e| {
+            format!(
+                "failed to sync '{}': {e}",
+                strip_terminal_hazards(&path.to_string_lossy())
+            )
+        })?;
+        return Ok(());
+    }
+
+    let parent = path.parent().ok_or_else(|| {
+        format!(
+            "target '{}' has no parent directory",
+            strip_terminal_hazards(&path.to_string_lossy())
+        )
+    })?;
+    let seq = INIT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("init");
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
     let mut opts = OpenOptions::new();
-    opts.create(true).write(true).truncate(true);
+    opts.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         opts.mode(0o644);
-        opts.custom_flags(crate::audit::unix_o_nofollow());
+        opts.custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
     }
-    let mut file = opts.open(path).map_err(|e| {
-        format!(
-            "failed to open '{}': {e}",
-            strip_terminal_hazards(&path.to_string_lossy())
-        )
-    })?;
-    file.write_all(content.as_bytes()).map_err(|e| {
-        format!(
-            "failed to write '{}': {e}",
-            strip_terminal_hazards(&path.to_string_lossy())
-        )
-    })?;
-    Ok(())
+    let write_res = (|| -> Result<(), String> {
+        let mut file = opts.open(&tmp_path).map_err(|e| {
+            format!(
+                "failed to create temp file for '{}': {e}",
+                strip_terminal_hazards(&path.to_string_lossy())
+            )
+        })?;
+        let meta = file.metadata().map_err(|e| {
+            format!(
+                "failed to stat temp file for '{}': {e}",
+                strip_terminal_hazards(&path.to_string_lossy())
+            )
+        })?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "refusing non-regular temp target '{}'",
+                strip_terminal_hazards(&tmp_path.to_string_lossy())
+            ));
+        }
+        file.write_all(content.as_bytes()).map_err(|e| {
+            format!(
+                "failed to write '{}': {e}",
+                strip_terminal_hazards(&path.to_string_lossy())
+            )
+        })?;
+        file.sync_all().map_err(|e| {
+            format!(
+                "failed to sync '{}': {e}",
+                strip_terminal_hazards(&path.to_string_lossy())
+            )
+        })?;
+        drop(file);
+
+        // Re-check destination right before atomic rename so symlinks/non-regular files are refused.
+        match fs::symlink_metadata(path) {
+            Ok(dst_meta) => {
+                if dst_meta.file_type().is_symlink() || !dst_meta.file_type().is_file() {
+                    return Err(format!(
+                        "refusing non-regular or symlink target '{}'",
+                        strip_terminal_hazards(&path.to_string_lossy())
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "cannot inspect '{}': {e}",
+                    strip_terminal_hazards(&path.to_string_lossy())
+                ));
+            }
+        }
+        fs::rename(&tmp_path, path).map_err(|e| {
+            format!(
+                "failed to replace '{}': {e}",
+                strip_terminal_hazards(&path.to_string_lossy())
+            )
+        })?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 fn print_text_receipt(receipt: &InitReceipt) {
@@ -352,22 +457,25 @@ fn run_init(args: InitArgs) -> Result<ExitCode, String> {
         "dry_run"
     } else {
         let mut dir_builder = fs::DirBuilder::new();
-        dir_builder.recursive(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt as _;
             dir_builder.mode(0o755);
         }
-        dir_builder.create(&srx_dir).map_err(|e| {
-            format!(
-                "failed to create '{}': {e}",
-                strip_terminal_hazards(&srx_dir.to_string_lossy())
-            )
-        })?;
+        match dir_builder.create(&srx_dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                return Err(format!(
+                    "failed to create '{}': {e}",
+                    strip_terminal_hazards(&srx_dir.to_string_lossy())
+                ));
+            }
+        }
         // Re-check right before opening to narrow symlink race window.
         check_target_paths(&srx_dir, &policy_file, &config_file, args.force)?;
-        write_regular_file_nofollow(&policy_file, &policy_src)?;
-        write_regular_file_nofollow(&config_file, &config_src)?;
+        write_regular_file_nofollow(&policy_file, &policy_src, args.force)?;
+        write_regular_file_nofollow(&config_file, &config_src, args.force)?;
         "written"
     };
 
@@ -442,6 +550,46 @@ mod tests {
                 .iter()
                 .any(|r| r == "ws-strict-forbid-egress-non-human")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn write_regular_file_nofollow_uses_create_new_and_atomic_force_replace() -> Result<(), String>
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-init-unit-{}-{}",
+            std::process::id(),
+            INIT_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| format!("mkdir failed: {e}"))?;
+        let target = dir.join("policy.cedar");
+
+        write_regular_file_nofollow(&target, "v1", false)?;
+        assert_eq!(
+            fs::read_to_string(&target).map_err(|e| format!("read v1: {e}"))?,
+            "v1"
+        );
+        // Without --force, create_new(true) fails closed atomically.
+        assert!(write_regular_file_nofollow(&target, "v2", false).is_err());
+        assert_eq!(
+            fs::read_to_string(&target).map_err(|e| format!("read v1 after err: {e}"))?,
+            "v1"
+        );
+        // With --force, atomic temp+rename replaces cleanly leaving zero temp files.
+        write_regular_file_nofollow(&target, "v2", true)?;
+        assert_eq!(
+            fs::read_to_string(&target).map_err(|e| format!("read v2: {e}"))?,
+            "v2"
+        );
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .map_err(|e| format!("readdir: {e}"))?
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }
