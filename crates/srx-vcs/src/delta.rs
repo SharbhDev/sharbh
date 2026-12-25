@@ -34,23 +34,154 @@ fn validate_clean_id(id: &str, label: &str) -> Result<(), VcsError> {
     Ok(())
 }
 
+fn is_invisible_format_char(c: char) -> bool {
+    is_bidi_override(c)
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{2028}'..='\u{2029}'
+                | '\u{2060}'..='\u{2065}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn is_windows_reserved_segment(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn validate_rel_path(path: &str) -> Result<(), VcsError> {
     if path.is_empty()
         || path.len() > 1_024
+        || path.trim() != path
         || path.starts_with('/')
+        || path.ends_with('/')
         || path.contains('\\')
-        || path.split('/').any(|s| s == "..")
-        || path.chars().any(|c| c.is_control() || is_bidi_override(c))
+        || path.contains(':')
+        || path.contains("//")
+        || path
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format_char(c))
     {
         return Err(VcsError::Io(format!("invalid Delta file path: {path}")));
+    }
+    for seg in path.split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.ends_with('.')
+            || seg.ends_with(' ')
+            || is_windows_reserved_segment(seg)
+        {
+            return Err(VcsError::Io(format!("invalid Delta file path: {path}")));
+        }
     }
     Ok(())
 }
 
+fn token_contains_secret(tok: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "sk-",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "AKIA",
+        "ASIA",
+        "xoxb-",
+        "xoxp-",
+        "AIza",
+    ];
+    if PREFIXES.iter().any(|p| tok.contains(p)) {
+        return true;
+    }
+    if let Some((_, rest)) = tok.split_once("://") {
+        let auth = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        if auth.contains('@') {
+            return true;
+        }
+    }
+    if let Some(pos) = tok.find("eyJ") {
+        let cand = &tok[pos..];
+        if cand.len() >= 20 && cand.split('.').count() == 3 {
+            return true;
+        }
+    }
+    false
+}
+
 fn scrub_summary_text(raw: &str, max_bytes: usize) -> String {
     let mut cleaned = String::with_capacity(raw.len().min(max_bytes));
-    for ch in raw.chars() {
-        if is_bidi_override(ch) || ch.is_control() {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for nc in chars.by_ref() {
+                        if ('@'..='~').contains(&nc) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    let _ = chars.next();
+                    let mut prev_esc = false;
+                    for nc in chars.by_ref() {
+                        if nc == '\x07' || nc == '\u{009C}' || (prev_esc && nc == '\\') {
+                            break;
+                        }
+                        prev_esc = nc == '\x1b';
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if ch == '\u{009B}' {
+            for nc in chars.by_ref() {
+                if ('@'..='~').contains(&nc) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if is_invisible_format_char(ch) || ch.is_control() {
             continue;
         }
         if cleaned.len().saturating_add(ch.len_utf8()) > max_bytes {
@@ -59,12 +190,21 @@ fn scrub_summary_text(raw: &str, max_bytes: usize) -> String {
         cleaned.push(ch);
     }
     let mut redacted_tokens = Vec::new();
+    let mut redact_next = false;
     for tok in cleaned.split_whitespace() {
+        if redact_next {
+            redacted_tokens.push("[REDACTED]");
+            redact_next = false;
+            continue;
+        }
         let lower = tok.to_ascii_lowercase();
-        if tok.starts_with("sk-")
-            || tok.starts_with("ghp_")
-            || tok.starts_with("AKIA")
-            || lower.starts_with("bearer")
+        let trimmed_scheme = lower.trim_end_matches(':');
+        if matches!(trimmed_scheme, "bearer" | "basic") {
+            redacted_tokens.push("[REDACTED]");
+            redact_next = true;
+        } else if lower.starts_with("bearer:")
+            || lower.starts_with("basic:")
+            || token_contains_secret(tok)
         {
             redacted_tokens.push("[REDACTED]");
         } else {
@@ -478,13 +618,48 @@ impl DeltaLog {
 
 /// Builds a self-hosted `srx://thread/{thread_id}?relay={relay_url}` link, rejecting
 /// proprietary `delta.dev`, `zed.dev`, and `zed.industries` endpoints.
+fn is_valid_loopback_http_authority(authority: &str) -> bool {
+    let (host, port_opt) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((h, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if tail.is_empty() {
+            (h, None)
+        } else if let Some(p) = tail.strip_prefix(':') {
+            (h, Some(p))
+        } else {
+            return false;
+        }
+    } else if let Some((h, p)) = authority.split_once(':') {
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    if !matches!(host, "127.0.0.1" | "localhost" | "::1") {
+        return false;
+    }
+    match port_opt {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0)
+        }
+    }
+}
+
 pub fn build_self_hosted_thread_link(thread_id: &str, relay_url: &str) -> Result<String, VcsError> {
     validate_clean_id(thread_id, "thread_id")?;
     let trimmed = relay_url.trim();
     if trimmed.is_empty()
-        || trimmed
-            .chars()
-            .any(|c| c.is_control() || is_bidi_override(c))
+        || trimmed.len() > 1_024
+        || !trimmed.is_ascii()
+        || trimmed.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || is_invisible_format_char(c)
+                || matches!(c, '@' | '?' | '#' | '&' | '\\')
+        })
     {
         return Err(VcsError::Io("invalid relay URL".to_owned()));
     }
@@ -494,13 +669,70 @@ pub fn build_self_hosted_thread_link(thread_id: &str, relay_url: &str) -> Result
             "proprietary Zed/Delta Cloud endpoints are refused".to_owned(),
         ));
     }
-    let scheme_ok = lower.starts_with("https://")
-        || lower.starts_with("http://127.0.0.1")
-        || lower.starts_with("http://localhost");
-    if !scheme_ok {
+    if let Some(after) = lower.strip_prefix("https://") {
+        let authority = after.split('/').next().unwrap_or("");
+        if authority.is_empty() || after.contains("//") || after.contains("..") {
+            return Err(VcsError::Io("invalid https relay URL".to_owned()));
+        }
+    } else if let Some(after) = lower.strip_prefix("http://") {
+        let authority = after.split('/').next().unwrap_or("");
+        if after.contains("//")
+            || after.contains("..")
+            || !is_valid_loopback_http_authority(authority)
+        {
+            return Err(VcsError::Io(
+                "relay URL must use https:// or loopback http://".to_owned(),
+            ));
+        }
+    } else {
         return Err(VcsError::Io(
             "relay URL must use https:// or loopback http://".to_owned(),
         ));
     }
     Ok(format!("srx://thread/{thread_id}?relay={trimmed}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrub_summary_redacts_bearer_token_ansi_zwsp_and_url_userinfo() {
+        let s1 = scrub_summary_text("auth Bearer superSecretTok999 done", 256);
+        assert!(!s1.contains("superSecretTok999"));
+        assert!(s1.contains("done"));
+
+        let s2 = scrub_summary_text("key=ghp_\x1b[31m1234567890\u{200B}abcdef", 256);
+        assert!(!s2.contains("1234567890"));
+        assert!(!s2.contains("abcdef"));
+
+        let s3 = scrub_summary_text("push https://alice:secret@git.example/repo.git", 256);
+        assert!(!s3.contains("secret"));
+    }
+
+    #[test]
+    fn thread_link_blocks_loopback_prefix_spoofing_userinfo_and_query_injection() {
+        for bad in [
+            "http://localhost.evil.com/relay",
+            "http://127.0.0.1.evil.com/relay",
+            "https://user:pass@relay.example.org",
+            "https://relay.example.org/r?admin=1",
+            "https://relay.example.org/r#frag",
+            "http://localhost:0/relay",
+        ] {
+            assert!(
+                build_self_hosted_thread_link("thread-1", bad).is_err(),
+                "expected reject for {bad}"
+            );
+        }
+        assert!(build_self_hosted_thread_link("thread-1", "http://127.0.0.1:8080/r").is_ok());
+        assert!(build_self_hosted_thread_link("thread-1", "http://[::1]:8080/r").is_ok());
+    }
+
+    #[test]
+    fn validate_rel_path_blocks_zwsp_drive_colon_and_reserved_names() {
+        for bad in ["C:foo.rs", "src/CON.rs", "src/a\u{200B}b.rs", "src/a.rs."] {
+            assert!(validate_rel_path(bad).is_err(), "expected reject for {bad}");
+        }
+    }
 }
