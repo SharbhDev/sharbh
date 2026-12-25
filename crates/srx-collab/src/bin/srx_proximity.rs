@@ -36,14 +36,66 @@ const fn is_invisible_format(ch: char) -> bool {
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
 fn sanitize_for_stderr(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| !is_invisible_format(*c) && !c.is_control())
-        .take(64)
-        .collect()
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    let mut count = 0usize;
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') | Some('P') | Some('_') | Some('^') | Some('X') => {
+                    let is_osc = chars.next() == Some(']');
+                    while let Some(next) = chars.next() {
+                        if is_osc && next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if is_invisible_format(ch) || ch.is_control() {
+            continue;
+        }
+        out.push(ch);
+        count += 1;
+        if count >= 64 {
+            break;
+        }
+    }
+    out
+}
+
+fn is_valid_cli_path(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw == raw.trim()
+        && raw.len() <= 512
+        && !raw
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+        && !Path::new(raw)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
 }
 
 fn print_help() {
@@ -82,6 +134,12 @@ fn run_worker_sync_round(
         use std::time::Duration;
 
         const MAX_WORKER_RESP_FRAME_BYTES: usize = 1024 * 1024;
+        if !is_valid_cli_path(worker_sock) {
+            return Err(
+                "worker socket path must be 1..=512 trimmed bytes without traversal or invisibles"
+                    .to_owned(),
+            );
+        }
         let sock_path = Path::new(worker_sock);
         let meta =
             std::fs::symlink_metadata(sock_path).map_err(|e| format!("stat worker socket: {e}"))?;
@@ -438,14 +496,9 @@ fn main() -> ExitCode {
                     eprintln!("error: missing value for --worker-sock");
                     return ExitCode::FAILURE;
                 };
-                if raw.is_empty()
-                    || raw.len() > 512
-                    || Path::new(raw)
-                        .components()
-                        .any(|c| matches!(c, Component::ParentDir))
-                {
+                if !is_valid_cli_path(raw) {
                     eprintln!(
-                        "error: --worker-sock must be 1..=512 bytes without parent traversal"
+                        "error: --worker-sock must be 1..=512 trimmed bytes without traversal"
                     );
                     return ExitCode::FAILURE;
                 }
@@ -484,13 +537,8 @@ fn main() -> ExitCode {
                     eprintln!("error: missing value for --spool-dir");
                     return ExitCode::FAILURE;
                 };
-                if raw.is_empty()
-                    || raw.len() > 512
-                    || Path::new(raw)
-                        .components()
-                        .any(|c| matches!(c, Component::ParentDir))
-                {
-                    eprintln!("error: --spool-dir must be 1..=512 bytes without parent traversal");
+                if !is_valid_cli_path(raw) {
+                    eprintln!("error: --spool-dir must be 1..=512 trimmed bytes without traversal");
                     return ExitCode::FAILURE;
                 }
                 spool_dir = Some(raw.clone());
@@ -793,5 +841,25 @@ fn main() -> ExitCode {
             );
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_and_path_guards_strip_ansi_and_block_unicode_tags() {
+        assert!(is_invisible_format('\u{E0001}'));
+        assert!(is_invisible_format('\u{E007F}'));
+        assert_eq!(
+            sanitize_for_stderr("\x1b[31merr\x1b]0;title\x07\u{202E}\u{E0041}ok"),
+            "errok"
+        );
+        assert!(!is_valid_cli_path(" /tmp/a.sock"));
+        assert!(!is_valid_cli_path("/tmp/a.sock "));
+        assert!(!is_valid_cli_path("/tmp/../a.sock"));
+        assert!(!is_valid_cli_path("/tmp/a\u{E0041}.sock"));
+        assert!(is_valid_cli_path("/tmp/srx-worker.sock"));
     }
 }
