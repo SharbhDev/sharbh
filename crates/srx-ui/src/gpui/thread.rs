@@ -246,11 +246,12 @@ pub fn render_thread_stage(
                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                 .text_xs()
                 .text_color(rgba8(chrome.fg_secondary))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_workspace_mode(WorkspaceMode::IdeFull);
-                    cx.notify();
-                }))
+                .when(!kiosk, |el| {
+                    el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                        this.set_workspace_mode(WorkspaceMode::IdeFull);
+                        cx.notify();
+                    }))
+                })
                 .child(icon("code", 12.0, chrome.fg_muted))
                 .child(format!("{open_tabs_count} open tabs")),
         )
@@ -294,11 +295,12 @@ pub fn render_thread_stage(
                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                 .text_xs()
                 .text_color(rgba8(chrome.fg_secondary))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_workspace_mode(WorkspaceMode::IdeFull);
-                    cx.notify();
-                }))
+                .when(!kiosk, |el| {
+                    el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                        this.set_workspace_mode(WorkspaceMode::IdeFull);
+                        cx.notify();
+                    }))
+                })
                 .child(icon("terminal", 12.0, chrome.fg_muted))
                 .child(if active_session {
                     "Terminal active"
