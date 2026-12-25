@@ -30,11 +30,23 @@ impl Drop for ZeroizingDk {
     }
 }
 
+fn is_all_zero(slice: &[u8]) -> bool {
+    let mut acc = 0u8;
+    for &b in slice {
+        acc |= b;
+    }
+    core::hint::black_box(acc) == 0
+}
+
 fn fill_random(buf: &mut [u8]) -> Result<(), Error> {
     // `ring` stays the pinned default random/classical provider under `deny.toml`.
     #[allow(deprecated)]
     let rng = rustls::crypto::ring::default_provider().secure_random;
-    rng.fill(buf).map_err(Error::from)
+    rng.fill(buf).map_err(Error::from)?;
+    if is_all_zero(buf) {
+        return Err(Error::General("CSPRNG returned all-zero entropy".into()));
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -47,6 +59,10 @@ impl SupportedKxGroup for X25519MlKem768Group {
         fill_random(&mut seed64)?;
         let (ek, dk) = mlkem768_keypair(seed64);
         zeroize_slice(&mut seed64);
+        let mlkem_dk = ZeroizingDk(dk);
+        if is_all_zero(&ek) {
+            return Err(INVALID_KEY_SHARE);
+        }
 
         let mut combined_pub_key = Vec::with_capacity(CLIENT_SHARE_LEN);
         combined_pub_key.extend_from_slice(&ek);
@@ -54,7 +70,7 @@ impl SupportedKxGroup for X25519MlKem768Group {
 
         Ok(Box::new(ActiveX25519MlKem768 {
             classical,
-            mlkem_dk: ZeroizingDk(dk),
+            mlkem_dk,
             combined_pub_key,
         }))
     }
@@ -81,6 +97,10 @@ impl SupportedKxGroup for X25519MlKem768Group {
         pub_key.extend_from_slice(&cl.pub_key);
 
         let cl_bytes = cl.secret.secret_bytes();
+        if is_all_zero(&pq_ss) || is_all_zero(cl_bytes) {
+            zeroize_slice(&mut pq_ss);
+            return Err(INVALID_KEY_SHARE);
+        }
         let mut secret_bytes = Vec::with_capacity(MLKEM768_SS_BYTES + cl_bytes.len());
         secret_bytes.extend_from_slice(&pq_ss);
         secret_bytes.extend_from_slice(cl_bytes);
@@ -134,6 +154,10 @@ impl ActiveKeyExchange for ActiveX25519MlKem768 {
         zeroize_slice(&mut mlkem_dk.0);
 
         let cl_bytes = cl_ss.secret_bytes();
+        if is_all_zero(&pq_ss) || is_all_zero(cl_bytes) {
+            zeroize_slice(&mut pq_ss);
+            return Err(INVALID_KEY_SHARE);
+        }
         let mut secret_bytes = Vec::with_capacity(MLKEM768_SS_BYTES + cl_bytes.len());
         secret_bytes.extend_from_slice(&pq_ss);
         secret_bytes.extend_from_slice(cl_bytes);
@@ -193,3 +217,26 @@ trait PipeOk: Sized {
 }
 
 impl PipeOk for ClientConfig {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_zero_detector_and_x25519_mlkem768_kx_roundtrip() -> Result<(), Error> {
+        assert!(is_all_zero(&[0u8; 32]));
+        assert!(!is_all_zero(&[0, 0, 1, 0]));
+
+        let client = X25519MLKEM768.start()?;
+        let server = X25519MLKEM768.start_and_complete(client.pub_key())?;
+        let client_ss = client.complete(&server.pub_key)?;
+        assert_eq!(client_ss.secret_bytes(), server.secret.secret_bytes());
+        assert!(!is_all_zero(client_ss.secret_bytes()));
+
+        let mut bad_share = vec![0u8; CLIENT_SHARE_LEN];
+        bad_share[0] = 0xFF;
+        bad_share[1] = 0xFF;
+        assert!(X25519MLKEM768.start_and_complete(&bad_share).is_err());
+        Ok(())
+    }
+}
