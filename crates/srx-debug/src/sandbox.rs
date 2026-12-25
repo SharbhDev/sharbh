@@ -37,11 +37,25 @@ const FORBIDDEN_ADAPTER_NAMES: &[&str] = &[
     "zsh",
     "fish",
     "dash",
+    "csh",
+    "tcsh",
+    "ksh",
+    "ash",
+    "nu",
+    "nushell",
     "cmd",
     "cmd.exe",
     "powershell",
     "powershell.exe",
     "pwsh",
+    "wscript",
+    "cscript",
+    "mshta",
+    "rundll32",
+    "regsvr32",
+    "osascript",
+    "sudo",
+    "doas",
 ];
 
 /// Allowlist governing which debug adapter binaries `srx-debug` may launch.
@@ -237,7 +251,20 @@ impl AdapterAllowlist {
             )));
         };
         let base = base_os.to_string_lossy().to_ascii_lowercase();
-        let stripped = base.strip_suffix(".exe").unwrap_or(&base);
+        if base.ends_with(".bat")
+            || base.ends_with(".cmd")
+            || base.ends_with(".ps1")
+            || base.ends_with(".vbs")
+            || base.ends_with(".wsf")
+        {
+            return Err(DebugError::AdapterNotAllowlisted(format!(
+                "script wrapper rejected as debug adapter: {base}"
+            )));
+        }
+        let stripped = base
+            .strip_suffix(".exe")
+            .or_else(|| base.strip_suffix(".com"))
+            .unwrap_or(&base);
         if FORBIDDEN_ADAPTER_NAMES.contains(&base.as_str())
             || FORBIDDEN_ADAPTER_NAMES.contains(&stripped)
         {
@@ -259,9 +286,10 @@ impl AdapterAllowlist {
                 adapter_path.display()
             )));
         }
-        if meta.len() > MAX_ADAPTER_BINARY_BYTES {
+        if meta.len() == 0 || meta.len() > MAX_ADAPTER_BINARY_BYTES {
             return Err(DebugError::AdapterNotAllowlisted(format!(
-                "adapter binary exceeds {MAX_ADAPTER_BINARY_BYTES} bytes: {}",
+                "adapter binary size {} out of bounds (1..={MAX_ADAPTER_BINARY_BYTES}): {}",
+                meta.len(),
                 adapter_path.display()
             )));
         }
@@ -269,6 +297,12 @@ impl AdapterAllowlist {
 
         if let Some(expected_digest) = self.pinned_paths.get(adapter_path) {
             if let Some(expected) = expected_digest {
+                if bool::from(expected.ct_eq(&[0u8; 32])) {
+                    return Err(DebugError::AdapterNotAllowlisted(format!(
+                        "pinned adapter SHA-256 must not be all-zero: {}",
+                        adapter_path.display()
+                    )));
+                }
                 let actual = stream_sha256_bounded(&mut file, adapter_path)?;
                 if !bool::from(actual.ct_eq(expected)) {
                     return Err(DebugError::AdapterNotAllowlisted(format!(
@@ -323,12 +357,25 @@ pub fn build_confined_adapter_plan(
     for arg in args {
         if arg
             .chars()
-            .any(|c| c == '\0' || c.is_control() || crate::disasm::is_bidi_override(c))
+            .any(|c| c == '\0' || c.is_control() || crate::disasm::is_invisible_format(c))
         {
             return Err(DebugError::PolicyDenied(
-                "debug adapter argument contains control or BiDi characters.".to_owned(),
+                "debug adapter argument contains control or invisible characters.".to_owned(),
             ));
         }
+    }
+    if workspace_root.as_os_str().is_empty()
+        || workspace_root
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        || workspace_root
+            .to_string_lossy()
+            .chars()
+            .any(|c| c.is_control() || crate::disasm::is_invisible_format(c))
+    {
+        return Err(DebugError::WorkspaceEscape(
+            "workspace root contains parent traversal, control, or invisible characters".to_owned(),
+        ));
     }
     let program = allowlist.validate(adapter_path)?;
     let ws_meta = fs::symlink_metadata(workspace_root).map_err(|e| {
@@ -476,8 +523,12 @@ pub fn is_mutating_or_sensitive_eval(expr: &str) -> bool {
             for (i, &b) in bytes.iter().enumerate() {
                 if b == b'=' {
                     let prev = if i > 0 { bytes[i - 1] } else { 0 };
+                    let prev2 = if i > 1 { bytes[i - 2] } else { 0 };
                     let next = bytes.get(i + 1).copied().unwrap_or(0);
-                    let is_cmp = matches!(prev, b'=' | b'!' | b'<' | b'>') || next == b'=';
+                    let is_shift_assign =
+                        (prev == b'<' && prev2 == b'<') || (prev == b'>' && prev2 == b'>');
+                    let is_cmp = !is_shift_assign
+                        && (matches!(prev, b'=' | b'!' | b'<' | b'>') || next == b'=');
                     if !is_cmp {
                         return true;
                     }
@@ -498,13 +549,16 @@ pub fn evaluate_dap_expression_policy(
     base_ctx: &PolicyContext,
     now_ns: i64,
 ) -> Result<(), DebugError> {
-    if expr.len() > MAX_DAP_EVAL_BYTES
-        || expr
-            .chars()
-            .any(|c| c == '\0' || crate::disasm::is_bidi_override(c))
+    if expr.trim().is_empty()
+        || expr.len() > MAX_DAP_EVAL_BYTES
+        || expr.chars().any(|c| {
+            (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                || crate::disasm::is_invisible_format(c)
+        })
     {
         return Err(DebugError::PolicyDenied(
-            "dap evaluate expression exceeds size limit or contains NUL/BiDi characters".to_owned(),
+            "dap evaluate expression empty, oversize, or contains control/invisible characters"
+                .to_owned(),
         ));
     }
     let sensitive = is_mutating_or_sensitive_eval(expr);
@@ -540,5 +594,53 @@ pub fn evaluate_dap_expression_policy(
         other => Err(DebugError::PolicyDenied(format!(
             "dap evaluate denied: {other:?}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn eval_blocks_bitshift_assignment_while_preserving_comparisons() {
+        assert!(is_mutating_or_sensitive_eval("x <<= 1"));
+        assert!(is_mutating_or_sensitive_eval("x >>= 2"));
+        assert!(is_mutating_or_sensitive_eval("x += 1"));
+        assert!(!is_mutating_or_sensitive_eval("x <= 1"));
+        assert!(!is_mutating_or_sensitive_eval("x >= 2"));
+        assert!(!is_mutating_or_sensitive_eval("x == 3"));
+    }
+
+    #[test]
+    fn allowlist_rejects_empty_binary_zero_pin_and_script_wrappers() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-debug-sandbox-unit-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        let empty = dir.join("lldb-dap");
+        fs::write(&empty, b"").unwrap_or_else(|e| panic!("write empty: {e}"));
+        let al = AdapterAllowlist::default_allowlist();
+        assert!(al.validate(&empty).is_err());
+
+        let bat = dir.join("lldb-dap.bat");
+        fs::write(&bat, b"echo hi").unwrap_or_else(|e| panic!("write bat: {e}"));
+        let al_bat =
+            AdapterAllowlist::default_allowlist().with_pinned_executable(bat.clone(), None);
+        assert!(al_bat.validate(&bat).is_err());
+
+        let custom = dir.join("custom-dap");
+        fs::write(&custom, b"bin").unwrap_or_else(|e| panic!("write custom: {e}"));
+        let al_zero = AdapterAllowlist::default_allowlist()
+            .with_pinned_executable(custom.clone(), Some([0u8; 32]));
+        assert!(al_zero.validate(&custom).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
