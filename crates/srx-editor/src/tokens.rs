@@ -98,12 +98,19 @@ impl SyntaxFallback for BoundedFallbackHighlighter {
         let mut idx = 0usize;
         let bytes = text.as_bytes();
         while idx < bytes.len() {
-            if bytes[idx] == b'"' {
+            if bytes[idx] == b'/' && idx + 1 < bytes.len() && bytes[idx + 1] == b'/' {
+                out.push((
+                    ByteOffset(idx as u64)..ByteOffset(bytes.len() as u64),
+                    "comment".to_owned(),
+                ));
+                break;
+            } else if bytes[idx] == b'"' {
                 let start = idx;
                 idx += 1;
                 while idx < bytes.len() {
                     if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
-                        idx += 2;
+                        let step = text[idx + 1..].chars().next().map_or(1, char::len_utf8);
+                        idx += 1 + step;
                     } else if bytes[idx] == b'"' {
                         idx += 1;
                         break;
@@ -807,14 +814,21 @@ pub struct PluginScmOverlay {
 }
 
 fn is_forbidden_overlay_char(ch: char) -> bool {
-    ch == '\0'
+    (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
         || matches!(
             ch,
-            '\u{061C}'
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
                 | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
+                | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
                 | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -1038,7 +1052,8 @@ impl PluginScmOverlay {
                 idx += 1;
                 while idx < bytes.len() {
                     if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
-                        idx += 2;
+                        let step = text[idx + 1..].chars().next().map_or(1, char::len_utf8);
+                        idx += 1 + step;
                     } else if bytes[idx] == b'"' {
                         idx += 1;
                         break;
@@ -1138,5 +1153,34 @@ mod overlay_tests {
             PluginScmOverlay::parse(&oversized),
             Err(ScmOverlayError::TooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn fallback_highlighter_handles_inline_comments_utf8_escapes_and_scm_invisibles() {
+        let hi = BoundedFallbackHighlighter::default();
+        let line = "let x = \"\\é\"; // fn return \"ignored\"";
+        let spans = hi.highlight_line(0, line, 4_096);
+        assert!(spans.iter().any(|(_, s)| s == "keyword"));
+        assert!(spans.iter().any(|(_, s)| s == "string"));
+        let comments: Vec<_> = spans.iter().filter(|(_, s)| s == "comment").collect();
+        assert_eq!(comments.len(), 1);
+        let comment_start = line.find("//").unwrap_or(0) as u64;
+        assert_eq!(
+            comments[0].0,
+            ByteOffset(comment_start)..ByteOffset(line.len() as u64)
+        );
+        // Keywords/strings inside trailing // comment must not be emitted.
+        assert_eq!(spans.iter().filter(|(_, s)| s == "keyword").count(), 1);
+        assert_eq!(spans.iter().filter(|(_, s)| s == "string").count(), 1);
+        for (range, _) in &spans {
+            assert!(line.is_char_boundary(range.start.0 as usize));
+            assert!(line.is_char_boundary(range.end.0 as usize));
+        }
+
+        // SCM overlay rejects Unicode Tag chars, ANSI ESC, and invisible fillers.
+        assert!(PluginScmOverlay::parse("(ok) @keyword ; \u{E0061}").is_err());
+        assert!(PluginScmOverlay::parse("(ok) @keyword ; \u{001B}[31m").is_err());
+        assert!(PluginScmOverlay::parse("(ok) @keyword ; \u{034F}").is_err());
+        assert!(PluginScmOverlay::parse("(ok) @keyword\r\n\t\"lit\" @string").is_ok());
     }
 }
