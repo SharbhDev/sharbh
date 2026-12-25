@@ -14,22 +14,34 @@ use std::sync::Mutex;
 
 const MAX_SCALAR_HEADER_BYTES: usize = 128;
 const MAX_ATTESTATION_HEADER_BYTES: usize = 8 * 1024;
+const MAX_BACKPRESSURE_PROVIDERS: usize = 256;
+const MAX_CANARY_OUTPUT_BYTES: usize = 256 * 1024;
+
+fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
 
 fn is_unsafe_header_value(raw: &str, max_bytes: usize) -> bool {
-    raw.is_empty()
+    raw.trim().is_empty()
         || raw.len() > max_bytes
-        || raw.chars().any(|c| {
-            c == '\0'
-                || c.is_control()
-                || matches!(
-                    c,
-                    '\u{061C}'
-                        | '\u{200E}'
-                        | '\u{200F}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
-                )
-        })
+        || raw
+            .chars()
+            .any(|c| c == '\0' || c.is_control() || is_invisible_format(c))
 }
 
 fn parse_zdr_assurance(raw: &str) -> Option<ZdrAssurance> {
@@ -110,17 +122,25 @@ impl AmberBackpressureController {
 
     /// Records the latest observed backpressure state for `provider`.
     pub fn record_state(&self, provider: &str, state: QuotaBackpressureState) {
+        if is_unsafe_header_value(provider, MAX_SCALAR_HEADER_BYTES) {
+            return;
+        }
+        let key = provider.trim().to_ascii_lowercase();
         if let Ok(mut guard) = self.states.lock() {
-            guard.insert(provider.to_ascii_lowercase(), state);
+            if !guard.contains_key(&key) && guard.len() >= MAX_BACKPRESSURE_PROVIDERS {
+                return;
+            }
+            guard.insert(key, state);
         }
     }
 
     /// Returns the active backpressure state for `provider`.
     pub fn state_of(&self, provider: &str) -> QuotaBackpressureState {
+        let key = provider.trim().to_ascii_lowercase();
         self.states
             .lock()
             .ok()
-            .and_then(|g| g.get(&provider.to_ascii_lowercase()).copied())
+            .and_then(|g| g.get(&key).copied())
             .unwrap_or(QuotaBackpressureState::Green)
     }
 
@@ -172,6 +192,17 @@ pub fn evaluate_canary_response(
     checked_utc_secs: i64,
 ) -> CanaryProbeRecord {
     let trimmed = raw_output.trim();
+    if trimmed.len() > MAX_CANARY_OUTPUT_BYTES {
+        return CanaryProbeRecord {
+            upstream_provider: spec.upstream_provider.clone(),
+            model_id: spec.model_id.clone(),
+            probe_id: spec.probe_id.clone(),
+            verdict: CanaryProbeVerdict::FormatCorrupted,
+            expected_sha256: spec.expected_canonical_sha256.clone(),
+            actual_sha256: String::new(),
+            checked_utc_secs,
+        };
+    }
     let actual_sha256: String = Sha256::digest(trimmed.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -199,5 +230,52 @@ pub fn evaluate_canary_response(
         expected_sha256: spec.expected_canonical_sha256.clone(),
         actual_sha256,
         checked_utc_secs,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_whitespace_only_and_invisible_gateway_headers() {
+        let headers = vec![
+            (HDR_SRX_UPSTREAM_PROVIDER.to_owned(), "   ".to_owned()),
+            (
+                HDR_SRX_ROUTE_ATTESTATION.to_owned(),
+                "abc\u{200B}\u{E0041}".to_owned(),
+            ),
+            (HDR_SRX_QUOTA_STATE.to_owned(), "amber\u{FEFF}".to_owned()),
+        ];
+        let meta = parse_gateway_response_headers(&headers);
+        assert_eq!(meta.upstream_provider, None);
+        assert_eq!(meta.route_attestation_raw, None);
+        assert_eq!(meta.quota_state, None);
+    }
+
+    #[test]
+    fn amber_controller_caps_providers_and_canary_rejects_oversized_output() {
+        let ctrl = AmberBackpressureController::new();
+        ctrl.record_state("   ", QuotaBackpressureState::Red);
+        ctrl.record_state("bad\u{200B}id", QuotaBackpressureState::Red);
+        for i in 0..MAX_BACKPRESSURE_PROVIDERS {
+            ctrl.record_state(&format!("p-{i}"), QuotaBackpressureState::Amber);
+        }
+        ctrl.record_state("overflow-provider", QuotaBackpressureState::Red);
+        assert_eq!(
+            ctrl.state_of("overflow-provider"),
+            QuotaBackpressureState::Green
+        );
+
+        let spec = CanaryProbeSpec {
+            probe_id: "p1".to_owned(),
+            upstream_provider: "anthropic".to_owned(),
+            model_id: "m1".to_owned(),
+            required_json_keys: vec!["ok".to_owned()],
+            expected_canonical_sha256: "a".repeat(64),
+        };
+        let huge = format!("{{\"ok\":\"{}\"}}", "x".repeat(MAX_CANARY_OUTPUT_BYTES));
+        let rec = evaluate_canary_response(&spec, &huge, 1_700_000_000);
+        assert_eq!(rec.verdict, CanaryProbeVerdict::FormatCorrupted);
     }
 }
