@@ -87,8 +87,14 @@ pub struct DefaultCodemodePolicyGate;
 
 impl CodemodePolicyChecker for DefaultCodemodePolicyGate {
     fn check_step(&self, _session_id: SessionId, call: &CodemodeToolCall) -> PolicyVerdict {
-        if call.tool_name.trim().is_empty()
+        if call.tool_name.is_empty()
+            || call.tool_name != call.tool_name.trim()
             || call.tool_name.len() > MAX_CODEMODE_TOOL_NAME_BYTES
+            || call.step_id.is_empty()
+            || call.step_id != call.step_id.trim()
+            || call.step_id.len() > MAX_CODEMODE_TOOL_NAME_BYTES
+            || call.call_id.is_empty()
+            || call.call_id != call.call_id.trim()
             || call
                 .tool_name
                 .chars()
@@ -315,7 +321,7 @@ impl CodemodeRunner {
             }
             let est_heap = serde_json::to_vec(&ckpt.bindings)
                 .map(|b| b.len() as u64)
-                .unwrap_or(0);
+                .unwrap_or(u64::MAX);
             if est_heap > limits.max_heap_bytes {
                 return Ok(PtcOutcome::BudgetExceeded {
                     kind: "heap_bytes".to_owned(),
@@ -366,6 +372,11 @@ impl CodemodeRunner {
                     let checkpoint_bytes = serde_json::to_vec(&ckpt).map_err(|e| {
                         WasmError::GuestTrap(format!("encode checkpoint failed: {e}"))
                     })?;
+                    if checkpoint_bytes.len() > MAX_CODEMODE_CHECKPOINT_BYTES {
+                        return Ok(PtcOutcome::BudgetExceeded {
+                            kind: "heap_bytes".to_owned(),
+                        });
+                    }
                     return Ok(PtcOutcome::Suspended {
                         checkpoint_bytes,
                         pending_call_id: call_id,
@@ -378,6 +389,11 @@ impl CodemodeRunner {
                 ckpt.pending_call_id = call_id.clone();
                 let checkpoint_bytes = serde_json::to_vec(&ckpt)
                     .map_err(|e| WasmError::GuestTrap(format!("encode checkpoint failed: {e}")))?;
+                if checkpoint_bytes.len() > MAX_CODEMODE_CHECKPOINT_BYTES {
+                    return Ok(PtcOutcome::BudgetExceeded {
+                        kind: "heap_bytes".to_owned(),
+                    });
+                }
                 return Ok(PtcOutcome::Suspended {
                     checkpoint_bytes,
                     pending_call_id: call_id,
@@ -494,6 +510,24 @@ impl PtcRuntime for CodemodeRunner {
                 "checkpoint session_id does not match active session".to_owned(),
             ));
         }
+        if ckpt.bindings.len() > MAX_CODEMODE_BINDINGS {
+            return Ok(PtcOutcome::BudgetExceeded {
+                kind: "heap_bytes".to_owned(),
+            });
+        }
+        for key in ckpt.bindings.keys() {
+            if key.is_empty()
+                || key != key.trim()
+                || key.len() > MAX_CODEMODE_TOOL_NAME_BYTES
+                || key
+                    .chars()
+                    .any(|c| c.is_control() || crate::is_invisible_format(c))
+            {
+                return Err(WasmError::PolicyDenied(
+                    "checkpoint contains invalid binding key".to_owned(),
+                ));
+            }
+        }
         ckpt.plan.validate().map_err(map_plan_validation_error)?;
         if ckpt.steps_used >= limits.max_instruction_steps {
             return Ok(PtcOutcome::BudgetExceeded {
@@ -517,6 +551,12 @@ impl PtcRuntime for CodemodeRunner {
         }
         let raw_reply: Value = serde_json::from_slice(host_reply_json)
             .map_err(|e| WasmError::InvalidModule(format!("invalid host reply JSON: {e}")))?;
+        let mut reply_budget = limits
+            .max_heap_bytes
+            .min(MAX_CODEMODE_CHECKPOINT_BYTES as u64) as usize;
+        if !Self::estimate_value_bytes(&raw_reply, 0, &mut reply_budget) {
+            return Err(WasmError::MemoryLimitExceeded);
+        }
         let reply_str = serde_json::to_string(&raw_reply)
             .map_err(|e| WasmError::GuestTrap(format!("serialize reply failed: {e}")))?;
         if (reply_str.len() as u64) > limits.max_heap_bytes {
@@ -561,5 +601,121 @@ impl PtcRuntime for CodemodeRunner {
         ckpt.next_step_index += 1;
 
         self.run_from(ckpt, limits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoopHandler;
+
+    impl CodemodeToolHandler for NoopHandler {
+        fn invoke_tool(&self, _call: &CodemodeToolCall) -> Result<Value, WasmError> {
+            Ok(Value::Null)
+        }
+    }
+
+    #[test]
+    fn policy_gate_rejects_padded_and_empty_identifiers() {
+        let gate = DefaultCodemodePolicyGate;
+        let sid = SessionId([1u8; 16]);
+        let bad_calls = [
+            CodemodeToolCall {
+                call_id: "p:s1".to_owned(),
+                step_id: "s1".to_owned(),
+                capability: srx_wit::WitCapability::ToolInvoke {
+                    tool_name: "read_file".to_owned(),
+                },
+                tool_name: " read_file".to_owned(),
+                args_json: Value::Null,
+            },
+            CodemodeToolCall {
+                call_id: "p:s1".to_owned(),
+                step_id: " s1 ".to_owned(),
+                capability: srx_wit::WitCapability::ToolInvoke {
+                    tool_name: "read_file".to_owned(),
+                },
+                tool_name: "read_file".to_owned(),
+                args_json: Value::Null,
+            },
+            CodemodeToolCall {
+                call_id: String::new(),
+                step_id: "s1".to_owned(),
+                capability: srx_wit::WitCapability::ToolInvoke {
+                    tool_name: "read_file".to_owned(),
+                },
+                tool_name: "read_file".to_owned(),
+                args_json: Value::Null,
+            },
+        ];
+        for call in bad_calls {
+            assert!(matches!(
+                gate.check_step(sid, &call),
+                PolicyVerdict::Forbid { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn resume_checkpoint_rejects_excessive_and_invalid_binding_keys() -> Result<(), String> {
+        let runner =
+            CodemodeRunner::new(Arc::new(NoopHandler), Arc::new(DefaultCodemodePolicyGate));
+        let sid = SessionId([2u8; 16]);
+        let plan = CodemodePlan {
+            plan_id: "p1".to_owned(),
+            declared_capabilities: vec![srx_wit::WitCapability::ToolInvoke {
+                tool_name: "read_file".to_owned(),
+            }],
+            steps: vec![CodemodeStep {
+                step_id: "s1".to_owned(),
+                capability: srx_wit::WitCapability::ToolInvoke {
+                    tool_name: "read_file".to_owned(),
+                },
+                tool_name: "read_file".to_owned(),
+                args_json: Value::Null,
+                requires_approval: true,
+                bind_output_as: None,
+            }],
+        };
+        let mut bad_bindings = BTreeMap::new();
+        bad_bindings.insert(" padded".to_owned(), Value::Null);
+        let bad_key_ckpt = CodemodeCheckpoint {
+            session_id: sid,
+            plan: plan.clone(),
+            next_step_index: 0,
+            pending_call_id: "p1:s1".to_owned(),
+            steps_used: 0,
+            host_calls_used: 0,
+            bindings: bad_bindings,
+            last_output: None,
+        };
+        let bytes = serde_json::to_vec(&bad_key_ckpt).map_err(|e| e.to_string())?;
+        let limits = PtcLimits::default();
+        assert!(matches!(
+            runner.resume_checkpoint(sid, &bytes, b"null", &limits),
+            Err(WasmError::PolicyDenied(_))
+        ));
+
+        let mut many_bindings = BTreeMap::new();
+        for idx in 0..=MAX_CODEMODE_BINDINGS {
+            many_bindings.insert(format!("k{idx}"), Value::Null);
+        }
+        let many_ckpt = CodemodeCheckpoint {
+            session_id: sid,
+            plan,
+            next_step_index: 0,
+            pending_call_id: "p1:s1".to_owned(),
+            steps_used: 0,
+            host_calls_used: 0,
+            bindings: many_bindings,
+            last_output: None,
+        };
+        let many_bytes = serde_json::to_vec(&many_ckpt).map_err(|e| e.to_string())?;
+        assert!(matches!(
+            runner.resume_checkpoint(sid, &many_bytes, b"null", &limits),
+            Ok(PtcOutcome::BudgetExceeded { .. })
+        ));
+        Ok(())
     }
 }
