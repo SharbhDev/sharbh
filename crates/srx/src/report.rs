@@ -25,7 +25,53 @@ const MAX_DRAFT_JSON_BYTES: u64 = 131_072;
 const MAX_ACTOR_CHARS: usize = 64;
 const MAX_CRATE_SCOPE_CHARS: usize = 128;
 const MAX_LABEL_CHARS: usize = 64;
+const MAX_REPORT_LABELS: usize = 32;
 const DEFAULT_CLI_ACTOR: &str = "srx:cli";
+
+fn is_unsafe_report_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn validate_report_dir_path(dir: &Path) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Err("directory path cannot be empty".to_owned());
+    }
+    for comp in dir.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err(format!(
+                "directory path must not contain parent traversal ('..'): {}",
+                dir.display()
+            ));
+        }
+        if let Some(seg) = comp.as_os_str().to_str()
+            && seg.chars().any(is_unsafe_report_char)
+        {
+            return Err(format!(
+                "directory path contains disallowed control or invisible characters: {}",
+                dir.display()
+            ));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum ReportAction {
@@ -462,13 +508,18 @@ fn resolve_report_state_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String
                 "state directory cannot be empty. Pass a valid --state-dir path.".to_owned(),
             );
         }
+        validate_report_dir_path(&dir)?;
         return Ok(dir);
     }
     if let Some(xdg) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(xdg).join("srx/daemon"));
+        let dir = PathBuf::from(xdg).join("srx/daemon");
+        validate_report_dir_path(&dir)?;
+        return Ok(dir);
     }
     if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(home).join(".local/state/srx/daemon"));
+        let dir = PathBuf::from(home).join(".local/state/srx/daemon");
+        validate_report_dir_path(&dir)?;
+        return Ok(dir);
     }
     Err(
         "state directory is not configured. Set XDG_STATE_HOME, set HOME, or pass --state-dir <path>."
@@ -516,18 +567,21 @@ fn load_or_build_draft(
 fn validate_draft_metadata_bounds(draft: &ReportDraft) -> Result<(), String> {
     if let Some(scope) = draft.crate_scope.as_deref()
         && (scope.trim().is_empty()
-            || scope.contains('\n')
-            || scope.contains('\r')
+            || scope.chars().any(is_unsafe_report_char)
             || scope.chars().count() > MAX_CRATE_SCOPE_CHARS)
     {
         return Err(format!(
             "crate-scope must be a single non-empty line up to {MAX_CRATE_SCOPE_CHARS} characters"
         ));
     }
+    if draft.labels.len() > MAX_REPORT_LABELS {
+        return Err(format!(
+            "report may include at most {MAX_REPORT_LABELS} labels"
+        ));
+    }
     for label in &draft.labels {
         if label.trim().is_empty()
-            || label.contains('\n')
-            || label.contains('\r')
+            || label.chars().any(is_unsafe_report_char)
             || label.chars().count() > MAX_LABEL_CHARS
         {
             return Err(format!(
@@ -673,6 +727,7 @@ fn split_parent_and_name(path: &Path) -> Result<(&Path, &str), String> {
 }
 
 fn ensure_non_symlink_dir(dir: &Path, private_mode: bool) -> Result<(), String> {
+    validate_report_dir_path(dir)?;
     match std::fs::symlink_metadata(dir) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
@@ -781,7 +836,12 @@ fn tighten_db_permissions(state_dir: &Path) -> Result<(), String> {
                         )
                     })?;
             }
-            Ok(_) => {}
+            Ok(_) => {
+                return Err(format!(
+                    "Database file must be a regular non-symlink file: {}",
+                    candidate.display()
+                ));
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => {
                 return Err(format!(
@@ -999,5 +1059,57 @@ mod tests {
         assert_eq!(resolve_actor(None), DEFAULT_CLI_ACTOR);
         assert_eq!(resolve_actor(Some("   ")), DEFAULT_CLI_ACTOR);
         assert_eq!(resolve_actor(Some("a/b\\c")), "abc");
+    }
+
+    #[test]
+    fn validate_draft_metadata_bounds_rejects_invisibles_and_excess_labels() {
+        let base = ReportDraft {
+            schema_version: ProtoVersion::CURRENT,
+            kind: ReportKind::Bug,
+            surface: SurfaceKind::Cli,
+            symptom_kind: None,
+            title: "Crash in parser".to_owned(),
+            rendered_body: "details".to_owned(),
+            crate_scope: Some("srx".to_owned()),
+            labels: vec!["bug".to_owned()],
+        };
+        assert!(validate_draft_metadata_bounds(&base).is_ok());
+
+        let mut bad_scope = base.clone();
+        bad_scope.crate_scope = Some("srx\u{E0061}".to_owned());
+        assert!(validate_draft_metadata_bounds(&bad_scope).is_err());
+
+        let mut bad_label = base.clone();
+        bad_label.labels = vec!["bug\x1b[31m".to_owned()];
+        assert!(validate_draft_metadata_bounds(&bad_label).is_err());
+
+        let mut too_many = base;
+        too_many.labels = (0..=MAX_REPORT_LABELS)
+            .map(|i| format!("lbl-{i}"))
+            .collect();
+        assert!(validate_draft_metadata_bounds(&too_many).is_err());
+    }
+
+    #[test]
+    fn report_dir_path_validation_blocks_parent_traversal_and_unicode_tags() {
+        assert!(resolve_report_state_dir(Some(PathBuf::from("/tmp/a/../b"))).is_err());
+        assert!(resolve_report_state_dir(Some(PathBuf::from("/tmp/bad\u{E0061}"))).is_err());
+        assert!(ensure_non_symlink_dir(Path::new("rel/../escape"), false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tighten_db_permissions_fails_closed_on_symlink_sidecar() {
+        let dir =
+            std::env::temp_dir().join(format!("srx-report-sidecar-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let target = dir.join("decoy.txt");
+        assert!(std::fs::write(&target, b"decoy").is_ok());
+        let sidecar = dir.join("srx-audit.db-wal");
+        assert!(std::os::unix::fs::symlink(&target, &sidecar).is_ok());
+
+        assert!(tighten_db_permissions(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
