@@ -169,8 +169,30 @@ pub fn parse_limit_kind(raw: &str) -> Option<QuotaWindowKind> {
     }
 }
 
+fn has_unsafe_quota_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{115F}'..='\u{1160}'
+                    | '\u{17B4}'..='\u{17B5}'
+                    | '\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{3164}'
+                    | '\u{FEFF}'
+                    | '\u{FFA0}'
+                    | '\u{E0000}'..='\u{E007F}'
+            )
+    })
+}
+
 fn parse_duration_ms_capped(raw: &str, cap_ms: u64) -> Option<u64> {
-    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+    if has_unsafe_quota_char(raw) {
         return None;
     }
     let s = raw.trim();
@@ -253,7 +275,7 @@ fn parse_duration_ms_capped(raw: &str, cap_ms: u64) -> Option<u64> {
 
 /// Parses RFC 3339 UTC timestamps, IMF-fixdate HTTP-dates, Unix epoch values, or relative durations.
 pub fn parse_reset_delay_ms(raw: &str, now_ns: i64) -> Option<u64> {
-    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+    if has_unsafe_quota_char(raw) {
         return None;
     }
     let s = raw.trim();
@@ -329,7 +351,7 @@ fn parse_digits(raw: &str) -> Option<u32> {
 }
 
 fn parse_retry_after_header_ms(raw: &str, now_ns: i64) -> Option<u64> {
-    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+    if has_unsafe_quota_char(raw) {
         return None;
     }
     let s = raw.trim();
@@ -454,6 +476,9 @@ fn parse_http_date_ms(s: &str) -> Option<i128> {
 }
 
 fn parse_u64_header(raw: &str) -> Option<u64> {
+    if has_unsafe_quota_char(raw) {
+        return None;
+    }
     let s = raw.trim();
     if s.is_empty() || s.len() > MAX_HEADER_VALUE_BYTES || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -462,6 +487,9 @@ fn parse_u64_header(raw: &str) -> Option<u64> {
 }
 
 fn parse_retry_after_ms_value(raw: &str) -> Option<u64> {
+    if has_unsafe_quota_char(raw) {
+        return None;
+    }
     let s = raw.trim();
     if s.is_empty() || s.len() > MAX_HEADER_VALUE_BYTES || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -697,7 +725,7 @@ impl QuotaTracker {
         if headers.is_empty()
             || trimmed.is_empty()
             || trimmed.len() > MAX_QUOTA_KEY_BYTES
-            || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+            || has_unsafe_quota_char(key)
         {
             return;
         }
@@ -988,4 +1016,28 @@ pub(crate) fn system_now_ns() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod quota_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn quota_parsers_and_tracker_reject_crlf_c1_bidi_and_unicode_tags() {
+        assert_eq!(parse_u64_header("42\r\n"), None);
+        assert_eq!(parse_u64_header("42\u{0085}"), None);
+        assert_eq!(parse_retry_after_ms_value("100\n"), None);
+        assert_eq!(parse_duration_ms("5s\u{E0061}"), None);
+        assert_eq!(parse_reset_delay_ms("10s\u{202E}", 1_000_000_000), None);
+        assert_eq!(parse_u64_header(" 42 "), Some(42));
+
+        let tracker = QuotaTracker::new(QuotaPolicy::default());
+        let headers = RateLimitHeaders {
+            remaining_requests: Some(5),
+            ..Default::default()
+        };
+        tracker.record_at("openai:acct\u{E0061}", &headers, 1_000_000_000);
+        tracker.record_at("openai:acct\n", &headers, 1_000_000_000);
+        assert!(tracker.is_empty());
+    }
 }
