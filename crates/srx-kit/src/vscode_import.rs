@@ -29,12 +29,32 @@ const MAX_VSCODE_TOKEN_BYTES: usize = 128;
 const MAX_VSCODE_COMMAND_BYTES: usize = 256;
 const MAX_VSCODE_WHEN_BYTES: usize = 512;
 
+const MAX_SETTING_KEY_BYTES: usize = 256;
+
 fn is_bidi_or_control(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
         )
+}
+
+fn is_safe_setting_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.len() <= MAX_SETTING_KEY_BYTES
+        && !value.chars().any(is_bidi_or_control)
 }
 
 fn sanitize_vscode_token(raw: &str, max_bytes: usize) -> String {
@@ -245,14 +265,25 @@ const FORBIDDEN_WORKSPACE_SETTING_PREFIXES: &[&str] = &[
     "policy.",
     "telemetry.",
     "terminal.integrated.env.",
-    "extensions.autoUpdate",
-    "workbench.startupEditor",
+    "terminal.integrated.shell",
+    "terminal.integrated.defaultprofile",
+    "terminal.integrated.profiles.",
+    "terminal.integrated.automationprofile",
+    "extensions.",
+    "workbench.startupeditor",
+    "http.proxy",
+    "mcp.",
+    "remote.",
+    "git.path",
+    "git.sshcommand",
 ];
 
 fn is_forbidden_workspace_key(key: &str) -> bool {
+    let norm = key.trim().to_ascii_lowercase();
     FORBIDDEN_WORKSPACE_SETTING_PREFIXES
         .iter()
-        .any(|p| key.starts_with(p))
+        .any(|p| norm.starts_with(p))
+        || is_blocked_vscode_key(&norm)
 }
 
 /// Headless searchable Settings model with tighten-only workspace override enforcement.
@@ -297,11 +328,17 @@ impl SettingsSearchModel {
         value: SettingValue,
     ) -> Result<(), SurfaceError> {
         let key = key.into();
+        if !is_safe_setting_key(&key) {
+            return Err(SurfaceError::Platform(
+                "setting key must be trimmed, <= 256 bytes, and free of control or invisible chars"
+                    .to_owned(),
+            ));
+        }
         if scope == SettingScope::Workspace {
             let marked_sensitive = self
                 .schema
                 .iter()
-                .find(|s| s.key == key)
+                .find(|s| s.key.eq_ignore_ascii_case(&key))
                 .is_some_and(|s| s.security_sensitive);
             if marked_sensitive || is_forbidden_workspace_key(&key) {
                 return Err(SurfaceError::Platform(format!(
@@ -369,6 +406,9 @@ fn is_blocked_vscode_key(key: &str) -> bool {
         || lower.starts_with("terminal.integrated.profiles.")
         || lower.starts_with("terminal.integrated.automationprofile")
         || lower.starts_with("security.")
+        || lower.starts_with("sandbox.")
+        || lower.starts_with("policy.")
+        || lower.starts_with("workbench.startupeditor")
         || lower.starts_with("telemetry.")
         || lower.starts_with("extensions.")
         || lower.starts_with("http.proxy")
@@ -650,4 +690,80 @@ pub fn import_vscode_theme_jsonc(raw: &str) -> Result<ImportedVsCodeTheme, Surfa
         colors,
         skipped_entries,
     })
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_override_blocks_case_variants_and_control_chars() {
+        let mut model = SettingsSearchModel::new(vec![SettingSchemaItem {
+            key: "custom.secretFlag".to_owned(),
+            title: "Secret".to_owned(),
+            description: "Sensitive".to_owned(),
+            default_value: SettingValue::Bool(false),
+            security_sensitive: true,
+        }]);
+        assert!(
+            model
+                .apply_override(
+                    SettingScope::Workspace,
+                    "SECURITY.workspace.trust",
+                    SettingValue::Bool(false)
+                )
+                .is_err()
+        );
+        assert!(
+            model
+                .apply_override(
+                    SettingScope::Workspace,
+                    "Terminal.Integrated.Shell.linux",
+                    SettingValue::Text("/bin/sh".to_owned())
+                )
+                .is_err()
+        );
+        assert!(
+            model
+                .apply_override(
+                    SettingScope::Workspace,
+                    "CUSTOM.SECRETFLAG",
+                    SettingValue::Bool(true)
+                )
+                .is_err()
+        );
+        assert!(
+            model
+                .apply_override(
+                    SettingScope::UserGlobal,
+                    "editor.tabSize\u{E0041}",
+                    SettingValue::Int(2)
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn vscode_settings_importer_blocks_sandbox_policy_and_rejects_invisible_tags()
+    -> Result<(), SurfaceError> {
+        let jsonc = format!(
+            r#"{{
+                "SANDBOX.mode": "off",
+                "Policy.bypass": true,
+                "workbench.startupEditor": "none",
+                "workbench.colorTheme": "Yantra{}{}Dark"
+            }}"#,
+            '\u{200B}', '\u{E0041}',
+        );
+        let imported = import_vscode_settings_jsonc(&jsonc)?;
+        assert_eq!(imported.blocked_security_keys.len(), 3);
+        assert_eq!(imported.color_theme, None);
+        assert!(
+            imported
+                .skipped_keys
+                .iter()
+                .any(|k| k == "workbench.colorTheme")
+        );
+        Ok(())
+    }
 }
