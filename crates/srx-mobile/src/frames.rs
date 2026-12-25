@@ -80,25 +80,111 @@ fn has_control_or_bidi(s: &str) -> bool {
         .any(|c| c.is_control() || crate::security::is_bidi_or_invisible_control(c))
 }
 
+fn is_windows_reserved_segment(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn strip_invisible_and_controls(s: &str) -> String {
-    s.chars()
-        .filter(|c| !crate::security::is_bidi_or_invisible_control(*c) && !c.is_control())
-        .collect()
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for nc in chars.by_ref() {
+                        if ('@'..='~').contains(&nc) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    let _ = chars.next();
+                    let mut prev_esc = false;
+                    for nc in chars.by_ref() {
+                        if nc == '\x07' || nc == '\u{009C}' || (prev_esc && nc == '\\') {
+                            break;
+                        }
+                        prev_esc = nc == '\x1b';
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if c == '\u{009B}' {
+            for nc in chars.by_ref() {
+                if ('@'..='~').contains(&nc) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if crate::security::is_bidi_or_invisible_control(c) || c.is_control() {
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn is_valid_editor_path(raw: &str) -> bool {
-    if raw.is_empty() || raw.len() > MAX_EDITOR_FRAME_PATH_BYTES || has_control_or_bidi(raw) {
-        return false;
-    }
-    if raw.contains('\\') {
+    if raw.is_empty()
+        || raw.len() > MAX_EDITOR_FRAME_PATH_BYTES
+        || raw.trim() != raw
+        || raw.starts_with('/')
+        || raw.ends_with('/')
+        || raw.contains('\\')
+        || raw.contains(':')
+        || raw.contains("//")
+        || has_control_or_bidi(raw)
+    {
         return false;
     }
     let path = Path::new(raw);
-    if path
-        .components()
-        .any(|comp| matches!(comp, Component::ParentDir))
-    {
+    if path.components().any(|comp| {
+        matches!(
+            comp,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
         return false;
+    }
+    for seg in raw.split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.ends_with('.')
+            || seg.ends_with(' ')
+            || is_windows_reserved_segment(seg)
+        {
+            return false;
+        }
     }
     !is_sensitive_search_path(raw)
 }
@@ -106,6 +192,8 @@ fn is_valid_editor_path(raw: &str) -> bool {
 fn is_valid_doc_id(doc_id: &str) -> bool {
     !doc_id.is_empty()
         && doc_id.len() <= MAX_EDITOR_FRAME_DOC_ID_BYTES
+        && doc_id.trim() == doc_id
+        && !doc_id.chars().any(char::is_whitespace)
         && !has_control_or_bidi(doc_id)
 }
 
@@ -267,15 +355,30 @@ impl MobileEditorFrameState {
                 };
                 Ok((EditorFrameResponse::Ack { doc_id, rev }, None))
             }
-            EditorFrameRequest::GotoQuery { query } => {
-                if query.is_empty()
+            EditorFrameRequest::GotoQuery { mut query } => {
+                if query.trim().is_empty()
                     || query.len() > MAX_EDITOR_FRAME_QUERY_BYTES
                     || has_control_or_bidi(&query)
                 {
+                    query.zeroize();
                     return Ok((
                         err_response(EDITOR_ERR_INVALID_ARG, "invalid goto query"),
                         None,
                     ));
+                }
+                let matcher = LinearSecretMatcher::new();
+                let mut stripped = strip_invisible_and_controls(&query);
+                let has_secret = matches!(
+                    matcher.scan(query.as_bytes()),
+                    ScrubStatus::SecretFound { .. }
+                ) || matches!(
+                    matcher.scan(stripped.as_bytes()),
+                    ScrubStatus::SecretFound { .. }
+                );
+                query.zeroize();
+                stripped.zeroize();
+                if has_secret {
+                    return Err(MobileError::SecretBlocked);
                 }
                 Ok((
                     EditorFrameResponse::Ack {
@@ -287,7 +390,12 @@ impl MobileEditorFrameState {
             }
             EditorFrameRequest::PlayMacro { macro_name } => {
                 if macro_name.is_empty()
+                    || macro_name.trim() != macro_name
                     || macro_name.len() > MAX_EDITOR_FRAME_MACRO_NAME_BYTES
+                    || macro_name.contains('/')
+                    || macro_name.contains('\\')
+                    || macro_name.contains("..")
+                    || macro_name.chars().any(char::is_whitespace)
                     || has_control_or_bidi(&macro_name)
                 {
                     return Ok((
@@ -501,6 +609,77 @@ mod tests {
             macro_name: "trim_eol".to_owned(),
         })?;
         assert!(matches!(ok_macro, EditorFrameResponse::Ack { .. }));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_abs_and_drive_paths_ansi_split_secrets_and_blank_queries_or_macros()
+    -> Result<(), MobileError> {
+        let mut state = MobileEditorFrameState::new();
+        for bad in [
+            "/etc/passwd",
+            "C:/Windows/win.ini",
+            "src/CON.rs",
+            "src/a.rs.",
+            " src/a.rs ",
+        ] {
+            let (resp, vp) = state.handle_request(EditorFrameRequest::Open {
+                path: bad.to_owned(),
+            })?;
+            assert!(
+                matches!(
+                    resp,
+                    EditorFrameResponse::Error {
+                        code: EDITOR_ERR_INVALID_ARG,
+                        ..
+                    }
+                ),
+                "expected reject for {bad:?}"
+            );
+            assert!(vp.is_none());
+        }
+
+        let (open_resp, _) = state.handle_request(EditorFrameRequest::Open {
+            path: "src/lib.rs".to_owned(),
+        })?;
+        let doc_id = match open_resp {
+            EditorFrameResponse::Ack { doc_id, .. } => doc_id,
+            other => panic!("unexpected open: {other:?}"),
+        };
+        assert_eq!(
+            state.handle_request(EditorFrameRequest::ApplyOp {
+                doc_id,
+                base_rev: 0,
+                op_bytes: b"ghp_\x1b[31m1234567890abcdefghijklmnop".to_vec(),
+            }),
+            Err(MobileError::SecretBlocked)
+        );
+        assert_eq!(
+            state.handle_request(EditorFrameRequest::GotoQuery {
+                query: "ghp_1234567890abcdefghijklmnop".to_owned(),
+            }),
+            Err(MobileError::SecretBlocked)
+        );
+        let (blank_q, _) = state.handle_request(EditorFrameRequest::GotoQuery {
+            query: "   ".to_owned(),
+        })?;
+        assert!(matches!(
+            blank_q,
+            EditorFrameResponse::Error {
+                code: EDITOR_ERR_INVALID_ARG,
+                ..
+            }
+        ));
+        let (trav_macro, _) = state.handle_request(EditorFrameRequest::PlayMacro {
+            macro_name: "../evil".to_owned(),
+        })?;
+        assert!(matches!(
+            trav_macro,
+            EditorFrameResponse::Error {
+                code: EDITOR_ERR_INVALID_ARG,
+                ..
+            }
+        ));
         Ok(())
     }
 }
