@@ -10,6 +10,10 @@ use std::collections::BTreeSet;
 pub const MAX_PAIR_SCAN_BYTES: usize = 64 * 1024;
 /// Maximum fold ranges retained per buffer.
 pub const MAX_FOLD_RANGES: usize = 16_384;
+/// Maximum line span permitted for a single manual fold range.
+pub const MAX_FOLD_SPAN_LINES: u64 = 100_000;
+/// Maximum hidden line entries tracked in [`FoldIndex`].
+pub const MAX_HIDDEN_LINES: usize = 250_000;
 
 /// Mechanism that produced a [`FoldRegion`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +71,11 @@ impl FoldIndex {
             };
             for ch in line.chars() {
                 match ch {
-                    '{' | '[' | '(' => delim_stack.push((ch, line_idx)),
+                    '{' | '[' | '(' => {
+                        if delim_stack.len() < MAX_FOLD_RANGES {
+                            delim_stack.push((ch, line_idx));
+                        }
+                    }
                     '}' | ']' | ')' => {
                         let expected = match ch {
                             '}' => '{',
@@ -163,13 +171,16 @@ impl FoldIndex {
 
     /// Adds a manual fold range covering `start_line..=end_line`.
     pub fn add_manual_fold(&mut self, start_line: u64, end_line: u64, collapsed: bool) -> bool {
-        if end_line <= start_line || self.ranges.len() >= MAX_FOLD_RANGES {
+        if end_line <= start_line || end_line.saturating_sub(start_line) > MAX_FOLD_SPAN_LINES {
             return false;
         }
         if let Some(existing) = self.ranges.iter_mut().find(|r| r.start_line == start_line) {
             existing.end_line = end_line;
             existing.collapsed = collapsed;
         } else {
+            if self.ranges.len() >= MAX_FOLD_RANGES {
+                return false;
+            }
             self.ranges.push(FoldRegion {
                 start_line,
                 end_line,
@@ -260,10 +271,16 @@ impl FoldIndex {
     fn rebuild_hidden(&mut self) {
         self.hidden_lines.clear();
         for r in &self.ranges {
-            if !r.collapsed {
+            if !r.collapsed || self.hidden_lines.len() >= MAX_HIDDEN_LINES {
                 continue;
             }
-            for line in (r.start_line.saturating_add(1))..=r.end_line {
+            let capped_end = r
+                .end_line
+                .min(r.start_line.saturating_add(MAX_FOLD_SPAN_LINES));
+            for line in (r.start_line.saturating_add(1))..=capped_end {
+                if self.hidden_lines.len() >= MAX_HIDDEN_LINES {
+                    break;
+                }
                 self.hidden_lines.insert(line);
             }
         }
@@ -379,5 +396,21 @@ pub const fn auto_close_pair(ch: char) -> Option<char> {
         '\'' => Some('\''),
         '`' => Some('`'),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_fold_rejects_excessive_span_and_prevents_unbounded_hidden_loop() {
+        let mut folds = FoldIndex::new();
+        assert!(!folds.add_manual_fold(0, u64::MAX, true));
+        assert!(!folds.add_manual_fold(0, MAX_FOLD_SPAN_LINES + 1, true));
+        assert!(folds.add_manual_fold(1, 5, true));
+        assert!(folds.is_line_hidden(2));
+        assert!(folds.is_line_hidden(5));
+        assert!(!folds.is_line_hidden(1));
     }
 }
