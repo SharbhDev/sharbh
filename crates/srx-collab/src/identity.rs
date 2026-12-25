@@ -248,8 +248,7 @@ pub fn verify_id_log_entry(entry: &IdLogEntry) -> Result<(), IdentityError> {
             "IdLogEntry entry_hash mismatch".to_owned(),
         ));
     }
-    let vk = VerifyingKey::from_bytes(&pk_bytes)
-        .map_err(|_| IdentityError::InvalidSignature("invalid Ed25519 signer_pk".to_owned()))?;
+    let vk = parse_strong_verifying_key(&pk_bytes, "Ed25519 signer_pk")?;
     let msg = id_log_signing_bytes(
         &entry.parent_hashes,
         entry.kind,
@@ -259,6 +258,23 @@ pub fn verify_id_log_entry(entry: &IdLogEntry) -> Result<(), IdentityError> {
     );
     vk.verify_strict(&msg, &Signature::from_bytes(&sig_bytes))
         .map_err(|_| IdentityError::InvalidSignature("IdLogEntry signature invalid".to_owned()))
+}
+
+fn parse_strong_verifying_key(
+    bytes: &[u8; 32],
+    label: &str,
+) -> Result<VerifyingKey, IdentityError> {
+    if bytes == &[0u8; 32] {
+        return Err(IdentityError::InvalidSignature(format!("all-zero {label}")));
+    }
+    let vk = VerifyingKey::from_bytes(bytes)
+        .map_err(|_| IdentityError::InvalidSignature(format!("invalid {label}")))?;
+    if vk.is_weak() {
+        return Err(IdentityError::InvalidSignature(format!(
+            "weak small-order {label}"
+        )));
+    }
+    Ok(vk)
 }
 
 const fn role_may_sign(role: SignerRole, kind: IdLogKind) -> bool {
@@ -297,8 +313,7 @@ pub fn sign_bind_intent(srx_id: [u8; 32], host_signing_key: &SigningKey) -> Bind
 
 /// Verifies a [`BindIntent`] cross-signature.
 pub fn verify_bind_intent(intent: &BindIntent) -> Result<(), IdentityError> {
-    let vk = VerifyingKey::from_bytes(&intent.node_id)
-        .map_err(|_| IdentityError::InvalidSignature("invalid BindIntent node_id".to_owned()))?;
+    let vk = parse_strong_verifying_key(&intent.node_id, "BindIntent node_id")?;
     let msg = bind_intent_signing_bytes(&intent.srx_id, &intent.node_id);
     vk.verify_strict(&msg, &Signature::from_bytes(&intent.sig_ed25519))
         .map_err(|_| IdentityError::InvalidSignature("BindIntent signature invalid".to_owned()))
@@ -548,8 +563,7 @@ pub fn verify_vault_writer_sig(
             "writer DeviceCert lacks permission for this vault".to_owned(),
         ));
     }
-    let vk = VerifyingKey::from_bytes(&header.writer_node_id)
-        .map_err(|_| IdentityError::InvalidSignature("invalid writer_node_id".to_owned()))?;
+    let vk = parse_strong_verifying_key(&header.writer_node_id, "writer_node_id")?;
     let msg = vault_header_signing_bytes(header);
     vk.verify_strict(&msg, &Signature::from_bytes(&header.writer_sig))
         .map_err(|_| {
@@ -884,6 +898,11 @@ fn base32_decode_no_pad(input: &str) -> Result<Vec<u8>, IdentityError> {
             out.push(((buf >> bits) & 0xFF) as u8);
         }
     }
+    if bits >= 5 || (bits > 0 && (buf & ((1u32 << bits) - 1)) != 0) {
+        return Err(IdentityError::RecoveryKit(
+            "non-canonical trailing Base32 bits".to_owned(),
+        ));
+    }
     Ok(out)
 }
 
@@ -910,5 +929,35 @@ fn hex_nibble(b: u8) -> Result<u8, IdentityError> {
         _ => Err(IdentityError::InvalidInput(
             "expected lowercase hex character".to_owned(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod identity_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_all_zero_and_weak_small_order_ed25519_keys() {
+        assert!(parse_strong_verifying_key(&[0u8; 32], "test_key").is_err());
+        // Canonical Ed25519 small-order identity point (y = 1, x = 0).
+        let mut small_order = [0u8; 32];
+        small_order[0] = 1;
+        assert!(parse_strong_verifying_key(&small_order, "test_key").is_err());
+
+        let intent = BindIntent {
+            srx_id: [9u8; 32],
+            node_id: small_order,
+            sig_ed25519: [0u8; 64],
+        };
+        assert!(verify_bind_intent(&intent).is_err());
+    }
+
+    #[test]
+    fn base32_decode_rejects_non_canonical_trailing_bits() {
+        // 1 byte = 8 bits -> 2 Base32 chars (10 bits), bottom 2 bits must be 0.
+        // 0x00 encodes as "AA" (00000 00000); "AB" has trailing bit 1 set.
+        assert_eq!(base32_decode_no_pad("AA").ok(), Some(vec![0u8]));
+        assert!(base32_decode_no_pad("AB").is_err());
+        assert!(base32_decode_no_pad("A").is_err());
     }
 }
