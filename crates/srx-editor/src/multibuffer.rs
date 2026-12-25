@@ -18,6 +18,8 @@ pub const MAX_REPLACE_EDITS_PER_BUFFER: usize = 65_536;
 fn is_safe_display_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 1_024
+        && path.trim() == path
+        && !path.split(['/', '\\']).any(|seg| seg == "..")
         && !path.chars().any(|c| {
             c.is_control()
                 || matches!(
@@ -37,6 +39,7 @@ fn is_safe_display_path(path: &str) -> bool {
                         | '\u{FEFF}'
                         | '\u{FFA0}'
                         | '\u{FFF9}'..='\u{FFFB}'
+                        | '\u{E0000}'..='\u{E007F}'
                 )
         })
 }
@@ -220,19 +223,31 @@ impl MultiBuffer {
         &mut self,
         preview: &ReplacePreview,
     ) -> Result<ReplaceReport, BufferError> {
-        let mut by_buf: BTreeMap<BufferId, Vec<TextEdit>> = BTreeMap::new();
+        let mut by_buf: BTreeMap<BufferId, Vec<&ReplacePreviewItem>> = BTreeMap::new();
         for item in &preview.items {
-            by_buf
-                .entry(item.buffer_id)
-                .or_default()
-                .push(item.edit.clone());
+            by_buf.entry(item.buffer_id).or_default().push(item);
+        }
+        for (&buf_id, items) in &by_buf {
+            if items.len() > MAX_REPLACE_EDITS_PER_BUFFER {
+                return Err(BufferError::CorruptCheckpoint);
+            }
+            let Some(buf) = self.buffers.get(&buf_id) else {
+                continue;
+            };
+            for item in items {
+                let current = buf.slice_utf8(item.edit.range.clone())?;
+                if current != item.before {
+                    return Err(BufferError::CorruptCheckpoint);
+                }
+            }
         }
         let mut replacements = 0usize;
         let mut buffers_modified = 0usize;
-        for (buf_id, edits) in by_buf {
+        for (buf_id, items) in by_buf {
             let Some(buf) = self.buffers.get_mut(&buf_id) else {
                 continue;
             };
+            let edits: Vec<TextEdit> = items.into_iter().map(|i| i.edit.clone()).collect();
             let rev = buf.rev();
             replacements = replacements.saturating_add(edits.len());
             buf.apply_batch(rev, &edits)?;
@@ -436,12 +451,20 @@ impl MultiBuffer {
     ) -> Self {
         let mut mb = Self::new();
         for m in matches {
+            if !is_safe_display_path(&m.rel_path) {
+                continue;
+            }
             let Some(content) = files.get(&m.rel_path) else {
                 continue;
             };
             let buf_id = match mb.buffer_id_for_path(&m.rel_path) {
                 Some(id) => id,
-                None => mb.insert_buffer(&m.rel_path, RopeBuffer::from_str(content)),
+                None => {
+                    if mb.buffers.len() >= MAX_MULTIBUFFER_BUFFERS {
+                        continue;
+                    }
+                    mb.insert_buffer(&m.rel_path, RopeBuffer::from_str(content))
+                }
             };
             let total = mb.buffer(buf_id).map(|b| b.len_lines()).unwrap_or(0);
             let center = m.line.saturating_sub(1);
@@ -586,4 +609,74 @@ pub fn apply_preserve_case(matched: &str, replacement: &str) -> String {
         }
     }
     replacement.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_display_path_rejects_traversal_untrimmed_and_tag_chars() {
+        assert!(is_safe_display_path("src/lib.rs"));
+        assert!(!is_safe_display_path("../secret.rs"));
+        assert!(!is_safe_display_path("src\\..\\secret.rs"));
+        assert!(!is_safe_display_path(" src/lib.rs"));
+        assert!(!is_safe_display_path("src/lib.rs "));
+        assert!(!is_safe_display_path("src/\u{E0001}lib.rs"));
+    }
+
+    #[test]
+    fn build_from_search_matches_skips_unsafe_paths_and_caps_buffers() {
+        let mut files = BTreeMap::new();
+        let mut matches = Vec::new();
+        files.insert("../escape.rs".to_owned(), "hit\n".to_owned());
+        matches.push(WorkspaceSearchMatch {
+            rel_path: "../escape.rs".to_owned(),
+            line: 1,
+            range: ByteOffset(0)..ByteOffset(3),
+            preview: "hit".to_owned(),
+        });
+        for i in 0..(MAX_MULTIBUFFER_BUFFERS + 5) {
+            let path = format!("src/f{i}.rs");
+            files.insert(path.clone(), "hit\n".to_owned());
+            matches.push(WorkspaceSearchMatch {
+                rel_path: path,
+                line: 1,
+                range: ByteOffset(0)..ByteOffset(3),
+                preview: "hit".to_owned(),
+            });
+        }
+        let mb = MultiBuffer::build_from_search_matches(&matches, &files, 0);
+        assert!(mb.buffer_id_for_path("../escape.rs").is_none());
+        assert_eq!(mb.buffers.len(), MAX_MULTIBUFFER_BUFFERS);
+    }
+
+    #[test]
+    fn apply_replace_preview_rejects_stale_buffer_atomically() -> Result<(), BufferError> {
+        let mut mb = MultiBuffer::new();
+        let a = mb.insert_buffer("a.rs", RopeBuffer::from_str("foo = 1;"));
+        let b = mb.insert_buffer("b.rs", RopeBuffer::from_str("foo = 2;"));
+        let preview = mb.preview_replace_all("foo", "bar", ReplaceOptions::default());
+        assert_eq!(preview.items.len(), 2);
+
+        if let Some(buf_b) = mb.buffer_mut(b) {
+            let rev = buf_b.rev();
+            buf_b.apply_batch(
+                rev,
+                &[TextEdit {
+                    range: ByteOffset(0)..ByteOffset(3),
+                    replacement: "baz".to_owned(),
+                }],
+            )?;
+        }
+
+        let err = mb.apply_replace_preview(&preview);
+        assert!(matches!(err, Err(BufferError::CorruptCheckpoint)));
+        let text_a = mb
+            .buffer(a)
+            .ok_or(BufferError::CorruptCheckpoint)?
+            .slice_utf8(ByteOffset(0)..ByteOffset(8))?;
+        assert_eq!(text_a, "foo = 1;");
+        Ok(())
+    }
 }
