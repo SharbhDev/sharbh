@@ -144,7 +144,14 @@ fn sanitize_capsule_text(input: &str) -> String {
                 }
             }
             _ => {
-                if !ch.is_control() && !crate::repo_icon::is_bidi_control(ch) {
+                let invisible = matches!(
+                    ch,
+                    '\u{200B}'..='\u{200D}'
+                        | '\u{2060}'
+                        | '\u{FEFF}'
+                        | '\u{E0000}'..='\u{E007F}'
+                );
+                if !ch.is_control() && !crate::repo_icon::is_bidi_control(ch) && !invisible {
                     out.push(ch);
                 }
             }
@@ -209,6 +216,9 @@ fn contrast_ratio_lum(l1: f64, l2: f64) -> f64 {
 }
 
 pub(crate) fn solve_scrim_alpha_min_rgb(fg: Rgba8, pane: Rgba8, target_contrast: f64) -> f64 {
+    if !target_contrast.is_finite() || target_contrast <= 0.0 {
+        return 1.0;
+    }
     let fg_lum = linear_to_luminance([
         srgb_channel_to_linear(fg.r),
         srgb_channel_to_linear(fg.g),
@@ -295,5 +305,25 @@ mod zone1_scrim_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn non_positive_or_non_finite_scrim_target_fails_closed_opaque() {
+        let spec = spec_for(ThemeId::SharbhDark, false);
+        for bad in [0.0, -4.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(zone1_scrim_alpha_min(spec, bad), 1.0);
+        }
+    }
+
+    #[test]
+    fn safety_capsule_strips_zero_width_and_unicode_tag_invisibles() {
+        let line = format_safety_capsule_line(
+            "HIGH\u{200B}",
+            "!\u{FEFF}",
+            "msg\u{2060}\u{E0001}ok",
+            AnsiColor::Reset,
+            OutputCapability::NoColor,
+        );
+        assert_eq!(line, "[HIGH] ! msgok");
     }
 }
