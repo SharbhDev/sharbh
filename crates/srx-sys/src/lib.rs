@@ -30,7 +30,7 @@ pub(crate) const fn is_bidi_or_invisible(c: char) -> bool {
             | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
+            | '\u{2060}'..='\u{206F}'
             | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
@@ -39,8 +39,9 @@ pub(crate) const fn is_bidi_or_invisible(c: char) -> bool {
 }
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    "con", "conin$", "conout$", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5",
+    "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8",
+    "lpt9",
 ];
 
 pub(crate) fn is_windows_reserved_name(segment: &str) -> bool {
@@ -159,4 +160,43 @@ pub trait TarArchive: Send + Sync {
 /// Time-windowed filesystem event coalescer.
 pub trait EventCoalescer: Send + Sync {
     fn push_path(&mut self, rel_path: String, now_ns: i64) -> Vec<String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bidi_or_invisible_covers_deprecated_format_and_tag_chars() {
+        for ch in [
+            '\u{206A}',
+            '\u{206B}',
+            '\u{206C}',
+            '\u{206D}',
+            '\u{206E}',
+            '\u{206F}',
+            '\u{3164}',
+            '\u{E0001}',
+            '\u{E007F}',
+        ] {
+            assert!(
+                is_bidi_or_invisible(ch),
+                "expected blocked: U+{:04X}",
+                ch as u32
+            );
+        }
+        assert!(!is_bidi_or_invisible('a'));
+    }
+
+    #[test]
+    fn windows_reserved_names_include_console_devices() {
+        for seg in ["CONIN$", "conout$", "CONIN$.txt", "conout$.log", "NUL.txt"] {
+            assert!(
+                is_windows_reserved_name(seg),
+                "expected reserved Windows device name: {seg}"
+            );
+        }
+        assert!(!is_windows_reserved_name("console.txt"));
+        assert!(!is_windows_reserved_name("config.toml"));
+    }
 }
