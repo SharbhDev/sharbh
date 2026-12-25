@@ -5,9 +5,12 @@
 
 use crate::WasmError;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static STAGE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Maximum archive entries extracted from one extension tarball.
 pub const MAX_TAR_ENTRIES: usize = 256;
@@ -126,7 +129,11 @@ fn validate_tar_path(raw: &str) -> Result<String, WasmError> {
         if seg.is_empty() || seg == "." {
             continue;
         }
-        if seg == ".." || seg.ends_with('.') || seg.ends_with(' ') || is_windows_reserved_name(seg)
+        if seg == ".."
+            || seg.starts_with(' ')
+            || seg.ends_with('.')
+            || seg.ends_with(' ')
+            || is_windows_reserved_name(seg)
         {
             return Err(WasmError::InvalidModule(format!(
                 "forbidden path segment rejected in tar entry `{raw}`"
@@ -164,6 +171,11 @@ pub fn extract_extension_tar_confined(
         let header = &tar_bytes[offset..offset + TAR_BLOCK];
         offset += TAR_BLOCK;
         if header.iter().all(|&b| b == 0) {
+            if tar_bytes[offset..].iter().any(|&b| b != 0) {
+                return Err(WasmError::InvalidModule(
+                    "non-zero trailing data after tar EOF block".to_owned(),
+                ));
+            }
             saw_eof_block = true;
             break;
         }
@@ -246,17 +258,29 @@ pub fn extract_extension_tar_confined(
         offset += padded;
 
         let clean_path = validate_tar_path(&raw_path)?;
-        if typeflag == b'5' || clean_path.is_empty() {
+        if typeflag == b'5' {
             if !clean_path.is_empty() {
                 let lower_dir = clean_path.to_ascii_lowercase();
-                if seen_files_lower.contains(&lower_dir) {
-                    return Err(WasmError::InvalidModule(format!(
-                        "directory/file collision rejected in tar: `{clean_path}`"
-                    )));
+                let mut ancestor = String::new();
+                for seg in lower_dir.split('/') {
+                    if !ancestor.is_empty() {
+                        ancestor.push('/');
+                    }
+                    ancestor.push_str(seg);
+                    if seen_files_lower.contains(&ancestor) {
+                        return Err(WasmError::InvalidModule(format!(
+                            "directory/file collision rejected in tar: `{clean_path}`"
+                        )));
+                    }
+                    dir_prefixes_lower.insert(ancestor.clone());
                 }
-                dir_prefixes_lower.insert(lower_dir);
             }
             continue;
+        }
+        if clean_path.is_empty() {
+            return Err(WasmError::InvalidModule(format!(
+                "regular tar entry resolved to empty path: `{raw_path}`"
+            )));
         }
         total_bytes = total_bytes.saturating_add(size);
         if total_bytes > MAX_TAR_TOTAL_BYTES {
@@ -412,17 +436,21 @@ pub fn stage_extension_archive_to_dir(
                         )));
                     }
                 } else {
-                    fs::create_dir(&cursor).map_err(|e| {
+                    #[cfg(unix)]
+                    let mut builder = DirBuilder::new();
+                    #[cfg(not(unix))]
+                    let builder = DirBuilder::new();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::DirBuilderExt;
+                        builder.mode(0o700);
+                    }
+                    builder.create(&cursor).map_err(|e| {
                         WasmError::InvalidModule(format!(
                             "cannot create dir `{}`: {e}",
                             cursor.display()
                         ))
                     })?;
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = fs::set_permissions(&cursor, fs::Permissions::from_mode(0o700));
-                    }
                 }
             } else {
                 if let Ok(meta) = fs::symlink_metadata(&cursor)
@@ -433,29 +461,55 @@ pub fn stage_extension_archive_to_dir(
                         cursor.display()
                     )));
                 }
+                let parent = cursor.parent().ok_or_else(|| {
+                    WasmError::InvalidModule(format!(
+                        "missing parent directory for `{}`",
+                        cursor.display()
+                    ))
+                })?;
+                let seq = STAGE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                let tmp_path = parent.join(format!(".srx-stage-{}-{seq}.tmp", std::process::id()));
                 let mut opts = OpenOptions::new();
-                opts.write(true).create(true).truncate(true);
+                opts.write(true).create_new(true);
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::OpenOptionsExt;
                     opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK)
                         .mode(0o600);
                 }
-                let mut file = opts.open(&cursor).map_err(|e| {
-                    WasmError::InvalidModule(format!("cannot open `{}`: {e}", cursor.display()))
+                let mut file = opts.open(&tmp_path).map_err(|e| {
+                    WasmError::InvalidModule(format!(
+                        "cannot create staging temp `{}`: {e}",
+                        tmp_path.display()
+                    ))
                 })?;
                 let opened_meta = file.metadata().map_err(|e| {
-                    WasmError::InvalidModule(format!("cannot stat `{}`: {e}", cursor.display()))
+                    let _ = fs::remove_file(&tmp_path);
+                    WasmError::InvalidModule(format!("cannot stat `{}`: {e}", tmp_path.display()))
                 })?;
                 if !opened_meta.is_file() {
+                    let _ = fs::remove_file(&tmp_path);
                     return Err(WasmError::InvalidModule(format!(
                         "opened target is not a regular file: `{}`",
+                        tmp_path.display()
+                    )));
+                }
+                if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+                    drop(file);
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(WasmError::InvalidModule(format!(
+                        "cannot write `{}`: {e}",
                         cursor.display()
                     )));
                 }
-                file.write_all(bytes).map_err(|e| {
-                    WasmError::InvalidModule(format!("cannot write `{}`: {e}", cursor.display()))
-                })?;
+                drop(file);
+                if let Err(e) = fs::rename(&tmp_path, &cursor) {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(WasmError::InvalidModule(format!(
+                        "cannot atomically stage `{}`: {e}",
+                        cursor.display()
+                    )));
+                }
             }
         }
     }
@@ -492,4 +546,75 @@ pub fn build_test_tar(entries: &[(&str, u8, &[u8])]) -> Vec<u8> {
     }
     out.resize(out.len() + TAR_BLOCK * 2, 0);
     out
+}
+
+#[cfg(test)]
+mod archive_hardening_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn rejects_trailing_smuggled_data_after_eof_block() {
+        let mut tar = build_test_tar(&[("manifest.toml", b'0', b"name = \"demo\"\n")]);
+        let smuggled = build_test_tar(&[("evil.wasm", b'0', b"payload")]);
+        // Append smuggled entry after the first zero EOF block.
+        tar.truncate(tar.len() - TAR_BLOCK);
+        tar.extend_from_slice(&smuggled);
+        assert!(extract_extension_tar_confined(&tar).is_err());
+    }
+
+    #[test]
+    fn rejects_nested_dir_and_ancestor_file_collisions_and_empty_regular_paths() {
+        let dir_then_file = build_test_tar(&[("a/b", b'5', b""), ("a", b'0', b"x")]);
+        assert!(extract_extension_tar_confined(&dir_then_file).is_err());
+
+        let file_then_dir = build_test_tar(&[("a", b'0', b"x"), ("a/b", b'5', b"")]);
+        assert!(extract_extension_tar_confined(&file_then_dir).is_err());
+
+        let empty_regular = build_test_tar(&[("./", b'0', b"x")]);
+        assert!(extract_extension_tar_confined(&empty_regular).is_err());
+
+        let leading_space = build_test_tar(&[(" bad/file.wasm", b'0', b"x")]);
+        assert!(extract_extension_tar_confined(&leading_space).is_err());
+    }
+
+    #[test]
+    fn stage_extension_archive_writes_atomically_and_rejects_symlink_target() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-wasm-archive-stage-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let tar1 = build_test_tar(&[("sub/mod.wasm", b'0', b"v1")]);
+        assert!(stage_extension_archive_to_dir(&tar1, &dir).is_ok());
+        assert_eq!(
+            fs::read(dir.join("sub/mod.wasm")).ok(),
+            Some(b"v1".to_vec())
+        );
+
+        let tar2 = build_test_tar(&[("sub/mod.wasm", b'0', b"v2-updated")]);
+        assert!(stage_extension_archive_to_dir(&tar2, &dir).is_ok());
+        assert_eq!(
+            fs::read(dir.join("sub/mod.wasm")).ok(),
+            Some(b"v2-updated".to_vec())
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = dir.join("outside.txt");
+            let _ = fs::write(&outside, b"keep");
+            let link_target = dir.join("sub/linked.wasm");
+            let _ = symlink(&outside, &link_target);
+            let tar_link = build_test_tar(&[("sub/linked.wasm", b'0', b"overwrite")]);
+            assert!(stage_extension_archive_to_dir(&tar_link, &dir).is_err());
+            assert_eq!(fs::read(&outside).ok(), Some(b"keep".to_vec()));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
