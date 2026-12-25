@@ -362,6 +362,14 @@ pub fn parse_narrative_yaml(raw: &str) -> Result<NarrativeLedger, Vec<NarrativeE
             ));
             continue;
         }
+        if line.chars().any(is_forbidden_narrative_char) {
+            errs.push(NarrativeError::error(
+                line_no,
+                "NARRATIVE_INVISIBLE",
+                "Control, BiDi, or invisible Unicode characters are forbidden in brand/narrative.yaml.",
+            ));
+            continue;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
@@ -867,6 +875,48 @@ pub fn parse_narrative_yaml(raw: &str) -> Result<NarrativeLedger, Vec<NarrativeE
     })
 }
 
+fn is_forbidden_narrative_char(ch: char) -> bool {
+    (ch.is_control() && ch != '\r')
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn is_safe_cta_href(href: &str) -> bool {
+    let h = href.trim();
+    if h.is_empty() {
+        return true;
+    }
+    if h.chars()
+        .any(|c| c.is_whitespace() || is_forbidden_narrative_char(c))
+    {
+        return false;
+    }
+    h.starts_with('#') || h.starts_with('/') || h.starts_with("https://")
+}
+
+fn is_safe_https_url(url: &str) -> bool {
+    let u = url.trim();
+    u.starts_with("https://")
+        && u.len() > "https://".len()
+        && !u
+            .chars()
+            .any(|c| c.is_whitespace() || is_forbidden_narrative_char(c))
+}
+
 fn contains_word_ci(haystack: &str, needle: &str) -> bool {
     let lower_h = haystack.to_ascii_lowercase();
     let lower_n = needle.to_ascii_lowercase();
@@ -884,7 +934,8 @@ fn contains_word_ci(haystack: &str, needle: &str) -> bool {
         if before_ok && after_ok {
             return true;
         }
-        start = abs + 1;
+        let step = lower_h[abs..].chars().next().map_or(1, char::len_utf8);
+        start = abs + step;
     }
     false
 }
@@ -895,7 +946,7 @@ fn check_prose_field(field: &str, text: &str, banned: &[String], errs: &mut Vec<
         "you're", "they're", "that's",
     ];
     for c in CONTRACTIONS {
-        if text.to_ascii_lowercase().contains(c) {
+        if contains_word_ci(text, c) {
             errs.push(NarrativeError::error(
                 1,
                 "NARRATIVE_STYLE",
@@ -964,7 +1015,34 @@ pub fn validate_narrative(ledger: &NarrativeLedger, version: &str) -> Vec<Narrat
         ));
     }
 
+    for (field, href) in [
+        ("cta.pre_ga.primary_href", &ledger.cta.pre_ga.primary_href),
+        (
+            "cta.pre_ga.secondary_href",
+            &ledger.cta.pre_ga.secondary_href,
+        ),
+        ("cta.pre_ga.tertiary_href", &ledger.cta.pre_ga.tertiary_href),
+        ("cta.ga.primary_href", &ledger.cta.ga.primary_href),
+        ("cta.ga.secondary_href", &ledger.cta.ga.secondary_href),
+        ("cta.ga.tertiary_href", &ledger.cta.ga.tertiary_href),
+    ] {
+        if !is_safe_cta_href(href) {
+            errs.push(NarrativeError::error(
+                1,
+                "NARRATIVE_URL",
+                format!("Unsafe CTA href in {field}; must start with '#', '/', or 'https://'."),
+            ));
+        }
+    }
+
     for pillar in &ledger.proof_pillars {
+        if pillar.id.trim().is_empty() || pillar.title.trim().is_empty() {
+            errs.push(NarrativeError::error(
+                1,
+                "NARRATIVE_MISSING",
+                "proof_pillars items require non-empty id and title.",
+            ));
+        }
         match pillar.status.as_str() {
             "built_today" | "target_budget" => {}
             "measured" => {
@@ -1061,6 +1139,27 @@ pub fn validate_narrative(ledger: &NarrativeLedger, version: &str) -> Vec<Narrat
         );
     }
     for w in &ledger.trinity.wings {
+        if w.id.trim().is_empty() || w.name.trim().is_empty() {
+            errs.push(NarrativeError::error(
+                1,
+                "NARRATIVE_MISSING",
+                "trinity.wings items require non-empty id and name.",
+            ));
+        }
+        if !is_safe_https_url(&w.url) {
+            errs.push(NarrativeError::error(
+                1,
+                "NARRATIVE_URL",
+                format!("trinity.wings.{}.url must be a valid https:// URL.", w.id),
+            ));
+        }
+        if !w.repo.trim().is_empty() && !is_safe_https_url(&w.repo) {
+            errs.push(NarrativeError::error(
+                1,
+                "NARRATIVE_URL",
+                format!("trinity.wings.{}.repo must be a valid https:// URL.", w.id),
+            ));
+        }
         check_prose_field(
             &format!("trinity.wings.{}.blurb", w.id),
             &w.blurb,
@@ -1194,5 +1293,42 @@ lint_rules:
         };
         let errs = validate_narrative(&ledger, "0.0.1");
         assert!(errs.iter().any(|e| e.code == "NARRATIVE_SENTENCE_LEN"));
+    }
+
+    #[test]
+    fn contains_word_ci_handles_multibyte_utf8_and_contraction_boundaries() {
+        assert!(!contains_word_ci("a—b", "—"));
+        assert!(contains_word_ci("a—b — end", "—"));
+        assert!(!contains_word_ci("caféx", "café"));
+        assert!(contains_word_ci("caféx café", "café"));
+
+        let mut errs = Vec::new();
+        check_prose_field("test", "Split's checksum matches.", &[], &mut errs);
+        assert!(errs.is_empty());
+        check_prose_field("test", "It's a contraction.", &[], &mut errs);
+        assert!(errs.iter().any(|e| e.code == "NARRATIVE_STYLE"));
+    }
+
+    #[test]
+    fn rejects_invisible_chars_and_unsafe_cta_or_wing_urls() {
+        let with_tag = VALID_SAMPLE.replace("Sharbh", "Sharbh\u{E0061}");
+        let Err(parse_errs) = parse_narrative_yaml(&with_tag) else {
+            panic!("must reject Unicode Tag characters");
+        };
+        assert!(parse_errs.iter().any(|e| e.code == "NARRATIVE_INVISIBLE"));
+
+        let xss_cta = VALID_SAMPLE.replace("\"#verify-today\"", "\"javascript:alert(1)\"");
+        let Ok(ledger) = parse_narrative_yaml(&xss_cta) else {
+            panic!("must parse for validation");
+        };
+        let errs = validate_narrative(&ledger, "0.0.1");
+        assert!(errs.iter().any(|e| e.code == "NARRATIVE_URL"));
+
+        let bad_wing = VALID_SAMPLE.replace("\"https://sharbh.dev/\"", "\"javascript:evil()\"");
+        let Ok(ledger2) = parse_narrative_yaml(&bad_wing) else {
+            panic!("must parse for validation");
+        };
+        let errs2 = validate_narrative(&ledger2, "0.0.1");
+        assert!(errs2.iter().any(|e| e.code == "NARRATIVE_URL"));
     }
 }
