@@ -1,9 +1,7 @@
 //! Loopback-only `host-oauth` PKCE `S256` broker (`FF-118`).
 //! Keeps all OAuth state handling outside `srx-store` with zero HTTP deps in storage.
 
-use crate::{
-    RemoteError, base64url_encode_no_pad, is_bidi_or_invisible, sha256_bytes, validate_short_id,
-};
+use crate::{RemoteError, base64url_encode_no_pad, sha256_bytes, validate_short_id};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use subtle::ConstantTimeEq;
@@ -91,21 +89,24 @@ fn is_valid_s256_challenge(ch: &str) -> bool {
 }
 
 fn is_valid_provider_host(host: &str) -> bool {
-    !host.is_empty()
-        && host.len() <= 253
-        && !host.starts_with('-')
-        && !host.starts_with('.')
-        && !host.ends_with('.')
-        && !host.contains("..")
-        && !host.chars().any(|c| {
-            c.is_control()
-                || c.is_whitespace()
-                || is_bidi_or_invisible(c)
-                || matches!(
-                    c,
-                    '/' | '\\' | '@' | '?' | '#' | ':' | '%' | ';' | '<' | '>' | '"' | '\'' | '`'
-                )
-        })
+    if host.is_empty()
+        || host.len() > 253
+        || !host.is_ascii()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
 }
 
 /// Stateful loopback PKCE `S256` verifier enforcing single-use state and replay bounds.
@@ -134,6 +135,11 @@ impl HostOAuthBroker {
         provider_host: &str,
         now_secs: i64,
     ) -> Result<PkceSessionTicket, RemoteError> {
+        if now_secs < 0 {
+            return Err(RemoteError::InvalidInput(
+                "OAuth timestamp now_secs must be non-negative".to_owned(),
+            ));
+        }
         validate_short_id("state", state, 128)?;
         if !is_valid_s256_challenge(code_challenge) {
             return Err(RemoteError::InvalidInput(
@@ -181,6 +187,11 @@ impl HostOAuthBroker {
         code_verifier: &str,
         now_secs: i64,
     ) -> Result<String, RemoteError> {
+        if now_secs < 0 {
+            return Err(RemoteError::InvalidInput(
+                "OAuth timestamp now_secs must be non-negative".to_owned(),
+            ));
+        }
         validate_short_id("state", state, 128)?;
         if self.consumed.contains_key(state) {
             return Err(RemoteError::NonceReplayed);
@@ -209,5 +220,56 @@ impl HostOAuthBroker {
             return Err(RemoteError::PkceMismatch);
         }
         Ok(entry.provider_host)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    fn test_broker() -> Result<HostOAuthBroker, RemoteError> {
+        HostOAuthBroker::new(HostOAuthBrokerConfig {
+            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8443),
+            state_ttl_secs: 300,
+            max_pending_states: 16,
+        })
+    }
+
+    #[test]
+    fn rejects_non_ascii_homograph_invalid_dns_hosts_and_negative_timestamps()
+    -> Result<(), RemoteError> {
+        let mut broker = test_broker()?;
+        let verifier = "abcdefghijklmnopqrstuvwxyz0123456789-._~abc";
+        let challenge = compute_pkce_s256_challenge(verifier)?;
+
+        let too_long_label = format!("{}.example.com", "a".repeat(64));
+        for bad_host in [
+            "github.c\u{043E}m",
+            "bad-.example.com",
+            "-bad.example.com",
+            "auth.example-.com",
+            too_long_label.as_str(),
+        ] {
+            assert!(
+                broker
+                    .begin_session("state-1", &challenge, bad_host, 100)
+                    .is_err(),
+                "expected rejection for {bad_host}"
+            );
+        }
+
+        assert!(
+            broker
+                .begin_session("state-neg", &challenge, "auth.example.com", -1)
+                .is_err()
+        );
+        broker.begin_session("state-ok", &challenge, "auth.example.com", 100)?;
+        assert!(broker.complete_exchange("state-ok", verifier, -1).is_err());
+        assert_eq!(
+            broker.complete_exchange("state-ok", verifier, 150)?,
+            "auth.example.com"
+        );
+        Ok(())
     }
 }
