@@ -10,6 +10,46 @@ pub const MAX_SPLIT_DEPTH: usize = 8;
 pub const MAX_PANES: usize = 32;
 /// Maximum tabs retained inside one [`PaneGroup`].
 pub const MAX_TABS_PER_PANE: usize = 128;
+/// Minimum clamped dock panel size in pixels.
+pub const MIN_DOCK_SIZE_PX: u32 = 120;
+/// Maximum clamped dock panel size in pixels.
+pub const MAX_DOCK_SIZE_PX: u32 = 1_200;
+/// Maximum UTF-8 byte length retained for one tab display title.
+pub const MAX_TAB_TITLE_BYTES: usize = 256;
+
+fn is_forbidden_title_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn sanitize_tab_title(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_TAB_TITLE_BYTES));
+    for ch in raw.chars() {
+        if is_forbidden_title_char(ch) {
+            continue;
+        }
+        if out.len().saturating_add(ch.len_utf8()) > MAX_TAB_TITLE_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
 
 /// Split orientation between sibling panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,10 +108,17 @@ pub struct DockState {
 impl DockState {
     /// Creates a dock state with clamped initial size.
     pub const fn new(open: bool, active_panel: DockPanelKind, size_px: u32) -> Self {
+        let clamped = if size_px < MIN_DOCK_SIZE_PX {
+            MIN_DOCK_SIZE_PX
+        } else if size_px > MAX_DOCK_SIZE_PX {
+            MAX_DOCK_SIZE_PX
+        } else {
+            size_px
+        };
         Self {
             open,
             active_panel,
-            size_px,
+            size_px: clamped,
         }
     }
 
@@ -146,18 +193,22 @@ impl PaneGroup {
             return id;
         }
 
+        let clean_title = sanitize_tab_title(title);
+
         if preview
             && let Some(prev_pos) = self
                 .tabs
                 .iter()
                 .position(|t| t.preview && !t.pinned && !t.dirty)
         {
+            let replaced_id = self.tabs[prev_pos].id;
+            self.mru_history.retain(|&m| m != replaced_id);
             let id = *next_tab_id;
             *next_tab_id = next_tab_id.saturating_add(1);
             self.tabs[prev_pos] = EditorTabItem {
                 id,
                 rel_path: rel_path.to_owned(),
-                title: title.to_owned(),
+                title: clean_title,
                 dirty: false,
                 pinned: false,
                 preview: true,
@@ -168,11 +219,13 @@ impl PaneGroup {
             return id;
         }
 
-        if self.tabs.len() >= MAX_TABS_PER_PANE
-            && let Some(evict) = self.tabs.iter().position(|t| !t.pinned && !t.dirty)
-        {
-            let evicted_id = self.tabs.remove(evict).id;
-            self.mru_history.retain(|&m| m != evicted_id);
+        if self.tabs.len() >= MAX_TABS_PER_PANE {
+            if let Some(evict) = self.tabs.iter().position(|t| !t.pinned && !t.dirty) {
+                let evicted_id = self.tabs.remove(evict).id;
+                self.mru_history.retain(|&m| m != evicted_id);
+            } else {
+                return self.active().map_or(0, |t| t.id);
+            }
         }
 
         let id = *next_tab_id;
@@ -180,7 +233,7 @@ impl PaneGroup {
         self.tabs.push(EditorTabItem {
             id,
             rel_path: rel_path.to_owned(),
-            title: title.to_owned(),
+            title: clean_title,
             dirty: false,
             pinned: false,
             preview,
@@ -635,4 +688,59 @@ pub fn toggle_multi_select_tab(selected: &mut Vec<u64>, tab_id: u64, max_tabs: u
     }
     selected.push(tab_id);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dock_state_clamps_initial_size_and_sanitizes_tab_titles() {
+        let too_small = DockState::new(true, DockPanelKind::Project, 0);
+        assert_eq!(too_small.size_px, MIN_DOCK_SIZE_PX);
+        let too_big = DockState::new(true, DockPanelKind::Project, u32::MAX);
+        assert_eq!(too_big.size_px, MAX_DOCK_SIZE_PX);
+
+        let mut pane = PaneGroup::new(1);
+        let mut next_id = 1;
+        let _ = pane.open_tab(
+            &mut next_id,
+            "src/a.rs",
+            "a\x1b[31m\u{202E}\u{E0001}.rs",
+            false,
+            false,
+        );
+        let title = pane.active().map(|t| t.title.as_str()).unwrap_or("");
+        assert!(!title.contains('\x1b'));
+        assert!(!title.contains('\u{202E}'));
+        assert!(!title.contains('\u{E0001}'));
+    }
+
+    #[test]
+    fn preview_replacement_prunes_mru_and_pinned_pane_enforces_tab_cap() {
+        let mut pane = PaneGroup::new(1);
+        let mut next_id = 1;
+        let perm_id = pane.open_tab(&mut next_id, "src/main.rs", "main.rs", false, false);
+        let prev1 = pane.open_tab(&mut next_id, "src/p1.rs", "p1.rs", true, false);
+        let prev2 = pane.open_tab(&mut next_id, "src/p2.rs", "p2.rs", true, false);
+        assert!(!pane.mru_history.contains(&prev1));
+        assert_eq!(pane.active().map(|t| t.id), Some(prev2));
+        assert_eq!(pane.switch_mru(), Some(perm_id));
+
+        let mut capped = PaneGroup::new(2);
+        let mut cap_id = 1;
+        for i in 0..MAX_TABS_PER_PANE {
+            let tid = capped.open_tab(
+                &mut cap_id,
+                &format!("src/f{i}.rs"),
+                &format!("f{i}.rs"),
+                false,
+                false,
+            );
+            assert!(capped.toggle_pin(tid));
+        }
+        assert_eq!(capped.tabs.len(), MAX_TABS_PER_PANE);
+        let _ = capped.open_tab(&mut cap_id, "src/overflow.rs", "overflow.rs", false, false);
+        assert_eq!(capped.tabs.len(), MAX_TABS_PER_PANE);
+    }
 }
