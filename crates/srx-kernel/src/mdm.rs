@@ -309,9 +309,9 @@ fn read_confined_mdm_file(
                 meta.uid()
             )));
         }
-        if (meta.mode() & 0o022) != 0 {
+        if (meta.mode() & 0o6022) != 0 {
             return Err(KernelError::PolicyDenied(format!(
-                "{label} mode {:04o} must not be group or world writable",
+                "{label} mode {:04o} must not be setuid/setgid or group/world writable",
                 meta.mode() & 0o7777
             )));
         }
@@ -421,6 +421,11 @@ fn parse_ed25519_signature(raw: &[u8]) -> Result<Signature, KernelError> {
         })?;
         decode_hex_64(text.trim())?
     };
+    if sig_bytes == [0u8; 64] {
+        return Err(KernelError::PolicyDenied(
+            "org mdm all-zero ed25519 signature rejected".to_owned(),
+        ));
+    }
     Ok(Signature::from_bytes(&sig_bytes))
 }
 
@@ -445,7 +450,17 @@ impl MdmPolicyLoader for FsMdmPolicyLoader {
             return Ok(None);
         };
 
+        if self.sig_path.is_some() != self.pinned_verifying_key.is_some() {
+            return Err(KernelError::PolicyDenied(
+                "incomplete org mdm signature pin configuration".to_owned(),
+            ));
+        }
         if let (Some(sig_path), Some(pk_bytes)) = (&self.sig_path, &self.pinned_verifying_key) {
+            if sig_path == &self.path {
+                return Err(KernelError::PolicyDenied(
+                    "org mdm signature path must differ from policy path".to_owned(),
+                ));
+            }
             let Some(sig_raw) = read_confined_mdm_file(
                 sig_path,
                 self.required_uid,
@@ -467,6 +482,11 @@ impl MdmPolicyLoader for FsMdmPolicyLoader {
             let vk = VerifyingKey::from_bytes(pk_bytes).map_err(|e| {
                 KernelError::PolicyDenied(format!("invalid pinned org mdm verifying key: {e}"))
             })?;
+            if vk.is_weak() {
+                return Err(KernelError::PolicyDenied(
+                    "weak small-order org mdm verifying key rejected".to_owned(),
+                ));
+            }
             let mut msg = Vec::with_capacity(MDM_SIGNATURE_DOMAIN.len() + bytes.len());
             msg.extend_from_slice(MDM_SIGNATURE_DOMAIN);
             msg.extend_from_slice(&bytes);
@@ -490,5 +510,70 @@ impl MdmPolicyLoader for FsMdmPolicyLoader {
         }
         let _ = crate::to_jcs(&parsed)?;
         Ok(Some(raw))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_ed25519_signature_rejects_all_zero_raw_and_hex() {
+        assert!(parse_ed25519_signature(&[0u8; 64]).is_err());
+        assert!(parse_ed25519_signature("0".repeat(128).as_bytes()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_org_policy_rejects_weak_small_order_key_and_same_sig_path() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-kernel-mdm-unit-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .unwrap_or_else(|e| panic!("chmod dir: {e}"));
+        let canon = std::fs::canonicalize(&dir).unwrap_or_else(|e| panic!("canon: {e}"));
+        let uid = std::fs::symlink_metadata(&canon)
+            .unwrap_or_else(|e| panic!("stat dir: {e}"))
+            .uid();
+
+        let pol = canon.join("org-mdm.json");
+        let sig = canon.join("org-mdm.sig");
+        std::fs::write(&pol, br#"{"schema_version":1}"#)
+            .unwrap_or_else(|e| panic!("write pol: {e}"));
+        std::fs::write(&sig, [1u8; 64]).unwrap_or_else(|e| panic!("write sig: {e}"));
+        std::fs::set_permissions(&pol, std::fs::Permissions::from_mode(0o600))
+            .unwrap_or_else(|e| panic!("chmod pol: {e}"));
+        std::fs::set_permissions(&sig, std::fs::Permissions::from_mode(0o600))
+            .unwrap_or_else(|e| panic!("chmod sig: {e}"));
+
+        let mut weak_pk = [0u8; 32];
+        weak_pk[0] = 1;
+        let weak_loader = FsMdmPolicyLoader::new(&pol)
+            .with_required_uid(uid)
+            .with_ed25519_pin(&sig, weak_pk);
+        assert!(matches!(
+            weak_loader.load_org_policy(),
+            Err(KernelError::PolicyDenied(_))
+        ));
+
+        let sk = SigningKey::from_bytes(&[0x33u8; 32]);
+        let same_path_loader = FsMdmPolicyLoader::new(&pol)
+            .with_required_uid(uid)
+            .with_ed25519_pin(&pol, sk.verifying_key().to_bytes());
+        assert!(matches!(
+            same_path_loader.load_org_policy(),
+            Err(KernelError::PolicyDenied(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
