@@ -97,7 +97,10 @@ pub fn run_verify(
         set
     };
 
-    let cov_dir = repo_root.join("target/workflow-coverage");
+    let target_dir = repo_root.join("target");
+    ensure_regular_dir_not_symlink(&target_dir)?;
+    let cov_dir = target_dir.join("workflow-coverage");
+    ensure_regular_dir_not_symlink(&cov_dir)?;
     fs::create_dir_all(&cov_dir)
         .map_err(|e| format!("Cannot create {}: {e}", cov_dir.display()))?;
 
@@ -115,7 +118,17 @@ pub fn run_verify(
 
     for step in &run_steps {
         for rf in step.receipt_files {
-            let _ = fs::remove_file(cov_dir.join(rf));
+            let path = cov_dir.join(rf);
+            if let Ok(meta) = fs::symlink_metadata(&path)
+                && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+            {
+                return Err(format!(
+                    "[WF:receipt:{}:{rf}] refusing to remove symlink or non-regular file {}.",
+                    step.surface,
+                    path.display()
+                ));
+            }
+            let _ = fs::remove_file(&path);
         }
     }
 
@@ -161,10 +174,8 @@ pub fn run_verify(
                     .unwrap_or("")
                     .to_owned();
                 let status = val.get("status").and_then(|v| v.as_str()).unwrap_or("");
-                if status != "pass" {
-                    errors.push(format!(
-                        "[WF:{jid}:{surf}:{rid}] non-passing receipt status '{status}'."
-                    ));
+                if let Err(err) = validate_receipt_record(&jid, &surf, &rid, status) {
+                    errors.push(format!("[WF:receipt:{rf}:{}] {err}", idx + 1));
                 } else {
                     passed_receipts.insert((jid, surf, rid));
                 }
@@ -194,6 +205,10 @@ pub fn run_verify(
             match binding.maturity {
                 Maturity::Wired => {
                     let Some(tr) = &binding.test_ref else {
+                        errors.push(format!(
+                            "[WF:{}:{sname}:missing-test-ref] wired binding is missing required test_ref.",
+                            flow.id
+                        ));
                         continue;
                     };
                     checked += 1;
@@ -323,6 +338,30 @@ fn tail_lines(s: &str, max_lines: usize) -> String {
     lines[start..].join("\n")
 }
 
+fn ensure_regular_dir_not_symlink(path: &Path) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(format!(
+            "Refusing symlink or non-directory path {}.",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_receipt_record(jid: &str, surf: &str, rid: &str, status: &str) -> Result<(), String> {
+    if jid.trim().is_empty() || surf.trim().is_empty() || rid.trim().is_empty() {
+        return Err("receipt missing non-empty journey_id, surface, or receipt_id.".to_owned());
+    }
+    if status != "pass" {
+        return Err(format!(
+            "[WF:{jid}:{surf}:{rid}] non-passing receipt status '{status}'."
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -344,5 +383,34 @@ mod tests {
             MAX_STEP_TIMEOUT_SECS
         );
         assert_eq!(clamp_step_timeout_secs(Some(" 420 ")), 420);
+    }
+}
+
+#[cfg(test)]
+mod verify_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn validate_receipt_record_rejects_empty_identifiers_and_non_pass() {
+        assert!(validate_receipt_record("edit", "cli", "rcpt-1", "pass").is_ok());
+        assert!(validate_receipt_record("", "cli", "rcpt-1", "pass").is_err());
+        assert!(validate_receipt_record("edit", "  ", "rcpt-1", "pass").is_err());
+        assert!(validate_receipt_record("edit", "cli", "", "pass").is_err());
+        assert!(validate_receipt_record("edit", "cli", "rcpt-1", "fail").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_regular_dir_not_symlink_rejects_symlink_directory() -> Result<(), std::io::Error> {
+        let base = std::env::temp_dir().join(format!("srx-journeys-verify-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real = base.join("real");
+        let link = base.join("link");
+        fs::create_dir_all(&real)?;
+        std::os::unix::fs::symlink(&real, &link)?;
+        assert!(ensure_regular_dir_not_symlink(&real).is_ok());
+        assert!(ensure_regular_dir_not_symlink(&link).is_err());
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
     }
 }
