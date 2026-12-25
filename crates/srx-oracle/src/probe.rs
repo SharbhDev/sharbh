@@ -31,6 +31,8 @@ pub const MAX_PROBE_PROGRAM_BYTES: usize = 1_024;
 pub const MAX_PROBE_ARGS: usize = 256;
 /// Maximum byte length allowed for one probe argument.
 pub const MAX_PROBE_ARG_BYTES: usize = 16 * 1024;
+/// Maximum combined byte length across all probe arguments.
+pub const MAX_PROBE_TOTAL_ARG_BYTES: usize = 64 * 1024;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const STREAM_CHUNK_BYTES: usize = 16 * 1024;
@@ -152,8 +154,25 @@ impl HoldoutProbe for BoundedCommandProbe {
         view: &AuthorView,
     ) -> Result<ProbeRunOutcome, OracleError> {
         let safe_prog = crate::sanitize_oracle_text(&self.program, 128);
+        if self.timeout_ms == 0 || self.timeout_ms > MAX_PROBE_TIMEOUT_MS {
+            return Err(OracleError::IsolationCheckFailed {
+                reason: format!("probe timeout_ms must be between 1 and {MAX_PROBE_TIMEOUT_MS}"),
+            });
+        }
+        if !(MIN_PROBE_OUTPUT_BYTES..=MAX_PROBE_OUTPUT_BYTES).contains(&self.max_output_bytes) {
+            return Err(OracleError::IsolationCheckFailed {
+                reason: format!(
+                    "probe max_output_bytes must be between {MIN_PROBE_OUTPUT_BYTES} and {MAX_PROBE_OUTPUT_BYTES}"
+                ),
+            });
+        }
         if self.program.trim().is_empty()
+            || self.program.trim() != self.program
+            || self.program.starts_with('-')
             || self.program.len() > MAX_PROBE_PROGRAM_BYTES
+            || Path::new(&self.program)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
             || self
                 .program
                 .chars()
@@ -161,11 +180,28 @@ impl HoldoutProbe for BoundedCommandProbe {
         {
             return Err(OracleError::IsolationCheckFailed {
                 reason: format!(
-                    "probe program must be 1..={MAX_PROBE_PROGRAM_BYTES} bytes without control or invisible chars"
+                    "probe program must be a trimmed 1..={MAX_PROBE_PROGRAM_BYTES} byte path without leading '-', parent traversal, control, or invisible chars"
                 ),
             });
         }
+        #[cfg(unix)]
+        if (self.program.contains('/') || Path::new(&self.program).exists())
+            && let Ok(prog_meta) = std::fs::metadata(&self.program)
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if (prog_meta.permissions().mode() & 0o002) != 0 {
+                return Err(OracleError::IsolationCheckFailed {
+                    reason: format!("probe program '{safe_prog}' must not be world-writable"),
+                });
+            }
+        }
+        let total_arg_bytes = self
+            .args
+            .iter()
+            .try_fold(0usize, |acc, a| acc.checked_add(a.len()))
+            .unwrap_or(usize::MAX);
         if self.args.len() > MAX_PROBE_ARGS
+            || total_arg_bytes > MAX_PROBE_TOTAL_ARG_BYTES
             || self.args.iter().any(|a| {
                 a.len() > MAX_PROBE_ARG_BYTES
                     || a.contains('\0')
@@ -174,7 +210,7 @@ impl HoldoutProbe for BoundedCommandProbe {
         {
             return Err(OracleError::IsolationCheckFailed {
                 reason: format!(
-                    "probe args must be <= {MAX_PROBE_ARGS} entries of <= {MAX_PROBE_ARG_BYTES} bytes without NUL or invisible chars"
+                    "probe args must be <= {MAX_PROBE_ARGS} entries of <= {MAX_PROBE_ARG_BYTES} bytes (<= {MAX_PROBE_TOTAL_ARG_BYTES} total) without NUL or invisible chars"
                 ),
             });
         }
@@ -349,5 +385,69 @@ impl HoldoutProbe for BoundedCommandProbe {
                 summary,
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::EvalUtc;
+    use srx_proto::{Sha256Digest, Sha384Digest};
+
+    fn dummy_view() -> AuthorView {
+        AuthorView {
+            run_id: [1u8; 16],
+            task_id: "task-1".to_owned(),
+            candidate_bundle_sha256: Sha256Digest([2u8; 32]),
+            candidate_tree_sha384: Sha384Digest([3u8; 48]),
+            eval_utc: EvalUtc("2026-12-25T00:00:00Z".to_owned()),
+            requested_suite_id: "suite-1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn probe_rejects_untrimmed_leading_dash_parent_traversal_and_total_arg_overflow() {
+        let dir = std::env::temp_dir();
+        let view = dummy_view();
+        for bad_prog in [" /bin/true", "/bin/true ", "-v", "/usr/../bin/true"] {
+            let probe = BoundedCommandProbe::new(bad_prog.to_owned(), Vec::new());
+            assert!(
+                matches!(
+                    probe.run_probe(&dir, &view),
+                    Err(OracleError::IsolationCheckFailed { .. })
+                ),
+                "expected rejection for program {bad_prog:?}"
+            );
+        }
+
+        let big_args = vec!["a".repeat(MAX_PROBE_ARG_BYTES); 5];
+        let probe = BoundedCommandProbe::new("true".to_owned(), big_args);
+        assert!(matches!(
+            probe.run_probe(&dir, &view),
+            Err(OracleError::IsolationCheckFailed { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_rejects_world_writable_executable() -> Result<(), std::io::Error> {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-probe-ww-{nanos}"));
+        std::fs::create_dir_all(&dir)?;
+        let prog = dir.join("probe.sh");
+        std::fs::write(&prog, "#!/bin/sh\nexit 0\n")?;
+        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o777))?;
+
+        let probe = BoundedCommandProbe::new(prog.to_string_lossy().into_owned(), Vec::new());
+        let res = probe.run_probe(&dir, &dummy_view());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(res, Err(OracleError::IsolationCheckFailed { .. })));
+        Ok(())
     }
 }
