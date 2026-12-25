@@ -525,7 +525,11 @@ pub fn poll_into_ledger(
                 if let Ok(JsonValue::Array(releases)) = JsonValue::parse(&body)
                     && let Some(latest) = releases.first()
                 {
-                    let tag = latest.get_str("tag_name").unwrap_or("").to_owned();
+                    let tag: String =
+                        strip_unsafe_controls(latest.get_str("tag_name").unwrap_or("").trim())
+                            .chars()
+                            .take(128)
+                            .collect();
                     let rel_name = latest.get_str("name").unwrap_or(&tag);
                     let html_url_raw = latest.get_str("html_url").unwrap_or("");
                     let html_url = if is_safe_github_https_url(html_url_raw) {
@@ -903,23 +907,30 @@ fn gh_get(url: &str, etag: Option<&str>) -> HttpResponse {
     resp
 }
 
+fn split_earliest_http_header_block(raw: &str) -> Option<(&str, &str)> {
+    match (raw.find("\r\n\r\n"), raw.find("\n\n")) {
+        (Some(crlf), Some(lf)) if crlf <= lf => Some((&raw[..crlf], &raw[crlf + 4..])),
+        (Some(_), Some(lf)) => Some((&raw[..lf], &raw[lf + 2..])),
+        (Some(crlf), None) => Some((&raw[..crlf], &raw[crlf + 4..])),
+        (None, Some(lf)) => Some((&raw[..lf], &raw[lf + 2..])),
+        (None, None) => None,
+    }
+}
+
 fn parse_raw_http_response(raw: &str) -> HttpResponse {
     if raw.len() > MAX_HTTP_RESPONSE_BYTES {
         return HttpResponse::Error("HTTP response exceeded maximum size".to_owned());
     }
-    let sep = if raw.contains("\r\n\r\n") {
-        "\r\n\r\n"
-    } else if raw.contains("\n\n") {
-        "\n\n"
-    } else {
-        return HttpResponse::Error("malformed HTTP response".to_owned());
-    };
-    // Handle possible proxy/redirect header blocks by taking the last HTTP/ block.
+    // Handle possible proxy/redirect header blocks by taking the last HTTP/ block,
+    // picking the earliest header/body delimiter on each hop so CRLF inside a JSON body
+    // cannot split past an LF-delimited header block.
     let mut remainder = raw;
     let mut headers = "";
     let mut body = "";
     let mut hops = 0usize;
-    while let Some((h, b)) = remainder.split_once(sep) {
+    let mut found_sep = false;
+    while let Some((h, b)) = split_earliest_http_header_block(remainder) {
+        found_sep = true;
         if hops >= 10 {
             return HttpResponse::Error("too many HTTP header blocks".to_owned());
         }
@@ -933,6 +944,9 @@ fn parse_raw_http_response(raw: &str) -> HttpResponse {
             }
         }
         break;
+    }
+    if !found_sep {
+        return HttpResponse::Error("malformed HTTP response".to_owned());
     }
     let status_line = headers.lines().next().unwrap_or("");
     let status_code = status_line
@@ -1059,7 +1073,12 @@ fn git_log_range(dir: &Path, old_sha: &str, new_sha: &str) -> Vec<(String, Strin
     for line in text.lines() {
         let mut parts = line.splitn(3, '\x1f');
         if let (Some(sha), Some(date), Some(subj)) = (parts.next(), parts.next(), parts.next()) {
-            commits.push((sha.to_owned(), date.to_owned(), subj.trim().to_owned()));
+            let clean_sha = sha.trim();
+            if !is_valid_git_sha(clean_sha) {
+                continue;
+            }
+            let clean_date = strip_unsafe_controls(date).trim().to_owned();
+            commits.push((clean_sha.to_owned(), clean_date, subj.trim().to_owned()));
         }
     }
     commits
@@ -1198,6 +1217,18 @@ mod tests {
             parse_raw_http_response(&chained),
             HttpResponse::Error(_)
         ));
+
+        // LF-delimited headers must not be split inside a JSON body containing CRLF blank lines.
+        let lf_headers_crlf_body =
+            "HTTP/1.1 200 OK\nETag: \"real\"\n\n{\"note\":\"ETag: spoof\\r\\n\\r\\n\"}\r\n\r\ntail";
+        match parse_raw_http_response(lf_headers_crlf_body) {
+            HttpResponse::Ok { body, etag, .. } => {
+                assert_eq!(etag.as_deref(), Some("\"real\""));
+                assert!(body.starts_with("{\"note\""));
+                assert!(body.ends_with("tail"));
+            }
+            _ => panic!("expected Ok response with LF header boundary"),
+        }
     }
 
     #[test]
