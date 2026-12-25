@@ -159,8 +159,40 @@ fn is_non_reversible_scope(scope: &str, title: &str) -> bool {
     .any(|kw| lower.contains(kw))
 }
 
+fn is_invisible_or_bidi_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202F}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 fn is_destructive_voice_command(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
+    let mut normalized = String::with_capacity(text.len());
+    let mut last_space = false;
+    for ch in text.chars() {
+        if is_invisible_or_bidi_char(ch) {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !last_space {
+                normalized.push(' ');
+                last_space = true;
+            }
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        last_space = false;
+        for lc in ch.to_lowercase() {
+            normalized.push(lc);
+        }
+    }
     [
         "confirm delete",
         "force push",
@@ -173,7 +205,7 @@ fn is_destructive_voice_command(text: &str) -> bool {
         "git reset --hard",
     ]
     .iter()
-    .any(|kw| lower.contains(kw))
+    .any(|kw| normalized.contains(kw))
 }
 
 fn sanitize_session_title(raw: &str, max_chars: usize) -> String {
@@ -1582,11 +1614,23 @@ impl DaemonRuntime {
         let now_ns = SystemClock.now_ns();
         let did = parse_uuid16(&req.device_id, "device_id")?;
         let aid = parse_uuid16(&req.approval_id, "approval_id")?;
+        if req.nonce.trim().is_empty()
+            || req.nonce.len() > 128
+            || req.nonce.contains('|')
+            || req
+                .nonce
+                .chars()
+                .any(|c| c.is_control() || is_invisible_or_bidi_char(c))
+        {
+            return Err(DaemonError::BadRequest(
+                "approval nonce must be 1..=128 printable bytes without '|'".to_owned(),
+            ));
+        }
         let nonce_hash = sha256_bytes(req.nonce.as_bytes());
         let pubkey_bytes = hex_decode(&req.pubkey_hex)?;
         let sig_bytes = hex_decode(&req.signature_hex)?;
 
-        // Check device registration, revocation, and approval nonce freshness.
+        // Check device registration and revocation first (consume nonce only after signature verification).
         let device = {
             let db = self
                 .kernel_db
@@ -1601,14 +1645,6 @@ impl DaemonRuntime {
             if dev.revoked {
                 return Err(DaemonError::BadRequest(
                     "paired device is revoked".to_owned(),
-                ));
-            }
-            let fresh = db
-                .consume_approval_nonce(nonce_hash, aid, did, now_ns)
-                .map_err(|e| DaemonError::Store(e.to_string()))?;
-            if !fresh {
-                return Err(DaemonError::BadRequest(
-                    "replayed approval nonce".to_owned(),
                 ));
             }
             dev
@@ -1663,6 +1699,21 @@ impl DaemonRuntime {
                 )));
             }
         };
+
+        {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            let fresh = db
+                .consume_approval_nonce(nonce_hash, aid, did, now_ns)
+                .map_err(|e| DaemonError::Store(e.to_string()))?;
+            if !fresh {
+                return Err(DaemonError::BadRequest(
+                    "replayed approval nonce".to_owned(),
+                ));
+            }
+        }
 
         let approval = self.orch.approval_decide(&ApprovalDecideReq {
             approval_id: req.approval_id.clone(),
@@ -1799,12 +1850,28 @@ impl DaemonRuntime {
                     .ok_or_else(|| {
                         DaemonError::BadRequest("keyring_ref required (no raw keys)".to_owned())
                     })?;
-                if !ALLOWED_KEYRING_PREFIXES
+                let trimmed_ref = keyring_ref.trim();
+                let Some(rest) = ALLOWED_KEYRING_PREFIXES
                     .iter()
-                    .any(|pfx| keyring_ref.starts_with(pfx))
-                {
+                    .find_map(|pfx| trimmed_ref.strip_prefix(pfx))
+                else {
                     return Err(DaemonError::BadRequest(
                         "keyring_ref must use an OS backend prefix (keychain:, secret-service:, dpapi:, op:, aws:, vault:, env:)".to_owned(),
+                    ));
+                };
+                if rest.trim().is_empty()
+                    || trimmed_ref.len() > 256
+                    || keyring_ref
+                        .chars()
+                        .any(|c| c.is_control() || is_invisible_or_bidi_char(c))
+                    || matches!(
+                        LinearSecretMatcher::default().scan(trimmed_ref.as_bytes()),
+                        srx_policy::ScrubStatus::SecretFound { .. }
+                    )
+                {
+                    return Err(DaemonError::BadRequest(
+                        "keyring_ref must specify a non-empty non-secret backend reference"
+                            .to_owned(),
                     ));
                 }
                 let aid = *uuid::Uuid::now_v7().as_bytes();
@@ -1879,10 +1946,40 @@ impl DaemonRuntime {
         let mut machines: Vec<MachineRecord> = read_state_json(&path)?;
         match req.action.to_ascii_lowercase().as_str() {
             "add" => {
-                if req.label.trim().is_empty() || req.host.trim().is_empty() {
+                let label = req.label.trim();
+                let host = req.host.trim();
+                if label.is_empty()
+                    || host.is_empty()
+                    || label.len() > 96
+                    || host.len() > 255
+                    || req
+                        .label
+                        .chars()
+                        .any(|c| c.is_control() || is_invisible_or_bidi_char(c))
+                    || req.host.chars().any(|c| {
+                        c.is_control() || c.is_whitespace() || is_invisible_or_bidi_char(c)
+                    })
+                    || host.starts_with('-')
+                {
                     return Err(DaemonError::BadRequest(
-                        "machine label and host are required".to_owned(),
+                        "machine label and host must be valid, bounded, and not start with '-'"
+                            .to_owned(),
                     ));
+                }
+                if let Some(ref user) = req.user {
+                    let u = user.trim();
+                    if u.is_empty()
+                        || u.len() > 64
+                        || u.starts_with('-')
+                        || user.chars().any(|c| {
+                            c.is_control() || c.is_whitespace() || is_invisible_or_bidi_char(c)
+                        })
+                    {
+                        return Err(DaemonError::BadRequest(
+                            "machine user must be valid, bounded, and not start with '-'"
+                                .to_owned(),
+                        ));
+                    }
                 }
                 if !matches!(
                     req.transport.to_ascii_lowercase().as_str(),
@@ -1892,13 +1989,18 @@ impl DaemonRuntime {
                         "transport must be ssh, wsl, or relay".to_owned(),
                     ));
                 }
-                machines.retain(|m| m.label != req.label.trim());
+                machines.retain(|m| m.label != label);
+                if machines.len() >= 128 {
+                    return Err(DaemonError::BadRequest(
+                        "configured machine limit reached (128)".to_owned(),
+                    ));
+                }
                 machines.push(MachineRecord {
                     machine_id: uuid::Uuid::now_v7().to_string(),
-                    label: req.label.trim().to_owned(),
+                    label: label.to_owned(),
                     transport: req.transport.to_ascii_lowercase(),
-                    host: req.host.trim().to_owned(),
-                    user: req.user.clone(),
+                    host: host.to_owned(),
+                    user: req.user.as_deref().map(|u| u.trim().to_owned()),
                     verified: false,
                 });
             }
@@ -2419,6 +2521,140 @@ mod tests {
             rt.read_chat_cas(&digest).content,
             "[cas-payload-unavailable]"
         );
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn opencode_hardens_voice_auth_machine_and_signed_approval_nonce()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("srxd-oc-hard-{}", uuid::Uuid::now_v7()));
+        let ws = tmp.join("ws");
+        let st = tmp.join("state");
+        fs::create_dir_all(&ws).ok();
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(st, ws))?;
+
+        // Destructive voice commands with extra whitespace or zero-width chars are still blocked.
+        for bypass in [
+            "please force  push main",
+            "run rm\t-rf /",
+            "con\u{200B}firm delete now",
+            "confirm \u{200B}delete now",
+            "force\u{202E} push",
+        ] {
+            let v = rt.handle_voice_session(&VoiceSessionReq {
+                session_id: None,
+                action: "dictate".to_owned(),
+                transcript_utf8: Some(bypass.to_owned()),
+                audio_digest_hex: None,
+                confidence_bps: 9_900,
+            })?;
+            assert_eq!(v.status, "blocked", "expected block for {bypass:?}");
+        }
+
+        // Auth rejects empty keyring target and raw secrets prefixed with backend tag.
+        for bad_ref in [
+            "keychain:",
+            "keychain:   ",
+            "env:ghp_1234567890abcdef1234567890abcdef1234",
+            "keychain:openai\nwork",
+        ] {
+            assert!(
+                rt.handle_auth_provider(&AuthProviderReq {
+                    action: "login".to_owned(),
+                    provider_id: Some("openai".to_owned()),
+                    account_label: Some("work".to_owned()),
+                    keyring_ref: Some(bad_ref.to_owned()),
+                })
+                .is_err(),
+                "expected auth rejection for {bad_ref:?}"
+            );
+        }
+
+        // Machine manage rejects SSH flag injection in host or user.
+        assert!(
+            rt.handle_machine_manage(&MachineManageReq {
+                action: "add".to_owned(),
+                machine_id: None,
+                label: "badhost".to_owned(),
+                transport: "ssh".to_owned(),
+                host: "-oProxyCommand=id".to_owned(),
+                user: Some("dev".to_owned()),
+            })
+            .is_err()
+        );
+        assert!(
+            rt.handle_machine_manage(&MachineManageReq {
+                action: "add".to_owned(),
+                machine_id: None,
+                label: "baduser".to_owned(),
+                transport: "ssh".to_owned(),
+                host: "dev.example".to_owned(),
+                user: Some("-oPermitLocalCommand=yes".to_owned()),
+            })
+            .is_err()
+        );
+
+        // Invalid signature must not burn a valid nonce before legitimate signed approval arrives.
+        let sk = SigningKey::from_bytes(&[0x55; 32]);
+        let pk_hex = hex_encode(sk.verifying_key().as_bytes());
+        let pair = rt.orch.pair_create(&PairCreateReq {
+            surface: "ios".to_owned(),
+            ttl_secs: Some(60),
+        })?;
+        let ex = rt.handle_pair_exchange(&PairExchangeReq {
+            ticket_code: pair.ticket_code,
+            device_name: "Phone".to_owned(),
+            device_pubkey_hex: pk_hex.clone(),
+            push_token: None,
+            platform: "ios".to_owned(),
+        })?;
+        let appr = rt.orch.approval_create(None, "Read file", "fs:read")?;
+        // Delimiter in nonce rejected.
+        assert!(
+            rt.handle_approval_decide_signed(&ApprovalDecideSignedReq {
+                approval_id: appr.id.clone(),
+                allow: true,
+                actor: "ios".to_owned(),
+                device_id: ex.device_id.clone(),
+                nonce: "bad|nonce".to_owned(),
+                key_alg: "ed25519".to_owned(),
+                pubkey_hex: pk_hex.clone(),
+                signature_hex: "00".repeat(64),
+                biometric_verified: true,
+            })
+            .is_err()
+        );
+        // Bad signature with nonce-valid fails WITHOUT burning nonce-valid.
+        assert!(
+            rt.handle_approval_decide_signed(&ApprovalDecideSignedReq {
+                approval_id: appr.id.clone(),
+                allow: true,
+                actor: "ios".to_owned(),
+                device_id: ex.device_id.clone(),
+                nonce: "nonce-valid".to_owned(),
+                key_alg: "ed25519".to_owned(),
+                pubkey_hex: pk_hex.clone(),
+                signature_hex: "00".repeat(64),
+                biometric_verified: true,
+            })
+            .is_err()
+        );
+        let msg = canonical_approval_bytes(&appr.id, true, &ex.device_id, "nonce-valid");
+        let sig_hex = hex_encode(&sk.sign(&msg).to_bytes());
+        let ok = rt.handle_approval_decide_signed(&ApprovalDecideSignedReq {
+            approval_id: appr.id,
+            allow: true,
+            actor: "ios".to_owned(),
+            device_id: ex.device_id,
+            nonce: "nonce-valid".to_owned(),
+            key_alg: "ed25519".to_owned(),
+            pubkey_hex: pk_hex,
+            signature_hex: sig_hex,
+            biometric_verified: true,
+        })?;
+        assert!(ok.verified_signature);
 
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
