@@ -110,7 +110,9 @@ impl Sha256 {
     }
 
     pub fn update(&mut self, mut data: &[u8]) {
-        self.total_bits = self.total_bits.wrapping_add((data.len() as u64) * 8);
+        self.total_bits = self
+            .total_bits
+            .wrapping_add((data.len() as u64).wrapping_mul(8));
         if self.buf_len > 0 {
             let need = 64 - self.buf_len;
             if data.len() < need {
@@ -241,7 +243,7 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
     }
-    let mut file = opts.open(path)?;
+    let file = opts.open(path)?;
     let open_meta = file.metadata()?;
     if !open_meta.file_type().is_file() {
         return Err(io::Error::new(
@@ -259,10 +261,18 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
             ));
         }
     }
+    sha256_reader(file)
+}
+
+fn sha256_reader<R: Read>(mut reader: R) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
     loop {
-        let n = file.read(&mut buf)?;
+        let n = match reader.read(&mut buf) {
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
         if n == 0 {
             break;
         }
@@ -308,5 +318,44 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_reader_retries_eintr_and_matches_nist_vector() {
+        struct FlakyReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            interrupted: bool,
+        }
+
+        impl std::io::Read for FlakyReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "simulated EINTR",
+                    ));
+                }
+                let rem = &self.data[self.pos..];
+                if rem.is_empty() {
+                    return Ok(0);
+                }
+                let n = rem.len().min(buf.len()).min(2);
+                buf[..n].copy_from_slice(&rem[..n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        let reader = FlakyReader {
+            data: b"abc",
+            pos: 0,
+            interrupted: false,
+        };
+        assert_eq!(
+            super::sha256_reader(reader).ok().as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
     }
 }
