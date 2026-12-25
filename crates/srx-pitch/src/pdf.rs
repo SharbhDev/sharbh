@@ -51,6 +51,11 @@ pub fn build_pdf(loaded: &LoadedPitch) -> Result<Vec<u8>, PitchError> {
     let struct_root_id = add_obj(&mut objs, Vec::new());
 
     let total = loaded.deck.slides.len();
+    if total == 0 {
+        return Err(PitchError::InvalidSpec(
+            "cannot build PDF from empty slide deck".to_owned(),
+        ));
+    }
     let mut page_ids = Vec::with_capacity(total);
     let mut fig_ids = Vec::with_capacity(total);
 
@@ -117,7 +122,12 @@ pub fn build_pdf(loaded: &LoadedPitch) -> Result<Vec<u8>, PitchError> {
     let xref_offset = out.len();
     let _ = writeln!(out, "xref\n0 {}", objs.len() + 1);
     out.extend_from_slice(b"0000000000 65535 f \n");
-    for off in offsets.iter().skip(1) {
+    for &off in offsets.iter().skip(1) {
+        if off > 9_999_999_999 {
+            return Err(PitchError::BudgetExceeded(
+                "PDF object offset exceeds 10-digit xref limit".to_owned(),
+            ));
+        }
         let _ = writeln!(out, "{off:010} 00000 n ");
     }
     let _ = write!(
@@ -295,7 +305,11 @@ fn emit_svg_op(out: &mut String, op: SvgOp) {
             stroke_w,
             dashed,
         } => {
-            if fill.is_none() && stroke.is_none() {
+            if (fill.is_none() && stroke.is_none())
+                || ![x, y, w, h, rx, stroke_w].into_iter().all(f32::is_finite)
+                || w <= 0.0
+                || h <= 0.0
+            {
                 return;
             }
             let px = map_x(x);
@@ -344,7 +358,10 @@ fn emit_svg_op(out: &mut String, op: SvgOp) {
             stroke,
             stroke_w,
         } => {
-            if fill.is_none() && stroke.is_none() {
+            if (fill.is_none() && stroke.is_none())
+                || ![cx, cy, r, stroke_w].into_iter().all(f32::is_finite)
+                || r <= 0.0
+            {
                 return;
             }
             let px = map_x(cx);
@@ -414,6 +431,9 @@ fn emit_svg_op(out: &mut String, op: SvgOp) {
             stroke_w,
             dashed,
         } => {
+            if ![x1, y1, x2, y2, stroke_w].into_iter().all(f32::is_finite) {
+                return;
+            }
             if dashed {
                 let _ = writeln!(
                     out,
@@ -439,6 +459,13 @@ fn emit_svg_op(out: &mut String, op: SvgOp) {
             }
         }
         SvgOp::Polygon { points, fill } => {
+            if points.len() < 3
+                || !points
+                    .iter()
+                    .all(|&(px, py)| px.is_finite() && py.is_finite())
+            {
+                return;
+            }
             if let Some(&(fx, fy)) = points.first() {
                 let _ = write!(
                     out,
@@ -463,7 +490,7 @@ fn emit_svg_op(out: &mut String, op: SvgOp) {
             font_weight,
             text,
         } => {
-            if text.is_empty() {
+            if text.is_empty() || ![x, y, size].into_iter().all(f32::is_finite) || size <= 0.0 {
                 return;
             }
             let is_mono = font_family.to_ascii_lowercase().contains("mono");
@@ -563,9 +590,33 @@ fn draw_text(out: &mut String, font: &str, size: f32, x: f32, y: f32, rgb: &str,
     );
 }
 
+fn is_invisible_format_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 fn pdf_escape(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
+        if is_invisible_format_char(ch) {
+            continue;
+        }
         match ch {
             '·' => {
                 out.push_str("\\267");
@@ -583,6 +634,11 @@ fn pdf_escape(raw: &str) -> String {
                 out.push('*');
                 continue;
             }
+            '\r' | '\n' | '\t' | '\u{0085}' | '\u{2028}' | '\u{2029}' => {
+                out.push(' ');
+                continue;
+            }
+            c if c.is_control() => continue,
             _ => {}
         }
         let safe = if ch.is_ascii() { ch } else { ' ' };
@@ -590,7 +646,6 @@ fn pdf_escape(raw: &str) -> String {
             '(' => out.push_str("\\("),
             ')' => out.push_str("\\)"),
             '\\' => out.push_str("\\\\"),
-            c if c.is_ascii_control() => out.push(' '),
             c => out.push(c),
         }
     }
@@ -601,4 +656,65 @@ fn zlib_compress(data: &[u8]) -> Result<Vec<u8>, PitchError> {
     let mut enc = ZlibEncoder::new(Vec::new(), Compression::new(6));
     enc.write_all(data)?;
     Ok(enc.finish()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emit_svg_op_skips_non_finite_and_degenerate_geometry() {
+        let mut out = String::new();
+        emit_svg_op(
+            &mut out,
+            SvgOp::Rect {
+                x: f32::NAN,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0,
+                rx: 0.0,
+                fill: Some([255, 255, 255, 255]),
+                stroke: None,
+                stroke_w: 1.0,
+                dashed: false,
+            },
+        );
+        emit_svg_op(
+            &mut out,
+            SvgOp::Circle {
+                cx: 10.0,
+                cy: 10.0,
+                r: -5.0,
+                fill: Some([255, 255, 255, 255]),
+                stroke: None,
+                stroke_w: 1.0,
+            },
+        );
+        emit_svg_op(
+            &mut out,
+            SvgOp::Line {
+                x1: 0.0,
+                y1: f32::INFINITY,
+                x2: 10.0,
+                y2: 10.0,
+                stroke: [255, 255, 255, 255],
+                stroke_w: 1.0,
+                dashed: false,
+            },
+        );
+        emit_svg_op(
+            &mut out,
+            SvgOp::Polygon {
+                points: vec![(0.0, 0.0), (10.0, 10.0)],
+                fill: [255, 255, 255, 255],
+            },
+        );
+        assert!(out.is_empty(), "expected empty stream, got: {out}");
+    }
+
+    #[test]
+    fn pdf_escape_strips_invisibles_and_controls_and_escapes_parens() {
+        let escaped = pdf_escape("A(b)\\c\0\u{202E}\u{E0001}\u{2028}d");
+        assert_eq!(escaped, "A\\(b\\)\\\\c d");
+    }
 }
