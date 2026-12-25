@@ -242,49 +242,114 @@ fn find_pem_end(bytes: &[u8], start: usize) -> usize {
     bytes.len()
 }
 
+fn strip_ansi_and_invisibles(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    for next in chars.by_ref() {
+                        if !('\x20'..='\x2F').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => {
+                if !crate::is_invisible_format(ch) {
+                    out.push(ch);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn has_ansi_or_invisible(text: &str) -> bool {
+    text.bytes().any(|b| b == 0x1b)
+        || text.chars().any(|c| {
+            crate::is_invisible_format(c)
+                || matches!(
+                    c,
+                    '\u{0090}' | '\u{0098}' | '\u{009B}' | '\u{009D}' | '\u{009E}' | '\u{009F}'
+                )
+        })
+}
+
 impl SecretMatcher for LinearSecretMatcher {
     fn scan(&self, bytes: &[u8]) -> ScrubStatus {
         let raw = self.scan_raw(bytes);
-        if bytes.iter().any(|&b| b >= 0x80)
-            && let Ok(text) = std::str::from_utf8(bytes)
-            && text.chars().any(crate::is_invisible_format)
-        {
-            let clean: String = text
-                .chars()
-                .filter(|c| !crate::is_invisible_format(*c))
-                .collect();
-            let stripped = self.scan_raw(clean.as_bytes());
-            return match (raw, stripped) {
-                (
-                    ScrubStatus::SecretFound { match_count: a },
-                    ScrubStatus::SecretFound { match_count: b },
-                ) => ScrubStatus::SecretFound {
-                    match_count: a.max(b),
-                },
-                (ScrubStatus::SecretFound { match_count }, ScrubStatus::Clean)
-                | (ScrubStatus::Clean, ScrubStatus::SecretFound { match_count }) => {
-                    ScrubStatus::SecretFound { match_count }
-                }
-                (ScrubStatus::Clean, ScrubStatus::Clean) => ScrubStatus::Clean,
-            };
+        if bytes.iter().any(|&b| b == 0x1b || b >= 0x80) {
+            let text = String::from_utf8_lossy(bytes);
+            if has_ansi_or_invisible(&text) {
+                let clean = strip_ansi_and_invisibles(&text);
+                let stripped = self.scan_raw(clean.as_bytes());
+                return match (raw, stripped) {
+                    (
+                        ScrubStatus::SecretFound { match_count: a },
+                        ScrubStatus::SecretFound { match_count: b },
+                    ) => ScrubStatus::SecretFound {
+                        match_count: a.max(b),
+                    },
+                    (ScrubStatus::SecretFound { match_count }, ScrubStatus::Clean)
+                    | (ScrubStatus::Clean, ScrubStatus::SecretFound { match_count }) => {
+                        ScrubStatus::SecretFound { match_count }
+                    }
+                    (ScrubStatus::Clean, ScrubStatus::Clean) => ScrubStatus::Clean,
+                };
+            }
         }
         raw
     }
 
     fn redact(&self, input: &str) -> (String, u32) {
-        if !input.chars().any(crate::is_invisible_format) {
+        if !has_ansi_or_invisible(input) {
             return self.redact_raw(input);
         }
         let (raw_out, raw_count) = self.redact_raw(input);
-        let stripped: String = input
-            .chars()
-            .filter(|c| !crate::is_invisible_format(*c))
-            .collect();
+        let stripped = strip_ansi_and_invisibles(input);
         let (stripped_out, stripped_count) = self.redact_raw(&stripped);
-        let raw_out_stripped: String = raw_out
-            .chars()
-            .filter(|c| !crate::is_invisible_format(*c))
-            .collect();
+        let raw_out_stripped = strip_ansi_and_invisibles(&raw_out);
         if stripped_count > raw_count || (stripped_count > 0 && raw_out_stripped != stripped_out) {
             (stripped_out, stripped_count)
         } else {
@@ -441,5 +506,35 @@ mod tests {
         let (clean, hits) = redact_json_value(&matcher, &deep);
         assert_eq!(hits, 1);
         assert!(clean.to_string().contains("[REDACTED:MAX_DEPTH]"));
+    }
+
+    #[test]
+    fn catches_ansi_split_and_invalid_utf8_prefixed_obfuscated_secrets() {
+        let matcher = LinearSecretMatcher::new();
+        let ansi_split = "tok ghp_\x1b[31m1234567890abcdefghij1234567890123456\x1b[0m";
+        assert_eq!(
+            matcher.scan(ansi_split.as_bytes()),
+            ScrubStatus::SecretFound { match_count: 1 }
+        );
+        let (redacted, count) = matcher.redact(ansi_split);
+        assert_eq!(count, 1);
+        assert!(!redacted.contains("ghp_1234567890"));
+        assert!(redacted.contains(REDACTION_TOKEN));
+
+        // Invalid UTF-8 prefix must not disable invisible-char obfuscation scanning.
+        let mut invalid_utf8 = vec![0xFFu8];
+        invalid_utf8
+            .extend_from_slice("ghp_\u{200B}1234567890abcdefghij1234567890123456".as_bytes());
+        assert_eq!(
+            matcher.scan(&invalid_utf8),
+            ScrubStatus::SecretFound { match_count: 1 }
+        );
+
+        // Benign ANSI styling without hidden secrets is preserved verbatim.
+        let benign_ansi = "\x1b[32mbuild passed\x1b[0m";
+        assert_eq!(matcher.scan(benign_ansi.as_bytes()), ScrubStatus::Clean);
+        let (kept, zero) = matcher.redact(benign_ansi);
+        assert_eq!(zero, 0);
+        assert_eq!(kept, benign_ansi);
     }
 }
