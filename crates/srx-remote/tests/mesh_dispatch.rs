@@ -761,9 +761,10 @@ fn pax_record(kv_with_nl: &str) -> Vec<u8> {
 #[test]
 fn deterministic_tar_hardening_rejects_utf8_panic_pax_smuggling_prefix_collisions_eof_and_toctou()
 -> Result<(), String> {
+    #[cfg(unix)]
+    use srx_remote::MAX_ARCHIVE_DIR_DEPTH;
     use srx_remote::{
-        MAX_ARCHIVE_DIR_DEPTH, MAX_ARCHIVE_REL_PATH_BYTES, MAX_ARCHIVE_SEGMENT_BYTES,
-        validate_archive_rel_path,
+        MAX_ARCHIVE_REL_PATH_BYTES, MAX_ARCHIVE_SEGMENT_BYTES, validate_archive_rel_path,
     };
 
     let caps = TransferCaps::default();
