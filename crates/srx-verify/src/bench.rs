@@ -864,20 +864,86 @@ pub struct UnsafeSafetyAuditReport {
     pub findings: Vec<UnsafeSafetyAuditFinding>,
 }
 
+fn is_unsafe_advisory_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn sanitize_advisory_line(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\x1b' {
+            i += 1;
+            if i < chars.len() && chars[i] == '[' {
+                i += 1;
+                while i < chars.len() {
+                    let b = chars[i];
+                    i += 1;
+                    if ('@'..='~').contains(&b) {
+                        break;
+                    }
+                }
+            } else if i < chars.len() && chars[i] == ']' {
+                i += 1;
+                while i < chars.len() {
+                    if chars[i] == '\x07' {
+                        i += 1;
+                        break;
+                    }
+                    if chars[i] == '\x1b' && i + 1 < chars.len() && chars[i + 1] == '\\' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+            } else if i < chars.len() {
+                i += 1;
+            }
+            continue;
+        }
+        if is_unsafe_advisory_char(ch) {
+            i += 1;
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out.trim().to_owned()
+}
+
 /// Extracts bounded advisory Tree Borrows lines from Miri stderr output (`V-TEST-10`).
 pub fn extract_tree_borrows_advisories(stderr: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in stderr.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+        let mut capped = sanitize_advisory_line(line);
+        if capped.is_empty() {
             continue;
         }
-        let lower = trimmed.to_ascii_lowercase();
+        let lower = capped.to_ascii_lowercase();
         if lower.contains("undefined behavior")
             || lower.contains("tree borrows")
             || lower.contains("warning:")
         {
-            let mut capped = trimmed.to_owned();
             if capped.len() > MAX_TREE_BORROWS_LINE_BYTES {
                 let mut cut = MAX_TREE_BORROWS_LINE_BYTES;
                 while cut > 0 && !capped.is_char_boundary(cut) {
@@ -916,6 +982,15 @@ fn strip_code_strings_and_comment(line: &str) -> String {
         if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
             break;
         }
+        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i = (i + 2).min(chars.len());
+            out.push(' ');
+            continue;
+        }
         if ch == '"' {
             in_str = true;
             i += 1;
@@ -927,28 +1002,67 @@ fn strip_code_strings_and_comment(line: &str) -> String {
     out
 }
 
+fn is_ident_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_'
+}
+
 fn is_unsafe_site(line: &str) -> bool {
     let trimmed = line.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with("//")
-        || trimmed.starts_with("/*")
-        || trimmed.starts_with('*')
-        || trimmed.starts_with("#[")
-        || trimmed.starts_with("#![")
-    {
+    if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('*') {
         return false;
     }
     let code = strip_code_strings_and_comment(trimmed);
     let c = code.trim();
-    c.contains("unsafe {")
-        || c.starts_with("unsafe fn ")
-        || c.starts_with("pub unsafe fn ")
-        || c.starts_with("pub(crate) unsafe fn ")
-        || c.starts_with("unsafe extern ")
-        || c.starts_with("pub unsafe extern ")
-        || c.starts_with("unsafe impl ")
-        || c.starts_with("unsafe trait ")
-        || c.contains(" unsafe {")
+    if c.is_empty() {
+        return false;
+    }
+    if c.starts_with("#[") || c.starts_with("#![") {
+        return false;
+    }
+    let bytes = c.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if is_ident_char(bytes[i] as char) {
+            let start = i;
+            while i < bytes.len() && is_ident_char(bytes[i] as char) {
+                i += 1;
+            }
+            if &c[start..i] == "unsafe" {
+                let mut j = i;
+                while j < bytes.len() && (bytes[j] as char).is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'{' {
+                    return true;
+                }
+                let prev_non_ws = c[..start].trim_end().as_bytes().last().copied();
+                if matches!(prev_non_ws, Some(b':' | b'=' | b'(' | b',' | b'<' | b'>')) {
+                    continue;
+                }
+                let kw_start = j;
+                while j < bytes.len() && is_ident_char(bytes[j] as char) {
+                    j += 1;
+                }
+                let kw = &c[kw_start..j];
+                if kw == "fn" {
+                    let after_fn = c[j..].trim_start();
+                    if !after_fn.starts_with('(') {
+                        return true;
+                    }
+                } else if kw == "extern" {
+                    let after_extern = c[j..].trim_start();
+                    if !after_extern.contains("fn(") && !after_extern.contains("fn (") {
+                        return true;
+                    }
+                } else if matches!(kw, "impl" | "trait" | "static") {
+                    return true;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
 }
 
 fn has_preceding_safety_contract(lines: &[&str], idx: usize) -> bool {
@@ -958,8 +1072,14 @@ fn has_preceding_safety_contract(lines: &[&str], idx: usize) -> bool {
         cur -= 1;
         steps += 1;
         let trimmed = lines[cur].trim();
+        let is_comment =
+            trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*');
         let lower = trimmed.to_ascii_lowercase();
-        if lower.contains("safety:") || lower.contains("# safety") || lower.contains("/* safety:") {
+        if is_comment
+            && (lower.contains("safety:")
+                || lower.contains("# safety")
+                || lower.contains("/* safety:"))
+        {
             return true;
         }
         if trimmed.is_empty()
@@ -1058,5 +1178,45 @@ mod morph_budget_tests {
             AdemarkBudget::for_display_refresh(360_000).max_typing_lag_p95_ms,
             5
         );
+    }
+
+    #[test]
+    fn audit_unsafe_leaf_catches_compact_blocks_and_visibility_variants_without_fp() {
+        let src = r#"
+pub(super) unsafe fn raw_a() {}
+pub const unsafe fn raw_b() {}
+fn compact() { unsafe{ let _ = 1; } }
+fn block_comment() { /* note */ unsafe { let _ = 2; } }
+type Cb = unsafe extern "C" fn();
+fn fp_type() { let _f: unsafe fn() = todo!(); }
+fn benign_name() { let unsafe_sites_checked = 0; let _ = unsafe_sites_checked; }
+"#;
+        let rep = audit_unsafe_leaf_safety_comments("srx-sandbox-sys", &[("src/lib.rs", src)]);
+        assert_eq!(rep.unsafe_sites_checked, 4);
+        assert_eq!(rep.findings.len(), 4);
+        assert!(
+            rep.findings
+                .iter()
+                .all(|f| f.rule_id == "UNSAFE-MISSING-SAFETY-COMMENT")
+        );
+    }
+
+    #[test]
+    fn audit_unsafe_leaf_rejects_non_comment_safety_spoofing() {
+        let spoofed = "let safety: u32 = 1;
+let _ = unsafe { safety };
+";
+        let rep = audit_unsafe_leaf_safety_comments("srx-sandbox-sys", &[("src/lib.rs", spoofed)]);
+        assert_eq!(rep.unsafe_sites_checked, 1);
+        assert_eq!(rep.findings.len(), 1);
+        assert_eq!(rep.findings[0].rule_id, "UNSAFE-MISSING-SAFETY-COMMENT");
+    }
+
+    #[test]
+    fn extract_tree_borrows_advisories_strips_ansi_and_unicode_tags() {
+        let raw = "\x1b[31merror: Undefined Behavior\x1b[0m in \u{E0061}Tree Borrows\u{202E}\n";
+        let lines = extract_tree_borrows_advisories(raw);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0], "error: Undefined Behavior in Tree Borrows");
     }
 }
