@@ -28,11 +28,37 @@ pub const MAX_PTY_TOTAL_ARG_BYTES: usize = 64 * 1024;
 /// Maximum byte length accepted per `CMD_SESSION_WRITE` call (`1 MiB`).
 pub const MAX_PTY_WRITE_BYTES: usize = 1024 * 1024;
 
-fn is_bidi_override(c: char) -> bool {
+fn is_invisible_format(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
+}
+
+fn validate_session_id(session_id: &str) -> Result<(), DaemonError> {
+    if session_id.is_empty()
+        || session_id.len() > 128
+        || !session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(DaemonError::BadRequest(
+            "session_id must be 1..=128 ASCII identifier characters".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -120,21 +146,41 @@ impl LivePtyManager {
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned()));
         if program.trim().is_empty()
+            || program.trim() != program
             || program.len() > MAX_PTY_PROGRAM_BYTES
             || program
                 .chars()
-                .any(|c| c.is_control() || is_bidi_override(c))
+                .any(|c| c.is_control() || is_invisible_format(c))
         {
             return Err(DaemonError::BadRequest(
-                "program must be non-empty, <= 4096 bytes, and free of control/BiDi characters"
+                "program must be non-empty, <= 4096 bytes, and free of control/invisible characters"
                     .to_owned(),
             ));
         }
-        if cwd.len() > MAX_PTY_CWD_BYTES
-            || cwd.chars().any(|c| c.is_control() || is_bidi_override(c))
+        if cwd.trim().is_empty()
+            || cwd.len() > MAX_PTY_CWD_BYTES
+            || std::path::Path::new(&cwd)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            || cwd
+                .chars()
+                .any(|c| c.is_control() || is_invisible_format(c))
         {
             return Err(DaemonError::BadRequest(
-                "cwd must be <= 4096 bytes and free of control/BiDi characters".to_owned(),
+                "cwd must be non-empty, <= 4096 bytes, and free of traversal/control/invisible chars"
+                    .to_owned(),
+            ));
+        }
+        if let Some(ref wt_id) = req.worktree_id
+            && (wt_id.is_empty()
+                || wt_id.len() > 128
+                || wt_id.trim() != wt_id
+                || wt_id
+                    .chars()
+                    .any(|c| c.is_control() || is_invisible_format(c)))
+        {
+            return Err(DaemonError::BadRequest(
+                "worktree_id must be 1..=128 clean characters".to_owned(),
             ));
         }
         if req.args.len() > MAX_PTY_ARGS {
@@ -301,11 +347,7 @@ impl LivePtyManager {
 
     /// Writes UTF-8 bytes to a live PTY session's master input descriptor.
     pub fn write(&self, req: &SessionWriteReq) -> Result<(), DaemonError> {
-        if req.session_id.is_empty() {
-            return Err(DaemonError::BadRequest(
-                "session_id cannot be empty".to_owned(),
-            ));
-        }
+        validate_session_id(&req.session_id)?;
         if req.data_utf8.len() > MAX_PTY_WRITE_BYTES {
             return Err(DaemonError::BadRequest(format!(
                 "write payload exceeds {MAX_PTY_WRITE_BYTES} bytes"
@@ -339,6 +381,7 @@ impl LivePtyManager {
 
     /// Reads sequenced output chunks produced at or after `req.after_seq`.
     pub fn read(&self, req: &SessionReadReq) -> Result<SessionReadResp, DaemonError> {
+        validate_session_id(&req.session_id)?;
         let guard = self.sessions.lock().map_err(|_| lock_err())?;
         let entry = guard.get(&req.session_id).ok_or_else(|| {
             DaemonError::BadRequest(format!("session not found: {}", req.session_id))
@@ -360,6 +403,7 @@ impl LivePtyManager {
 
     /// Resizes a live PTY session window (`TIOCSWINSZ`).
     pub fn resize(&self, req: &SessionResizeReq) -> Result<(), DaemonError> {
+        validate_session_id(&req.session_id)?;
         #[cfg(unix)]
         {
             let cols = req.cols.clamp(20, 400);
@@ -393,6 +437,7 @@ impl LivePtyManager {
 
     /// Terminates a live PTY process group and removes it from the registry.
     pub fn kill(&self, req: &SessionKillReq) -> Result<(), DaemonError> {
+        validate_session_id(&req.session_id)?;
         #[cfg(unix)]
         {
             let entry = {
@@ -428,4 +473,61 @@ impl LivePtyManager {
 
 fn lock_err() -> DaemonError {
     DaemonError::Io("pty manager mutex poisoned".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invisible_program_traversal_cwd_bad_worktree_and_ansi_session_id() {
+        let mgr = LivePtyManager::new();
+
+        let bad_prog = SessionSpawnReq {
+            worktree_id: None,
+            cwd: Some("/tmp".to_owned()),
+            program: Some("/bin/sh\u{200B}".to_owned()),
+            args: Vec::new(),
+            cols: None,
+            rows: None,
+        };
+        assert!(matches!(
+            mgr.spawn(&bad_prog, "/tmp"),
+            Err(DaemonError::BadRequest(_))
+        ));
+
+        let bad_cwd = SessionSpawnReq {
+            worktree_id: None,
+            cwd: Some("/tmp/../etc".to_owned()),
+            program: Some("/bin/sh".to_owned()),
+            args: Vec::new(),
+            cols: None,
+            rows: None,
+        };
+        assert!(matches!(
+            mgr.spawn(&bad_cwd, "/tmp"),
+            Err(DaemonError::BadRequest(_))
+        ));
+
+        let bad_wt = SessionSpawnReq {
+            worktree_id: Some("wt\u{202E}1".to_owned()),
+            cwd: Some("/tmp".to_owned()),
+            program: Some("/bin/sh".to_owned()),
+            args: Vec::new(),
+            cols: None,
+            rows: None,
+        };
+        assert!(matches!(
+            mgr.spawn(&bad_wt, "/tmp"),
+            Err(DaemonError::BadRequest(_))
+        ));
+
+        let bad_read = SessionReadReq {
+            session_id: "sess\x1b[31m1".to_owned(),
+            after_seq: 0,
+            max_bytes: None,
+        };
+        let err = mgr.read(&bad_read);
+        assert!(matches!(err, Err(DaemonError::BadRequest(msg)) if !msg.contains('\x1b')));
+    }
 }
