@@ -24,22 +24,150 @@ fn print_help() {
     println!("  srx-docgen --version              Show tool version.");
 }
 
+const fn is_bidi_or_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn validate_cli_path(val: &str, flag: &str) -> Result<PathBuf, String> {
+    if val.is_empty()
+        || val
+            .chars()
+            .any(|c| c.is_control() || is_bidi_or_invisible(c))
+    {
+        return Err(format!(
+            "invalid {flag} path: empty or contains control/BiDi/invisible characters"
+        ));
+    }
+    Ok(PathBuf::from(val))
+}
+
 fn parse_repo_arg(args: &[String]) -> Result<PathBuf, String> {
-    let mut repo = env::current_dir().map_err(|e| format!("failed to read current dir: {e}"))?;
+    let mut repo: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--repo" => {
+                if repo.is_some() {
+                    return Err("duplicate --repo argument".to_owned());
+                }
                 let Some(val) = args.get(i + 1) else {
                     return Err("missing path value after --repo".to_owned());
                 };
-                repo = PathBuf::from(val);
+                repo = Some(validate_cli_path(val, "--repo")?);
                 i += 2;
             }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    Ok(repo)
+    match repo {
+        Some(p) => Ok(p),
+        None => env::current_dir().map_err(|e| format!("failed to read current dir: {e}")),
+    }
+}
+
+fn parse_check_args(args: &[String]) -> Result<(PathBuf, bool, bool), String> {
+    let mut repo: Option<PathBuf> = None;
+    let mut check_trinity = false;
+    let mut show_warnings = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--repo" => {
+                if repo.is_some() {
+                    return Err("duplicate --repo argument".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("missing path value after --repo".to_owned());
+                };
+                repo = Some(validate_cli_path(val, "--repo")?);
+                i += 2;
+            }
+            "--check-trinity" => {
+                check_trinity = true;
+                i += 1;
+            }
+            "--warnings" => {
+                show_warnings = true;
+                i += 1;
+            }
+            other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+    let resolved = match repo {
+        Some(p) => p,
+        None => env::current_dir().map_err(|e| format!("failed to read current dir: {e}"))?,
+    };
+    Ok((resolved, check_trinity, show_warnings))
+}
+
+fn parse_deferred_args(
+    args: &[String],
+) -> Result<(PathBuf, Option<String>, Option<usize>), String> {
+    let mut repo: Option<PathBuf> = None;
+    let mut base_ref: Option<String> = None;
+    let mut baseline: Option<usize> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--repo" => {
+                if repo.is_some() {
+                    return Err("duplicate --repo argument".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("missing path value after --repo".to_owned());
+                };
+                repo = Some(validate_cli_path(val, "--repo")?);
+                i += 2;
+            }
+            "--base-ref" => {
+                if base_ref.is_some() {
+                    return Err("duplicate --base-ref argument".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("missing git ref after --base-ref".to_owned());
+                };
+                if val.is_empty() {
+                    return Err("empty git ref after --base-ref".to_owned());
+                }
+                base_ref = Some(val.clone());
+                i += 2;
+            }
+            "--baseline" => {
+                if baseline.is_some() {
+                    return Err("duplicate --baseline argument".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("missing count after --baseline".to_owned());
+                };
+                let n = val
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid integer after --baseline: {val}"))?;
+                baseline = Some(n);
+                i += 2;
+            }
+            other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+    let resolved = match repo {
+        Some(p) => p,
+        None => env::current_dir().map_err(|e| format!("failed to read current dir: {e}"))?,
+    };
+    Ok((resolved, base_ref, baseline))
 }
 
 fn main() -> ExitCode {
@@ -51,10 +179,18 @@ fn main() -> ExitCode {
 
     match cmd.as_str() {
         "--help" | "-h" | "help" => {
+            if args.len() != 1 {
+                eprintln!("ERROR: unexpected arguments after '{}'", args[0]);
+                return ExitCode::FAILURE;
+            }
             print_help();
             ExitCode::SUCCESS
         }
         "--version" | "-V" => {
+            if args.len() != 1 {
+                eprintln!("ERROR: unexpected arguments after '{}'", args[0]);
+                return ExitCode::FAILURE;
+            }
             println!("srx-docgen {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
@@ -80,40 +216,13 @@ fn main() -> ExitCode {
             }
         }
         "check" => {
-            let mut repo = match env::current_dir() {
-                Ok(p) => p,
+            let (repo, check_trinity, show_warnings) = match parse_check_args(&args[1..]) {
+                Ok(v) => v,
                 Err(e) => {
-                    eprintln!("ERROR: failed to read current dir: {e}");
+                    eprintln!("ERROR: {e}");
                     return ExitCode::FAILURE;
                 }
             };
-            let mut check_trinity = false;
-            let mut show_warnings = false;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--repo" => {
-                        let Some(val) = args.get(i + 1) else {
-                            eprintln!("ERROR: missing path value after --repo");
-                            return ExitCode::FAILURE;
-                        };
-                        repo = PathBuf::from(val);
-                        i += 2;
-                    }
-                    "--check-trinity" => {
-                        check_trinity = true;
-                        i += 1;
-                    }
-                    "--warnings" => {
-                        show_warnings = true;
-                        i += 1;
-                    }
-                    other => {
-                        eprintln!("ERROR: unknown argument: {other}");
-                        return ExitCode::FAILURE;
-                    }
-                }
-            }
             match check_all(&repo) {
                 Ok((facts, mut violations)) => {
                     if check_trinity {
@@ -313,54 +422,13 @@ fn cmd_sbc_check(args: &[String]) -> ExitCode {
 }
 
 fn cmd_deferred_check(args: &[String]) -> ExitCode {
-    let mut repo = match env::current_dir() {
-        Ok(p) => p,
+    let (repo, base_ref, baseline) = match parse_deferred_args(args) {
+        Ok(v) => v,
         Err(e) => {
-            eprintln!("ERROR: failed to read current dir: {e}");
+            eprintln!("ERROR: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let mut base_ref: Option<String> = None;
-    let mut baseline: Option<usize> = None;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--repo" => {
-                let Some(val) = args.get(i + 1) else {
-                    eprintln!("ERROR: missing path value after --repo");
-                    return ExitCode::FAILURE;
-                };
-                repo = PathBuf::from(val);
-                i += 2;
-            }
-            "--base-ref" => {
-                let Some(val) = args.get(i + 1) else {
-                    eprintln!("ERROR: missing git ref after --base-ref");
-                    return ExitCode::FAILURE;
-                };
-                base_ref = Some(val.clone());
-                i += 2;
-            }
-            "--baseline" => {
-                let Some(val) = args.get(i + 1) else {
-                    eprintln!("ERROR: missing count after --baseline");
-                    return ExitCode::FAILURE;
-                };
-                match val.parse::<usize>() {
-                    Ok(n) => baseline = Some(n),
-                    Err(_) => {
-                        eprintln!("ERROR: invalid integer after --baseline: {val}");
-                        return ExitCode::FAILURE;
-                    }
-                }
-                i += 2;
-            }
-            other => {
-                eprintln!("ERROR: unknown argument: {other}");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
 
     match check_deferred_gate(&repo, base_ref.as_deref(), baseline) {
         Ok(res) if res.passed => {
@@ -389,5 +457,67 @@ fn cmd_deferred_check(args: &[String]) -> ExitCode {
             eprintln!("ERROR: deferred-check failed: {msg}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn repo_and_check_args_reject_empty_invisible_and_duplicate_paths() {
+        assert!(parse_repo_arg(&args(&["--repo", ""])).is_err());
+        assert!(parse_repo_arg(&args(&["--repo", "/tmp/a\u{202E}b"])).is_err());
+        assert!(parse_repo_arg(&args(&["--repo", "/tmp/a\u{E0001}b"])).is_err());
+        assert!(parse_repo_arg(&args(&["--repo", "/tmp/a", "--repo", "/tmp/b"])).is_err());
+        assert_eq!(
+            parse_repo_arg(&args(&["--repo", "/tmp/repo"])),
+            Ok(PathBuf::from("/tmp/repo"))
+        );
+
+        assert!(parse_check_args(&args(&["--repo", "", "--check-trinity"])).is_err());
+        assert!(parse_check_args(&args(&["--repo", "/tmp/a", "--repo", "/tmp/b"])).is_err());
+        assert_eq!(
+            parse_check_args(&args(&["--repo", "/tmp/repo", "--check-trinity"])),
+            Ok((PathBuf::from("/tmp/repo"), true, false))
+        );
+        assert_eq!(
+            parse_check_args(&args(&[
+                "--repo",
+                "/tmp/repo",
+                "--check-trinity",
+                "--warnings",
+            ])),
+            Ok((PathBuf::from("/tmp/repo"), true, true))
+        );
+    }
+
+    #[test]
+    fn deferred_args_reject_empty_and_duplicate_flags() {
+        assert!(parse_deferred_args(&args(&["--base-ref", ""])).is_err());
+        assert!(
+            parse_deferred_args(&args(&["--base-ref", "HEAD~1", "--base-ref", "HEAD~2"])).is_err()
+        );
+        assert!(parse_deferred_args(&args(&["--baseline", "1", "--baseline", "2"])).is_err());
+        assert!(parse_deferred_args(&args(&["--repo", ""])).is_err());
+        assert_eq!(
+            parse_deferred_args(&args(&[
+                "--repo",
+                "/tmp/repo",
+                "--base-ref",
+                "HEAD~1",
+                "--baseline",
+                "0",
+            ])),
+            Ok((
+                PathBuf::from("/tmp/repo"),
+                Some("HEAD~1".to_owned()),
+                Some(0)
+            ))
+        );
     }
 }
