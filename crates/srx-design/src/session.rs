@@ -136,6 +136,50 @@ pub struct EditorNavigationResult {
     pub line_preview: String,
 }
 
+fn reject_relative_ancestor_symlinks(
+    canonical_path: &std::path::Path,
+    relative_path: &std::path::Path,
+) -> Result<(), DesignError> {
+    let rel_normals: Vec<&std::ffi::OsStr> = relative_path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    if rel_normals.is_empty() {
+        return Err(DesignError::WorkspaceEscape(
+            "rejected empty target relative_path".to_owned(),
+        ));
+    }
+    let mut base = canonical_path;
+    for expected in rel_normals.iter().rev() {
+        if base.file_name() != Some(*expected) {
+            return Ok(());
+        }
+        let Some(parent) = base.parent() else {
+            return Ok(());
+        };
+        base = parent;
+    }
+    let mut cur = base.to_path_buf();
+    for seg in &rel_normals[..rel_normals.len().saturating_sub(1)] {
+        cur.push(seg);
+        let meta = fs::symlink_metadata(&cur).map_err(|e| {
+            DesignError::Io(format!(
+                "stat source ancestor {} failed: {e}",
+                crate::scrub::sanitize_error_text(&relative_path.to_string_lossy())
+            ))
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(DesignError::SymlinkRejected(
+                crate::scrub::sanitize_error_text(&relative_path.to_string_lossy()),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Opens a validated [`SourceNavigationTarget`] in `srx-editor::RopeBuffer` at `(line, column)`.
 pub fn open_source_in_editor(
     target: &SourceNavigationTarget,
@@ -144,6 +188,7 @@ pub fn open_source_in_editor(
     if max_file_bytes == 0 {
         return Err(DesignError::FileTooLarge { bytes: 0, limit: 0 });
     }
+    let safe_rel = crate::scrub::sanitize_error_text(&target.relative_path.to_string_lossy());
     if target.relative_path.as_os_str().is_empty()
         || target.relative_path.components().any(|c| {
             matches!(
@@ -159,16 +204,27 @@ pub fn open_source_in_editor(
         || crate::sourcemap::is_sensitive_source_path(&target.relative_path)
     {
         return Err(DesignError::WorkspaceEscape(format!(
-            "rejected invalid or sensitive target relative_path: {}",
-            crate::scrub::sanitize_error_text(&target.relative_path.to_string_lossy())
+            "rejected invalid or sensitive target relative_path: {safe_rel}"
         )));
     }
-    let meta = fs::symlink_metadata(&target.canonical_path).map_err(|e| {
-        DesignError::Io(format!(
-            "stat source file {} failed: {e}",
-            target.relative_path.display()
-        ))
-    })?;
+    if !target.canonical_path.is_absolute()
+        || target
+            .canonical_path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        || target
+            .canonical_path
+            .to_string_lossy()
+            .chars()
+            .any(|c| c.is_control() || crate::is_invisible_format(c))
+    {
+        return Err(DesignError::WorkspaceEscape(format!(
+            "rejected invalid canonical_path for {safe_rel}"
+        )));
+    }
+    reject_relative_ancestor_symlinks(&target.canonical_path, &target.relative_path)?;
+    let meta = fs::symlink_metadata(&target.canonical_path)
+        .map_err(|e| DesignError::Io(format!("stat source file {safe_rel} failed: {e}")))?;
     if meta.file_type().is_symlink() {
         return Err(DesignError::SymlinkRejected(
             target.relative_path.to_string_lossy().into_owned(),
@@ -265,14 +321,18 @@ pub fn open_source_in_editor(
         .saturating_add(clamped_col)
         .min(buffer.len_chars().0);
 
-    let line_preview = if no_cr.len() <= MAX_LINE_PREVIEW_BYTES {
-        no_cr.to_owned()
+    let clean_line: String = no_cr
+        .chars()
+        .filter(|&c| (c == '\t' || !c.is_control()) && !crate::is_invisible_format(c))
+        .collect();
+    let line_preview = if clean_line.len() <= MAX_LINE_PREVIEW_BYTES {
+        clean_line
     } else {
         let mut end = MAX_LINE_PREVIEW_BYTES;
-        while end > 0 && !no_cr.is_char_boundary(end) {
+        while end > 0 && !clean_line.is_char_boundary(end) {
             end -= 1;
         }
-        no_cr[..end].to_owned()
+        clean_line[..end].to_owned()
     };
 
     let cursor = CursorSelection::caret(CharOffset(char_offset));
@@ -318,6 +378,11 @@ impl DesignModeSession {
         profile: &BrowserProfileId,
         max_tokens: u32,
     ) -> Result<Vec<ElementRef>, DesignError> {
+        if max_tokens == 0 {
+            return Err(DesignError::WebviewIpc(
+                "SnapshotRefs max_tokens must be non-zero".to_owned(),
+            ));
+        }
         let resp = transport.send(&WebviewIpcRequest::SnapshotRefs {
             profile: profile.clone(),
             max_tokens,
@@ -357,7 +422,11 @@ impl DesignModeSession {
         let matched = live_refs
             .iter()
             .find(|r| r.handle == inspection.element_ref.handle)
-            .ok_or_else(|| DesignError::ElementNotFound(inspection.element_ref.handle.clone()))?;
+            .ok_or_else(|| {
+                DesignError::ElementNotFound(crate::scrub::sanitize_error_text(
+                    &inspection.element_ref.handle,
+                ))
+            })?;
 
         self.overlay
             .select_element(inspection.element_ref.clone(), matched.frame_epoch)?;
@@ -380,5 +449,81 @@ impl DesignModeSession {
             payload,
             editor_navigation,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-design-session-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn open_source_in_editor_rejects_relative_canonical_and_strips_bidi_in_preview()
+    -> Result<(), DesignError> {
+        let bad_rel = SourceNavigationTarget {
+            relative_path: PathBuf::from("src/app.rs"),
+            canonical_path: PathBuf::from("relative/src/app.rs"),
+            line: 0,
+            column: 0,
+            symbol_name: None,
+        };
+        assert!(matches!(
+            open_source_in_editor(&bad_rel, MAX_EDITOR_OPEN_BYTES),
+            Err(DesignError::WorkspaceEscape(_))
+        ));
+
+        let dir = unique_temp_dir("preview");
+        let src_dir = dir.join("src");
+        let _ = fs::create_dir_all(&src_dir);
+        let file = src_dir.join("app.rs");
+        let _ = fs::write(&file, "let x = \"a\u{202E}\u{200B}b\";\n");
+        let target = SourceNavigationTarget {
+            relative_path: PathBuf::from("src/app.rs"),
+            canonical_path: file,
+            line: 0,
+            column: 0,
+            symbol_name: None,
+        };
+        let (_buf, nav) = open_source_in_editor(&target, MAX_EDITOR_OPEN_BYTES)?;
+        assert_eq!(nav.line_preview, "let x = \"ab\";");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_source_in_editor_rejects_ancestor_symlink_inside_relative_path() {
+        let dir = unique_temp_dir("ancestor-link");
+        let real_dir = dir.join("real");
+        let _ = fs::create_dir_all(&real_dir);
+        let real_file = real_dir.join("app.rs");
+        let _ = fs::write(&real_file, "fn main() {}\n");
+        let link_dir = dir.join("link");
+        let _ = std::os::unix::fs::symlink(&real_dir, &link_dir);
+        let target = SourceNavigationTarget {
+            relative_path: PathBuf::from("link/app.rs"),
+            canonical_path: link_dir.join("app.rs"),
+            line: 0,
+            column: 0,
+            symbol_name: None,
+        };
+        assert!(matches!(
+            open_source_in_editor(&target, MAX_EDITOR_OPEN_BYTES),
+            Err(DesignError::SymlinkRejected(_))
+        ));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
