@@ -35,6 +35,46 @@ const MIN_FRAME_LIMIT_BYTES: usize = 64;
 const HASH_CHUNK_BYTES: usize = 8 * 1024;
 const STDERR_CHUNK_BYTES: usize = 4 * 1024;
 const MAX_STDIO_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_MCP_SPAWN_ARGS: usize = 128;
+const MAX_MCP_SPAWN_ARG_BYTES: usize = 16 * 1024;
+const MAX_MCP_ENV_ALLOWLIST: usize = 128;
+const MAX_MCP_ENV_VALUE_BYTES: usize = 32 * 1024;
+const MAX_MCP_IDENTIFIER_BYTES: usize = 256;
+
+fn is_invisible_or_control(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn validate_mcp_identifier(value: &str, label: &str) -> Result<(), McpError> {
+    if value.is_empty()
+        || value.trim() != value
+        || value.len() > MAX_MCP_IDENTIFIER_BYTES
+        || value.chars().any(is_invisible_or_control)
+    {
+        return Err(McpError::FrameInvalid {
+            reason: format!(
+                "MCP {label} must be 1..={MAX_MCP_IDENTIFIER_BYTES} unpadded printable bytes"
+            ),
+        });
+    }
+    Ok(())
+}
 
 #[cfg(any(
     target_os = "macos",
@@ -524,6 +564,8 @@ impl<R: BufRead, W: Write> StdioMcpTransport<R, W> {
         client_name: &str,
         client_version: &str,
     ) -> Result<Value, McpError> {
+        validate_mcp_identifier(client_name, "client_name")?;
+        validate_mcp_identifier(client_version, "client_version")?;
         let params = initialize_params(client_name, client_version);
         let resp = self.send_control(McpControlMethod::Initialize, params)?;
         if let Some(err) = resp.error {
@@ -559,6 +601,7 @@ impl<R: BufRead, W: Write> StdioMcpTransport<R, W> {
 
     /// Invokes `tools/call` for `name` with outbound secret blocking and inbound scrubbing.
     pub fn call_tool(&mut self, name: &str, arguments: Value) -> Result<JsonRpcResponse, McpError> {
+        validate_mcp_identifier(name, "tool name")?;
         self.send_request(
             McpMethod::ToolsCall,
             json!({
@@ -590,21 +633,38 @@ impl StdioMcpClient {
         host_env: &BTreeMap<String, String>,
     ) -> Result<Self, McpError> {
         let bin_path = verify_pinned_stdio_binary(spec)?;
+        if spec.args.len() > MAX_MCP_SPAWN_ARGS {
+            return Err(McpError::UnpinnedLauncher {
+                reason: format!("MCP spawn argument count exceeds {MAX_MCP_SPAWN_ARGS}"),
+            });
+        }
         for arg in &spec.args {
-            if arg.contains('\0') {
+            if arg.contains('\0') || arg.len() > MAX_MCP_SPAWN_ARG_BYTES {
                 return Err(McpError::UnpinnedLauncher {
-                    reason: "MCP spawn argument contains NUL byte".to_owned(),
+                    reason: format!(
+                        "MCP spawn argument contains NUL byte or exceeds {MAX_MCP_SPAWN_ARG_BYTES} bytes"
+                    ),
                 });
             }
+        }
+        if spec.env_allowlist.len() > MAX_MCP_ENV_ALLOWLIST {
+            return Err(McpError::UnpinnedLauncher {
+                reason: format!("MCP env_allowlist exceeds {MAX_MCP_ENV_ALLOWLIST} entries"),
+            });
         }
         let mut clean_env = BTreeMap::new();
         for key in &spec.env_allowlist {
             if key.is_empty()
+                || key.trim() != key
+                || key.len() > MAX_MCP_IDENTIFIER_BYTES
                 || key.contains('=')
-                || key.chars().any(|c| c == '\0' || c.is_control())
+                || key
+                    .chars()
+                    .any(|c| c == '\0' || c.is_whitespace() || is_invisible_or_control(c))
             {
                 return Err(McpError::UnpinnedLauncher {
-                    reason: "environment key is empty or contains invalid characters".to_owned(),
+                    reason: "environment key is empty, padded, or contains invalid characters"
+                        .to_owned(),
                 });
             }
             if is_blocked_mcp_env_key(key) {
@@ -613,9 +673,11 @@ impl StdioMcpClient {
                 });
             }
             if let Some(val) = host_env.get(key) {
-                if val.contains('\0') {
+                if val.contains('\0') || val.len() > MAX_MCP_ENV_VALUE_BYTES {
                     return Err(McpError::UnpinnedLauncher {
-                        reason: format!("environment value for {key} contains NUL byte"),
+                        reason: format!(
+                            "environment value for {key} contains NUL byte or exceeds {MAX_MCP_ENV_VALUE_BYTES} bytes"
+                        ),
                     });
                 }
                 let (_, found) = scrub_mcp_text(val);
@@ -814,6 +876,8 @@ impl StdioMcpClient {
         client_name: &str,
         client_version: &str,
     ) -> Result<Value, McpError> {
+        validate_mcp_identifier(client_name, "client_name")?;
+        validate_mcp_identifier(client_version, "client_version")?;
         let params = initialize_params(client_name, client_version);
         let resp = self.send_control(McpControlMethod::Initialize, params)?;
         if let Some(err) = resp.error {
@@ -849,6 +913,7 @@ impl StdioMcpClient {
 
     /// Calls a tool on the child process.
     pub fn call_tool(&mut self, name: &str, arguments: Value) -> Result<JsonRpcResponse, McpError> {
+        validate_mcp_identifier(name, "tool name")?;
         self.send_request(
             McpMethod::ToolsCall,
             json!({
@@ -937,5 +1002,47 @@ impl StdioMcpClient {
 impl Drop for StdioMcpClient {
     fn drop(&mut self) {
         self.terminate_and_join();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn transport_rejects_blank_padded_control_and_invisible_identifiers() {
+        let mut transport = StdioMcpTransport::new(Cursor::new(Vec::<u8>::new()), Vec::new());
+        for bad in ["", "  tool", "tool\n", "tool\u{202E}", "tool\u{E0001}"] {
+            assert!(
+                matches!(
+                    transport.call_tool(bad, json!({})),
+                    Err(McpError::FrameInvalid { .. })
+                ),
+                "expected FrameInvalid for tool {bad:?}"
+            );
+            assert!(
+                matches!(
+                    transport.initialize(bad, "1.0.0"),
+                    Err(McpError::FrameInvalid { .. })
+                ),
+                "expected FrameInvalid for client_name {bad:?}"
+            );
+            assert!(
+                matches!(
+                    transport.initialize("sharbh", bad),
+                    Err(McpError::FrameInvalid { .. })
+                ),
+                "expected FrameInvalid for client_version {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn identifier_helper_enforces_length_and_line_separators() {
+        let oversized = "a".repeat(MAX_MCP_IDENTIFIER_BYTES + 1);
+        assert!(validate_mcp_identifier(&oversized, "tool name").is_err());
+        assert!(validate_mcp_identifier("ok\u{2028}name", "tool name").is_err());
+        assert!(validate_mcp_identifier("valid_tool.v1", "tool name").is_ok());
     }
 }
