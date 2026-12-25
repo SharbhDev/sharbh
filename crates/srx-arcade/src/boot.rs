@@ -40,8 +40,22 @@ qa(".arcade-result").forEach(b=>cl(b,rst));qa("[data-preset]").forEach(b=>cl(b,(
 cl($("arcade-cvd"),e=>{{op^=2;e.currentTarget.setAttribute("aria-pressed",!!(op&2)+"");au();wk();}});cl(R.querySelector(".arcade-veil"),()=>{{pd|=128;au();wk();}});cl(a("classic"),()=>sc(!cls));cl(a("xray-btn"),()=>{{pd|=64;au();wk();}});
 cl(a("copy"),e=>{{const b=e.currentTarget;if(sm&&navigator.clipboard)navigator.clipboard.writeText(sm).then(()=>{{b.textContent="Copied!";setTimeout(()=>b.textContent="Copy Rank Summary",1500);}}).catch(()=>{{}});}});cl(a("start"),rst);on(W,"resize",fit);
 if(W.IntersectionObserver)new IntersectionObserver(es=>{{vis=es.some(e=>e.isIntersecting);if(!vis&&raf){{cf(raf);raf=0;}}else if(vis&&!D.hidden&&!cls&&!idl&&ex&&!raf)go();}},{{threshold:.01}}).observe(R);
-(async()=>{{gl=C?.getContext("webgl2",{{antialias:1,alpha:0}});if(!gl)return;const r=await fetch(S.dataset.wasmUrl,S.dataset.wasmIntegrity?{{integrity:S.dataset.wasmIntegrity}}:void 0);if(!r.ok)return;const mod=await WebAssembly.instantiate(await r.arrayBuffer(),{{}});ex=mod.instance.exports;if(ex.arcade_init(GM,day,C.width||960,C.height||540,op)!==0)return;on(C,"webglcontextlost",e=>{{e.preventDefault();sc(1);}});on(C,"webglcontextrestored",()=>{{fit();ex.arcade_resize(C.width||960,C.height||540);sc(0);wk();}});on(D,"visibilitychange",()=>{{if(!D.hidden&&!cls&&vis&&!idl&&!raf)go();}});sc(0);fit();if(vis&&!D.hidden)go();}})().catch(()=>sc(1));
+(async()=>{{gl=C?.getContext("webgl2",{{antialias:1,alpha:0}});if(!gl)return;const wu=S.dataset.wasmUrl||"",wi=S.dataset.wasmIntegrity||"";if(!wu||!wi){{sc(1);return;}}const r=await fetch(wu,{{integrity:wi,credentials:"same-origin"}});if(!r.ok){{sc(1);return;}}const mod=await WebAssembly.instantiate(await r.arrayBuffer(),{{}});ex=mod.instance.exports;if(ex.arcade_init(GM,day,C.width||960,C.height||540,op)!==0)return;on(C,"webglcontextlost",e=>{{e.preventDefault();sc(1);}});on(C,"webglcontextrestored",()=>{{fit();ex.arcade_resize(C.width||960,C.height||540);sc(0);wk();}});on(D,"visibilitychange",()=>{{if(!D.hidden&&!cls&&vis&&!idl&&!raf)go();}});sc(0);fit();if(vis&&!D.hidden)go();}})().catch(()=>sc(1));
 }}
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boot_js_fails_closed_without_sri_and_pins_same_origin() {
+        let js = render_boot_js();
+        assert!(js.contains("if(!wu||!wi){sc(1);return;}"));
+        assert!(js.contains(r#"fetch(wu,{integrity:wi,credentials:"same-origin"})"#));
+        assert!(!js.contains(":void 0"));
+        assert!(js.len() < BOOT_JS_GZIP_HARD_CAP * 2);
+    }
 }
