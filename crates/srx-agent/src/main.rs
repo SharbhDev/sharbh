@@ -27,6 +27,67 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_HYPERPLAN_STDIN_BYTES: u64 = 256 * 1024;
+const MAX_AGENT_CLI_TURNS: u32 = 64;
+const MAX_CLI_ERR_BYTES: usize = 512;
+
+const fn is_forbidden_cli_invisible(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn sanitize_cli_text(raw: &str, max_bytes: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_bytes));
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') | Some('P') | Some('_') | Some('^') | Some('X') => {
+                    let is_osc = chars.next() == Some(']');
+                    while let Some(next) = chars.next() {
+                        if is_osc && next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        let mapped = match ch {
+            '\r' | '\n' | '\t' => ' ',
+            c if c.is_control() || is_forbidden_cli_invisible(c) => continue,
+            c => c,
+        };
+        if out.len().saturating_add(mapped.len_utf8()) > max_bytes {
+            break;
+        }
+        out.push(mapped);
+    }
+    out
+}
 
 fn print_help() {
     println!("srx-agent - Pure-Rust agent runtime utility");
@@ -276,6 +337,9 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
         .unwrap_or("8")
         .parse()
         .map_err(|_| "invalid --max-turns".to_owned())?;
+    if max_turns == 0 || max_turns > MAX_AGENT_CLI_TURNS {
+        return Err(format!("--max-turns must be in 1..={MAX_AGENT_CLI_TURNS}"));
+    }
 
     let transport = LoopbackProxyTransport::new(host, port)
         .map_err(|e| e.to_string())?
@@ -405,33 +469,26 @@ async fn run_hyperplan_cli(args: &[String]) -> Result<(), String> {
         };
         let account = AccountHandle("loopback".to_owned());
         if let Ok((text, _usage)) = transport.complete(&account, llm_req).await {
-            let trimmed = text.lines().next().unwrap_or("").trim();
-            if !trimmed.is_empty()
-                && cached_secret_matcher().scan(trimmed.as_bytes()) == ScrubStatus::Clean
+            let first_line = text.lines().next().unwrap_or("");
+            let refined = sanitize_cli_text(first_line, srx_kernel::MAX_TITLE_BYTES);
+            let refined = refined.trim().to_owned();
+            if !refined.is_empty()
+                && cached_secret_matcher().scan(refined.as_bytes()) == ScrubStatus::Clean
+                && let Some(first) = resp.batch.entries.first_mut()
+                && let PlanOp::CreateTask { title, .. } = &mut first.op
             {
-                let mut refined = String::new();
-                for ch in trimmed.chars() {
-                    if refined.len() + ch.len_utf8() > srx_kernel::MAX_TITLE_BYTES {
-                        break;
-                    }
-                    refined.push(ch);
-                }
-                if let Some(first) = resp.batch.entries.first_mut()
-                    && let PlanOp::CreateTask { title, .. } = &mut first.op
-                {
-                    *title = refined;
-                    let new_digest = srx_kernel::DefaultPlanEngine::compute_bundle_blake3(
-                        &resp.batch.entries,
-                        &resp.batch.tainted_sources,
-                    )
-                    .map_err(|e| e.to_string())?;
-                    resp.batch.bundle_blake3 = new_digest;
-                    srx_kernel::DefaultPlanEngine
-                        .validate_proposal_batch(&resp.batch, &[], &BTreeMap::new())
-                        .map_err(|c| {
-                            format!("refined batch validation failed ({} conflicts)", c.len())
-                        })?;
-                }
+                *title = refined;
+                let new_digest = srx_kernel::DefaultPlanEngine::compute_bundle_blake3(
+                    &resp.batch.entries,
+                    &resp.batch.tainted_sources,
+                )
+                .map_err(|e| e.to_string())?;
+                resp.batch.bundle_blake3 = new_digest;
+                srx_kernel::DefaultPlanEngine
+                    .validate_proposal_batch(&resp.batch, &[], &BTreeMap::new())
+                    .map_err(|c| {
+                        format!("refined batch validation failed ({} conflicts)", c.len())
+                    })?;
             }
         }
     }
@@ -642,7 +699,10 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("error: {e}");
+                    eprintln!(
+                        "error: {}",
+                        sanitize_cli_text(&e.to_string(), MAX_CLI_ERR_BYTES)
+                    );
                     ExitCode::FAILURE
                 }
             }
@@ -650,49 +710,49 @@ async fn main() -> ExitCode {
         "compaction-budget" => match run_compaction_budget(rest, as_json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprintln!("error: {}", sanitize_cli_text(&err, MAX_CLI_ERR_BYTES));
                 ExitCode::FAILURE
             }
         },
         "mode-check" => match run_mode_check(rest, as_json) {
             Ok(code) => code,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprintln!("error: {}", sanitize_cli_text(&err, MAX_CLI_ERR_BYTES));
                 ExitCode::FAILURE
             }
         },
         "run" => match run_agent_cli(rest, as_json).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprintln!("error: {}", sanitize_cli_text(&err, MAX_CLI_ERR_BYTES));
                 ExitCode::FAILURE
             }
         },
         "hyperplan" => match run_hyperplan_cli(rest).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprintln!("error: {}", sanitize_cli_text(&err, MAX_CLI_ERR_BYTES));
                 ExitCode::FAILURE
             }
         },
         "work-wave" => match run_work_wave_cli(rest) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprintln!("error: {}", sanitize_cli_text(&err, MAX_CLI_ERR_BYTES));
                 ExitCode::FAILURE
             }
         },
         "loop-tick" => match run_loop_tick_cli(rest) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprintln!("error: {}", sanitize_cli_text(&err, MAX_CLI_ERR_BYTES));
                 ExitCode::FAILURE
             }
         },
         "soak" => match run_soak_cli(rest, as_json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("error: {err}");
+                eprintln!("error: {}", sanitize_cli_text(&err, MAX_CLI_ERR_BYTES));
                 ExitCode::FAILURE
             }
         },
@@ -708,9 +768,25 @@ async fn main() -> ExitCode {
             }
         }
         other => {
-            eprintln!("error: unknown command '{other}'");
+            eprintln!(
+                "error: unknown command '{}'",
+                sanitize_cli_text(other, MAX_CLI_ERR_BYTES)
+            );
             print_help();
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_cli_text_strips_ansi_invisibles_and_unicode_tags_within_byte_cap() {
+        let raw = "\x1b[31mFix\x1b[0m \x1b]0;spoof\x07title\u{202E}\u{200B}\u{E0041}\nnow";
+        assert_eq!(sanitize_cli_text(raw, 64), "Fix title now");
+        assert_eq!(sanitize_cli_text("abcdef", 4), "abcd");
+        assert_eq!(sanitize_cli_text("éé", 3), "é");
     }
 }
