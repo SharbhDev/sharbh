@@ -276,11 +276,13 @@ public final class SharbhStore: ObservableObject {
 
     public func reorderPins(fromOffsets: IndexSet, toOffset: Int) async {
         var next = pinnedIds
-        let moving = fromOffsets.sorted().map { next[$0] }
-        for idx in fromOffsets.sorted(by: >) {
+        let validOffsets = IndexSet(fromOffsets.filter { $0 >= 0 && $0 < next.count })
+        guard !validOffsets.isEmpty else { return }
+        let moving = validOffsets.sorted().map { next[$0] }
+        for idx in validOffsets.sorted(by: >) {
             next.remove(at: idx)
         }
-        let adjusted = min(max(0, toOffset - fromOffsets.filter { $0 < toOffset }.count), next.count)
+        let adjusted = min(max(0, toOffset - validOffsets.filter { $0 < toOffset }.count), next.count)
         next.insert(contentsOf: moving, at: adjusted)
         pinnedIds = next
         if let resp = try? await client.syncPins(action: 1, sessionIds: next) {
@@ -545,6 +547,13 @@ public final class SharbhStore: ObservableObject {
             if let deviceId = pairedDeviceId, !deviceId.isEmpty,
                let pubHex = try? keychain.publicKeyHex()
             {
+                let hasBadField: (String) -> Bool = { field in
+                    field.isEmpty || field.contains("|") || field.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+                }
+                if hasBadField(id) || hasBadField(deviceId) {
+                    lastErrorMessage = "Invalid approval identifier or device ID."
+                    return
+                }
                 let nonce = UUID().uuidString
                 let msg = Data("srx-approve-v1|\(id)|\(allow)|\(deviceId)|\(nonce)".utf8)
                 let sig = try keychain.signWithSecureEnclave(msg)
