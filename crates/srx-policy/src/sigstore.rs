@@ -120,7 +120,9 @@ pub enum SigstoreError {
 fn has_unsafe_str(s: &str, max_bytes: usize) -> bool {
     s.is_empty()
         || s.len() > max_bytes
-        || s.chars().any(|c| c.is_control() || is_invisible_format(c))
+        || s.chars().any(|c| {
+            c.is_control() || is_invisible_format(c) || matches!(c, '\u{E0000}'..='\u{E007F}')
+        })
 }
 
 fn has_unsafe_ident(s: &str, max_bytes: usize) -> bool {
@@ -308,6 +310,11 @@ pub fn verify_rfc6962_inclusion_proof(
         ));
     }
     let expected_root = decode_hex_fixed::<32>(&proof.root_hash_hex, "root_hash_hex")?;
+    if expected_root == [0u8; 32] {
+        return Err(SigstoreError::InclusionProofInvalid(
+            "root_hash_hex must not be all-zero".to_owned(),
+        ));
+    }
 
     let mut fn_idx = proof.log_index;
     let mut sn = proof.tree_size - 1;
@@ -392,6 +399,7 @@ pub fn sign_offline_sigstore_bundle(
 ) -> Result<OfflineSigstoreBundle, SigstoreError> {
     if has_unsafe_ident(tlog_id, MAX_FIELD_BYTES)
         || has_unsafe_ident(tlog_origin, MAX_FIELD_BYTES)
+        || tlog_origin.chars().any(char::is_whitespace)
         || has_unsafe_ident(signer_id, MAX_FIELD_BYTES)
     {
         return Err(SigstoreError::InvalidField(
@@ -477,6 +485,7 @@ pub fn verify_offline_sigstore_bundle(
     }
     if has_unsafe_ident(&root.tlog_id, MAX_FIELD_BYTES)
         || has_unsafe_ident(&root.tlog_origin, MAX_FIELD_BYTES)
+        || root.tlog_origin.chars().any(char::is_whitespace)
         || has_unsafe_ident(&bundle.tlog_id, MAX_FIELD_BYTES)
         || has_unsafe_ident(&bundle.signer_id, MAX_FIELD_BYTES)
         || has_unsafe_str(&bundle.log_entry_body_jcs, MAX_LOG_ENTRY_BYTES)
@@ -492,7 +501,9 @@ pub fn verify_offline_sigstore_bundle(
         ));
     }
     let tlog_vk = verifying_key_from_hex(&root.tlog_public_key_hex, "tlog_public_key_hex")?;
+    let tlog_pk_bytes = tlog_vk.to_bytes();
     let mut seen_signers = BTreeSet::new();
+    let mut seen_signer_keys: BTreeSet<[u8; 32]> = BTreeSet::new();
     let mut matched_signer: Option<(&TrustedSignerIdentity, VerifyingKey)> = None;
     for entry in &root.signer_identities {
         if has_unsafe_ident(&entry.id, MAX_FIELD_BYTES) {
@@ -507,6 +518,17 @@ pub fn verify_offline_sigstore_bundle(
             )));
         }
         let vk = verifying_key_from_hex(&entry.public_key_hex, "signer public_key_hex")?;
+        let vk_bytes = vk.to_bytes();
+        if vk_bytes == tlog_pk_bytes {
+            return Err(SigstoreError::InvalidField(
+                "signer public key must be distinct from transparency log key".to_owned(),
+            ));
+        }
+        if !seen_signer_keys.insert(vk_bytes) {
+            return Err(SigstoreError::InvalidField(
+                "duplicate signer public key in trusted root".to_owned(),
+            ));
+        }
         if let Some(from) = entry.valid_from_secs
             && from <= 0
         {
@@ -568,6 +590,11 @@ pub fn verify_offline_sigstore_bundle(
     }
 
     let artifact_digest = decode_hex_fixed::<32>(&bundle.artifact_sha256_hex, "artifact_sha256")?;
+    if artifact_digest == [0u8; 32] {
+        return Err(SigstoreError::InvalidField(
+            "artifact_sha256_hex must not be all-zero".to_owned(),
+        ));
+    }
     if let Some(exp_hex) = expected_artifact_sha256_hex {
         let exp_digest = decode_hex_fixed::<32>(exp_hex, "expected_artifact_sha256")?;
         if artifact_digest.ct_eq(&exp_digest).unwrap_u8() != 1 {
@@ -919,6 +946,47 @@ mod tests {
                 &[],
                 0,
             ),
+            Err(SigstoreError::InvalidField(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn offline_sigstore_rejects_unicode_tags_shared_tlog_key_and_zero_digest()
+    -> Result<(), SigstoreError> {
+        let (root, signer_seed, tlog_seed) = test_root_and_seeds();
+        let artifact_sha = "cd".repeat(32);
+        let bundle = sign_offline_sigstore_bundle(
+            &root.tlog_id,
+            &root.tlog_origin,
+            "release@sharbh.test",
+            &artifact_sha,
+            1_750_000_000,
+            &signer_seed,
+            &tlog_seed,
+            &[],
+            0,
+        )?;
+
+        let mut shared_root = root.clone();
+        shared_root.signer_identities[0].public_key_hex = shared_root.tlog_public_key_hex.clone();
+        assert!(matches!(
+            verify_offline_sigstore_bundle(&bundle, &shared_root, Some(&artifact_sha)),
+            Err(SigstoreError::InvalidField(_))
+        ));
+
+        let mut tagged_root = root;
+        tagged_root.tlog_origin = "rekor.sharbh\u{E0001}.test".to_owned();
+        assert!(matches!(
+            verify_offline_sigstore_bundle(&bundle, &tagged_root, Some(&artifact_sha)),
+            Err(SigstoreError::InvalidField(_))
+        ));
+
+        let mut zero_art = bundle;
+        zero_art.artifact_sha256_hex = "00".repeat(32);
+        let (clean_root, _, _) = test_root_and_seeds();
+        assert!(matches!(
+            verify_offline_sigstore_bundle(&zero_art, &clean_root, None),
             Err(SigstoreError::InvalidField(_))
         ));
         Ok(())
