@@ -45,14 +45,32 @@ pub struct DiffScanSummary {
     pub diff_truncated: bool,
 }
 
+fn is_forbidden_pr_invisible(c: char) -> bool {
+    c == '\0'
+        || is_bidi_override(c)
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 fn is_sensitive_path(path: &str) -> bool {
-    let p = path.replace('\\', "/");
-    if p == "build.rs" || p.ends_with("/build.rs") {
+    let normalized = path.replace('\\', "/");
+    let mut trimmed = normalized.as_str();
+    while let Some(rest) = trimmed.strip_prefix("./") {
+        trimmed = rest;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "build.rs" || lower.ends_with("/build.rs") {
         return true;
     }
-    SENSITIVE_PATHS
-        .iter()
-        .any(|pat| p == *pat || p.starts_with(pat))
+    SENSITIVE_PATHS.iter().any(|pat| {
+        let pat_lower = pat.to_ascii_lowercase();
+        lower == pat_lower || lower.starts_with(&pat_lower)
+    })
 }
 
 fn is_forbidden_script_path(path: &str) -> bool {
@@ -80,7 +98,7 @@ fn sanitize_bidi_text(input: &str) -> (String, usize) {
     let mut hits = 0usize;
     let mut out = String::with_capacity(input.len());
     for c in input.chars() {
-        if c == '\0' || is_bidi_override(c) {
+        if is_forbidden_pr_invisible(c) {
             hits += 1;
         } else {
             out.push(c);
@@ -89,11 +107,23 @@ fn sanitize_bidi_text(input: &str) -> (String, usize) {
     (out, hits)
 }
 
+fn is_valid_dco_email(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && !email
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'))
+}
+
 /// Validate DCO 1.1 `Signed-off-by:` trailers strictly on committed GitHub PR messages.
 /// Does NOT truncate at editor scissors lines (`>8`), and validates every `Signed-off-by:` line.
 pub fn validate_dco_commit_message(message: &str) -> Result<Vec<String>, String> {
-    if message.chars().any(|c| c == '\0' || is_bidi_override(c)) {
-        return Err("commit message contains forbidden NUL or BiDi characters".to_owned());
+    if message.chars().any(is_forbidden_pr_invisible) {
+        return Err("commit message contains forbidden NUL, BiDi, or invisible chars".to_owned());
     }
     let mut signoffs = Vec::new();
     for line in message.replace("\r\n", "\n").lines() {
@@ -108,11 +138,7 @@ pub fn validate_dco_commit_message(message: &str) -> Result<Vec<String>, String>
         let Some(email) = email_part.strip_suffix('>') else {
             return Err(format!("malformed Signed-off-by trailer: '{trimmed}'"));
         };
-        if name.trim().is_empty()
-            || email.is_empty()
-            || !email.contains('@')
-            || email.contains(char::is_whitespace)
-        {
+        if name.trim().is_empty() || !is_valid_dco_email(email) {
             return Err(format!("malformed Signed-off-by trailer: '{trimmed}'"));
         }
         signoffs.push(format!("Signed-off-by: {} <{}>", name.trim(), email));
@@ -147,7 +173,7 @@ pub fn scan_pr_diff(raw_diff: &str, max_emit_bytes: usize) -> Result<DiffScanSum
             added_lines.push_str(content);
             added_lines.push('\n');
         }
-        if line.chars().any(|c| c == '\0' || is_bidi_override(c)) {
+        if line.chars().any(is_forbidden_pr_invisible) {
             bidi_hits += 1;
         }
     }
@@ -544,4 +570,28 @@ pub fn review_pr(
         "OK: submitted '{event}' review on PR #{pr_num} in {target} (commit={})",
         &head_sha[..12]
     ))
+}
+
+#[cfg(test)]
+mod pr_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn sensitive_path_dco_and_diff_scan_handle_case_unicode_tags_and_emails() {
+        assert!(is_sensitive_path(".GITHUB/WORKFLOWS/ci.yml"));
+        assert!(is_sensitive_path("./CARGO.TOML"));
+        assert!(is_sensitive_path("crates/foo/BUILD.RS"));
+        assert!(!is_sensitive_path("crates/foo/src/lib.rs"));
+
+        assert!(validate_dco_commit_message("ok\n\nSigned-off-by: A <a@>").is_err());
+        assert!(validate_dco_commit_message("ok\n\nSigned-off-by: A <@b.com>").is_err());
+        assert!(validate_dco_commit_message("ok\n\nSigned-off-by: A <a@b@c.com>").is_err());
+        assert!(validate_dco_commit_message("ok\u{E0041}\n\nSigned-off-by: A <a@b.com>").is_err());
+        assert!(validate_dco_commit_message("ok\n\nSigned-off-by: A <a@b.com>").is_ok());
+
+        let summary = scan_pr_diff("+let x = \"hi\u{E0041}\";\n", 1024)
+            .unwrap_or_else(|e| panic!("scan_pr_diff: {e}"));
+        assert_eq!(summary.bidi_hits, 1);
+        assert!(!summary.emitted_diff.contains('\u{E0041}'));
+    }
 }
