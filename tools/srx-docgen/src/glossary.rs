@@ -23,7 +23,13 @@ impl Default for SteGlossary {
 }
 
 pub fn load_glossary(root: &Path) -> Result<SteGlossary, String> {
-    let path = root.join(".srx/ste-glossary.toml");
+    let srx_dir = root.join(".srx");
+    if let Ok(meta) = fs::symlink_metadata(&srx_dir)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err("refusing symlink or non-directory .srx".to_owned());
+    }
+    let path = srx_dir.join("ste-glossary.toml");
     match fs::symlink_metadata(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SteGlossary::default()),
         Err(e) => return Err(format!("failed to stat .srx/ste-glossary.toml: {e}")),
@@ -47,6 +53,7 @@ pub fn parse_glossary_toml(text: &str) -> Result<SteGlossary, String> {
     let mut pending_forbidden: Option<String> = None;
     let mut pending_replacement: Option<String> = None;
 
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     for (idx, raw_line) in text.lines().enumerate() {
         let line_no = idx + 1;
         let line = strip_toml_comment(raw_line).trim();
@@ -55,8 +62,14 @@ pub fn parse_glossary_toml(text: &str) -> Result<SteGlossary, String> {
         }
 
         if in_banned_array {
-            if let Some(close_pos) = line.find(']') {
+            if let Some(close_pos) = find_unquoted_char(line, ']') {
                 let before = line[..close_pos].trim();
+                let after = line[close_pos + 1..].trim();
+                if !after.is_empty() {
+                    return Err(format!(
+                        "line {line_no}: unexpected trailing tokens after `]`: `{after}`"
+                    ));
+                }
                 if !before.is_empty() {
                     parse_string_items(before, line_no, &mut banned_terms, &mut seen_terms)?;
                 }
@@ -112,7 +125,13 @@ pub fn parse_glossary_toml(text: &str) -> Result<SteGlossary, String> {
                 return Err(format!("line {line_no}: banned_terms must be an array"));
             }
             let inner = &trimmed[1..];
-            if let Some(close_pos) = inner.find(']') {
+            if let Some(close_pos) = find_unquoted_char(inner, ']') {
+                let after = inner[close_pos + 1..].trim();
+                if !after.is_empty() {
+                    return Err(format!(
+                        "line {line_no}: unexpected trailing tokens after `]`: `{after}`"
+                    ));
+                }
                 let items = inner[..close_pos].trim();
                 if !items.is_empty() {
                     parse_string_items(items, line_no, &mut banned_terms, &mut seen_terms)?;
@@ -192,13 +211,55 @@ pub(crate) fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
+fn find_unquoted_char(s: &str, target: char) -> Option<usize> {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            c if !in_quotes && c == target => return Some(idx),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_unquoted_commas(raw: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => {
+                parts.push(&raw[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&raw[start..]);
+    parts
+}
+
 fn parse_string_items(
     raw: &str,
     line_no: usize,
     out: &mut Vec<String>,
     seen: &mut HashSet<String>,
 ) -> Result<(), String> {
-    for part in raw.split(',') {
+    for part in split_unquoted_commas(raw) {
         let item = part.trim();
         if item.is_empty() {
             continue;
@@ -222,11 +283,20 @@ pub(crate) fn parse_quoted_string(raw: &str, line_no: usize) -> Result<String, S
     let mut out = String::with_capacity(inner.len());
     let mut chars = inner.chars();
     while let Some(ch) = chars.next() {
+        if ch == '"' {
+            return Err(format!("line {line_no}: unescaped quote inside string"));
+        }
+        if ch == '\0' || (ch.is_control() && ch != '\t') {
+            return Err(format!(
+                "line {line_no}: control character not allowed inside glossary string"
+            ));
+        }
         if ch == '\\' {
             match chars.next() {
                 Some('"') => out.push('"'),
                 Some('\\') => out.push('\\'),
                 Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
                 Some('t') => out.push('\t'),
                 Some(other) => {
                     return Err(format!(
@@ -240,4 +310,26 @@ pub(crate) fn parse_quoted_string(raw: &str, line_no: usize) -> Result<String, S
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_bom_and_quoted_brackets_or_commas_in_banned_terms() {
+        let toml = "\u{FEFF}banned_terms = [\"foo, bar\", \"baz]qux\"]\n";
+        let g = parse_glossary_toml(toml);
+        assert!(g.is_ok(), "unexpected error: {g:?}");
+        if let Ok(g) = g {
+            assert_eq!(g.banned_terms, vec!["foo, bar", "baz]qux"]);
+        }
+    }
+
+    #[test]
+    fn rejects_unescaped_quotes_and_trailing_tokens_after_array() {
+        assert!(parse_glossary_toml("banned_terms = [\"a\" \"b\"]\n").is_err());
+        assert!(parse_glossary_toml("banned_terms = [\"a\"] trailing\n").is_err());
+        assert!(parse_glossary_toml("banned_terms = [\"bad\0term\"]\n").is_err());
+    }
 }
