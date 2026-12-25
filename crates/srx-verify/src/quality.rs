@@ -19,6 +19,20 @@ use std::collections::BTreeMap;
 pub const MAX_SECRET_SCAN_BYTES: usize = 2 * 1024 * 1024;
 const SUPPRESSION_DOMAIN_TAG: &[u8] = b"srx.verify.suppression/v1\0";
 
+fn is_forbidden_quality_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 /// AI-authored blame span tracked across formatting and rebases (`V-TEST-35`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -343,11 +357,18 @@ pub fn evaluate_suppression_event(
         event.reason.as_str(),
     ]
     .iter()
-    .any(|s| s.trim().is_empty() || s.chars().any(char::is_control))
+    .any(|s| s.trim().is_empty() || s.chars().any(is_forbidden_quality_char))
+        || [
+            event.waiver_id.as_str(),
+            event.rule_id.as_str(),
+            event.signer_key_id.as_str(),
+        ]
+        .iter()
+        .any(|s| *s != s.trim())
         || event
             .commit_oid_hex
             .as_deref()
-            .is_some_and(|s| s.chars().any(char::is_control))
+            .is_some_and(|s| s.chars().any(is_forbidden_quality_char))
         || event
             .path_glob
             .replace('\\', "/")
@@ -436,6 +457,14 @@ pub fn evaluate_suppression_event(
             warnings,
         };
     };
+    if vk.is_weak() {
+        return SuppressionVerdict {
+            suppressed: false,
+            disposition: Disposition::Block,
+            denied_reason: Some("WeakSignerPublicKey".to_owned()),
+            warnings,
+        };
+    }
     let sig = Signature::from_bytes(&event.signature);
     let msg = suppression_signing_bytes(event);
     if vk.verify_strict(&msg, &sig).is_err() {
@@ -466,15 +495,19 @@ pub struct InlineSuppressionHit {
 
 /// Returns true for planted-positive fixture files exempt from secret/IaC blocking (`specs/verify.md` §5.2).
 pub fn is_fixture_positive_scope(rel_path: &str) -> bool {
-    if rel_path.chars().any(char::is_control) {
+    if rel_path != rel_path.trim() || rel_path.chars().any(is_forbidden_quality_char) {
         return false;
     }
     let norm = rel_path.replace('\\', "/");
     let parts: Vec<&str> = norm.split('/').collect();
     if parts.len() != 4
-        || parts
-            .iter()
-            .any(|seg| seg.is_empty() || *seg == "." || *seg == "..")
+        || parts.iter().any(|seg| {
+            seg.is_empty()
+                || *seg == "."
+                || *seg == ".."
+                || *seg != seg.trim()
+                || seg.ends_with('.')
+        })
     {
         return false;
     }
@@ -598,5 +631,27 @@ pub fn scan_secrets_lane0(rel_path: &str, input: &str) -> SecretScanOutcome {
         redaction_count,
         redacted_preview,
         aborted_oversize: false,
+    }
+}
+
+#[cfg(test)]
+mod quality_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn fixture_scope_and_quality_char_guard_block_invisibles_tags_and_trailing_dots() {
+        assert!(is_forbidden_quality_char('\u{E0041}'));
+        assert!(is_forbidden_quality_char('\u{202E}'));
+        assert!(is_forbidden_quality_char('\u{200B}'));
+        assert!(!is_fixture_positive_scope(
+            "tests/fixtures/aws/positive.txt."
+        ));
+        assert!(!is_fixture_positive_scope(
+            "tests/fixtures/aws/positive\u{E0041}.txt"
+        ));
+        assert!(!is_fixture_positive_scope(
+            " tests/fixtures/aws/positive.txt"
+        ));
+        assert!(is_fixture_positive_scope("tests/fixtures/aws/positive.txt"));
     }
 }
