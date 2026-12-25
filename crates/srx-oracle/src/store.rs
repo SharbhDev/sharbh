@@ -148,6 +148,7 @@ impl OracleStore {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            reject_if_symlink_or_nonfile(path)?;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
                 |e| OracleError::IsolationCheckFailed {
                     reason: format!("set_permissions 0600 on srx-oracle.db failed: {e}"),
@@ -159,16 +160,27 @@ impl OracleStore {
         {
             use std::os::unix::fs::PermissionsExt;
             for sidecar in [&wal_path, &shm_path, &journal_path] {
-                if let Ok(meta) = std::fs::symlink_metadata(sidecar)
-                    && meta.file_type().is_file()
-                {
-                    std::fs::set_permissions(sidecar, std::fs::Permissions::from_mode(0o600))
-                        .map_err(|e| OracleError::IsolationCheckFailed {
+                match std::fs::symlink_metadata(sidecar) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                            return Err(OracleError::CustodySymlinkRejected {
+                                rel_path: sidecar.display().to_string(),
+                            });
+                        }
+                        std::fs::set_permissions(sidecar, std::fs::Permissions::from_mode(0o600))
+                            .map_err(|e| OracleError::IsolationCheckFailed {
                             reason: format!(
                                 "set_permissions 0600 on {} failed: {e}",
                                 sidecar.display()
                             ),
                         })?;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(OracleError::IsolationCheckFailed {
+                            reason: format!("stat {} failed: {e}", sidecar.display()),
+                        });
+                    }
                 }
             }
         }
@@ -962,4 +974,36 @@ fn decode_receipt_row(raw: RawReceiptRow) -> Result<OracleReceipt, OracleError> 
         probes_remaining: remaining_u32,
         recorded_ns: eval_ns,
     })
+}
+
+#[cfg(test)]
+mod store_sidecar_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn validate_db_path_rejects_traversal_and_unicode_tags() {
+        assert!(validate_db_path(Path::new("/tmp/a/../srx-oracle.db")).is_err());
+        assert!(validate_db_path(Path::new("/tmp/srx\u{E0061}.db")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_rejects_symlinked_wal_sidecar() {
+        let dir =
+            std::env::temp_dir().join(format!("srx-oracle-sidecar-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let decoy = dir.join("decoy.txt");
+        assert!(std::fs::write(&decoy, b"decoy").is_ok());
+        let db = dir.join("srx-oracle.db");
+        let wal = sidecar_path(&db, "-wal");
+        assert!(std::os::unix::fs::symlink(&decoy, &wal).is_ok());
+
+        let err = OracleStore::open(&db, 1_000_000_000);
+        assert!(matches!(
+            err,
+            Err(OracleError::CustodySymlinkRejected { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
