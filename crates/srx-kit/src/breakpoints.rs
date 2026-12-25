@@ -152,7 +152,38 @@ impl LayoutTree {
                 )
             );
         }
+        let focused_visible = self
+            .focused_pane
+            .is_some_and(|id| self.panes.iter().any(|p| p.id == id && p.visible));
+        if !focused_visible {
+            self.focused_pane = self.panes.iter().find(|p| p.visible).map(|p| p.id);
+        }
         self.morph_count = self.morph_count.saturating_add(1);
         self.mode
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn morph_moves_focus_off_hidden_pane_and_preserves_shared_visible_focus() {
+        let mut tree = LayoutTree::new(1440);
+        assert_eq!(tree.focused_pane, Some(PaneId(1)));
+
+        assert_eq!(tree.morph(), WorkspaceMode::IdeFull);
+        assert_eq!(tree.focused_pane, Some(PaneId(2)));
+
+        // DiffReview (PaneId(4)) is visible in both modes and must keep focus.
+        tree.focused_pane = Some(PaneId(4));
+        assert_eq!(tree.morph(), WorkspaceMode::ThreadFirst);
+        assert_eq!(tree.focused_pane, Some(PaneId(4)));
+
+        // Focus Editor (PaneId(2)) in IdeFull, then morph back to ThreadFirst -> PaneId(1).
+        assert_eq!(tree.morph(), WorkspaceMode::IdeFull);
+        tree.focused_pane = Some(PaneId(2));
+        assert_eq!(tree.morph(), WorkspaceMode::ThreadFirst);
+        assert_eq!(tree.focused_pane, Some(PaneId(1)));
     }
 }
