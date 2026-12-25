@@ -2,6 +2,30 @@ package dev.sharbh.app
 
 import dev.sharbh.app.net.GateRecord
 import dev.sharbh.app.net.GatewayClient
+import dev.sharbh.app.net.AntigravitySettings
+import dev.sharbh.app.net.AuthProviderResp
+import dev.sharbh.app.net.BrowserSnapshot
+import dev.sharbh.app.net.ChatNodeRecord
+import dev.sharbh.app.net.ChatSessionDetailResp
+import dev.sharbh.app.net.ChatSessionExportResp
+import dev.sharbh.app.net.ChatSessionRecord
+import dev.sharbh.app.net.CustomizationList
+import dev.sharbh.app.net.DeltaSnapshotResponse
+import dev.sharbh.app.net.DiffCommentRecord
+import dev.sharbh.app.net.GatewaySettingsResp
+import dev.sharbh.app.net.HostProfile
+import dev.sharbh.app.net.LearnDraft
+import dev.sharbh.app.net.MobileSettingsState
+import dev.sharbh.app.net.ThreadCheckpointRecord
+import dev.sharbh.app.net.ThreadQueueItem
+import dev.sharbh.app.net.ThreadRecord
+import dev.sharbh.app.net.UsageSummary
+import dev.sharbh.app.net.VoiceSessionResp
+import dev.sharbh.app.net.WorktreePrDraftResp
+import dev.sharbh.app.net.WorktreePushResp
+import dev.sharbh.app.net.antigravityMobileWorkflows
+import dev.sharbh.app.net.movePinDown
+import dev.sharbh.app.net.movePinUp
 import dev.sharbh.app.net.GatewaySnapshot
 import dev.sharbh.app.net.LiveSessionInfo
 import dev.sharbh.app.net.McpCallResp
@@ -747,7 +771,21 @@ class GatewayAndThemeTest {
         }
 
         val writable = GatewayClient(baseUrl = "http://127.0.0.1:7840", token = "tok", tvKiosk = false)
-        for (bad in listOf("https://delta.dev/r", "https://api.zed.dev/r", "https://zed.industries/r", "http://evil.example.org/r")) {
+        for (
+            bad in listOf(
+                "https://delta.dev/r",
+                "https://delta.dev../r",
+                "https://api.zed.dev/r",
+                "https://zed.dev../r",
+                "https://zed.industries/r",
+                "http://evil.example.org/r",
+                "https://user:pass@relay.example.org/r",
+                "https://@relay.example.org/r",
+                "https://relay.example.org/r?token=secret",
+                "https://relay.example.org/r#frag",
+                "https://relay.example.org\\evil",
+            )
+        ) {
             assertThrows(IllegalArgumentException::class.java) {
                 writable.shareDeltaThread("thread-main", bad)
             }

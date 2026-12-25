@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -42,7 +43,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.sharbh.app.net.AntigravitySettings
 import dev.sharbh.app.net.AskQuestionCard
+import dev.sharbh.app.net.AuthAccountSummaryDto
+import dev.sharbh.app.net.ChatSessionDetailResp
+import dev.sharbh.app.net.GatewaySettingsResp
+import dev.sharbh.app.net.HostProfile
+import dev.sharbh.app.net.ScheduleItem
+import dev.sharbh.app.net.SubagentItem
+import dev.sharbh.app.net.ThreadCheckpointRecord
+import dev.sharbh.app.net.ThreadQueueItem
+import dev.sharbh.app.net.ThreadRecord
+import dev.sharbh.app.net.WorktreePrDraftResp
 import dev.sharbh.app.net.BrowserSnapshot
 import dev.sharbh.app.net.ChatSessionRecord
 import dev.sharbh.app.net.CustomizationList
@@ -70,6 +82,7 @@ import dev.sharbh.app.net.SwarmEventRecord
 import dev.sharbh.app.net.UsageSummary
 import dev.sharbh.app.net.WorktreeDiffResp
 import dev.sharbh.app.net.WorktreeRecord
+import dev.sharbh.app.net.antigravityMobileWorkflows
 import dev.sharbh.app.net.movePinDown
 import dev.sharbh.app.net.movePinUp
 import dev.sharbh.app.theme.SrxPalette
@@ -1548,6 +1561,7 @@ private fun ChatScreen(
     var threadProviderFilter by remember { mutableStateOf("all") }
     var prDraft by remember { mutableStateOf<WorktreePrDraftResp?>(null) }
     var usageSummary by remember { mutableStateOf<UsageSummary?>(null) }
+    var showArchived by remember { mutableStateOf(false) }
 
     fun loadDetail(sid: String) {
         Thread {
@@ -1585,7 +1599,6 @@ private fun ChatScreen(
     }
 
     var sessionQuery by remember { mutableStateOf("") }
-    var showArchived by remember { mutableStateOf(false) }
     var renameTitle by remember { mutableStateOf("") }
     var selectedAgentMode by remember { mutableStateOf(settings.defaultAgentMode) }
     var importSnapshotJson by remember { mutableStateOf("") }

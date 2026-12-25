@@ -444,7 +444,7 @@ class GatewayClient(
         archived: Boolean? = null,
         agentMode: String? = null,
     ): ChatSessionRecord {
-        requireMutable()
+        ensureWritable()
         val payload = JSONObject().put("session_id", sessionId)
         if (title != null) payload.put("title", title)
         if (archived != null) payload.put("archived", archived)
@@ -602,7 +602,7 @@ class GatewayClient(
         annotationId: String,
         resolved: Boolean,
     ): JSONObject {
-        requireMutable()
+        ensureWritable()
         return JSONObject(
             postRaw(
                 "/api/v1/diffs/comments/resolve",
@@ -1210,10 +1210,24 @@ class GatewayClient(
 
         fun validateSelfHostedDeltaRelay(relayUrl: String): String {
             val trimmed = relayUrl.trim()
-            val uri = java.net.URI(trimmed)
+            require(
+                trimmed.isNotEmpty() &&
+                    !trimmed.contains('\\') &&
+                    trimmed.none { it.isISOControl() || it.isWhitespace() },
+            ) { "Invalid relay URL" }
+            val uri = try {
+                java.net.URI(trimmed)
+            } catch (_: Exception) {
+                throw IllegalArgumentException("Invalid relay URL")
+            }
+            require(uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null) {
+                "relay URL must not embed credentials, query parameters, or fragments"
+            }
             val scheme = uri.scheme?.lowercase() ?: throw IllegalArgumentException("Invalid relay URL")
             val hostRaw = uri.host?.lowercase() ?: throw IllegalArgumentException("Invalid relay host")
+            require(!hostRaw.contains("..")) { "Invalid relay host" }
             val host = hostRaw.trimEnd('.')
+            require(host.isNotEmpty()) { "Invalid relay host" }
             require(FORBIDDEN_DELTA_CLOUD_HOSTS.none { host == it || host.endsWith(".$it") }) {
                 "proprietary Zed/Delta Cloud endpoints are refused"
             }
