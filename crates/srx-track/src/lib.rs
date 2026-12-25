@@ -71,6 +71,35 @@ pub fn render_repo(root: &Path) -> Result<String, String> {
     Ok(md)
 }
 
+const MAX_TRACK_META_BYTES: usize = 256;
+const MAX_TRACK_NOTE_BYTES: usize = 512;
+
+fn validate_optional_meta(
+    label: &str,
+    val: Option<&str>,
+    max_bytes: usize,
+    forbid_pipe: bool,
+) -> Result<Option<String>, String> {
+    let Some(raw) = val else {
+        return Ok(None);
+    };
+    if contains_unsafe_control(raw) {
+        return Err(format!("invalid control characters in {label}"));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > max_bytes {
+        return Err(format!(
+            "{label} must be 1..={max_bytes} non-whitespace bytes"
+        ));
+    }
+    if forbid_pipe && trimmed.contains('|') {
+        return Err(format!(
+            "{label} must not contain markdown table delimiter '|'"
+        ));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
 pub fn update_item_status(
     root: &Path,
     ids: &[String],
@@ -83,41 +112,50 @@ pub fn update_item_status(
     if ids.is_empty() {
         return Err("provide at least one item id".to_owned());
     }
-    for (label, val) in [("owner", owner), ("spec", spec), ("note", note), ("by", by)] {
-        if let Some(s) = val
-            && contains_unsafe_control(s)
-        {
-            return Err(format!("invalid control characters in {label}"));
+    let clean_owner = validate_optional_meta("owner", owner, MAX_TRACK_META_BYTES, true)?;
+    let clean_spec = validate_optional_meta("spec", spec, MAX_TRACK_META_BYTES, true)?;
+    let clean_note = validate_optional_meta("note", note, MAX_TRACK_NOTE_BYTES, false)?;
+    let clean_by = validate_optional_meta("by", by, MAX_TRACK_META_BYTES, true)?;
+
+    let mut unique_ids = Vec::with_capacity(ids.len());
+    let mut seen = HashSet::with_capacity(ids.len());
+    for target_id in ids {
+        if target_id.trim().is_empty() || contains_unsafe_control(target_id) {
+            return Err(format!("invalid item id: {target_id}"));
+        }
+        if seen.insert(target_id.as_str()) {
+            unique_ids.push(target_id);
         }
     }
+
     let path = root.join(LEDGER_REL_PATH);
     let mut ledger = Ledger::load_from_path(&path)?;
     // Validate all target IDs exist before mutating any item.
-    for target_id in ids {
-        if !ledger.items.iter().any(|it| it.id == *target_id) {
+    for target_id in &unique_ids {
+        if !ledger.items.iter().any(|it| it.id == **target_id) {
             return Err(format!("item id not found: {target_id}"));
         }
     }
     let today = today_utc();
     let mut updated = 0usize;
 
-    for target_id in ids {
-        let Some(item) = ledger.items.iter_mut().find(|it| it.id == *target_id) else {
+    for target_id in &unique_ids {
+        let Some(item) = ledger.items.iter_mut().find(|it| it.id == **target_id) else {
             return Err(format!("item id not found: {target_id}"));
         };
         item.status = status;
         item.last_seen = today.clone();
-        if let Some(o) = owner {
-            item.sharbh_owner = o.to_owned();
+        if let Some(ref o) = clean_owner {
+            item.sharbh_owner = o.clone();
         }
-        if let Some(s) = spec {
-            item.sharbh_spec = s.to_owned();
+        if let Some(ref s) = clean_spec {
+            item.sharbh_spec = s.clone();
         }
-        if let Some(n) = note {
-            item.decision_note = Some(n.to_owned());
+        if let Some(ref n) = clean_note {
+            item.decision_note = Some(n.clone());
         }
-        if let Some(actor) = by {
-            item.approved_by = Some(actor.to_owned());
+        if let Some(ref actor) = clean_by {
+            item.approved_by = Some(actor.clone());
             item.approved_at = Some(today.clone());
         } else if matches!(
             status,
@@ -147,17 +185,10 @@ pub fn add_manual_item(
     if !is_valid_slug(source_slug) {
         return Err(format!("invalid source slug: {source_slug}"));
     }
-    for (label, val) in [
-        ("domain", domain),
-        ("owner", owner),
-        ("origin_ref", origin_ref),
-    ] {
-        if let Some(s) = val
-            && contains_unsafe_control(s)
-        {
-            return Err(format!("invalid control characters in {label}"));
-        }
-    }
+    let clean_domain = validate_optional_meta("domain", domain, MAX_TRACK_META_BYTES, true)?;
+    let clean_owner = validate_optional_meta("owner", owner, MAX_TRACK_META_BYTES, true)?;
+    let clean_origin_ref =
+        validate_optional_meta("origin_ref", origin_ref, MAX_TRACK_META_BYTES, true)?;
     let clean_title = extract::sanitize_cell(title, 90);
     let clean_summary = extract::sanitize_cell(summary, 180);
     if clean_title.is_empty() {
@@ -180,12 +211,12 @@ pub fn add_manual_item(
         source_slug: source_slug.to_owned(),
         source_name,
         verdict,
-        domain: domain.unwrap_or("Ecosystem and Interop").to_owned(),
+        domain: clean_domain.unwrap_or_else(|| "Ecosystem and Interop".to_owned()),
         title: clean_title,
         summary: clean_summary,
         origin: ItemOrigin::Manual,
-        origin_ref: origin_ref.unwrap_or("manual").to_owned(),
-        sharbh_owner: owner.unwrap_or("unassigned").to_owned(),
+        origin_ref: clean_origin_ref.unwrap_or_else(|| "manual".to_owned()),
+        sharbh_owner: clean_owner.unwrap_or_else(|| "unassigned".to_owned()),
         sharbh_spec: String::new(),
         initial_status: ItemStatus::PendingApproval,
         priority: "high".to_owned(),
@@ -269,8 +300,18 @@ pub fn check_repo(root: &Path) -> Result<(Ledger, Vec<CheckViolation>), String> 
     // 3. Verify features/unified.md matches deterministic render output.
     let unified_path = root.join(UNIFIED_REL_PATH);
     let expected = render_unified_markdown(&ledger, &version);
-    match read_file_bounded_nofollow(&unified_path, MAX_LEDGER_BYTES) {
-        Ok(actual) => {
+    match fs::symlink_metadata(&unified_path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            violations.push(CheckViolation {
+                code: "MISSING_MATRIX",
+                message: format!("missing {UNIFIED_REL_PATH}. Run `cargo xtask track render`."),
+            });
+        }
+        Err(e) => {
+            return Err(format!("failed to inspect {UNIFIED_REL_PATH}: {e}"));
+        }
+        Ok(_) => {
+            let actual = read_file_bounded_nofollow(&unified_path, MAX_LEDGER_BYTES)?;
             if actual != expected {
                 violations.push(CheckViolation {
                     code: "MATRIX_DRIFT",
@@ -279,12 +320,6 @@ pub fn check_repo(root: &Path) -> Result<(Ledger, Vec<CheckViolation>), String> 
                     ),
                 });
             }
-        }
-        Err(_) => {
-            violations.push(CheckViolation {
-                code: "MISSING_MATRIX",
-                message: format!("missing {UNIFIED_REL_PATH}. Run `cargo xtask track render`."),
-            });
         }
     }
 
@@ -345,4 +380,21 @@ pub fn tier_counts_label(ledger: &Ledger) -> String {
         }
     }
     format!("t1={t1} t2={t2} t3={t3} t4={t4}")
+}
+
+#[cfg(test)]
+mod lib_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn validate_optional_meta_rejects_empty_oversized_controls_and_pipes() {
+        assert!(validate_optional_meta("owner", Some("   "), 256, true).is_err());
+        assert!(validate_optional_meta("owner", Some("a|b"), 256, true).is_err());
+        assert!(validate_optional_meta("owner", Some("a\u{202E}b"), 256, true).is_err());
+        assert!(validate_optional_meta("owner", Some(&"x".repeat(300)), 256, true).is_err());
+        assert_eq!(
+            validate_optional_meta("owner", Some("  team-a  "), 256, true),
+            Ok(Some("team-a".to_owned()))
+        );
+    }
 }
