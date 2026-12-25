@@ -68,13 +68,13 @@ pub fn is_protected_path(rel_path: &str) -> bool {
         return true;
     }
 
-    if segments.len() >= 2
-        && first == ".github"
-        && matches!(
-            segments[1],
-            "workflows" | "actions" | "codeowners" | "dependabot.yml" | "dependabot.yaml"
-        )
-    {
+    if segments.windows(2).any(|w| {
+        w[0] == ".github"
+            && matches!(
+                w[1],
+                "workflows" | "actions" | "codeowners" | "dependabot.yml" | "dependabot.yaml"
+            )
+    }) {
         return true;
     }
 
@@ -114,6 +114,8 @@ pub fn is_protected_path(rel_path: &str) -> bool {
             | "skill.md"
             | "codeowners"
             | ".mcp.json"
+            | ".gitmodules"
+            | ".gitconfig"
     )
 }
 
@@ -265,24 +267,36 @@ pub fn is_sensitive_search_path(rel_path: &str) -> bool {
         || last.starts_with(".env.")
         || matches!(
             last,
-            ".netrc" | ".npmrc" | ".pypirc" | "id_rsa" | "id_ed25519"
+            ".netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | ".pgpass"
+                | "id_rsa"
+                | "id_ed25519"
+                | "id_ecdsa"
+                | "id_dsa"
         )
         || last.ends_with(".pem")
         || last.ends_with(".key")
+        || last.ends_with(".p12")
+        || last.ends_with(".pfx")
+        || last.ends_with(".kdbx")
 }
 
 /// Returns `true` when `git_rel_path` (relative to `<git_dir>`) matches [`TRANSIENT_GIT_RELPATH_ALLOWLIST`].
 pub fn is_allowlisted_transient_git_relpath(git_rel_path: &str) -> bool {
-    if git_rel_path
-        .chars()
-        .any(|c| c.is_control() || crate::is_invisible_format(c))
+    if git_rel_path.is_empty()
+        || git_rel_path.trim() != git_rel_path
+        || git_rel_path.chars().any(|c| {
+            c.is_control() || crate::is_invisible_format(c) || matches!(c, '\u{2028}' | '\u{2029}')
+        })
     {
         return false;
     }
     if git_rel_path.contains('\0') || git_rel_path.contains('\\') || git_rel_path.contains(':') {
         return false;
     }
-    let mut normalized = git_rel_path.trim();
+    let mut normalized = git_rel_path;
     while let Some(rest) = normalized.strip_prefix("./") {
         normalized = rest;
     }
@@ -325,6 +339,11 @@ pub fn validate_linked_worktree_gitfile<F: PathCheckFs>(
     dot_git_file: &std::path::Path,
     target_rel_inside_gitdir: &str,
 ) -> Result<std::path::PathBuf, PathPolicyError> {
+    if dot_git_file.file_name().and_then(|n| n.to_str()) != Some(".git") {
+        return Err(PathPolicyError::InvalidGitFile(
+            "linked worktree pointer must be named .git".to_owned(),
+        ));
+    }
     if !is_allowlisted_transient_git_relpath(target_rel_inside_gitdir) {
         return Err(PathPolicyError::Denied(format!(
             "git target not allowlisted: {target_rel_inside_gitdir}"
@@ -387,6 +406,13 @@ pub fn validate_linked_worktree_gitfile<F: PathCheckFs>(
     let back_str = std::str::from_utf8(&back_raw)
         .map_err(|_| PathPolicyError::InvalidGitFile("non-UTF8 back-pointer".to_owned()))?
         .trim();
+    if back_str.chars().any(|c| {
+        c.is_control() || crate::is_invisible_format(c) || matches!(c, '\u{2028}' | '\u{2029}')
+    }) {
+        return Err(PathPolicyError::InvalidGitFile(
+            "control or invisible character in back-pointer".to_owned(),
+        ));
+    }
     if std::path::Path::new(back_str) != dot_git_file {
         return Err(PathPolicyError::InvalidGitFile(
             "worktree back-pointer does not match .git file".to_owned(),
@@ -506,5 +532,21 @@ mod tests {
             files: spoof_files,
         };
         assert!(validate_linked_worktree_gitfile(&spoof_fs, &dot_git, "COMMIT_EDITMSG").is_err());
+
+        // Non-.git file name and whitespace-padded transient target must be rejected.
+        assert!(
+            validate_linked_worktree_gitfile(
+                &fs,
+                &PathBuf::from("/repo-wt/not-git"),
+                "COMMIT_EDITMSG"
+            )
+            .is_err()
+        );
+        assert!(validate_linked_worktree_gitfile(&fs, &dot_git, " COMMIT_EDITMSG ").is_err());
+        assert!(is_protected_path("sub/.github/workflows/ci.yml"));
+        assert!(is_protected_path(".gitmodules"));
+        assert!(is_protected_path(".gitconfig"));
+        assert!(is_sensitive_search_path("keys/id_ecdsa"));
+        assert!(is_sensitive_search_path("certs/client.p12"));
     }
 }
