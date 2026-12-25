@@ -60,10 +60,17 @@ fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
+const MAX_SVG_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
 fn is_bidi_control(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -135,20 +142,30 @@ fn walk_forbidden_scripts(
 
 fn check_workspace_hygiene(repo_root: &Path, errors: &mut Vec<String>) {
     let root_manifest = repo_root.join("Cargo.toml");
-    if root_manifest.is_file()
-        && let Ok(content) = fs::read_to_string(&root_manifest)
-        && content.contains("[workspace]")
-    {
-        for required in [
-            "edition = \"2024\"",
-            "rust-version = \"1.92.0\"",
-            "license = \"Apache-2.0\"",
-            "unsafe_code = \"forbid\"",
-        ] {
-            if !content.contains(required) {
-                errors.push(format!(
-                    "Root Cargo.toml must declare `{required}` (P-01/P-11)."
-                ));
+    if let Ok(meta) = fs::symlink_metadata(&root_manifest) {
+        if meta.file_type().is_symlink() {
+            errors.push("Symlinked root Cargo.toml is forbidden.".to_owned());
+        } else if meta.file_type().is_file()
+            && let Ok(content) = fs::read_to_string(&root_manifest)
+        {
+            let active: String = content
+                .lines()
+                .map(strip_toml_comment)
+                .collect::<Vec<_>>()
+                .join("\n");
+            if active.contains("[workspace]") {
+                for required in [
+                    "edition = \"2024\"",
+                    "rust-version = \"1.92.0\"",
+                    "license = \"Apache-2.0\"",
+                    "unsafe_code = \"forbid\"",
+                ] {
+                    if !active.contains(required) {
+                        errors.push(format!(
+                            "Root Cargo.toml must declare `{required}` (P-01/P-11)."
+                        ));
+                    }
+                }
             }
         }
     }
@@ -867,13 +884,37 @@ fn check_journey_svgs(repo_root: &Path, errors: &mut Vec<String>) {
     check_svg_dir(repo_root, rel_dir, true, errors);
 }
 
+fn has_forbidden_svg_tag(lower: &str, tag: &str) -> bool {
+    let needle = format!("<{tag}");
+    let bytes = lower.as_bytes();
+    let mut i = 0usize;
+    while let Some(off) = lower[i..].find(&needle) {
+        let end = i + off + needle.len();
+        if bytes
+            .get(end)
+            .is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'))
+        {
+            return true;
+        }
+        i = end;
+    }
+    false
+}
+
 fn check_svg_dir(repo_root: &Path, rel_dir: &str, require_dir: bool, errors: &mut Vec<String>) {
     let dir = repo_root.join(rel_dir);
-    if !dir.is_dir() {
-        if require_dir {
-            errors.push(format!("Missing {rel_dir} directory."));
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            errors.push(format!("Symlinked SVG directory '{rel_dir}' is forbidden."));
+            return;
         }
-        return;
+        Ok(meta) if meta.file_type().is_dir() => {}
+        _ => {
+            if require_dir {
+                errors.push(format!("Missing {rel_dir} directory."));
+            }
+            return;
+        }
     }
     let Ok(entries) = fs::read_dir(&dir) else {
         errors.push(format!("Cannot read {rel_dir} directory."));
@@ -895,7 +936,13 @@ fn check_svg_dir(repo_root: &Path, rel_dir: &str, require_dir: bool, errors: &mu
                 errors.push(format!("Symlinked SVG is forbidden in {rel_dir}/{name}."));
             }
             Ok(meta) if meta.is_file() => {
-                svgs.push((name, path));
+                if meta.len() > MAX_SVG_FILE_BYTES {
+                    errors.push(format!(
+                        "SVG file {rel_dir}/{name} exceeds {MAX_SVG_FILE_BYTES} byte cap."
+                    ));
+                } else {
+                    svgs.push((name, path));
+                }
             }
             _ => {
                 errors.push(format!("Cannot inspect {rel_dir}/{name}."));
@@ -949,6 +996,27 @@ fn check_svg_dir(repo_root: &Path, rel_dir: &str, require_dir: bool, errors: &mu
             errors.push(format!(
                 "Forbidden external http:// URL in {rel_dir}/{name}."
             ));
+        }
+        for tag in ["iframe", "object", "embed", "animate", "set"] {
+            if has_forbidden_svg_tag(&lower, tag) {
+                errors.push(format!(
+                    "Forbidden SVG element '<{tag}>' in {rel_dir}/{name}."
+                ));
+            }
+        }
+        for proto_rel in [
+            "href=\"//",
+            "href='//",
+            "url(//",
+            "url(\"//",
+            "url('//",
+            "srcdoc",
+        ] {
+            if lower.contains(proto_rel) {
+                errors.push(format!(
+                    "Forbidden SVG construct '{proto_rel}' in {rel_dir}/{name}."
+                ));
+            }
         }
         if has_inline_svg_event_handler(&lower) {
             errors.push(format!(
@@ -1331,9 +1399,30 @@ pub const ALLOWED_SUBMODULES: &[(&str, &str)] = &[
     ("catalog", "https://github.com/SharbhDev/catalog.git"),
 ];
 
+fn parse_gitmodules_section_name(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?.trim();
+    let rest = inner.strip_prefix("submodule")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let quoted = rest.trim();
+    let name = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    Some(name.to_owned())
+}
+
 pub fn check_gitmodules_allowlist(repo_root: &Path, errors: &mut Vec<String>) {
     let path = repo_root.join(".gitmodules");
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            errors.push("Symlinked .gitmodules is forbidden.".to_owned());
+            return;
+        }
+        Ok(meta) if meta.file_type().is_file() => {}
+        _ => return,
+    }
     let Ok(content) = fs::read_to_string(&path) else {
+        errors.push("Cannot read .gitmodules.".to_owned());
         return;
     };
     let mut current_name: Option<String> = None;
@@ -1353,20 +1442,19 @@ pub fn check_gitmodules_allowlist(repo_root: &Path, errors: &mut Vec<String>) {
         }
     };
     for raw in content.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+        let line = strip_toml_comment(raw).trim();
+        let line = line.split(';').next().unwrap_or("").trim();
+        if line.is_empty() {
             continue;
         }
-        if let Some(rest) = line.strip_prefix("[submodule \"")
-            && let Some(name) = rest.strip_suffix("\"]")
-        {
+        if let Some(name) = parse_gitmodules_section_name(line) {
             flush(
                 &mut current_name,
                 &mut current_path,
                 &mut current_url,
                 &mut found,
             );
-            current_name = Some(name.to_owned());
+            current_name = Some(name);
             continue;
         }
         if let Some((k, v)) = line.split_once('=') {
@@ -1385,7 +1473,12 @@ pub fn check_gitmodules_allowlist(repo_root: &Path, errors: &mut Vec<String>) {
         &mut current_url,
         &mut found,
     );
+    let mut seen_names = std::collections::BTreeSet::new();
     for (name, spath, url) in &found {
+        if !seen_names.insert(name.as_str()) {
+            errors.push(format!("Duplicate submodule '{name}' in .gitmodules."));
+            continue;
+        }
         let allowed = ALLOWED_SUBMODULES
             .iter()
             .any(|(an, au)| an == name && an == spath && au == url);
@@ -1930,6 +2023,14 @@ fn walk_github_files(
             continue;
         };
         if file_type.is_symlink() {
+            let rel = path
+                .strip_prefix(repo_root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            errors.push(format!(
+                "Symlinked entry '{rel}' under .github/ is forbidden."
+            ));
             continue;
         }
         if file_type.is_dir() {
@@ -1977,8 +2078,16 @@ fn find_forbidden_interp(command_line: &str) -> Option<&'static str> {
         if segment.is_empty() {
             continue;
         }
-        let base = segment.rsplit('/').next().unwrap_or(segment);
-        if let Some(&interp) = FORBIDDEN_WORKFLOW_INTERPS.iter().find(|&&i| i == base) {
+        let base = segment
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(segment)
+            .to_ascii_lowercase();
+        let normalized = base.strip_suffix(".exe").unwrap_or(&base);
+        if let Some(&interp) = FORBIDDEN_WORKFLOW_INTERPS
+            .iter()
+            .find(|&&i| i == normalized)
+        {
             return Some(interp);
         }
     }
@@ -2016,7 +2125,9 @@ fn check_workflow_yaml(rel: &str, content: &str, errors: &mut Vec<String>) {
         if let Some(after_uses) = active_trimmed
             .strip_prefix("uses:")
             .or_else(|| active_trimmed.strip_prefix("- uses:"))
-            && after_uses.contains("actions/github-script")
+            && after_uses
+                .to_ascii_lowercase()
+                .contains("actions/github-script")
         {
             errors.push(format!(
                 "Forbidden action 'actions/github-script' in '{rel}:{line_no}'."
@@ -2379,6 +2490,85 @@ pub fn bad() { unsafe { let _ = 1; } }\n",
                 "expected error containing '{needle}', got: {errors:?}"
             );
         }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod validate_hardening_tests {
+    use super::{
+        check_brand_svgs, check_github_script_policy, check_gitmodules_allowlist,
+        check_workspace_hygiene,
+    };
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn hardening_blocks_commented_root_lints_svg_smil_tab_gitmodules_and_win_interps()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-val-hard-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::create_dir_all(dir.join("brand/assets"))?;
+        fs::create_dir_all(dir.join(".github/workflows"))?;
+
+        // Commented-out unsafe_code = "forbid" in root Cargo.toml must fail.
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nedition = \"2024\"\nrust-version = \"1.92.0\"\nlicense = \"Apache-2.0\"\n# unsafe_code = \"forbid\"\n",
+        )?;
+        let mut h_errs = Vec::new();
+        check_workspace_hygiene(&dir, &mut h_errs);
+        assert!(
+            h_errs.iter().any(|e| e.contains("unsafe_code")),
+            "expected root Cargo.toml comment bypass to fail: {h_errs:?}"
+        );
+
+        // Protocol-relative URL and SMIL <animate> must fail in SVGs.
+        fs::write(
+            dir.join("brand/assets/proto-rel.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"//evil.example/a.png\"/></svg>\n",
+        )?;
+        fs::write(
+            dir.join("brand/assets/smil.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><animate attributeName=\"href\"/></svg>\n",
+        )?;
+        let mut svg_errs = Vec::new();
+        check_brand_svgs(&dir, &mut svg_errs);
+        assert!(svg_errs.iter().any(|e| e.contains("proto-rel.svg")));
+        assert!(
+            svg_errs
+                .iter()
+                .any(|e| e.contains("smil.svg") && e.contains("<animate>"))
+        );
+
+        // Tab-spaced submodule header and duplicate submodule must fail.
+        fs::write(
+            dir.join(".gitmodules"),
+            "[submodule\t\"evil\"]\n  path = evil\n  url = https://evil.example/repo.git\n",
+        )?;
+        let mut gm_errs = Vec::new();
+        check_gitmodules_allowlist(&dir, &mut gm_errs);
+        assert!(
+            gm_errs
+                .iter()
+                .any(|e| e.contains("Disallowed submodule 'evil'")),
+            "expected tab-spaced submodule to fail: {gm_errs:?}"
+        );
+
+        // Case-insensitive actions/github-script and Windows .exe interpreter paths must fail.
+        fs::write(
+            dir.join(".github/workflows/ci.yml"),
+            "jobs:\n  j:\n    steps:\n      - uses: Actions/GitHub-Script@v7\n      - run: C:\\Python312\\python3.exe -c \"print(1)\"\n",
+        )?;
+        let mut gh_errs = Vec::new();
+        check_github_script_policy(&dir, &mut gh_errs);
+        assert!(gh_errs.iter().any(|e| e.contains("actions/github-script")));
+        assert!(gh_errs.iter().any(|e| e.contains("python3")));
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
