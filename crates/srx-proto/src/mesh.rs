@@ -414,17 +414,23 @@ impl HeadroomHint {
             2 => PressureLevel::Critical,
             _ => return None,
         };
+        let peer_short_id = [bytes[0], bytes[1], bytes[2], bytes[3]];
+        let observed_unix_ms = u64::from_le_bytes([
+            bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23],
+        ]);
+        if (peer_short_id[0] | peer_short_id[1] | peer_short_id[2] | peer_short_id[3]) == 0
+            || observed_unix_ms == 0
+        {
+            return None;
+        }
         Some(Self {
-            peer_short_id: [bytes[0], bytes[1], bytes[2], bytes[3]],
+            peer_short_id,
             free_ram_mib: u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
             free_vram_mib: u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
             cooldown_remaining_secs: u16::from_le_bytes([bytes[12], bytes[13]]),
             donor_profile,
             pressure_level,
-            observed_unix_ms: u64::from_le_bytes([
-                bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22],
-                bytes[23],
-            ]),
+            observed_unix_ms,
         })
     }
 
@@ -434,9 +440,10 @@ impl HeadroomHint {
         Self::decode_fixed(fixed)
     }
 
-    /// Returns `true` when `observed_unix_ms` is within `ttl_ms` and not in the future.
+    /// Returns `true` when `observed_unix_ms` is non-zero, within `ttl_ms`, and not in the future.
     pub const fn is_fresh(&self, now_unix_ms: u64, ttl_ms: u64) -> bool {
-        now_unix_ms >= self.observed_unix_ms
+        self.observed_unix_ms > 0
+            && now_unix_ms >= self.observed_unix_ms
             && now_unix_ms.saturating_sub(self.observed_unix_ms) <= ttl_ms
     }
 
@@ -530,6 +537,19 @@ mod tests {
         let mut bad_pressure = wire;
         bad_pressure[15] = 7;
         assert!(HeadroomHint::decode_fixed(&bad_pressure).is_none());
+        let mut zero_peer = wire;
+        zero_peer[..4].fill(0);
+        assert!(HeadroomHint::decode_fixed(&zero_peer).is_none());
+        let mut zero_ts = wire;
+        zero_ts[16..24].fill(0);
+        assert!(HeadroomHint::decode_fixed(&zero_ts).is_none());
+        assert!(
+            !HeadroomHint {
+                observed_unix_ms: 0,
+                ..hint
+            }
+            .is_fresh(0, DEFAULT_HEADROOM_HINT_TTL_MS)
+        );
 
         // Freshness rejects expired and future-skewed timestamps.
         assert!(hint.is_fresh(1_700_000_005_000, DEFAULT_HEADROOM_HINT_TTL_MS));
