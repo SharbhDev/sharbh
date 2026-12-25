@@ -405,21 +405,87 @@ fn parse_header_lines(lines: &[String]) -> Result<GatewayResponseMeta, String> {
         let key = name.trim().to_ascii_lowercase();
         let val = value.trim();
         match key.as_str() {
-            HDR_SRX_UPSTREAM_PROVIDER => meta.upstream_provider = Some(val.to_owned()),
-            HDR_SRX_STICKY_HIT => {
-                meta.sticky_hit = match val.to_ascii_lowercase().as_str() {
-                    "true" | "1" => Some(true),
-                    "false" | "0" => Some(false),
-                    _ => None,
-                };
+            HDR_SRX_UPSTREAM_PROVIDER => {
+                if meta.upstream_provider.is_some() {
+                    return Err(format!("duplicate {HDR_SRX_UPSTREAM_PROVIDER} header"));
+                }
+                if val.is_empty() {
+                    return Err(format!("empty {HDR_SRX_UPSTREAM_PROVIDER} header"));
+                }
+                meta.upstream_provider = Some(val.to_owned());
             }
-            HDR_SRX_ZDR_ASSURANCE => meta.zdr_assurance = parse_zdr_assurance(val),
-            HDR_SRX_COST_MICROS => meta.cost_micros = val.parse::<u64>().ok(),
-            HDR_SRX_QUOTA_REMAINING_MICROS => meta.quota_remaining_micros = val.parse::<u64>().ok(),
-            HDR_SRX_QUOTA_RESET_AT => meta.quota_reset_at_secs = val.parse::<i64>().ok(),
-            HDR_SRX_QUOTA_STATE => meta.quota_state = parse_quota_state(val),
-            HDR_SRX_LIMIT_KIND => meta.limit_kind = parse_limit_kind(val),
-            HDR_SRX_ROUTE_ATTESTATION => meta.route_attestation_raw = Some(val.to_owned()),
+            HDR_SRX_STICKY_HIT => {
+                if meta.sticky_hit.is_some() {
+                    return Err(format!("duplicate {HDR_SRX_STICKY_HIT} header"));
+                }
+                meta.sticky_hit = Some(match val.to_ascii_lowercase().as_str() {
+                    "true" | "1" => true,
+                    "false" | "0" => false,
+                    _ => return Err(format!("invalid {HDR_SRX_STICKY_HIT} header value")),
+                });
+            }
+            HDR_SRX_ZDR_ASSURANCE => {
+                if meta.zdr_assurance.is_some() {
+                    return Err(format!("duplicate {HDR_SRX_ZDR_ASSURANCE} header"));
+                }
+                meta.zdr_assurance = Some(
+                    parse_zdr_assurance(val)
+                        .ok_or_else(|| format!("invalid {HDR_SRX_ZDR_ASSURANCE} header value"))?,
+                );
+            }
+            HDR_SRX_COST_MICROS => {
+                if meta.cost_micros.is_some() {
+                    return Err(format!("duplicate {HDR_SRX_COST_MICROS} header"));
+                }
+                meta.cost_micros = Some(
+                    val.parse::<u64>()
+                        .map_err(|_| format!("invalid {HDR_SRX_COST_MICROS} header value"))?,
+                );
+            }
+            HDR_SRX_QUOTA_REMAINING_MICROS => {
+                if meta.quota_remaining_micros.is_some() {
+                    return Err(format!("duplicate {HDR_SRX_QUOTA_REMAINING_MICROS} header"));
+                }
+                meta.quota_remaining_micros = Some(val.parse::<u64>().map_err(|_| {
+                    format!("invalid {HDR_SRX_QUOTA_REMAINING_MICROS} header value")
+                })?);
+            }
+            HDR_SRX_QUOTA_RESET_AT => {
+                if meta.quota_reset_at_secs.is_some() {
+                    return Err(format!("duplicate {HDR_SRX_QUOTA_RESET_AT} header"));
+                }
+                meta.quota_reset_at_secs = Some(
+                    val.parse::<i64>()
+                        .map_err(|_| format!("invalid {HDR_SRX_QUOTA_RESET_AT} header value"))?,
+                );
+            }
+            HDR_SRX_QUOTA_STATE => {
+                if meta.quota_state.is_some() {
+                    return Err(format!("duplicate {HDR_SRX_QUOTA_STATE} header"));
+                }
+                meta.quota_state = Some(
+                    parse_quota_state(val)
+                        .ok_or_else(|| format!("invalid {HDR_SRX_QUOTA_STATE} header value"))?,
+                );
+            }
+            HDR_SRX_LIMIT_KIND => {
+                if meta.limit_kind.is_some() {
+                    return Err(format!("duplicate {HDR_SRX_LIMIT_KIND} header"));
+                }
+                meta.limit_kind = Some(
+                    parse_limit_kind(val)
+                        .ok_or_else(|| format!("invalid {HDR_SRX_LIMIT_KIND} header value"))?,
+                );
+            }
+            HDR_SRX_ROUTE_ATTESTATION => {
+                if meta.route_attestation_raw.is_some() {
+                    return Err(format!("duplicate {HDR_SRX_ROUTE_ATTESTATION} header"));
+                }
+                if val.is_empty() {
+                    return Err(format!("empty {HDR_SRX_ROUTE_ATTESTATION} header"));
+                }
+                meta.route_attestation_raw = Some(val.to_owned());
+            }
             _ => {}
         }
     }
@@ -478,8 +544,11 @@ fn build_gateway_probe_url(
     {
         return Err("gateway --base-url is empty, too long, or contains invalid characters".into());
     }
-    if base_url.contains('?') || base_url.contains('#') || base_url.contains('\\') {
-        return Err("gateway --base-url must not contain query, fragment, or backslash".into());
+    if base_url.contains(['?', '#', '\\', '%', '@']) {
+        return Err(
+            "gateway --base-url must not contain query, fragment, percent, userinfo, or backslash"
+                .into(),
+        );
     }
     if !base_url.starts_with("https://") {
         return Err("gateway --base-url must use https:// scheme".into());
@@ -1399,6 +1468,28 @@ mod tests {
         let too_many = vec!["x-srx-sticky-hit: true".to_owned(); MAX_HEADER_LINES + 1];
         assert!(parse_header_lines(&too_many).is_err());
         assert!(parse_header_lines(&["x-srx-upstream-provider: a\u{200b}b".to_owned()]).is_err());
+
+        // Duplicate or malformed canonical x-srx-* headers fail closed.
+        assert!(
+            parse_header_lines(&[
+                format!("x-srx-route-attestation: {GOLDEN_HEADER}"),
+                format!("x-srx-route-attestation: {GOLDEN_HEADER}"),
+            ])
+            .is_err()
+        );
+        assert!(parse_header_lines(&["x-srx-cost-micros: not-a-number".to_owned()]).is_err());
+        assert!(parse_header_lines(&["x-srx-zdr-assurance: forged".to_owned()]).is_err());
+        assert!(
+            build_gateway_probe_url(
+                "https://api.sharbh.dev/%2e%2e",
+                GatewayProbeEndpoint::Readyz
+            )
+            .is_err()
+        );
+        assert!(
+            build_gateway_probe_url("https://user@api.sharbh.dev", GatewayProbeEndpoint::Readyz)
+                .is_err()
+        );
 
         // Traversal path rejected.
         assert!(read_regular_bounded(Path::new("../secret"), 64, "headers file").is_err());
