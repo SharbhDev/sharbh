@@ -59,6 +59,37 @@ const MAX_MANIFEST_VERSION_BYTES: usize = 128;
 const MAX_MANIFEST_ID_BYTES: usize = 256;
 const MAX_SLH_PARAM_SET_BYTES: usize = 64;
 
+fn is_unsafe_manifest_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    core::hint::black_box(diff) == 0
+}
+
 fn validate_manifest_text(
     field: &str,
     value: &str,
@@ -75,9 +106,9 @@ fn validate_manifest_text(
             "manifest field '{field}' exceeds {max_len} bytes"
         )));
     }
-    if value.chars().any(char::is_control) {
+    if value.chars().any(is_unsafe_manifest_char) {
         return Err(SupplyChainError::SignatureInvalid(format!(
-            "manifest field '{field}' contains control characters"
+            "manifest field '{field}' contains control or invisible characters"
         )));
     }
     Ok(())
@@ -239,7 +270,7 @@ pub fn composite_mldsa65_ed25519_prehash(
 fn validate_artifact_rel_path(path: &str) -> Result<String, SupplyChainError> {
     if path.is_empty()
         || path.len() > MAX_MANIFEST_REL_PATH_BYTES
-        || path.chars().any(char::is_control)
+        || path.chars().any(is_unsafe_manifest_char)
         || path.starts_with('/')
         || path.starts_with('\\')
         || path.contains(':')
@@ -422,7 +453,10 @@ pub fn verify_hybrid_release_manifest(
                 manifest.key_id
             ))
         })?;
-    if root_signer.public_key_bytes.as_slice() != signer_key.ed25519_vk.as_slice() {
+    if !ct_eq_bytes(
+        root_signer.public_key_bytes.as_slice(),
+        signer_key.ed25519_vk.as_slice(),
+    ) {
         return Err(SupplyChainError::SignatureInvalid(format!(
             "trust root Ed25519 key mismatch for '{}'",
             manifest.key_id
@@ -452,6 +486,11 @@ pub fn verify_hybrid_release_manifest(
 
     let ed_vk = VerifyingKey::from_bytes(&signer_key.ed25519_vk)
         .map_err(|e| SupplyChainError::SignatureInvalid(format!("invalid Ed25519 key: {e}")))?;
+    if ed_vk.is_weak() {
+        return Err(SupplyChainError::SignatureInvalid(
+            "weak small-order Ed25519 key rejected".to_owned(),
+        ));
+    }
     let ed_sig = Signature::from_bytes(&ed_sig_arr);
     let ed_ok = ed_vk.verify_strict(&m_prime, &ed_sig).is_ok();
     let mldsa_ok = mldsa_verifier.verify_mldsa65(
@@ -477,7 +516,7 @@ pub fn verify_hybrid_release_manifest(
         })?;
         if !slh.parameter_set.starts_with("SLH-DSA-")
             || slh.parameter_set.len() > MAX_SLH_PARAM_SET_BYTES
-            || slh.parameter_set.chars().any(char::is_control)
+            || slh.parameter_set.chars().any(is_unsafe_manifest_char)
         {
             return Err(SupplyChainError::SignatureInvalid(format!(
                 "invalid SLH-DSA parameter set '{}'",
@@ -867,4 +906,104 @@ pub fn evaluate_rp2350_pqc_budget(
         findings,
         metadata,
     })
+}
+
+#[cfg(test)]
+mod pqc_hardening_tests {
+    use super::*;
+    use crate::encode_base64;
+
+    #[test]
+    fn manifest_and_artifact_validation_rejects_bidi_and_unicode_tags() {
+        assert!(validate_manifest_text("release", "0.1.0\u{E0061}", 64, false).is_err());
+        assert!(validate_manifest_text("release", "0.1.0\u{202E}", 64, false).is_err());
+        assert!(validate_artifact_rel_path("bin/srx\u{E0061}").is_err());
+        assert!(validate_artifact_rel_path("bin/srx\u{202E}").is_err());
+        assert_eq!(
+            validate_artifact_rel_path("bin/srx").ok().as_deref(),
+            Some("bin/srx")
+        );
+        assert!(ct_eq_bytes(b"abcd", b"abcd"));
+        assert!(!ct_eq_bytes(b"abcd", b"abce"));
+        assert!(!ct_eq_bytes(b"abc", b"abcd"));
+    }
+
+    struct AlwaysOkMlDsa;
+
+    impl MlDsa65Verifier for AlwaysOkMlDsa {
+        fn verify_mldsa65(
+            &self,
+            _vk: &[u8; MLDSA65_VK_BYTES],
+            _msg: &[u8],
+            _ctx: &[u8],
+            _sig: &[u8; MLDSA65_SIG_BYTES],
+        ) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn verify_hybrid_release_manifest_rejects_identity_point_weak_ed25519_key() {
+        let mut identity_vk = [0u8; 32];
+        identity_vk[0] = 0x01;
+        let trust_root = TrustRoot {
+            version: 2,
+            not_before_ns: 0,
+            expires_ns: 10_000,
+            quorum_m: 1,
+            signers: vec![crate::TrustRootSigner {
+                key_id: "rel-k1".to_owned(),
+                principal_nfc: "maintainer".to_owned(),
+                public_key_bytes: identity_vk.to_vec(),
+            }],
+            revoked_key_ids: std::collections::BTreeSet::new(),
+        };
+        let signer_key = HybridSignerKey {
+            key_id: "rel-k1".to_owned(),
+            ed25519_vk: identity_vk,
+            mldsa65_vk: vec![0x77u8; MLDSA65_VK_BYTES],
+        };
+        let manifest = HybridReleaseManifest {
+            schema_version: PQC_RELEASE_MANIFEST_SCHEMA_V1.to_owned(),
+            release_version: "0.0.1".to_owned(),
+            composite_oid: OID_MLDSA65_ED25519_SHA512.to_owned(),
+            composite_label: COMPSIG_MLDSA65_ED25519_LABEL.to_owned(),
+            min_envelope_version: 2,
+            eval_utc: "2026-12-25T00:00:00Z".to_owned(),
+            nonce: "nonce-weak-key-1".to_owned(),
+            context: "srx-release-v1".to_owned(),
+            key_id: "rel-k1".to_owned(),
+            artifacts: vec![HybridManifestArtifact {
+                rel_path: "bin/srx".to_owned(),
+                sha256: [1u8; 32],
+                sha384: Sha384Digest([2u8; 48]),
+                size_bytes: 4_096,
+            }],
+            ed25519_sig_b64: encode_base64(&[0x33u8; ED25519_SIG_BYTES]),
+            mldsa65_sig_b64: encode_base64(&[0x55u8; MLDSA65_SIG_BYTES]),
+            slh_dsa: None,
+        };
+        let mut replay = NonceReplayStore::new(8);
+        let err = verify_hybrid_release_manifest(
+            &manifest,
+            &signer_key,
+            "0.0.1",
+            500,
+            &trust_root,
+            2,
+            false,
+            &AlwaysOkMlDsa,
+            None,
+            &mut replay,
+        );
+        match err {
+            Err(SupplyChainError::SignatureInvalid(msg)) => {
+                assert!(
+                    msg.contains("weak small-order Ed25519 key rejected"),
+                    "unexpected error message: {msg}"
+                );
+            }
+            other => panic!("expected weak-key SignatureInvalid error, got {other:?}"),
+        }
+    }
 }
