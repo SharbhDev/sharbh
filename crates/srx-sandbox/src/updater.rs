@@ -155,13 +155,35 @@ pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
 
 const MAX_OCPATCH_VERSION_BYTES: usize = 128;
 
+fn is_invisible_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 fn is_loopback_proxy_url(url: &str, expected_endpoint: &str) -> bool {
-    if url
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-        || expected_endpoint
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    if url.contains('#')
+        || url.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || c == '\\' || is_invisible_format_char(c)
+        })
+        || expected_endpoint.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || c == '\\' || is_invisible_format_char(c)
+        })
     {
         return false;
     }
@@ -192,7 +214,9 @@ fn is_loopback_proxy_url(url: &str, expected_endpoint: &str) -> bool {
     let Some(after) = lower.strip_prefix(&expected) else {
         return false;
     };
-    after.is_empty() || after.starts_with('/') || after.starts_with('?')
+    after.is_empty()
+        || (after.starts_with('/') && !after.starts_with("//"))
+        || after.starts_with('?')
 }
 
 /// Verifies opt-in flag, loopback `srx-proxy` fetch URL, and pinned Ed25519 signature.
@@ -214,10 +238,18 @@ pub fn verify_ocpatch_manifest(
         || manifest
             .version
             .chars()
-            .any(|c| c.is_control() || c.is_whitespace())
+            .any(|c| c.is_control() || c.is_whitespace() || is_invisible_format_char(c))
     {
         return Err(OcpatchError::InvalidPatch {
             detail: "manifest version must be 1..=128 printable non-whitespace bytes".to_owned(),
+        });
+    }
+    if manifest.base_sha256 == [0u8; 32]
+        || manifest.target_sha256 == [0u8; 32]
+        || manifest.patch_sha256 == [0u8; 32]
+    {
+        return Err(OcpatchError::InvalidPatch {
+            detail: "manifest digests must not be all-zero".to_owned(),
         });
     }
     if manifest.target_len > MAX_OCPATCH_TARGET_BYTES as u64 {
@@ -232,6 +264,9 @@ pub fn verify_ocpatch_manifest(
     let msg = ocpatch_manifest_signing_bytes(manifest);
     let sig = Signature::from_bytes(&manifest.ed25519_sig);
     for key_bytes in &policy.pinned_verifying_keys {
+        if *key_bytes == [0u8; 32] {
+            continue;
+        }
         if let Ok(vk) = VerifyingKey::from_bytes(key_bytes)
             && vk.verify_strict(&msg, &sig).is_ok()
         {
@@ -265,6 +300,12 @@ pub fn encode_ocpatch_v1(ops: &[DeltaOp]) -> Result<Vec<u8>, OcpatchError> {
                 let len = u32::try_from(data.len()).map_err(|_| OcpatchError::InvalidPatch {
                     detail: "insert chunk exceeds u32".to_owned(),
                 })?;
+                if out.len().saturating_add(5).saturating_add(data.len()) > MAX_OCPATCH_TARGET_BYTES
+                {
+                    return Err(OcpatchError::InvalidPatch {
+                        detail: format!("encoded patch exceeds cap {MAX_OCPATCH_TARGET_BYTES}"),
+                    });
+                }
                 out.push(0x02);
                 out.extend_from_slice(&len.to_le_bytes());
                 out.extend_from_slice(data);
@@ -440,4 +481,52 @@ pub fn apply_ocpatch_v1(
         return Err(OcpatchError::TargetDigestMismatch);
     }
     Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_manifest_rejects_all_zero_digests_invisibles_and_proxy_fragments() {
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        let policy = UpdaterPolicy {
+            enabled_by_opt_in: true,
+            proxy_endpoint: "http://127.0.0.1:8080".to_owned(),
+            pinned_verifying_keys: vec![sk.verifying_key().to_bytes()],
+        };
+        let mut manifest = OcpatchManifest {
+            version: "0.2.0".to_owned(),
+            base_sha256: [0u8; 32],
+            target_sha256: sha256_bytes(b"tgt"),
+            patch_sha256: sha256_bytes(b"pat"),
+            target_len: 3,
+            compression: OcpatchCompression::Identity,
+            ed25519_sig: [0u8; 64],
+        };
+        sign_ocpatch_manifest(&mut manifest, &sk);
+        assert!(matches!(
+            verify_ocpatch_manifest(&policy, &manifest, "http://127.0.0.1:8080/patch"),
+            Err(OcpatchError::InvalidPatch { .. })
+        ));
+
+        manifest.base_sha256 = sha256_bytes(b"base");
+        manifest.version = "0.2.0\u{202E}".to_owned();
+        sign_ocpatch_manifest(&mut manifest, &sk);
+        assert!(matches!(
+            verify_ocpatch_manifest(&policy, &manifest, "http://127.0.0.1:8080/patch"),
+            Err(OcpatchError::InvalidPatch { .. })
+        ));
+
+        manifest.version = "0.2.0".to_owned();
+        sign_ocpatch_manifest(&mut manifest, &sk);
+        assert!(matches!(
+            verify_ocpatch_manifest(&policy, &manifest, "http://127.0.0.1:8080/patch#frag"),
+            Err(OcpatchError::ProxyRequired { .. })
+        ));
+        assert!(matches!(
+            verify_ocpatch_manifest(&policy, &manifest, "http://127.0.0.1:8080//evil"),
+            Err(OcpatchError::ProxyRequired { .. })
+        ));
+    }
 }
