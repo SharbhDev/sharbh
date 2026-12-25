@@ -28,6 +28,42 @@ pub const MAX_POOL_ROTATIONS_PER_CANDIDATE: usize = 8;
 pub const MAX_ROUTE_ATTEMPTS: usize = 12;
 /// Maximum number of session cache-affinity entries retained in memory.
 pub const MAX_TRACKED_SESSIONS: usize = 1_024;
+/// Maximum number of stream chunks buffered by [`LlmRouter::route_stream`].
+pub const MAX_STREAM_CHUNKS: usize = 65_536;
+/// Maximum cumulative stream text bytes buffered by [`LlmRouter::route_stream`] (`16 MiB`).
+pub const MAX_STREAM_TEXT_BYTES: usize = 16 * 1024 * 1024;
+
+fn is_invalid_routing_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn has_invalid_routing_chars(s: &str) -> bool {
+    s.chars().any(is_invalid_routing_char)
+}
+
+fn valid_lan_endpoint(lan_endpoint: Option<&str>) -> Option<&str> {
+    let ep = lan_endpoint?.trim();
+    if ep.is_empty() || has_invalid_routing_chars(ep) || ep.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(ep)
+}
 
 const SCALE_PER_MTOK_BPS: u128 = 10_000_000_000;
 
@@ -122,11 +158,16 @@ impl RouterState {
 
 /// Emits a typed [`RouteDecision::AvailabilityHold`] for donor preemption with zero silent downgrade.
 pub fn donor_preemption_hold(local_model: &str) -> (RouteDecision, String) {
+    let clean_model: String = local_model
+        .chars()
+        .filter(|c| !is_invalid_routing_char(*c))
+        .collect();
+    let label = clean_model.trim();
     (
         RouteDecision::AvailabilityHold {
             reason: HoldReason::DonorPreempted,
         },
-        format!("[Retry on mesh] [Run on local {local_model}] [Cancel]"),
+        format!("[Retry on mesh] [Run on local {label}] [Cancel]"),
     )
 }
 
@@ -164,9 +205,10 @@ pub fn select_route(
             {
                 RouteDecision::Local(RuntimeClass::PersonalMeshSupervised, kind)
             }
-            _ if scope == MeshPrivateScope::PersonalFleet => match lan_endpoint {
-                Some(ep) if !ep.is_empty() => RouteDecision::LanVpn(ep.to_owned()),
-                _ => RouteDecision::Hold(
+            _ if scope == MeshPrivateScope::PersonalFleet => match valid_lan_endpoint(lan_endpoint)
+            {
+                Some(ep) => RouteDecision::LanVpn(ep.to_owned()),
+                None => RouteDecision::Hold(
                     "LocalPrivate requires supervised local or PersonalFleet mesh peer".to_owned(),
                 ),
             },
@@ -187,9 +229,11 @@ pub fn select_route(
             EgressTier::AirgapLocal => {
                 RouteDecision::Hold("distinct verifier required under AirgapLocal".to_owned())
             }
-            EgressTier::LanVpnMesh => match lan_endpoint {
-                Some(ep) if !ep.is_empty() => RouteDecision::LanVpn(ep.to_owned()),
-                _ => RouteDecision::Hold("distinct verifier required under LanVpnMesh".to_owned()),
+            EgressTier::LanVpnMesh => match valid_lan_endpoint(lan_endpoint) {
+                Some(ep) => RouteDecision::LanVpn(ep.to_owned()),
+                None => {
+                    RouteDecision::Hold("distinct verifier required under LanVpnMesh".to_owned())
+                }
             },
             EgressTier::InternetRelay => RouteDecision::CloudProxy,
         };
@@ -202,9 +246,9 @@ pub fn select_route(
         },
         EgressTier::LanVpnMesh => match eligible_local {
             Some((class, kind)) => RouteDecision::Local(class, kind),
-            None => match lan_endpoint {
-                Some(ep) if !ep.is_empty() => RouteDecision::LanVpn(ep.to_owned()),
-                _ => RouteDecision::Deny("public cloud blocked under LanVpnMesh".to_owned()),
+            None => match valid_lan_endpoint(lan_endpoint) {
+                Some(ep) => RouteDecision::LanVpn(ep.to_owned()),
+                None => RouteDecision::Deny("public cloud blocked under LanVpnMesh".to_owned()),
             },
         },
         EgressTier::InternetRelay => match intent {
@@ -328,10 +372,16 @@ impl FallbackLadder {
         }
 
         if intent == ModelIntent::Verify {
-            let Some(af) = author_family.map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(af) = author_family
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !has_invalid_routing_chars(s))
+            else {
                 return Err(LlmError::NoEligibleCandidate { intent });
             };
-            candidates.retain(|c| !c.family.eq_ignore_ascii_case(af));
+            candidates.retain(|c| {
+                let fam = c.family.trim();
+                !fam.is_empty() && !has_invalid_routing_chars(fam) && !fam.eq_ignore_ascii_case(af)
+            });
             if candidates.is_empty() {
                 return Err(LlmError::NoEligibleCandidate { intent });
             }
@@ -679,6 +729,10 @@ impl LlmRouter {
         }
         let gate = AirgapLlmGate::new(self.egress_tier);
         let effective_intent = gate.route_intent(req.intent);
+        if req.intent == ModelIntent::Verify && author_family.is_some_and(has_invalid_routing_chars)
+        {
+            return Err(LlmError::NoEligibleCandidate { intent: req.intent });
+        }
         let inferred_family = author_family
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -747,9 +801,18 @@ impl LlmRouter {
                 set_root_error(&mut last_root_error, err);
                 continue;
             }
-            if has_dynamic_aggregator_suffix(&candidate.model_id)
-                && !candidate.allow_dynamic_routing
-            {
+            let trimmed_model = candidate.model_id.trim();
+            if trimmed_model.is_empty() || has_invalid_routing_chars(&candidate.model_id) {
+                set_root_error(
+                    &mut last_root_error,
+                    LlmError::TransportFailed {
+                        detail: "candidate model_id contains empty or invalid routing characters"
+                            .to_owned(),
+                    },
+                );
+                continue;
+            }
+            if has_dynamic_aggregator_suffix(trimmed_model) && !candidate.allow_dynamic_routing {
                 set_root_error(
                     &mut last_root_error,
                     LlmError::DynamicAggregatorSuffixBlocked {
@@ -927,9 +990,32 @@ impl LlmRouter {
                                     estimated_usd_micros: 0,
                                 };
                                 let mut stream_err = None;
-                                while let Some(item) = rx.recv().await {
+                                let mut stream_bytes: usize = 0;
+                                loop {
+                                    let next_item = tokio::select! {
+                                        biased;
+                                        _ = cancel.cancelled() => {
+                                            stream_err = Some(LlmError::StreamCancelled);
+                                            break;
+                                        }
+                                        item = rx.recv() => item,
+                                    };
+                                    let Some(item) = next_item else {
+                                        break;
+                                    };
                                     match item {
                                         Ok(chunk) => {
+                                            stream_bytes =
+                                                stream_bytes.saturating_add(chunk.text_delta.len());
+                                            if chunks.len() >= MAX_STREAM_CHUNKS
+                                                || stream_bytes > MAX_STREAM_TEXT_BYTES
+                                            {
+                                                stream_err = Some(LlmError::TransportFailed {
+                                                    detail: "stream response exceeded chunk or byte limit"
+                                                        .to_owned(),
+                                                });
+                                                break;
+                                            }
                                             if let Some(u) = chunk.usage.clone() {
                                                 crate::sse::merge_stream_usage(&mut usage, &u);
                                             }
@@ -1357,4 +1443,193 @@ fn ceil_div(num: u128, den: u128) -> u128 {
 
 fn ceil_scaled_to_micros(scaled: u128) -> u128 {
     ceil_div(scaled, SCALE_PER_MTOK_BPS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GrammarConstraint, StaticModelCatalog, StickyCredentialPool, TokenRefresher};
+    use async_trait::async_trait;
+    use srx_proto::{ContentDigest, IdempotencyKey, SessionId};
+    use tokio::sync::mpsc;
+
+    struct DummyRefresher;
+
+    #[async_trait]
+    impl TokenRefresher for DummyRefresher {
+        async fn refresh(&self, _account: &AccountHandle) -> Result<(), LlmError> {
+            Ok(())
+        }
+    }
+
+    struct HangingStreamTransport;
+
+    #[async_trait]
+    impl LlmTransport for HangingStreamTransport {
+        async fn complete(
+            &self,
+            _account: &AccountHandle,
+            _req: LlmRequest,
+        ) -> Result<(String, LlmUsage), LlmError> {
+            Ok((
+                "ok".to_owned(),
+                LlmUsage {
+                    input_tokens: 1,
+                    cached_input_tokens: 0,
+                    cache_creation_input_tokens: 0,
+                    output_tokens: 1,
+                    cache_miss_reason: None,
+                    estimated_usd_micros: 0,
+                },
+            ))
+        }
+
+        async fn stream(
+            &self,
+            _account: &AccountHandle,
+            _req: LlmRequest,
+            _cancel: CancelToken,
+        ) -> Result<mpsc::Receiver<Result<StreamChunk, LlmError>>, LlmError> {
+            let (tx, rx) = mpsc::channel(1);
+            tokio::spawn(async move {
+                let _keep_open = tx;
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            });
+            Ok(rx)
+        }
+
+        async fn soft_unload(&self, _timeout_ms: u64) -> Result<(), LlmError> {
+            Ok(())
+        }
+    }
+
+    fn make_req(intent: ModelIntent) -> LlmRequest {
+        LlmRequest {
+            session: SessionId([1u8; 16]),
+            idempotency_key: IdempotencyKey([2u8; 16]),
+            prefix_hash: BlobDigest(ContentDigest([3u8; 32])),
+            model_id: "gpt-5".to_owned(),
+            intent,
+            cache_retention: CacheRetention::Default,
+            grammar: GrammarConstraint::None,
+            max_output_tokens: 32,
+            messages_json: r#"[{"role":"user","content":"hi"}]"#.to_owned(),
+            declassification_receipt_b64: None,
+            upstream_host: None,
+            upstream_scheme: None,
+            upstream_path: None,
+            wire_protocol: None,
+            trace_ctx: None,
+        }
+    }
+
+    #[test]
+    fn verify_resolve_blocks_padded_blank_and_invisible_family_bypasses() {
+        let ladder = FallbackLadder::default_ladder().with_candidates(
+            ModelIntent::Verify,
+            vec![
+                RouteCandidate::new("openai", "gpt-5", " gpt ", false),
+                RouteCandidate::new("openai", "gpt-5-mini", "", false),
+                RouteCandidate::new("openai", "gpt-5-bidi", "gpt\u{200B}", false),
+                RouteCandidate::new("anthropic", "claude-sonnet-4", "claude", false),
+            ],
+        );
+
+        let resolved = ladder.resolve(ModelIntent::Verify, EgressTier::InternetRelay, Some("gpt"));
+        assert!(resolved.is_ok());
+        if let Ok(list) = resolved {
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].family, "claude");
+        }
+
+        assert!(matches!(
+            ladder.resolve(
+                ModelIntent::Verify,
+                EgressTier::InternetRelay,
+                Some("gpt\u{200B}"),
+            ),
+            Err(LlmError::NoEligibleCandidate {
+                intent: ModelIntent::Verify
+            })
+        ));
+    }
+
+    #[test]
+    fn select_route_and_donor_hold_reject_whitespace_and_control_injection() {
+        for bad_ep in [
+            "   ",
+            "http://peer:8080\r\nX-Inject: 1",
+            "http://peer:8080/\u{202E}bad",
+            "http://peer:8080 with space",
+        ] {
+            let d = select_route(
+                ModelIntent::Standard,
+                EgressTier::LanVpnMesh,
+                None,
+                false,
+                Some(bad_ep),
+                StandardProfile::Hybrid,
+                MeshPrivateScope::LocalOnly,
+            );
+            assert!(
+                matches!(d, RouteDecision::Deny(_)),
+                "expected Deny for {bad_ep:?}"
+            );
+        }
+
+        let (_, msg) = donor_preemption_hold("qwen\x1b[31m\u{202E}\u{E0001}");
+        assert!(!msg.contains('\x1b'));
+        assert!(!msg.contains('\u{202E}'));
+        assert!(!msg.contains('\u{E0001}'));
+    }
+
+    #[tokio::test]
+    async fn router_blocks_padded_dynamic_suffix_and_honours_stream_cancel() {
+        let pool = Arc::new(StickyCredentialPool::new(Arc::new(DummyRefresher)));
+        pool.add_account("openai", AccountHandle("acct-1".to_owned()), 1)
+            .await;
+        let ladder = FallbackLadder::default_ladder().with_candidates(
+            ModelIntent::Standard,
+            vec![RouteCandidate::new("openai", "gpt-5:auto ", "gpt", false)],
+        );
+        let router = LlmRouter::new(
+            Arc::new(StaticModelCatalog::new()),
+            pool.clone(),
+            Arc::new(HangingStreamTransport),
+            Arc::new(QuotaTracker::default()),
+            ladder,
+            EgressTier::InternetRelay,
+        );
+
+        let err = router
+            .route_complete(make_req(ModelIntent::Standard), None)
+            .await;
+        assert!(matches!(
+            err,
+            Err(LlmError::DynamicAggregatorSuffixBlocked { .. })
+        ));
+
+        let stream_ladder = FallbackLadder::default_ladder().with_candidates(
+            ModelIntent::Standard,
+            vec![RouteCandidate::new("openai", "gpt-5", "gpt", false)],
+        );
+        let stream_router = LlmRouter::new(
+            Arc::new(StaticModelCatalog::new()),
+            pool,
+            Arc::new(HangingStreamTransport),
+            Arc::new(QuotaTracker::default()),
+            stream_ladder,
+            EgressTier::InternetRelay,
+        );
+        let cancel = CancelToken::new();
+        let cancel_trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            cancel_trigger.cancel();
+        });
+        let stream_res = stream_router
+            .route_stream(make_req(ModelIntent::Standard), None, cancel)
+            .await;
+        assert!(matches!(stream_res, Err(LlmError::StreamCancelled)));
+    }
 }
