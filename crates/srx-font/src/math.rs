@@ -4,7 +4,7 @@
 //! between Apple `libSystem`, glibc `libm`, and Windows UCRT so generated `.ttf` bytes match
 //! bit-for-bit across macOS, Linux, and Windows.
 
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_6, PI};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, PI};
 
 const TAU: f64 = 2.0 * PI;
 const SQRT_3: f64 = 1.732_050_807_568_877_2;
@@ -107,6 +107,14 @@ pub fn atan2(y: f64, x: f64) -> f64 {
     if x.is_nan() || y.is_nan() {
         return f64::NAN;
     }
+    if y.is_infinite() && x.is_infinite() {
+        let base = if x.is_sign_positive() {
+            FRAC_PI_4
+        } else {
+            3.0 * FRAC_PI_4
+        };
+        return if y.is_sign_negative() { -base } else { base };
+    }
     if x > 0.0 {
         atan(y / x)
     } else if x < 0.0 {
@@ -130,12 +138,15 @@ pub fn atan2(y: f64, x: f64) -> f64 {
 pub fn hypot(x: f64, y: f64) -> f64 {
     let ax = x.abs();
     let ay = y.abs();
+    if ax.is_infinite() || ay.is_infinite() {
+        return f64::INFINITY;
+    }
+    if ax.is_nan() || ay.is_nan() {
+        return f64::NAN;
+    }
     let (a, b) = if ax >= ay { (ax, ay) } else { (ay, ax) };
     if a == 0.0 {
         return 0.0;
-    }
-    if !a.is_finite() {
-        return a;
     }
     let r = b / a;
     a * (1.0 + r * r).sqrt()
@@ -231,5 +242,23 @@ mod tests {
         assert!(sin(f64::NAN).is_nan());
         assert!(cos(f64::INFINITY).is_nan());
         assert!(atan2(f64::NAN, 1.0).is_nan());
+    }
+
+    #[test]
+    fn hypot_and_atan2_match_ieee754_special_values() {
+        assert!(hypot(f64::NAN, 0.0).is_nan());
+        assert!(hypot(0.0, f64::NAN).is_nan());
+        assert_eq!(hypot(f64::INFINITY, f64::NAN), f64::INFINITY);
+        assert_eq!(hypot(f64::NAN, f64::INFINITY), f64::INFINITY);
+        assert_eq!(hypot(f64::NEG_INFINITY, f64::NAN), f64::INFINITY);
+
+        for (y, x) in [
+            (f64::INFINITY, f64::INFINITY),
+            (f64::INFINITY, f64::NEG_INFINITY),
+            (f64::NEG_INFINITY, f64::INFINITY),
+            (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        ] {
+            assert!((atan2(y, x) - y.atan2(x)).abs() < 1e-14);
+        }
     }
 }
