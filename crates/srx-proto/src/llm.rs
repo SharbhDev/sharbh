@@ -36,35 +36,84 @@ pub fn account_fingerprint(account_id: [u8; 16]) -> String {
     out
 }
 
+fn is_invisible_or_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 /// Scrubs a raw account label to prevent leaking emails or credentials over wire or telemetry.
 pub fn scrub_handle_label(raw: &str, account_id: [u8; 16]) -> String {
-    let cleaned: String = raw.trim().chars().filter(|c| !c.is_control()).collect();
-    if cleaned.is_empty() || cleaned.contains('@') || looks_like_secret_label(&cleaned) {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !is_invisible_or_bidi(*c))
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed.contains('@') || looks_like_secret_label(trimmed) {
         return format!("acct-{}", account_fingerprint(account_id));
     }
-    if cleaned.len() <= 64 {
-        return cleaned;
+    if trimmed.len() <= 64 {
+        return trimmed.into();
     }
     let mut end = 64usize;
-    while end > 0 && !cleaned.is_char_boundary(end) {
+    while end > 0 && !trimmed.is_char_boundary(end) {
         end -= 1;
     }
-    cleaned[..end].into()
+    trimmed[..end].into()
 }
 
 fn looks_like_secret_label(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
+    if lower.contains("-----begin") {
+        return true;
+    }
     const SECRET_PREFIXES: &[&str] = &[
         "sk-",
+        "sk_live_",
+        "rk_live_",
+        "whsec_",
         "ghp_",
         "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
         "github_pat_",
+        "glpat-",
+        "hf_",
+        "npm_",
+        "pypi-",
         "xoxb-",
         "xoxp-",
+        "xoxa-",
+        "xoxr-",
         "aiza",
         "akia",
         "bearer ",
     ];
+    for token in lower
+        .split(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '/' | ',' | ';' | '"' | '\''))
+    {
+        if SECRET_PREFIXES.iter().any(|p| token.starts_with(p)) {
+            return true;
+        }
+        if token.starts_with("eyj") && token.contains('.') && token.len() >= 20 {
+            return true;
+        }
+    }
     SECRET_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
@@ -725,5 +774,44 @@ mod quota_pool_tests {
         let back: QuotaSummaryResp =
             postcard::from_bytes(&bytes).unwrap_or_else(|e| panic!("decode: {e}"));
         assert_eq!(back, dto);
+    }
+}
+
+#[cfg(test)]
+mod llm_label_tests {
+    use super::*;
+
+    #[test]
+    fn scrub_handle_label_blocks_invisible_and_embedded_secret_bypasses() {
+        let id = canonical_account_id("openai", "work");
+        let expected = format!("acct-{}", account_fingerprint(id));
+
+        assert_eq!(scrub_handle_label("work-primary", id), "work-primary");
+        assert_eq!(
+            scrub_handle_label("  work\u{202E}\u{E0041}-primary  ", id),
+            "work-primary"
+        );
+        assert_eq!(
+            scrub_handle_label("s\u{200B}k-proj-1234567890", id),
+            expected
+        );
+        assert_eq!(
+            scrub_handle_label("g\u{00AD}hp_1234567890abcdef", id),
+            expected
+        );
+        assert_eq!(
+            scrub_handle_label("prod:ghp_1234567890abcdef", id),
+            expected
+        );
+        assert_eq!(scrub_handle_label("key=sk-ant-1234567890", id), expected);
+        assert_eq!(scrub_handle_label("hf_1234567890abcdef", id), expected);
+        assert_eq!(
+            scrub_handle_label("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig", id),
+            expected
+        );
+        assert_eq!(
+            scrub_handle_label("-----BEGIN PRIVATE KEY-----", id),
+            expected
+        );
     }
 }
