@@ -18,6 +18,7 @@ pub(crate) const fn is_invisible_format(ch: char) -> bool {
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{E0000}'..='\u{E007F}'
@@ -46,3 +47,20 @@ pub use vad::{
     SileroCompatibleVad, VAD_FRAME_SAMPLES, VOICE_SAMPLE_RATE_HZ, VadEngine, VoiceState,
     VoiceVadController,
 };
+
+#[cfg(test)]
+mod invisible_format_tests {
+    use super::is_invisible_format;
+
+    #[test]
+    fn blocks_hangul_filler_and_invisible_format_chars() {
+        assert!(is_invisible_format('\u{3164}'));
+        assert!(is_invisible_format('\u{115F}'));
+        assert!(is_invisible_format('\u{1160}'));
+        assert!(is_invisible_format('\u{FFA0}'));
+        assert!(is_invisible_format('\u{200B}'));
+        assert!(is_invisible_format('\u{202E}'));
+        assert!(!is_invisible_format('a'));
+        assert!(!is_invisible_format(' '));
+    }
+}
