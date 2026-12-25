@@ -196,12 +196,19 @@ pub fn parse_digest_pinned_oci_reference(raw: &str) -> Result<OciPinnedReference
     }
     if repository.is_empty()
         || repository.contains(':')
-        || repository
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        || repository.contains('%')
+        || repository.split('/').any(|seg| {
+            seg.is_empty()
+                || seg == "."
+                || seg == ".."
+                || !seg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
     {
         return Err(SandboxError::PolicyDenied(
-            "OCI repository is empty, contains mutable tag, or traversal segment".to_owned(),
+            "OCI repository is empty, contains mutable tag, encoded chars, or traversal segment"
+                .to_owned(),
         ));
     }
     Ok(OciPinnedReference {
@@ -211,6 +218,21 @@ pub fn parse_digest_pinned_oci_reference(raw: &str) -> Result<OciPinnedReference
         repository: repository.to_owned(),
         digest_sha256: digest.to_owned(),
     })
+}
+
+fn authority_matches_allowlist_entry(entry: &str, authority: &str, host: &str, port: u16) -> bool {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.eq_ignore_ascii_case(authority) {
+        return true;
+    }
+    // Bare hostname allowlist entries only authorize the standard HTTPS port (443).
+    if let Ok((entry_host, entry_port)) = split_authority_host_port(trimmed) {
+        return entry_host.eq_ignore_ascii_case(host) && entry_port.unwrap_or(443) == port;
+    }
+    false
 }
 
 fn parse_redirect_https_target(raw: &str) -> Result<(String, String, u16, String), SandboxError> {
@@ -241,10 +263,14 @@ fn parse_redirect_https_target(raw: &str) -> Result<(String, String, u16, String
         }
         None => (rest, "/".to_owned()),
     };
+    let lower_raw = raw.to_ascii_lowercase();
     if authority.contains('@')
         || authority.contains('\\')
         || rest.contains('#')
         || path_and_query.contains('\\')
+        || lower_raw.contains("%00")
+        || lower_raw.contains("%0a")
+        || lower_raw.contains("%0d")
     {
         return Err(SandboxError::RedirectBlocked {
             location: raw.to_owned(),
@@ -255,6 +281,11 @@ fn parse_redirect_https_target(raw: &str) -> Result<(String, String, u16, String
             location: raw.to_owned(),
         })?;
     let port = port_opt.unwrap_or(443);
+    if port == 0 {
+        return Err(SandboxError::RedirectBlocked {
+            location: raw.to_owned(),
+        });
+    }
     Ok((
         authority.to_ascii_lowercase(),
         host_raw.to_ascii_lowercase(),
@@ -372,10 +403,10 @@ async fn https_get_bounded(
                 parse_redirect_https_target(loc)?;
             parse_and_check_host_ip(&next_host, policy.egress_tier, policy.allow_lan_rfc1918)?;
             let allowed_reg = policy.allowed_registries.iter().any(|r| {
-                r.eq_ignore_ascii_case(&next_registry) || r.eq_ignore_ascii_case(&next_host)
+                authority_matches_allowlist_entry(r, &next_registry, &next_host, next_port)
             });
             let allowed_cdn = policy.allowed_redirect_hosts.iter().any(|h| {
-                h.eq_ignore_ascii_case(&next_registry) || h.eq_ignore_ascii_case(&next_host)
+                authority_matches_allowlist_entry(h, &next_registry, &next_host, next_port)
             });
             if !allowed_reg && !allowed_cdn {
                 return Err(SandboxError::RedirectBlocked {
@@ -396,6 +427,7 @@ async fn https_get_bounded(
             )));
         }
 
+        let mut expected_cl: Option<u64> = None;
         let mut cl_headers = resp.headers().get_all(CONTENT_LENGTH).iter();
         if let Some(cl_val) = cl_headers.next() {
             if cl_headers.next().is_some() {
@@ -420,6 +452,7 @@ async fn https_get_bounded(
                     limit: max_bytes,
                 });
             }
+            expected_cl = Some(cl);
         }
 
         let mut buf = Vec::new();
@@ -440,6 +473,14 @@ async fn https_get_bounded(
                 }
                 buf.extend_from_slice(&data);
             }
+        }
+        if let Some(cl) = expected_cl
+            && buf.len() as u64 != cl
+        {
+            return Err(SandboxError::PolicyDenied(format!(
+                "OCI response body length {} does not match Content-Length {cl}",
+                buf.len()
+            )));
         }
         return Ok(buf);
     }
@@ -513,9 +554,15 @@ pub async fn pull_verified_oci_blob(
         )));
     }
     let layer = &manifest.layers[0];
-    if layer.media_type.trim().is_empty() {
+    if layer.media_type.trim().is_empty()
+        || layer.media_type.len() > 256
+        || layer
+            .media_type
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || is_bidi_or_invisible_control(c))
+    {
         return Err(SandboxError::PolicyDenied(
-            "OCI layer mediaType must not be empty".to_owned(),
+            "OCI layer mediaType is empty, oversized, or contains unsafe characters".to_owned(),
         ));
     }
     let Some(layer_hex) = layer.digest.strip_prefix("sha256:") else {
@@ -699,6 +746,8 @@ mod tests {
             format!("oci://ghcr.io/acme/p?foo=bar@sha256:{digest}"),
             format!("oci://ghcr.io/acme/p#frag@sha256:{digest}"),
             format!("oci://ghcr.io/acme\\p@sha256:{digest}"),
+            format!("oci://ghcr.io/acme/%2e%2e/p@sha256:{digest}"),
+            format!("oci://ghcr.io/acme/p%2fother@sha256:{digest}"),
         ] {
             assert!(
                 parse_digest_pinned_oci_reference(&bad).is_err(),
@@ -993,5 +1042,34 @@ mod tests {
             let _ = srv3.await;
             assert!(matches!(downgrade_err, Err(SandboxError::RedirectBlocked { .. })));
         });
+    }
+
+    #[test]
+    fn redirect_allowlist_enforces_exact_port_binding() {
+        assert!(authority_matches_allowlist_entry(
+            "cdn.ghcr.test",
+            "cdn.ghcr.test",
+            "cdn.ghcr.test",
+            443
+        ));
+        assert!(authority_matches_allowlist_entry(
+            "cdn.ghcr.test",
+            "cdn.ghcr.test:443",
+            "cdn.ghcr.test",
+            443
+        ));
+        assert!(!authority_matches_allowlist_entry(
+            "cdn.ghcr.test",
+            "cdn.ghcr.test:8443",
+            "cdn.ghcr.test",
+            8443
+        ));
+        assert!(authority_matches_allowlist_entry(
+            "cdn.ghcr.test:8443",
+            "cdn.ghcr.test:8443",
+            "cdn.ghcr.test",
+            8443
+        ));
+        assert!(parse_redirect_https_target("https://cdn.ghcr.test/a%0db").is_err());
     }
 }
