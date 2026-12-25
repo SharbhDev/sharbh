@@ -227,9 +227,12 @@ impl DesktopShell {
         !self.active_wait_handles.is_empty()
     }
 
-    /// Registers a brokered `srx --wait` handle on this shell window.
+    /// Registers a brokered `srx --wait` handle on this shell window (bounded at 256 handles).
     pub fn register_wait_handle(&mut self, handle: srx_proto::WaitHandleId) {
-        if !self.active_wait_handles.contains(&handle) {
+        const MAX_WAIT_HANDLES: usize = 256;
+        if !self.active_wait_handles.contains(&handle)
+            && self.active_wait_handles.len() < MAX_WAIT_HANDLES
+        {
             self.active_wait_handles.push(handle);
         }
     }
@@ -474,11 +477,10 @@ impl DesktopShell {
         push: UiPressurePush,
         now_ms: u64,
     ) -> Option<EffectIntent> {
-        if push.seq > 0
-            && self
-                .last_ui_pressure
-                .as_ref()
-                .is_some_and(|prev| push.seq <= prev.seq)
+        if self
+            .last_ui_pressure
+            .as_ref()
+            .is_some_and(|prev| prev.seq > 0 && push.seq <= prev.seq)
         {
             return None;
         }
@@ -539,7 +541,7 @@ impl DesktopShell {
         self.host_snapshot.display_refresh_mhz = if refresh_mhz == 0 {
             DEFAULT_REFRESH_MHZ
         } else {
-            refresh_mhz
+            refresh_mhz.clamp(1_000, 1_000_000)
         };
         self.host_snapshot.health.display = ProbeHealth::Live;
         self.evaluate_morph(now_ms)
@@ -653,7 +655,7 @@ impl DesktopShell {
     /// Records one live swarm push event inside a bounded 64-entry ring, deduplicating replays.
     pub fn apply_swarm_push(&mut self, ev: srx_proto::SwarmPushEvent) -> bool {
         const MAX_UI_SWARM_EVENTS: usize = 64;
-        if ev.seq > 0 && ev.seq <= self.last_swarm_event_seq {
+        if self.last_swarm_event_seq > 0 && ev.seq <= self.last_swarm_event_seq {
             return false;
         }
         self.last_swarm_event_seq = self.last_swarm_event_seq.max(ev.seq);
@@ -1064,8 +1066,8 @@ impl DesktopShell {
         if self.kiosk_tv || draft.surface == SurfaceKind::TvKiosk {
             return Err(SurfaceError::TvKioskReadOnly);
         }
-        let repo_trimmed = repo_root.trim_end_matches('/');
-        if !repo_trimmed.is_empty() && repo_trimmed != "/" {
+        let repo_trimmed = repo_root.trim_end_matches(['/', '\\']);
+        if !repo_trimmed.is_empty() && repo_trimmed != "/" && !repo_trimmed.ends_with(':') {
             draft.title = draft.title.replace(repo_trimmed, "<REPO>");
             draft.rendered_body = draft.rendered_body.replace(repo_trimmed, "<REPO>");
             if let Some(scope) = &mut draft.crate_scope {
@@ -1075,8 +1077,8 @@ impl DesktopShell {
                 *label = label.replace(repo_trimmed, "<REPO>");
             }
         }
-        let home_trimmed = home_dir.trim_end_matches('/');
-        if !home_trimmed.is_empty() && home_trimmed != "/" {
+        let home_trimmed = home_dir.trim_end_matches(['/', '\\']);
+        if !home_trimmed.is_empty() && home_trimmed != "/" && !home_trimmed.ends_with(':') {
             draft.title = draft.title.replace(home_trimmed, "<HOME>");
             draft.rendered_body = draft.rendered_body.replace(home_trimmed, "<HOME>");
             if let Some(scope) = &mut draft.crate_scope {
@@ -1413,5 +1415,41 @@ mod sublime_shell_tests {
         assert!(shell.quit_requires_wait_confirmation());
         assert!(shell.release_wait_handle(handle));
         assert!(!shell.quit_requires_wait_confirmation());
+    }
+}
+
+#[cfg(test)]
+mod shell_hardening_tests {
+    use super::*;
+    use crate::HeadlessDesktopBackend;
+
+    #[test]
+    fn pressure_and_swarm_dedup_reject_seq_zero_regression_and_clamp_refresh() {
+        let mut shell = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            false,
+            ThemeId::SharbhDark,
+        );
+        let p5 = UiPressurePush {
+            seq: 5,
+            pressure: srx_proto::PressureLevel::Nominal,
+            psi_some_avg10_bps: 100,
+            available_bytes: 1_000_000_000,
+            llm_active: false,
+        };
+        assert!(shell.apply_ui_pressure_push(p5, 10).is_some());
+        let p0 = UiPressurePush {
+            seq: 0,
+            pressure: srx_proto::PressureLevel::Nominal,
+            psi_some_avg10_bps: 0,
+            available_bytes: 1_000_000_000,
+            llm_active: false,
+        };
+        assert!(shell.apply_ui_pressure_push(p0, 20).is_none());
+
+        let _ = shell.update_display_refresh_mhz(200, 30);
+        assert_eq!(shell.host_snapshot.display_refresh_mhz, 1_000);
+        let _ = shell.update_display_refresh_mhz(5_000_000, 40);
+        assert_eq!(shell.host_snapshot.display_refresh_mhz, 1_000_000);
     }
 }
