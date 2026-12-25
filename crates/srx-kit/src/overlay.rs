@@ -14,6 +14,31 @@ use std::time::Duration;
 pub const MAX_PENDING_A11Y_BLOCKS: usize = 1_024;
 /// Maximum stacked overlays retained in [`OverlayDispatcher`].
 pub const MAX_OVERLAY_STACK_DEPTH: usize = 64;
+/// Maximum user-defined keybinding rules retained in [`KeybindingResolver`].
+pub const MAX_KEYBINDING_RULES: usize = 4_096;
+/// Maximum UTF-8 byte length for a keybinding chord or command identifier.
+pub const MAX_KEYBINDING_FIELD_BYTES: usize = 256;
+
+fn is_invisible_or_bidi_overlay_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
 /// Maximum retained live-region announcements before eviction of oldest entries.
 pub const MAX_LIVE_ANNOUNCEMENTS: usize = 64;
 /// Maximum length in bytes of raw input before ANSI removal and redaction.
@@ -250,7 +275,13 @@ pub struct SafetyCapsuleLock;
 impl SafetyCapsuleLock {
     /// Returns `true` when `chord` matches a reserved safety chord that cannot be overridden.
     pub fn is_reserved_safety_chord(chord: &str) -> bool {
-        let norm = chord.trim().to_ascii_lowercase().replace(' ', "");
+        let norm: String = chord
+            .chars()
+            .filter(|c| {
+                !c.is_whitespace() && !c.is_control() && !is_invisible_or_bidi_overlay_char(*c)
+            })
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
         matches!(
             norm.as_str(),
             "esc" | "escape" | "alt+a" | "shift+esc" | "shift+escape"
@@ -433,10 +464,37 @@ impl KeybindingResolver {
 
     /// Adds a user keybinding rule while rejecting reserved safety chord overrides.
     pub fn add_user_rule(&mut self, rule: KeybindingRule) -> Result<(), SurfaceError> {
+        if rule.chord.trim().is_empty()
+            || rule.chord.len() > MAX_KEYBINDING_FIELD_BYTES
+            || rule
+                .chord
+                .chars()
+                .any(|c| c.is_control() || is_invisible_or_bidi_overlay_char(c))
+        {
+            return Err(SurfaceError::Platform(
+                "invalid keybinding chord".to_owned(),
+            ));
+        }
+        if rule.command_id.trim().is_empty()
+            || rule.command_id.len() > MAX_KEYBINDING_FIELD_BYTES
+            || rule
+                .command_id
+                .chars()
+                .any(|c| c.is_control() || is_invisible_or_bidi_overlay_char(c))
+        {
+            return Err(SurfaceError::Platform(
+                "invalid keybinding command_id".to_owned(),
+            ));
+        }
         if SafetyCapsuleLock::is_reserved_safety_chord(&rule.chord) {
             return Err(SurfaceError::Platform(format!(
                 "reserved safety chord cannot be overridden: {}",
                 rule.chord
+            )));
+        }
+        if self.rules.len() >= MAX_KEYBINDING_RULES {
+            return Err(SurfaceError::Platform(format!(
+                "keybinding rule limit exceeded ({MAX_KEYBINDING_RULES})"
             )));
         }
         self.rules.push(rule);
@@ -912,7 +970,8 @@ impl PacingTier {
                 } else {
                     refresh_mhz
                 };
-                Some(1_000_000_000u64 / (eff as u64))
+                let us = 1_000_000_000u64 / (eff as u64);
+                Some(if us == 0 { 1 } else { us })
             }
             Self::BackgroundStream15Hz => Some(66_667),
             Self::TvWallboard2Hz => Some(500_000),
@@ -1106,5 +1165,70 @@ mod overlay_phase8_tests {
         // Explicit pop_protected closes the active ApprovalCard.
         assert_eq!(disp.pop_protected(), Some(OverlayKind::ApprovalCard));
         assert!(disp.is_empty());
+    }
+
+    #[test]
+    fn safety_chord_blocks_whitespace_and_invisible_obfuscation() {
+        for chord in [
+            "Alt\t+A",
+            "Esc\u{200B}",
+            "Shift+Esc\u{E0061}",
+            "\u{202E}escape",
+            "Alt\n+\rA",
+        ] {
+            assert!(SafetyCapsuleLock::is_reserved_safety_chord(chord));
+        }
+        assert!(!SafetyCapsuleLock::is_reserved_safety_chord("Primary+K"));
+    }
+
+    #[test]
+    fn add_user_rule_validates_fields_and_enforces_rule_cap() {
+        let mut resolver = KeybindingResolver::default();
+        let bad_chord = KeybindingRule {
+            chord: "Primary+\u{E0061}K".to_owned(),
+            mode: Some(KeymapMode::Cua),
+            when: None,
+            command_id: "editor.copy".to_owned(),
+        };
+        assert!(resolver.add_user_rule(bad_chord).is_err());
+
+        let bad_cmd = KeybindingRule {
+            chord: "Primary+J".to_owned(),
+            mode: Some(KeymapMode::Cua),
+            when: None,
+            command_id: "editor.\x1b[31mcopy".to_owned(),
+        };
+        assert!(resolver.add_user_rule(bad_cmd).is_err());
+
+        let mut bounded = KeybindingResolver::default();
+        let remaining = MAX_KEYBINDING_RULES.saturating_sub(bounded.rules.len());
+        for idx in 0..remaining {
+            let ok = bounded.add_user_rule(KeybindingRule {
+                chord: format!("Primary+F{idx}"),
+                mode: None,
+                when: None,
+                command_id: format!("cmd.{idx}"),
+            });
+            assert!(ok.is_ok());
+        }
+        let overflow = bounded.add_user_rule(KeybindingRule {
+            chord: "Primary+Overflow".to_owned(),
+            mode: None,
+            when: None,
+            command_id: "cmd.overflow".to_owned(),
+        });
+        assert!(overflow.is_err());
+    }
+
+    #[test]
+    fn frame_interval_us_never_returns_zero_for_extreme_refresh_rates() {
+        let extreme = PacingTier::InteractiveNative {
+            refresh_mhz: u32::MAX,
+        };
+        assert_eq!(extreme.frame_interval_us(), Some(1));
+        let std120 = PacingTier::InteractiveNative {
+            refresh_mhz: 120_000,
+        };
+        assert_eq!(std120.frame_interval_us(), Some(8_333));
     }
 }
