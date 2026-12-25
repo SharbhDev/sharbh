@@ -72,10 +72,18 @@ fn is_unsafe_path_char(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
                 | '\u{FEFF}'
+                | '\u{FFA0}'
                 | '\u{E0000}'..='\u{E007F}'
         )
 }
@@ -653,10 +661,10 @@ pub async fn validate_and_resolve_tracker(
             ));
         }
         (&url[6..], None, true)
-    } else if let Some(r) = url.strip_prefix("https://") {
-        (r, Some(443u16), false)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (r, Some(80u16), false)
+    } else if lower.starts_with("https://") {
+        (&url[8..], Some(443u16), false)
+    } else if lower.starts_with("http://") {
+        (&url[7..], Some(80u16), false)
     } else {
         return Err(CollabError::Transport(
             "unsupported tracker scheme (expected http://, https://, or udp://)".to_owned(),
@@ -938,11 +946,12 @@ pub async fn announce_http_tracker_checked(
     config: &BtSessionConfig,
 ) -> Result<TrackerAnnounceOutcome, CollabError> {
     let (sanitized_url, addrs) = validate_and_resolve_tracker(url, config).await?;
-    let Some(rest) = url.strip_prefix("http://") else {
+    if !url.to_ascii_lowercase().starts_with("http://") {
         return Err(CollabError::Transport(
             "https trackers must route via srx-proxy egress".to_owned(),
         ));
-    };
+    }
+    let rest = &url[7..];
     let (authority, path_and_query_owned);
     if let Some(idx) = rest.find(['/', '?']) {
         authority = &rest[..idx];
@@ -1160,7 +1169,9 @@ pub async fn announce_http_tracker_checked(
     let mut ssrf_peers_blocked = 0u64;
     for peer in candidate_peers {
         if validate_peer_addr(peer, config).is_ok() {
-            peers.push(peer);
+            if !peers.contains(&peer) {
+                peers.push(peer);
+            }
         } else {
             ssrf_peers_blocked = ssrf_peers_blocked.saturating_add(1);
         }
@@ -1922,11 +1933,8 @@ impl UploadBudgetTracker {
         if self.private || self.seed_after {
             return true;
         }
-        let allowed = self
-            .bytes_downloaded
-            .saturating_mul(u64::from(self.ratio_bps))
-            / 10_000;
-        self.bytes_uploaded.saturating_add(u64::from(req_len)) <= allowed
+        let allowed = (u128::from(self.bytes_downloaded) * u128::from(self.ratio_bps)) / 10_000;
+        u128::from(self.bytes_uploaded) + u128::from(req_len) <= allowed
     }
 
     pub fn record_uploaded(&mut self, bytes: u64) {
@@ -2287,19 +2295,20 @@ fn open_staging_slot_file(
             }
         }
     }
-    match fs::symlink_metadata(staging_slot) {
+    let pre_meta = match fs::symlink_metadata(staging_slot) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                 return Err(CollabError::Io(
                     "staging slot must be a regular non-symlink file".to_owned(),
                 ));
             }
+            Some(meta)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
             return Err(CollabError::Io(format!("stat staging slot: {e}")));
         }
-    }
+    };
 
     let mut opts = OpenOptions::new();
     opts.create(true).read(true).write(true);
@@ -2320,9 +2329,18 @@ fn open_staging_slot_file(
             "staging slot must be a regular file".to_owned(),
         ));
     }
+    #[cfg(not(unix))]
+    let _ = pre_meta;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if let Some(ref prev) = pre_meta
+            && (slot_meta.dev() != prev.dev() || slot_meta.ino() != prev.ino())
+        {
+            return Err(CollabError::Io(
+                "staging slot changed during open (TOCTOU detected)".to_owned(),
+            ));
+        }
         if slot_meta.nlink() != 1 {
             return Err(CollabError::Io(
                 "staging slot must not be a hardlink".to_owned(),
@@ -4446,5 +4464,21 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upload_budget_u128_and_invisible_path_guards() {
+        // Large download values must not saturate u64*bps before dividing by 10_000.
+        let mut tracker = UploadBudgetTracker::new(false, false, 10_000);
+        tracker.record_downloaded(u64::MAX / 100);
+        tracker.record_uploaded(u64::MAX / 100 - 1024);
+        assert!(tracker.can_upload(1024));
+        assert!(!tracker.can_upload(1025));
+
+        for ch in [
+            '\u{00AD}', '\u{034F}', '\u{061C}', '\u{180E}', '\u{3164}', '\u{FFA0}',
+        ] {
+            assert!(is_unsafe_path_char(ch));
+        }
     }
 }
