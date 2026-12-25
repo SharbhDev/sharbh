@@ -8,8 +8,10 @@ use srx_icons::theme::ThemeId;
 use srx_ui::{DesktopShell, HeadlessDesktopBackend};
 use std::process::ExitCode;
 
+const MAX_TERMINAL_TEXT_BYTES: usize = 16 * 1024;
+
 fn sanitize_terminal_text(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let mut out = String::with_capacity(raw.len().min(MAX_TERMINAL_TEXT_BYTES));
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
@@ -70,15 +72,17 @@ fn sanitize_terminal_text(raw: &str) -> String {
             | '\u{17B5}'
             | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
             | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{E0000}'..='\u{E007F}' => {}
             _ => {
                 if !c.is_control() {
+                    if out.len().saturating_add(c.len_utf8()) > MAX_TERMINAL_TEXT_BYTES {
+                        break;
+                    }
                     out.push(c);
                 }
             }
@@ -1799,7 +1803,7 @@ fn run() -> Result<(), String> {
                 println!(
                     "srx-drive def005: tier={} backend={} leak_per_1k={}B a11y_hz={:.2} w5_gzip={}B passed={}",
                     report.metadata.tier.as_str(),
-                    report.metadata.gpu_backend,
+                    sanitize_terminal_text(&report.metadata.gpu_backend),
                     report.rss_leak.leak_bytes_per_1k_frames,
                     report.a11y.observed_stream_hz,
                     report.w5.gzip_bytes,
@@ -2001,5 +2005,20 @@ fn main() -> ExitCode {
             eprintln!("error: {}", sanitize_terminal_text(&msg));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_TERMINAL_TEXT_BYTES, sanitize_terminal_text};
+
+    #[test]
+    fn sanitize_terminal_text_strips_escapes_line_seps_tags_and_caps_length() {
+        let dirty =
+            "ok\x1b[31m\x1b]0;spoof\x07\u{009B}2J\u{2028}\u{2029}\u{202E}\u{206A}\u{E0001}end";
+        assert_eq!(sanitize_terminal_text(dirty), "okend");
+
+        let huge = "x".repeat(MAX_TERMINAL_TEXT_BYTES + 128);
+        assert_eq!(sanitize_terminal_text(&huge).len(), MAX_TERMINAL_TEXT_BYTES);
     }
 }
