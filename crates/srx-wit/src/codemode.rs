@@ -13,6 +13,7 @@ pub const MAX_CODEMODE_STEPS: usize = 64;
 /// Hard upper bound on serialized Codemode IPC frame payloads (`256 KiB`).
 pub const MAX_CODEMODE_PAYLOAD_BYTES: usize = 256 * 1024;
 const MAX_CODEMODE_ARGS_JSON_DEPTH: usize = 32;
+const MAX_CODEMODE_ARGS_JSON_NODES: usize = 4_096;
 
 /// Hard upper bound on [`PtcLimits::max_instruction_steps`].
 pub const HARD_MAX_PTC_STEPS: u64 = 1_000_000;
@@ -88,10 +89,20 @@ impl PtcLimits {
         Self {
             max_instruction_steps: self
                 .max_instruction_steps
+                .min(HARD_MAX_PTC_STEPS)
                 .min(requested.max_instruction_steps.max(1)),
-            max_heap_bytes: self.max_heap_bytes.min(requested.max_heap_bytes.max(1)),
-            wall_timeout_ms: self.wall_timeout_ms.min(requested.wall_timeout_ms.max(1)),
-            max_host_calls: self.max_host_calls.min(requested.max_host_calls.max(1)),
+            max_heap_bytes: self
+                .max_heap_bytes
+                .min(HARD_MAX_PTC_HEAP_BYTES)
+                .min(requested.max_heap_bytes.max(1)),
+            wall_timeout_ms: self
+                .wall_timeout_ms
+                .min(HARD_MAX_PTC_WALL_TIMEOUT_MS)
+                .min(requested.wall_timeout_ms.max(1)),
+            max_host_calls: self
+                .max_host_calls
+                .min(HARD_MAX_PTC_HOST_CALLS)
+                .min(requested.max_host_calls.max(1)),
         }
     }
 }
@@ -142,8 +153,8 @@ pub struct CodemodePlan {
 fn is_valid_plan_ident(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
-        && s != "."
-        && s != ".."
+        && !s.starts_with('.')
+        && !s.starts_with('-')
         && !s.ends_with('.')
         && !s.contains("..")
         && s.bytes()
@@ -152,7 +163,14 @@ fn is_valid_plan_ident(s: &str) -> bool {
 
 fn validate_json_depth(value: &serde_json::Value, max_depth: usize) -> Result<(), WitError> {
     let mut stack = vec![(value, 0usize)];
+    let mut visited = 0usize;
     while let Some((node, depth)) = stack.pop() {
+        visited = visited.saturating_add(1);
+        if visited > MAX_CODEMODE_ARGS_JSON_NODES {
+            return Err(WitError::InvalidCodemodePlan(format!(
+                "args_json node count exceeds {MAX_CODEMODE_ARGS_JSON_NODES}"
+            )));
+        }
         if depth > max_depth {
             return Err(WitError::InvalidCodemodePlan(format!(
                 "args_json nesting depth exceeds {max_depth}"
@@ -178,11 +196,13 @@ fn validate_json_depth(value: &serde_json::Value, max_depth: usize) -> Result<()
 fn is_valid_tool_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
-        && s != "."
-        && s != ".."
+        && !s.starts_with('.')
+        && !s.starts_with('-')
+        && !s.ends_with('.')
         && !s.contains("..")
         && !s.starts_with(':')
         && !s.ends_with(':')
+        && !s.contains("::")
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
 }
@@ -190,7 +210,8 @@ fn is_valid_tool_name(s: &str) -> bool {
 fn is_valid_output_alias(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
-        && s != "prev"
+        && !s.starts_with('-')
+        && !matches!(s, "prev" | "__proto__" | "constructor" | "prototype")
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
@@ -206,6 +227,19 @@ impl CodemodePlan {
         if self.steps.is_empty() || self.steps.len() > MAX_CODEMODE_STEPS {
             return Err(WitError::InvalidCodemodePlan(format!(
                 "steps count must be within 1..={MAX_CODEMODE_STEPS}"
+            )));
+        }
+        if self.declared_capabilities.len() > MAX_CODEMODE_STEPS * 2 {
+            return Err(WitError::InvalidCodemodePlan(
+                "declared_capabilities exceeds bound".to_owned(),
+            ));
+        }
+        let encoded_len = serde_json::to_vec(self)
+            .map_err(|e| WitError::InvalidCodemodePlan(e.to_string()))?
+            .len();
+        if encoded_len > MAX_CODEMODE_PAYLOAD_BYTES {
+            return Err(WitError::InvalidCodemodePlan(format!(
+                "plan payload size {encoded_len} exceeds {MAX_CODEMODE_PAYLOAD_BYTES} bytes"
             )));
         }
         let cap_set = WitCapabilitySet::from_declared(self.declared_capabilities.clone())?;
@@ -337,5 +371,54 @@ mod tests {
             Err(WitError::UndeclaredCapability(_))
         ));
         Ok(())
+    }
+
+    #[test]
+    fn codemode_rejects_flat_json_flood_leading_dot_and_clamps_hard_ceilings() {
+        let cap = WitCapability::ToolInvoke {
+            tool_name: "read_file".to_owned(),
+        };
+        let huge = CodemodePlan {
+            plan_id: "p1".to_owned(),
+            declared_capabilities: vec![cap.clone()],
+            steps: vec![CodemodeStep {
+                step_id: "s1".to_owned(),
+                capability: cap.clone(),
+                tool_name: "read_file".to_owned(),
+                args_json: serde_json::Value::Array(vec![
+                    serde_json::Value::Null;
+                    MAX_CODEMODE_ARGS_JSON_NODES + 1
+                ]),
+                bind_output_as: None,
+                requires_approval: false,
+            }],
+        };
+        assert!(huge.validate().is_err());
+
+        let hidden = CodemodePlan {
+            plan_id: ".hidden".to_owned(),
+            declared_capabilities: vec![cap.clone()],
+            steps: vec![CodemodeStep {
+                step_id: "s1".to_owned(),
+                capability: cap,
+                tool_name: "read_file".to_owned(),
+                args_json: serde_json::json!({}),
+                bind_output_as: None,
+                requires_approval: false,
+            }],
+        };
+        assert!(hidden.validate().is_err());
+
+        let oversized = PtcLimits {
+            max_instruction_steps: u64::MAX,
+            max_heap_bytes: u64::MAX,
+            wall_timeout_ms: u64::MAX,
+            max_host_calls: u32::MAX,
+        };
+        let clamped = oversized.clamp(&oversized);
+        assert_eq!(clamped.max_instruction_steps, HARD_MAX_PTC_STEPS);
+        assert_eq!(clamped.max_heap_bytes, HARD_MAX_PTC_HEAP_BYTES);
+        assert_eq!(clamped.wall_timeout_ms, HARD_MAX_PTC_WALL_TIMEOUT_MS);
+        assert_eq!(clamped.max_host_calls, HARD_MAX_PTC_HOST_CALLS);
     }
 }
