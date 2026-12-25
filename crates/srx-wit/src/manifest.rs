@@ -160,9 +160,39 @@ fn has_valid_percent_encoding(url: &str) -> bool {
     true
 }
 
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn is_valid_https_host(host: &str) -> bool {
     if host.is_empty()
         || host.len() > 253
+        || !host.contains('.')
         || host.starts_with('.')
         || host.ends_with('.')
         || host.starts_with('-')
@@ -171,6 +201,19 @@ fn is_valid_https_host(host: &str) -> bool {
         || !host
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return false;
+    }
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return false;
+    }
+    let lower = host.to_ascii_lowercase();
+    let Some(tld) = lower.rsplit('.').next() else {
+        return false;
+    };
+    if tld.bytes().all(|b| b.is_ascii_digit())
+        || matches!(tld, "localhost" | "local" | "internal" | "localdomain")
+        || lower.ends_with(".home.arpa")
     {
         return false;
     }
@@ -351,11 +394,14 @@ pub fn verify_plugin_manifest(
     if manifest.plugin_id.is_empty()
         || manifest.plugin_id.len() > 64
         || manifest.plugin_id == "."
+        || manifest.plugin_id.starts_with('-')
+        || manifest.plugin_id.starts_with('.')
         || manifest.plugin_id.ends_with('.')
         || manifest.plugin_id.contains(':')
         || manifest.plugin_id.contains('/')
         || manifest.plugin_id.contains('\\')
         || manifest.plugin_id.contains("..")
+        || is_windows_reserved_name(&manifest.plugin_id)
         || manifest
             .plugin_id
             .chars()
@@ -367,6 +413,10 @@ pub fn verify_plugin_manifest(
     }
     if manifest.version.is_empty()
         || manifest.version.len() > 64
+        || manifest.version.starts_with('-')
+        || manifest.version.starts_with('.')
+        || manifest.version.ends_with('.')
+        || manifest.version.contains("..")
         || manifest
             .version
             .chars()
@@ -374,6 +424,11 @@ pub fn verify_plugin_manifest(
     {
         return Err(WitError::InvalidManifest(
             "version must be 1..=64 printable non-whitespace bytes".to_owned(),
+        ));
+    }
+    if wasm_bytes.is_empty() {
+        return Err(WitError::InvalidManifest(
+            "wasm_bytes must not be empty".to_owned(),
         ));
     }
     let _ = WitInterfaceId::parse(&manifest.wit_world)
@@ -521,6 +576,57 @@ mod tests {
         bad_world.wit_world = "sharbh:core/plugin 1.0".to_owned();
         assert!(matches!(
             verify_plugin_manifest(&bad_world, wasm, &[pk]),
+            Err(WitError::InvalidManifest(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_ssrf_pin_hosts_reserved_or_leading_dash_plugin_ids_and_empty_wasm()
+    -> Result<(), WitError> {
+        let wasm = b"\0asm\x01\x00\x00\x00";
+        let sk = SigningKey::from_bytes(&[0x43u8; 32]);
+        let pk = sk.verifying_key().to_bytes();
+
+        for bad_host_url in [
+            "https://127.0.0.1/oidc",
+            "https://169.254.169.254/latest",
+            "https://2130706433/oidc",
+            "https://127.1/oidc",
+            "https://localhost/oidc",
+            "https://auth.localhost/oidc",
+            "https://meta.internal/oidc",
+            "https://box.local/oidc",
+        ] {
+            let mut m = sample_manifest(wasm);
+            m.sigstore_pin.oidc_issuer = bad_host_url.to_owned();
+            sign_plugin_manifest(&mut m, &sk)?;
+            assert!(
+                matches!(
+                    verify_plugin_manifest(&m, wasm, &[pk]),
+                    Err(WitError::InvalidManifest(_))
+                ),
+                "expected InvalidManifest for {bad_host_url}"
+            );
+        }
+
+        for bad_id in ["-flag", ".hidden", "CON", "nul.wasm"] {
+            let mut m = sample_manifest(wasm);
+            m.plugin_id = bad_id.to_owned();
+            sign_plugin_manifest(&mut m, &sk)?;
+            assert!(
+                matches!(
+                    verify_plugin_manifest(&m, wasm, &[pk]),
+                    Err(WitError::InvalidManifest(_))
+                ),
+                "expected InvalidManifest for plugin_id {bad_id}"
+            );
+        }
+
+        let mut empty_m = sample_manifest(b"");
+        sign_plugin_manifest(&mut empty_m, &sk)?;
+        assert!(matches!(
+            verify_plugin_manifest(&empty_m, b"", &[pk]),
             Err(WitError::InvalidManifest(_))
         ));
         Ok(())
