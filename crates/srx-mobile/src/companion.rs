@@ -1284,70 +1284,6 @@ impl MobilePtcTraceState {
     }
 }
 
-#[cfg(test)]
-mod ide_summary_tests {
-    use super::*;
-
-    #[test]
-    fn mobile_ide_summary_enforces_fail_closed_defaults_sanitization_and_bounds() {
-        let def = MobileIdeSummary::default();
-        assert!(!def.workspace_trusted);
-        assert!(def.tasks_auto_run_denied);
-        assert_eq!(def.active_profile, "Default");
-        assert_eq!(def.active_locale, "en");
-        assert_eq!(def.problem_errors, 0);
-        assert_eq!(def.problem_warnings, 0);
-        assert_eq!(def.active_breakpoints, 0);
-        assert_eq!(def.tests_passed, 0);
-        assert_eq!(def.tests_failed, 0);
-        assert!(!def.zen_mode);
-
-        let dirty = MobileIdeSummary {
-            workspace_trusted: false,
-            tasks_auto_run_denied: false,
-            active_profile: format!("\x1b[31mDev\u{202E}Role{}", "X".repeat(120)),
-            active_locale: "\u{200B}\x07".to_owned(),
-            problem_errors: 2,
-            problem_warnings: 5,
-            active_breakpoints: 3,
-            tests_passed: 40,
-            tests_failed: 1,
-            zen_mode: true,
-        };
-        let clean = dirty.sanitized();
-        assert!(!clean.workspace_trusted);
-        assert!(clean.tasks_auto_run_denied);
-        assert!(!clean.active_profile.contains('\x1b'));
-        assert!(!clean.active_profile.contains('\u{202E}'));
-        assert!(clean.active_profile.starts_with("DevRole"));
-        assert!(clean.active_profile.len() <= MAX_MOBILE_IDE_LABEL_BYTES);
-        assert_eq!(clean.active_locale, "en");
-
-        let bytes = match dirty.to_json_bytes() {
-            Ok(b) => b,
-            Err(e) => panic!("serialize summary failed: {e}"),
-        };
-        let roundtrip = match MobileIdeSummary::from_json_bytes(&bytes) {
-            Ok(s) => s,
-            Err(e) => panic!("deserialize summary failed: {e}"),
-        };
-        assert_eq!(roundtrip, clean);
-
-        let trusted = MobileIdeSummary {
-            workspace_trusted: true,
-            tasks_auto_run_denied: false,
-            ..MobileIdeSummary::default()
-        };
-        assert!(!trusted.sanitized().tasks_auto_run_denied);
-
-        let oversized = vec![b' '; MAX_MOBILE_IDE_SUMMARY_BYTES + 1];
-        assert!(MobileIdeSummary::from_json_bytes(&oversized).is_err());
-
-        let unknown = br#"{"workspace_trusted":false,"extra":1}"#;
-        assert!(MobileIdeSummary::from_json_bytes(unknown).is_err());
-    }
-}
-
 /// Hard row and shard cap matching `HubDisplayShard` (`<= 100`).
 pub const MAX_MOBILE_MARKET_ROWS: usize = srx_proto::HUB_MAX_DISPLAY_SHARD_ROWS;
 /// Maximum UTF-8 byte length accepted for a mobile marketplace query.
@@ -2162,101 +2098,6 @@ impl MobilePluginState {
     }
 }
 
-#[cfg(test)]
-mod opencode_companion_tests {
-    use super::*;
-
-    #[test]
-    fn pin_order_dedup_toggle_and_reorder() {
-        let mut pins = PinOrderState::default();
-        assert_eq!(
-            pins.replace_dedup(vec![
-                "s1".to_owned(),
-                "s2".to_owned(),
-                "s1".to_owned(),
-                "  ".to_owned(),
-            ]),
-            vec!["s1", "s2"]
-        );
-        assert_eq!(pins.toggle("s3"), vec!["s1", "s2", "s3"]);
-        assert_eq!(pins.move_up("s3"), vec!["s1", "s3", "s2"]);
-        assert_eq!(pins.move_down("s1"), vec!["s3", "s1", "s2"]);
-        assert_eq!(pins.reorder(2, 0), vec!["s2", "s3", "s1"]);
-        assert_eq!(pins.toggle("s3"), vec!["s2", "s1"]);
-    }
-
-    #[test]
-    fn mobile_settings_profile_defaults_and_clamps() {
-        let mut profile = MobileSettingsProfile::default();
-        assert!(profile.require_biometric_tier3);
-        assert!(profile.voice_safety_gate);
-        assert_eq!(profile.compaction_buffer_pct, 20);
-        profile.set_compaction_buffer_pct(0);
-        assert_eq!(profile.compaction_buffer_pct, 5);
-        profile.set_compaction_buffer_pct(90);
-        assert_eq!(profile.compaction_buffer_pct, 50);
-    }
-
-    #[test]
-    fn mobile_thread_hub_state_bounds_defaults_and_selection() {
-        let mut hub = MobileThreadHubState::default();
-        assert_eq!(hub.default_provider, "claude");
-        assert_eq!(hub.default_env_mode, "worktree");
-        assert_eq!(hub.default_prompt_delivery, "steer");
-        assert_eq!(hub.control_plane_port, 3773);
-        assert_eq!(hub.control_plane_port_offset, 0);
-        assert_eq!(hub.effective_control_plane_port(), 3773);
-        assert!(hub.auto_checkpoint_per_turn);
-        assert_eq!(hub.default_pr_base_branch, "main");
-        assert!(hub.show_byo_quota_telemetry);
-        assert_eq!(hub.provider_filter, "all");
-        assert!(hub.require_approval_for_new_devices);
-        assert!(hub.t3_untrusted_hooks_blocked);
-
-        let many: Vec<MobileThreadSummary> = (0..80)
-            .map(|i| MobileThreadSummary {
-                id: format!("thr-{i}"),
-                title: format!("Thread {i}"),
-                provider: if i % 2 == 0 {
-                    "claude".to_owned()
-                } else {
-                    "codex".to_owned()
-                },
-                model: "default".to_owned(),
-                env_mode: "worktree".to_owned(),
-                turn_count: i,
-                queued_count: 0,
-            })
-            .collect();
-        hub.sync_threads(many);
-        assert_eq!(hub.threads.len(), MAX_MOBILE_THREADS);
-        assert_eq!(hub.active_thread_id.as_deref(), Some("thr-0"));
-        assert!(hub.select_thread("thr-5"));
-        assert_eq!(hub.active_thread_id.as_deref(), Some("thr-5"));
-        assert!(!hub.select_thread("thr-missing"));
-        assert_eq!(hub.cycle_default_provider(), "codex");
-        assert_eq!(hub.toggle_env_mode(), "local");
-        assert_eq!(hub.toggle_env_mode(), "worktree");
-        assert_eq!(hub.toggle_prompt_delivery(), "queue");
-        assert_eq!(hub.toggle_prompt_delivery(), "steer");
-        assert!(!hub.toggle_auto_checkpoint());
-        assert!(hub.toggle_auto_checkpoint());
-        hub.set_port_offset(5_000);
-        assert_eq!(hub.control_plane_port_offset, 1_000);
-        assert_eq!(hub.effective_control_plane_port(), 4773);
-        hub.control_plane_port = 0;
-        assert_eq!(hub.effective_control_plane_port(), 4773);
-        hub.set_provider_filter("codex");
-        assert_eq!(hub.provider_filter, "codex");
-        assert_eq!(hub.filtered_threads().len(), MAX_MOBILE_THREADS / 2);
-        hub.set_provider_filter("unknown");
-        assert_eq!(hub.provider_filter, "all");
-        assert_eq!(hub.filtered_threads().len(), MAX_MOBILE_THREADS);
-        hub.set_pending_device_approvals(3);
-        assert_eq!(hub.pending_device_approvals, 3);
-    }
-}
-
 /// Hard upper bound for Thread Hub entries synchronized on mobile surfaces.
 pub const MAX_MOBILE_THREADS: usize = 64;
 
@@ -2604,455 +2445,6 @@ impl MobileDeltaHubState {
         let validated = srx_policy::validate_relay_authority(relay_url)
             .map_err(|err| MobileError::Codec(err.to_string()))?;
         Ok((thread_id.to_owned(), validated.canonical_url))
-    }
-}
-
-#[cfg(test)]
-mod mobile_delta_tests {
-    use super::*;
-    use srx_proto::{DeltaCommentDto, DeltaOpDto, DeltaSnapshotResp, DeltaWorktreeDto};
-
-    #[test]
-    fn mobile_delta_hub_syncs_sanitizes_blocks_kiosk_and_refuses_clouds() {
-        let mut hub = MobileDeltaHubState::default();
-        hub.sync_snapshot(&DeltaSnapshotResp {
-            active_worktree_id: "vwt-1".to_owned(),
-            worktrees: vec![DeltaWorktreeDto {
-                id: "vwt-1".to_owned(),
-                name: "main".to_owned(),
-                base_op_id: 0,
-                head_op_id: 1,
-                parent_worktree_id: None,
-                thread_id: "thread-1".to_owned(),
-                active_files: vec!["src/lib.rs".to_owned()],
-                materialized_git_branch: None,
-            }],
-            ops: vec![DeltaOpDto {
-                op_id: 1,
-                parent_op_ids: Vec::new(),
-                thread_id: "thread-1".to_owned(),
-                turn_id: 1,
-                worktree_id: "vwt-1".to_owned(),
-                author_kind: "agent".to_owned(),
-                author_label: "local".to_owned(),
-                acp_source: Some("srx".to_owned()),
-                change_id_hex: "0".repeat(32),
-                patch_hash_hex: "a".repeat(64),
-                prompt_digest_hex: "b".repeat(64),
-                file_path: "src/lib.rs".to_owned(),
-                line_start: 1,
-                line_end: 4,
-                line_delta: 2,
-                summary: "Clean\u{202E} edit".to_owned(),
-                timestamp_ns: 10,
-            }],
-            comments: vec![DeltaCommentDto {
-                id: 7,
-                thread_id: "thread-1".to_owned(),
-                file_path: "src/lib.rs".to_owned(),
-                line_1based: 2,
-                op_id: 1,
-                author: "rev".to_owned(),
-                body: "Check\u{202E} edge".to_owned(),
-                resolved: false,
-            }],
-        });
-        assert!(hub.select_worktree("vwt-1"));
-        assert!(!hub.select_worktree("vwt-missing"));
-        assert!(!hub.ops[0].summary.contains('\u{202E}'));
-        assert!(!hub.comments[0].body.contains('\u{202E}'));
-        assert!(
-            hub.stage_comment_draft("src/lib.rs", 3, "lgtm", true)
-                .is_err()
-        );
-        assert_eq!(
-            hub.stage_comment_draft("src/lib.rs", 3, "lgtm", false).ok(),
-            Some(1)
-        );
-        for bad in [
-            "srx://thread/t1?relay=https://delta.dev/r",
-            "srx://thread/t1?relay=https://api.zed.dev/r",
-            "srx://thread/t1?relay=https://zed.industries/r",
-            "srx://thread/t1?relay=http://127.0.0.1/r",
-            "srx://thread/t1?relay=http://[::1]:8080/r",
-            "srx://thread/t1?relay=https://169.254.169.254/latest",
-            "srx://thread/t1?relay=https://ok@delta.dev/r",
-            "srx://thread/../bad?relay=https://relay.example.org",
-            "srx://thread/t1\u{202E}?relay=https://relay.example.org",
-        ] {
-            assert!(
-                MobileDeltaHubState::validate_share_link(bad).is_err(),
-                "expected refusal for {bad}"
-            );
-        }
-        assert_eq!(
-            MobileDeltaHubState::validate_share_link(
-                "srx://thread/t1?relay=https://relay.example.org"
-            )
-            .ok(),
-            Some(("t1".to_owned(), "https://relay.example.org".to_owned()))
-        );
-    }
-}
-
-#[cfg(test)]
-mod posture_tests {
-    use super::*;
-    use srx_kit::{
-        AIRGAP_BADGE_LOCAL, PROXIMITY_BADGE_ACTIVE, PROXIMITY_CONTROLLER_POWER_DISCLOSURE,
-        PROXIMITY_HOSTNAME_EXPOSURE_WARNING,
-    };
-    use srx_proto::HostRadioAdvisory;
-
-    #[test]
-    fn mobile_posture_defaults_and_enforces_airgap_override() -> Result<(), MobileError> {
-        let mut posture = MobilePostureState::default();
-        assert_eq!(posture.airgap.egress_tier, EgressTier::AirgapLocal);
-        assert!(!posture.proximity.radio_active);
-        assert_eq!(posture.posture_badges(), vec![AIRGAP_BADGE_LOCAL]);
-
-        posture.apply_proximity(ProximitySurfaceView::active(3_600, None));
-        assert!(!posture.proximity.radio_active);
-        assert_eq!(posture.posture_badges(), vec![AIRGAP_BADGE_LOCAL]);
-
-        // Untrusted JSON claiming AirgapLocal + active proximity/mesh must fail closed on decode.
-        let forged = MobilePostureState {
-            airgap: AirgapSurfaceView::from_posture(
-                EgressTier::AirgapLocal,
-                HostRadioAdvisory::Clear,
-            ),
-            proximity: ProximitySurfaceView::active(900, None),
-            mesh: MeshBannerState {
-                enabled: true,
-                paused_until_ns: None,
-                hold_reason: None,
-                peers: Vec::new(),
-            },
-        };
-        let raw = forged.to_json_bytes()?;
-        let sanitized = MobilePostureState::from_json_bytes(&raw)?;
-        assert!(!sanitized.proximity.radio_active);
-        assert!(!sanitized.mesh.enabled);
-        assert_eq!(sanitized.mesh_badge_label(), None);
-        assert_eq!(sanitized.posture_badges(), vec![AIRGAP_BADGE_LOCAL]);
-
-        // Switching to LanVpnMesh allows active proximity with mandatory disclosures.
-        posture.apply_airgap(AirgapSurfaceView::from_posture(
-            EgressTier::LanVpnMesh,
-            HostRadioAdvisory::Partial,
-        ));
-        posture.apply_proximity(ProximitySurfaceView::active(1_800, None));
-        assert!(posture.proximity.radio_active);
-        assert_eq!(
-            posture.posture_badges(),
-            vec!["LAN:MESH", PROXIMITY_BADGE_ACTIVE]
-        );
-        assert_eq!(
-            posture.proximity.hostname_exposure_warning,
-            PROXIMITY_HOSTNAME_EXPOSURE_WARNING
-        );
-        assert_eq!(
-            posture.proximity.controller_power_disclosure,
-            PROXIMITY_CONTROLLER_POWER_DISCLOSURE
-        );
-
-        let rt = MobilePostureState::from_json_bytes(&posture.to_json_bytes()?)?;
-        assert_eq!(rt, posture);
-
-        assert_eq!(
-            MobilePostureState::sanitize_lane_b_preview("\x1b[31m+ok\x1b[0m\u{202E}txt\x00"),
-            "+oktxt"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn mobile_posture_mesh_enforces_airgap_override_sanitizes_peers_and_keeps_abi_frozen()
-    -> Result<(), MobileError> {
-        use srx_kit::MeshPeerBadge;
-        use srx_proto::MeshTrustTier;
-
-        let active = MeshBannerState {
-            enabled: true,
-            paused_until_ns: None,
-            hold_reason: None,
-            peers: vec![MeshPeerBadge {
-                peer_short_id: "\x1b[31mdeadbeef\x1b[0m\u{202E}".to_owned(),
-                trust_tier: MeshTrustTier::PersonalFleet,
-                online: true,
-                active_device: Some("gpu\x00-0".to_owned()),
-            }],
-        };
-
-        // Default AirgapLocal blocks apply_mesh and forged JSON decode.
-        let mut posture = MobilePostureState::default();
-        posture.apply_mesh(active.clone());
-        assert!(!posture.mesh.enabled);
-        assert_eq!(posture.mesh_badge_label(), None);
-
-        // Switching to LanVpnMesh sanitizes peer labels and exposes MESH:1P.
-        posture.apply_airgap(AirgapSurfaceView::from_posture(
-            EgressTier::LanVpnMesh,
-            HostRadioAdvisory::Partial,
-        ));
-        posture.apply_mesh(active.clone());
-        assert_eq!(posture.mesh_badge_label().as_deref(), Some("MESH:1P"));
-        assert_eq!(posture.mesh.peers[0].peer_short_id, "deadbeef");
-        assert_eq!(
-            posture.mesh.peers[0].active_device.as_deref(),
-            Some("gpu-0")
-        );
-
-        let rt = MobilePostureState::from_json_bytes(&posture.to_json_bytes()?)?;
-        assert_eq!(rt.mesh_badge_label().as_deref(), Some("MESH:1P"));
-        assert_eq!(rt.mesh.peers[0].peer_short_id, "deadbeef");
-
-        let mut paused = active;
-        paused.paused_until_ns = Some(42);
-        posture.apply_mesh(paused);
-        assert_eq!(posture.mesh_badge_label().as_deref(), Some("MESH:PAUSED"));
-
-        // Switching back to AirgapLocal clears mesh state immediately.
-        posture.apply_airgap(AirgapSurfaceView::from_posture(
-            EgressTier::AirgapLocal,
-            HostRadioAdvisory::Clear,
-        ));
-        assert!(!posture.mesh.enabled);
-        assert!(posture.mesh.peers.is_empty());
-        assert_eq!(posture.mesh_badge_label(), None);
-
-        // Legacy JSON without "mesh" field decodes cleanly via #[serde(default)].
-        let mut legacy_val: serde_json::Value =
-            serde_json::from_slice(&posture.to_json_bytes()?)
-                .map_err(|e| MobileError::Codec(format!("parse posture json: {e}")))?;
-        if let Some(obj) = legacy_val.as_object_mut() {
-            obj.remove("mesh");
-        }
-        let legacy = serde_json::to_vec(&legacy_val)
-            .map_err(|e| MobileError::Codec(format!("encode legacy json: {e}")))?;
-        let decoded_legacy = MobilePostureState::from_json_bytes(&legacy)?;
-        assert!(!decoded_legacy.mesh.enabled);
-        assert_eq!(crate::SRX_MOBILE_ABI_VERSION, 1);
-        Ok(())
-    }
-
-    #[test]
-    fn mobile_proximity_disclosures_and_dtn_spool_enforce_bounds() -> Result<(), MobileError> {
-        let mut posture = MobilePostureState::default();
-        assert!(posture.proximity_disclosures().is_empty());
-        posture.apply_airgap(AirgapSurfaceView::from_posture(
-            EgressTier::LanVpnMesh,
-            HostRadioAdvisory::Partial,
-        ));
-        posture.apply_proximity(ProximitySurfaceView::active(600, None));
-        let lines = posture.proximity_disclosures();
-        assert_eq!(lines.len(), 4);
-        assert!(lines[0].contains("0x2A00"));
-        assert!(lines[1].contains("Bluetooth controller"));
-        assert!(lines[2].contains("600s"));
-        assert!(lines[3].contains("srx bundle export --change <id>"));
-
-        posture.apply_proximity(ProximitySurfaceView::active(600, None).with_dtn_telemetry(
-            Some("gatt".to_owned()),
-            3,
-            1,
-            2,
-            0,
-        ));
-        assert_eq!(
-            posture.dtn_spool_summary().as_deref(),
-            Some("[BLE:GATT] q=3 ctrl=1 bulk=2 tomb=0")
-        );
-        let tel_lines = posture.proximity_disclosures();
-        assert_eq!(tel_lines.len(), 5);
-        assert_eq!(tel_lines[4], "[BLE:GATT] q=3 ctrl=1 bulk=2 tomb=0");
-
-        let mut spool = MobileDtnSpoolQueue::default();
-        let now_ns = 1_000_000i64;
-        assert_eq!(spool.control_and_bulk_counts(), (0, 0));
-        // AirgapLocal rejects enqueue.
-        assert!(
-            spool
-                .enqueue(
-                    MobileDtnSpoolItem {
-                        envelope_id: [1u8; 16],
-                        payload: b"a".to_vec(),
-                        expires_ns: now_ns + 500,
-                    },
-                    EgressTier::AirgapLocal,
-                    now_ns,
-                )
-                .is_err()
-        );
-        // Expired rejects.
-        assert!(matches!(
-            spool.enqueue(
-                MobileDtnSpoolItem {
-                    envelope_id: [2u8; 16],
-                    payload: b"a".to_vec(),
-                    expires_ns: now_ns,
-                },
-                EgressTier::LanVpnMesh,
-                now_ns,
-            ),
-            Err(MobileError::PairingExpired)
-        ));
-        // Oversize rejects.
-        assert!(matches!(
-            spool.enqueue(
-                MobileDtnSpoolItem {
-                    envelope_id: [3u8; 16],
-                    payload: vec![0u8; MOBILE_DTN_MAX_ITEM_BYTES + 1],
-                    expires_ns: now_ns + 500,
-                },
-                EgressTier::LanVpnMesh,
-                now_ns,
-            ),
-            Err(MobileError::PushBoxTooLarge { .. })
-        ));
-        // Valid enqueue + replay reject.
-        let item = MobileDtnSpoolItem {
-            envelope_id: [4u8; 16],
-            payload: vec![0x42u8; 64],
-            expires_ns: now_ns + 500,
-        };
-        spool.enqueue(item.clone(), EgressTier::LanVpnMesh, now_ns)?;
-        assert_eq!(spool.len(), 1);
-        assert_eq!(spool.total_bytes(), 64);
-        assert_eq!(spool.control_and_bulk_counts(), (1, 0));
-        spool.enqueue(
-            MobileDtnSpoolItem {
-                envelope_id: [9u8; 16],
-                payload: vec![0x99u8; 4_097],
-                expires_ns: now_ns + 500,
-            },
-            EgressTier::LanVpnMesh,
-            now_ns,
-        )?;
-        assert_eq!(spool.control_and_bulk_counts(), (1, 1));
-        assert!(matches!(
-            spool.enqueue(item, EgressTier::LanVpnMesh, now_ns),
-            Err(MobileError::NonceReplayed)
-        ));
-        // Clear on airgap/suspend zeroes buffer and drops entries.
-        spool.clear_on_airgap_or_suspend();
-        assert!(spool.is_empty());
-        assert_eq!(spool.total_bytes(), 0);
-        // TTL eviction works.
-        spool.enqueue(
-            MobileDtnSpoolItem {
-                envelope_id: [5u8; 16],
-                payload: vec![0x11u8; 16],
-                expires_ns: now_ns + 100,
-            },
-            EgressTier::LanVpnMesh,
-            now_ns,
-        )?;
-        assert_eq!(spool.evict_expired(now_ns + 200), 1);
-        assert!(spool.is_empty());
-
-        // Reject invalid timestamp, zero envelope id, and empty payload.
-        assert!(
-            spool
-                .enqueue(
-                    MobileDtnSpoolItem {
-                        envelope_id: [6u8; 16],
-                        payload: vec![1u8; 8],
-                        expires_ns: 100,
-                    },
-                    EgressTier::LanVpnMesh,
-                    0,
-                )
-                .is_err()
-        );
-        assert!(
-            spool
-                .enqueue(
-                    MobileDtnSpoolItem {
-                        envelope_id: [0u8; 16],
-                        payload: vec![1u8; 8],
-                        expires_ns: now_ns + 500,
-                    },
-                    EgressTier::LanVpnMesh,
-                    now_ns,
-                )
-                .is_err()
-        );
-        assert!(
-            spool
-                .enqueue(
-                    MobileDtnSpoolItem {
-                        envelope_id: [7u8; 16],
-                        payload: Vec::new(),
-                        expires_ns: now_ns + 500,
-                    },
-                    EgressTier::LanVpnMesh,
-                    now_ns,
-                )
-                .is_err()
-        );
-
-        // Control (<= 4 KiB) preempts earlier Bulk (> 4 KiB) in pop_next_prioritized.
-        let bulk_id = [0xA1u8; 16];
-        let ctrl_id = [0xB2u8; 16];
-        spool.enqueue(
-            MobileDtnSpoolItem {
-                envelope_id: bulk_id,
-                payload: vec![0xBBu8; 4_200],
-                expires_ns: now_ns + 500,
-            },
-            EgressTier::LanVpnMesh,
-            now_ns,
-        )?;
-        spool.enqueue(
-            MobileDtnSpoolItem {
-                envelope_id: ctrl_id,
-                payload: vec![0xCCu8; 64],
-                expires_ns: now_ns + 500,
-            },
-            EgressTier::LanVpnMesh,
-            now_ns,
-        )?;
-
-        // Surface view attaches live telemetry only when radio is active with valid transport.
-        let active_view = ProximitySurfaceView::active(60, None);
-        let l2cap_view = spool.to_surface_view(&active_view, "l2cap_coc");
-        assert_eq!(l2cap_view.transport_mode.as_deref(), Some("l2cap_coc"));
-        assert_eq!(l2cap_view.spool_queued, 2);
-        assert_eq!(l2cap_view.spool_control, 1);
-        assert_eq!(l2cap_view.spool_bulk, 1);
-        assert_eq!(l2cap_view.spool_tombstones, 0);
-        let disabled_view = spool.to_surface_view(&ProximitySurfaceView::disabled(), "l2cap_coc");
-        assert_eq!(disabled_view.transport_mode, None);
-        let bad_transport_view = spool.to_surface_view(&active_view, "bluetooth_classic");
-        assert_eq!(bad_transport_view.transport_mode, None);
-
-        let first = spool.pop_next_prioritized(now_ns);
-        assert_eq!(first.as_ref().map(|i| i.envelope_id), Some(ctrl_id));
-        assert_eq!(spool.len(), 1);
-        assert_eq!(spool.total_bytes(), 4_200);
-
-        // Tombstone rejects zero id, purges buffered bulk item, and blocks replay.
-        assert!(!spool.mark_tombstoned([0u8; 16]));
-        assert!(spool.mark_tombstoned(bulk_id));
-        assert!(spool.is_empty());
-        assert_eq!(spool.total_bytes(), 0);
-        assert_eq!(spool.tombstone_count(), 1);
-        assert!(matches!(
-            spool.enqueue(
-                MobileDtnSpoolItem {
-                    envelope_id: bulk_id,
-                    payload: vec![0xBBu8; 4_200],
-                    expires_ns: now_ns + 500,
-                },
-                EgressTier::LanVpnMesh,
-                now_ns,
-            ),
-            Err(MobileError::NonceReplayed)
-        ));
-        spool.clear_on_airgap_or_suspend();
-        assert_eq!(spool.tombstone_count(), 0);
-        Ok(())
     }
 }
 
@@ -3461,171 +2853,6 @@ impl MobilePlanChecklistState {
     }
 }
 
-#[cfg(test)]
-mod ux_parity_tests {
-    use super::*;
-    use crate::TvResolution;
-
-    #[test]
-    fn tv_focus_controller_rail_memory_restores_per_row_column_and_clamps()
-    -> Result<(), MobileError> {
-        let mut tv = TvFocusController::new(
-            TvSafeArea {
-                resolution: TvResolution::Uhd4k,
-                overscan_margin_pct: 5,
-            },
-            4,
-            3,
-        );
-        // Move to (row 0, col 3) via rail stepping.
-        let _ = tv.step_rail(DpadDirection::Right)?;
-        let _ = tv.step_rail(DpadDirection::Right)?;
-        let idx = tv.step_rail(DpadDirection::Right)?;
-        assert_eq!((tv.focus_row, tv.focus_col, idx), (0, 3, 3));
-        assert_eq!(tv.last_col_for_row(0), Some(3));
-
-        // Step down to row 1 (inherits col 3), then move left to col 1.
-        let _ = tv.step_rail(DpadDirection::Down)?;
-        assert_eq!((tv.focus_row, tv.focus_col), (1, 3));
-        let _ = tv.step_rail(DpadDirection::Left)?;
-        let _ = tv.step_rail(DpadDirection::Left)?;
-        assert_eq!((tv.focus_row, tv.focus_col), (1, 1));
-        assert_eq!(tv.last_col_for_row(1), Some(1));
-
-        // Step back up to row 0: restores remembered col 3.
-        let _ = tv.step_rail(DpadDirection::Up)?;
-        assert_eq!((tv.focus_row, tv.focus_col), (0, 3));
-
-        // Original spatial `step` moves vertically without restoring row memory.
-        let _ = tv.step(DpadDirection::Down)?;
-        assert_eq!((tv.focus_row, tv.focus_col), (1, 3));
-
-        tv.clear_row_memory();
-        assert_eq!(tv.last_col_for_row(0), None);
-        assert_eq!(tv.last_col_for_row(1), None);
-        Ok(())
-    }
-
-    #[test]
-    fn mobile_diff_triage_sorts_by_risk_autofolds_boilerplate_and_resists_json_downgrade()
-    -> Result<(), MobileError> {
-        let diff = "\
-diff --git a/Cargo.lock b/Cargo.lock
-@@ -1 +1 @@
-+checksum = \"abc\"
-diff --git a/src/lib.rs b/src/lib.rs
-@@ -1 +1 @@
-+pub fn \x1b[32mok\x1b[0m\u{202E}() {}
-diff --git a/policies/main.cedar b/policies/main.cedar
-@@ -1 +1 @@
-+permit(principal);
-";
-        let mut triage = MobileDiffTriageState::from_unified_diff(diff);
-        assert_eq!(triage.risk_counts(), (1, 1, 1));
-        assert_eq!(triage.sections[0].path, "policies/main.cedar");
-        assert_eq!(triage.sections[0].risk_label, "HIGH");
-        assert!(!triage.sections[0].folded);
-        assert_eq!(triage.sections[1].path, "src/lib.rs");
-        assert!(!triage.sections[1].folded);
-        assert!(triage.sections[1].lines[2].contains("ok()"));
-        assert!(!triage.sections[1].lines[2].contains('\u{202E}'));
-        assert_eq!(triage.sections[2].path, "Cargo.lock");
-        assert_eq!(triage.sections[2].risk_label, "AUTO-FOLD");
-        assert!(triage.sections[2].folded);
-
-        assert!(!triage.toggle_fold(2));
-        triage.fold_boilerplate();
-        assert!(triage.sections[2].folded);
-        triage.expand_all();
-        assert!(!triage.sections[2].folded);
-
-        // Forged JSON downgrading cedar risk label to "STD" must be recomputed back to "HIGH".
-        let mut forged = triage.clone();
-        forged.sections[0].risk_label = "STD".to_owned();
-        let rt = MobileDiffTriageState::from_json_bytes(&forged.to_json_bytes()?)?;
-        assert_eq!(rt.sections[0].risk_label, "HIGH");
-        Ok(())
-    }
-
-    #[test]
-    fn mobile_ambient_usage_formats_alerts_and_resists_json_alert_spoof() -> Result<(), MobileError>
-    {
-        let ok = MobileAmbientUsageState::from_usage(800, 100, 100_000, 500_000, "closed");
-        assert_eq!(ok.badge_label, "900 tok · $0.10/$0.50");
-        assert!(!ok.alert);
-
-        let near_cap = MobileAmbientUsageState::from_usage(10_000, 2_500, 420_000, 500_000, "ok");
-        assert_eq!(near_cap.badge_label, "12.5k tok · $0.42/$0.50");
-        assert!(near_cap.alert);
-
-        let resp = srx_proto::UsageSummaryResp {
-            active_model: "local".to_owned(),
-            prompt_tokens: 1_500_000,
-            completion_tokens: 0,
-            total_usd_micros: 1_230_000,
-            task_usd_cap_micros: 0,
-            campaign_usd_cap_micros: 0,
-            active_sessions: 1,
-            active_schedules: 0,
-            circuit_breaker_state: "open".to_owned(),
-        };
-        let mut open = MobileAmbientUsageState::from_usage_resp(&resp);
-        assert_eq!(open.badge_label, "1.5M tok · $1.23 [OPEN]");
-        assert!(open.alert);
-
-        // Forged JSON setting alert = false must fail closed on decode.
-        open.alert = false;
-        open.badge_label = "spoofed".to_owned();
-        let rt = MobileAmbientUsageState::from_json_bytes(&open.to_json_bytes()?)?;
-        assert!(rt.alert);
-        assert_eq!(rt.badge_label, "1.5M tok · $1.23 [OPEN]");
-        Ok(())
-    }
-
-    #[test]
-    fn mobile_plan_checklist_sanitizes_navigates_and_enforces_taint_gate() -> Result<(), MobileError>
-    {
-        let mut checklist = MobilePlanChecklistState::new(
-            vec![
-                MobilePlanStep {
-                    id: "s1\x00".to_owned(),
-                    op_tag: "[CREATE]".to_owned(),
-                    summary: "\x1b[31mAdd policy\x1b[0m\u{202E}".to_owned(),
-                    selected: true,
-                },
-                MobilePlanStep {
-                    id: "s2".to_owned(),
-                    op_tag: "[PATCH]".to_owned(),
-                    summary: "Update docs".to_owned(),
-                    selected: false,
-                },
-            ],
-            true,
-        );
-        assert_eq!(checklist.steps[0].id, "s1");
-        assert_eq!(checklist.steps[0].summary, "Add policy");
-        assert_eq!(checklist.selected_count(), 1);
-        assert!(!checklist.can_apply());
-
-        checklist.move_cursor(-1);
-        assert_eq!(checklist.cursor, 1);
-        assert_eq!(checklist.toggle_cursor(), Some(true));
-        assert_eq!(checklist.selected_ids(), vec!["s1", "s2"]);
-
-        checklist.confirm_declassification();
-        assert!(checklist.can_apply());
-
-        checklist.clear_all();
-        assert!(!checklist.can_apply());
-        checklist.select_all();
-        assert!(checklist.can_apply());
-
-        let rt = MobilePlanChecklistState::from_json_bytes(&checklist.to_json_bytes()?)?;
-        assert_eq!(rt, checklist);
-        Ok(())
-    }
-}
-
 /// All 12 built-in Antigravity workflows available across mobile companion clients.
 pub const ANTIGRAVITY_MOBILE_WORKFLOWS: &[&str] = &[
     "/plan",
@@ -3817,46 +3044,6 @@ pub struct MobileAskQuestionCard {
     pub multi_select: bool,
 }
 
-#[cfg(test)]
-mod antigravity_companion_tests {
-    use super::*;
-
-    #[test]
-    fn browser_guard_blocks_vault_and_non_http() {
-        assert!(MobileBrowserGuard::validate_url("https://example.com/docs").is_ok());
-        assert!(MobileBrowserGuard::validate_url("https://vault.bitwarden.com").is_err());
-        assert!(MobileBrowserGuard::validate_url("https://sub.1password.com/login").is_err());
-        assert!(MobileBrowserGuard::validate_url("javascript:alert(1)").is_err());
-    }
-
-    #[test]
-    fn mobile_settings_tighten_only_on_untrusted_workspace() {
-        let mut s = AntigravityMobileSettings::default();
-        let loosen = AntigravityMobileSettings {
-            preset: "auto".to_owned(),
-            sandbox_enabled: false,
-            non_workspace_file_access: "allow".to_owned(),
-            internet_access: "allow".to_owned(),
-            ..AntigravityMobileSettings::default()
-        };
-        s.apply_clamped(&loosen, false);
-        assert_eq!(s.preset, "request_review");
-        assert!(s.sandbox_enabled);
-        assert_eq!(s.non_workspace_file_access, "ask");
-        assert_eq!(s.internet_access, "ask");
-
-        let tighten = AntigravityMobileSettings {
-            preset: "strict".to_owned(),
-            non_workspace_file_access: "deny".to_owned(),
-            ..AntigravityMobileSettings::default()
-        };
-        s.apply_clamped(&tighten, false);
-        assert_eq!(s.preset, "strict");
-        assert_eq!(s.non_workspace_file_access, "deny");
-        assert_eq!(ANTIGRAVITY_MOBILE_WORKFLOWS.len(), 12);
-    }
-}
-
 /// Pure-Rust adaptive fidelity controller for phone, tablet, and TV companion surfaces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MobileMorphState {
@@ -3969,55 +3156,6 @@ impl MobileMorphState {
     pub fn record_frame_time_us(&mut self, frame_us: u64, now_ms: u64) -> EffectIntent {
         self.morph_engine.record_frame_time_us(frame_us, now_ms);
         self.evaluate(now_ms)
-    }
-}
-
-#[cfg(test)]
-mod morph_tests {
-    use super::*;
-
-    #[test]
-    fn mobile_morph_state_enforces_battery_thermal_and_tv_readonly() {
-        let mut phone = MobileMorphState::new(SurfaceKind::Mobile);
-        assert!((phone.active_intent().profile as u8) <= (FidelityProfile::Balanced as u8));
-
-        // On AC with 120 Hz, Nominal thermal, and 6 GiB RAM, stability promotes to Layered.
-        let _ = phone.update_device_telemetry(
-            120_000,
-            PowerSource::Ac,
-            ThermalLevel::Nominal,
-            Some(6 * 1024 * 1024 * 1024),
-            0,
-        );
-        let promoted = phone.evaluate(6_000);
-        assert_eq!(promoted.profile, FidelityProfile::Layered);
-
-        // Sustained slow frames demote below Layered.
-        let mut now_ms = 6_250u64;
-        while now_ms <= 11_250 {
-            let _ = phone.record_frame_time_us(30_000, now_ms);
-            now_ms += 250;
-        }
-        assert!((phone.active_intent().profile as u8) < (FidelityProfile::Layered as u8));
-
-        // ThermalLevel::Serious drops immediately to Flat.
-        let thermal = phone.update_device_telemetry(
-            120_000,
-            PowerSource::Ac,
-            ThermalLevel::Serious,
-            Some(6 * 1024 * 1024 * 1024),
-            12_000,
-        );
-        assert_eq!(thermal.profile, FidelityProfile::Flat);
-
-        // TV kiosk stays Flat with true_black_oled and rejects slider mutation.
-        let mut tv = MobileMorphState::new(SurfaceKind::TvKiosk);
-        assert_eq!(tv.active_intent().profile, FidelityProfile::Flat);
-        assert!(tv.host_snapshot.true_black_oled);
-        assert!(matches!(
-            tv.set_morph_slider(false, 100, Some(FidelityProfile::Optical), 100),
-            Err(MobileError::TvRemoteConfirmRejected)
-        ));
     }
 }
 
@@ -4502,6 +3640,868 @@ impl SseV2ChunkParser {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod ide_summary_tests {
+    use super::*;
+
+    #[test]
+    fn mobile_ide_summary_enforces_fail_closed_defaults_sanitization_and_bounds() {
+        let def = MobileIdeSummary::default();
+        assert!(!def.workspace_trusted);
+        assert!(def.tasks_auto_run_denied);
+        assert_eq!(def.active_profile, "Default");
+        assert_eq!(def.active_locale, "en");
+        assert_eq!(def.problem_errors, 0);
+        assert_eq!(def.problem_warnings, 0);
+        assert_eq!(def.active_breakpoints, 0);
+        assert_eq!(def.tests_passed, 0);
+        assert_eq!(def.tests_failed, 0);
+        assert!(!def.zen_mode);
+
+        let dirty = MobileIdeSummary {
+            workspace_trusted: false,
+            tasks_auto_run_denied: false,
+            active_profile: format!("\x1b[31mDev\u{202E}Role{}", "X".repeat(120)),
+            active_locale: "\u{200B}\x07".to_owned(),
+            problem_errors: 2,
+            problem_warnings: 5,
+            active_breakpoints: 3,
+            tests_passed: 40,
+            tests_failed: 1,
+            zen_mode: true,
+        };
+        let clean = dirty.sanitized();
+        assert!(!clean.workspace_trusted);
+        assert!(clean.tasks_auto_run_denied);
+        assert!(!clean.active_profile.contains('\x1b'));
+        assert!(!clean.active_profile.contains('\u{202E}'));
+        assert!(clean.active_profile.starts_with("DevRole"));
+        assert!(clean.active_profile.len() <= MAX_MOBILE_IDE_LABEL_BYTES);
+        assert_eq!(clean.active_locale, "en");
+
+        let bytes = match dirty.to_json_bytes() {
+            Ok(b) => b,
+            Err(e) => panic!("serialize summary failed: {e}"),
+        };
+        let roundtrip = match MobileIdeSummary::from_json_bytes(&bytes) {
+            Ok(s) => s,
+            Err(e) => panic!("deserialize summary failed: {e}"),
+        };
+        assert_eq!(roundtrip, clean);
+
+        let trusted = MobileIdeSummary {
+            workspace_trusted: true,
+            tasks_auto_run_denied: false,
+            ..MobileIdeSummary::default()
+        };
+        assert!(!trusted.sanitized().tasks_auto_run_denied);
+
+        let oversized = vec![b' '; MAX_MOBILE_IDE_SUMMARY_BYTES + 1];
+        assert!(MobileIdeSummary::from_json_bytes(&oversized).is_err());
+
+        let unknown = br#"{"workspace_trusted":false,"extra":1}"#;
+        assert!(MobileIdeSummary::from_json_bytes(unknown).is_err());
+    }
+}
+
+#[cfg(test)]
+mod opencode_companion_tests {
+    use super::*;
+
+    #[test]
+    fn pin_order_dedup_toggle_and_reorder() {
+        let mut pins = PinOrderState::default();
+        assert_eq!(
+            pins.replace_dedup(vec![
+                "s1".to_owned(),
+                "s2".to_owned(),
+                "s1".to_owned(),
+                "  ".to_owned(),
+            ]),
+            vec!["s1", "s2"]
+        );
+        assert_eq!(pins.toggle("s3"), vec!["s1", "s2", "s3"]);
+        assert_eq!(pins.move_up("s3"), vec!["s1", "s3", "s2"]);
+        assert_eq!(pins.move_down("s1"), vec!["s3", "s1", "s2"]);
+        assert_eq!(pins.reorder(2, 0), vec!["s2", "s3", "s1"]);
+        assert_eq!(pins.toggle("s3"), vec!["s2", "s1"]);
+    }
+
+    #[test]
+    fn mobile_settings_profile_defaults_and_clamps() {
+        let mut profile = MobileSettingsProfile::default();
+        assert!(profile.require_biometric_tier3);
+        assert!(profile.voice_safety_gate);
+        assert_eq!(profile.compaction_buffer_pct, 20);
+        profile.set_compaction_buffer_pct(0);
+        assert_eq!(profile.compaction_buffer_pct, 5);
+        profile.set_compaction_buffer_pct(90);
+        assert_eq!(profile.compaction_buffer_pct, 50);
+    }
+
+    #[test]
+    fn mobile_thread_hub_state_bounds_defaults_and_selection() {
+        let mut hub = MobileThreadHubState::default();
+        assert_eq!(hub.default_provider, "claude");
+        assert_eq!(hub.default_env_mode, "worktree");
+        assert_eq!(hub.default_prompt_delivery, "steer");
+        assert_eq!(hub.control_plane_port, 3773);
+        assert_eq!(hub.control_plane_port_offset, 0);
+        assert_eq!(hub.effective_control_plane_port(), 3773);
+        assert!(hub.auto_checkpoint_per_turn);
+        assert_eq!(hub.default_pr_base_branch, "main");
+        assert!(hub.show_byo_quota_telemetry);
+        assert_eq!(hub.provider_filter, "all");
+        assert!(hub.require_approval_for_new_devices);
+        assert!(hub.t3_untrusted_hooks_blocked);
+
+        let many: Vec<MobileThreadSummary> = (0..80)
+            .map(|i| MobileThreadSummary {
+                id: format!("thr-{i}"),
+                title: format!("Thread {i}"),
+                provider: if i % 2 == 0 {
+                    "claude".to_owned()
+                } else {
+                    "codex".to_owned()
+                },
+                model: "default".to_owned(),
+                env_mode: "worktree".to_owned(),
+                turn_count: i,
+                queued_count: 0,
+            })
+            .collect();
+        hub.sync_threads(many);
+        assert_eq!(hub.threads.len(), MAX_MOBILE_THREADS);
+        assert_eq!(hub.active_thread_id.as_deref(), Some("thr-0"));
+        assert!(hub.select_thread("thr-5"));
+        assert_eq!(hub.active_thread_id.as_deref(), Some("thr-5"));
+        assert!(!hub.select_thread("thr-missing"));
+        assert_eq!(hub.cycle_default_provider(), "codex");
+        assert_eq!(hub.toggle_env_mode(), "local");
+        assert_eq!(hub.toggle_env_mode(), "worktree");
+        assert_eq!(hub.toggle_prompt_delivery(), "queue");
+        assert_eq!(hub.toggle_prompt_delivery(), "steer");
+        assert!(!hub.toggle_auto_checkpoint());
+        assert!(hub.toggle_auto_checkpoint());
+        hub.set_port_offset(5_000);
+        assert_eq!(hub.control_plane_port_offset, 1_000);
+        assert_eq!(hub.effective_control_plane_port(), 4773);
+        hub.control_plane_port = 0;
+        assert_eq!(hub.effective_control_plane_port(), 4773);
+        hub.set_provider_filter("codex");
+        assert_eq!(hub.provider_filter, "codex");
+        assert_eq!(hub.filtered_threads().len(), MAX_MOBILE_THREADS / 2);
+        hub.set_provider_filter("unknown");
+        assert_eq!(hub.provider_filter, "all");
+        assert_eq!(hub.filtered_threads().len(), MAX_MOBILE_THREADS);
+        hub.set_pending_device_approvals(3);
+        assert_eq!(hub.pending_device_approvals, 3);
+    }
+}
+
+#[cfg(test)]
+mod mobile_delta_tests {
+    use super::*;
+    use srx_proto::{DeltaCommentDto, DeltaOpDto, DeltaSnapshotResp, DeltaWorktreeDto};
+
+    #[test]
+    fn mobile_delta_hub_syncs_sanitizes_blocks_kiosk_and_refuses_clouds() {
+        let mut hub = MobileDeltaHubState::default();
+        hub.sync_snapshot(&DeltaSnapshotResp {
+            active_worktree_id: "vwt-1".to_owned(),
+            worktrees: vec![DeltaWorktreeDto {
+                id: "vwt-1".to_owned(),
+                name: "main".to_owned(),
+                base_op_id: 0,
+                head_op_id: 1,
+                parent_worktree_id: None,
+                thread_id: "thread-1".to_owned(),
+                active_files: vec!["src/lib.rs".to_owned()],
+                materialized_git_branch: None,
+            }],
+            ops: vec![DeltaOpDto {
+                op_id: 1,
+                parent_op_ids: Vec::new(),
+                thread_id: "thread-1".to_owned(),
+                turn_id: 1,
+                worktree_id: "vwt-1".to_owned(),
+                author_kind: "agent".to_owned(),
+                author_label: "local".to_owned(),
+                acp_source: Some("srx".to_owned()),
+                change_id_hex: "0".repeat(32),
+                patch_hash_hex: "a".repeat(64),
+                prompt_digest_hex: "b".repeat(64),
+                file_path: "src/lib.rs".to_owned(),
+                line_start: 1,
+                line_end: 4,
+                line_delta: 2,
+                summary: "Clean\u{202E} edit".to_owned(),
+                timestamp_ns: 10,
+            }],
+            comments: vec![DeltaCommentDto {
+                id: 7,
+                thread_id: "thread-1".to_owned(),
+                file_path: "src/lib.rs".to_owned(),
+                line_1based: 2,
+                op_id: 1,
+                author: "rev".to_owned(),
+                body: "Check\u{202E} edge".to_owned(),
+                resolved: false,
+            }],
+        });
+        assert!(hub.select_worktree("vwt-1"));
+        assert!(!hub.select_worktree("vwt-missing"));
+        assert!(!hub.ops[0].summary.contains('\u{202E}'));
+        assert!(!hub.comments[0].body.contains('\u{202E}'));
+        assert!(
+            hub.stage_comment_draft("src/lib.rs", 3, "lgtm", true)
+                .is_err()
+        );
+        assert_eq!(
+            hub.stage_comment_draft("src/lib.rs", 3, "lgtm", false).ok(),
+            Some(1)
+        );
+        for bad in [
+            "srx://thread/t1?relay=https://delta.dev/r",
+            "srx://thread/t1?relay=https://api.zed.dev/r",
+            "srx://thread/t1?relay=https://zed.industries/r",
+            "srx://thread/t1?relay=http://127.0.0.1/r",
+            "srx://thread/t1?relay=http://[::1]:8080/r",
+            "srx://thread/t1?relay=https://169.254.169.254/latest",
+            "srx://thread/t1?relay=https://ok@delta.dev/r",
+            "srx://thread/../bad?relay=https://relay.example.org",
+            "srx://thread/t1\u{202E}?relay=https://relay.example.org",
+        ] {
+            assert!(
+                MobileDeltaHubState::validate_share_link(bad).is_err(),
+                "expected refusal for {bad}"
+            );
+        }
+        assert_eq!(
+            MobileDeltaHubState::validate_share_link(
+                "srx://thread/t1?relay=https://relay.example.org"
+            )
+            .ok(),
+            Some(("t1".to_owned(), "https://relay.example.org".to_owned()))
+        );
+    }
+}
+
+#[cfg(test)]
+mod posture_tests {
+    use super::*;
+    use srx_kit::{
+        AIRGAP_BADGE_LOCAL, PROXIMITY_BADGE_ACTIVE, PROXIMITY_CONTROLLER_POWER_DISCLOSURE,
+        PROXIMITY_HOSTNAME_EXPOSURE_WARNING,
+    };
+    use srx_proto::HostRadioAdvisory;
+
+    #[test]
+    fn mobile_posture_defaults_and_enforces_airgap_override() -> Result<(), MobileError> {
+        let mut posture = MobilePostureState::default();
+        assert_eq!(posture.airgap.egress_tier, EgressTier::AirgapLocal);
+        assert!(!posture.proximity.radio_active);
+        assert_eq!(posture.posture_badges(), vec![AIRGAP_BADGE_LOCAL]);
+
+        posture.apply_proximity(ProximitySurfaceView::active(3_600, None));
+        assert!(!posture.proximity.radio_active);
+        assert_eq!(posture.posture_badges(), vec![AIRGAP_BADGE_LOCAL]);
+
+        // Untrusted JSON claiming AirgapLocal + active proximity/mesh must fail closed on decode.
+        let forged = MobilePostureState {
+            airgap: AirgapSurfaceView::from_posture(
+                EgressTier::AirgapLocal,
+                HostRadioAdvisory::Clear,
+            ),
+            proximity: ProximitySurfaceView::active(900, None),
+            mesh: MeshBannerState {
+                enabled: true,
+                paused_until_ns: None,
+                hold_reason: None,
+                peers: Vec::new(),
+            },
+        };
+        let raw = forged.to_json_bytes()?;
+        let sanitized = MobilePostureState::from_json_bytes(&raw)?;
+        assert!(!sanitized.proximity.radio_active);
+        assert!(!sanitized.mesh.enabled);
+        assert_eq!(sanitized.mesh_badge_label(), None);
+        assert_eq!(sanitized.posture_badges(), vec![AIRGAP_BADGE_LOCAL]);
+
+        // Switching to LanVpnMesh allows active proximity with mandatory disclosures.
+        posture.apply_airgap(AirgapSurfaceView::from_posture(
+            EgressTier::LanVpnMesh,
+            HostRadioAdvisory::Partial,
+        ));
+        posture.apply_proximity(ProximitySurfaceView::active(1_800, None));
+        assert!(posture.proximity.radio_active);
+        assert_eq!(
+            posture.posture_badges(),
+            vec!["LAN:MESH", PROXIMITY_BADGE_ACTIVE]
+        );
+        assert_eq!(
+            posture.proximity.hostname_exposure_warning,
+            PROXIMITY_HOSTNAME_EXPOSURE_WARNING
+        );
+        assert_eq!(
+            posture.proximity.controller_power_disclosure,
+            PROXIMITY_CONTROLLER_POWER_DISCLOSURE
+        );
+
+        let rt = MobilePostureState::from_json_bytes(&posture.to_json_bytes()?)?;
+        assert_eq!(rt, posture);
+
+        assert_eq!(
+            MobilePostureState::sanitize_lane_b_preview("\x1b[31m+ok\x1b[0m\u{202E}txt\x00"),
+            "+oktxt"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn mobile_posture_mesh_enforces_airgap_override_sanitizes_peers_and_keeps_abi_frozen()
+    -> Result<(), MobileError> {
+        use srx_kit::MeshPeerBadge;
+        use srx_proto::MeshTrustTier;
+
+        let active = MeshBannerState {
+            enabled: true,
+            paused_until_ns: None,
+            hold_reason: None,
+            peers: vec![MeshPeerBadge {
+                peer_short_id: "\x1b[31mdeadbeef\x1b[0m\u{202E}".to_owned(),
+                trust_tier: MeshTrustTier::PersonalFleet,
+                online: true,
+                active_device: Some("gpu\x00-0".to_owned()),
+            }],
+        };
+
+        // Default AirgapLocal blocks apply_mesh and forged JSON decode.
+        let mut posture = MobilePostureState::default();
+        posture.apply_mesh(active.clone());
+        assert!(!posture.mesh.enabled);
+        assert_eq!(posture.mesh_badge_label(), None);
+
+        // Switching to LanVpnMesh sanitizes peer labels and exposes MESH:1P.
+        posture.apply_airgap(AirgapSurfaceView::from_posture(
+            EgressTier::LanVpnMesh,
+            HostRadioAdvisory::Partial,
+        ));
+        posture.apply_mesh(active.clone());
+        assert_eq!(posture.mesh_badge_label().as_deref(), Some("MESH:1P"));
+        assert_eq!(posture.mesh.peers[0].peer_short_id, "deadbeef");
+        assert_eq!(
+            posture.mesh.peers[0].active_device.as_deref(),
+            Some("gpu-0")
+        );
+
+        let rt = MobilePostureState::from_json_bytes(&posture.to_json_bytes()?)?;
+        assert_eq!(rt.mesh_badge_label().as_deref(), Some("MESH:1P"));
+        assert_eq!(rt.mesh.peers[0].peer_short_id, "deadbeef");
+
+        let mut paused = active;
+        paused.paused_until_ns = Some(42);
+        posture.apply_mesh(paused);
+        assert_eq!(posture.mesh_badge_label().as_deref(), Some("MESH:PAUSED"));
+
+        // Switching back to AirgapLocal clears mesh state immediately.
+        posture.apply_airgap(AirgapSurfaceView::from_posture(
+            EgressTier::AirgapLocal,
+            HostRadioAdvisory::Clear,
+        ));
+        assert!(!posture.mesh.enabled);
+        assert!(posture.mesh.peers.is_empty());
+        assert_eq!(posture.mesh_badge_label(), None);
+
+        // Legacy JSON without "mesh" field decodes cleanly via #[serde(default)].
+        let mut legacy_val: serde_json::Value =
+            serde_json::from_slice(&posture.to_json_bytes()?)
+                .map_err(|e| MobileError::Codec(format!("parse posture json: {e}")))?;
+        if let Some(obj) = legacy_val.as_object_mut() {
+            obj.remove("mesh");
+        }
+        let legacy = serde_json::to_vec(&legacy_val)
+            .map_err(|e| MobileError::Codec(format!("encode legacy json: {e}")))?;
+        let decoded_legacy = MobilePostureState::from_json_bytes(&legacy)?;
+        assert!(!decoded_legacy.mesh.enabled);
+        assert_eq!(crate::SRX_MOBILE_ABI_VERSION, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn mobile_proximity_disclosures_and_dtn_spool_enforce_bounds() -> Result<(), MobileError> {
+        let mut posture = MobilePostureState::default();
+        assert!(posture.proximity_disclosures().is_empty());
+        posture.apply_airgap(AirgapSurfaceView::from_posture(
+            EgressTier::LanVpnMesh,
+            HostRadioAdvisory::Partial,
+        ));
+        posture.apply_proximity(ProximitySurfaceView::active(600, None));
+        let lines = posture.proximity_disclosures();
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].contains("0x2A00"));
+        assert!(lines[1].contains("Bluetooth controller"));
+        assert!(lines[2].contains("600s"));
+        assert!(lines[3].contains("srx bundle export --change <id>"));
+
+        posture.apply_proximity(ProximitySurfaceView::active(600, None).with_dtn_telemetry(
+            Some("gatt".to_owned()),
+            3,
+            1,
+            2,
+            0,
+        ));
+        assert_eq!(
+            posture.dtn_spool_summary().as_deref(),
+            Some("[BLE:GATT] q=3 ctrl=1 bulk=2 tomb=0")
+        );
+        let tel_lines = posture.proximity_disclosures();
+        assert_eq!(tel_lines.len(), 5);
+        assert_eq!(tel_lines[4], "[BLE:GATT] q=3 ctrl=1 bulk=2 tomb=0");
+
+        let mut spool = MobileDtnSpoolQueue::default();
+        let now_ns = 1_000_000i64;
+        assert_eq!(spool.control_and_bulk_counts(), (0, 0));
+        // AirgapLocal rejects enqueue.
+        assert!(
+            spool
+                .enqueue(
+                    MobileDtnSpoolItem {
+                        envelope_id: [1u8; 16],
+                        payload: b"a".to_vec(),
+                        expires_ns: now_ns + 500,
+                    },
+                    EgressTier::AirgapLocal,
+                    now_ns,
+                )
+                .is_err()
+        );
+        // Expired rejects.
+        assert!(matches!(
+            spool.enqueue(
+                MobileDtnSpoolItem {
+                    envelope_id: [2u8; 16],
+                    payload: b"a".to_vec(),
+                    expires_ns: now_ns,
+                },
+                EgressTier::LanVpnMesh,
+                now_ns,
+            ),
+            Err(MobileError::PairingExpired)
+        ));
+        // Oversize rejects.
+        assert!(matches!(
+            spool.enqueue(
+                MobileDtnSpoolItem {
+                    envelope_id: [3u8; 16],
+                    payload: vec![0u8; MOBILE_DTN_MAX_ITEM_BYTES + 1],
+                    expires_ns: now_ns + 500,
+                },
+                EgressTier::LanVpnMesh,
+                now_ns,
+            ),
+            Err(MobileError::PushBoxTooLarge { .. })
+        ));
+        // Valid enqueue + replay reject.
+        let item = MobileDtnSpoolItem {
+            envelope_id: [4u8; 16],
+            payload: vec![0x42u8; 64],
+            expires_ns: now_ns + 500,
+        };
+        spool.enqueue(item.clone(), EgressTier::LanVpnMesh, now_ns)?;
+        assert_eq!(spool.len(), 1);
+        assert_eq!(spool.total_bytes(), 64);
+        assert_eq!(spool.control_and_bulk_counts(), (1, 0));
+        spool.enqueue(
+            MobileDtnSpoolItem {
+                envelope_id: [9u8; 16],
+                payload: vec![0x99u8; 4_097],
+                expires_ns: now_ns + 500,
+            },
+            EgressTier::LanVpnMesh,
+            now_ns,
+        )?;
+        assert_eq!(spool.control_and_bulk_counts(), (1, 1));
+        assert!(matches!(
+            spool.enqueue(item, EgressTier::LanVpnMesh, now_ns),
+            Err(MobileError::NonceReplayed)
+        ));
+        // Clear on airgap/suspend zeroes buffer and drops entries.
+        spool.clear_on_airgap_or_suspend();
+        assert!(spool.is_empty());
+        assert_eq!(spool.total_bytes(), 0);
+        // TTL eviction works.
+        spool.enqueue(
+            MobileDtnSpoolItem {
+                envelope_id: [5u8; 16],
+                payload: vec![0x11u8; 16],
+                expires_ns: now_ns + 100,
+            },
+            EgressTier::LanVpnMesh,
+            now_ns,
+        )?;
+        assert_eq!(spool.evict_expired(now_ns + 200), 1);
+        assert!(spool.is_empty());
+
+        // Reject invalid timestamp, zero envelope id, and empty payload.
+        assert!(
+            spool
+                .enqueue(
+                    MobileDtnSpoolItem {
+                        envelope_id: [6u8; 16],
+                        payload: vec![1u8; 8],
+                        expires_ns: 100,
+                    },
+                    EgressTier::LanVpnMesh,
+                    0,
+                )
+                .is_err()
+        );
+        assert!(
+            spool
+                .enqueue(
+                    MobileDtnSpoolItem {
+                        envelope_id: [0u8; 16],
+                        payload: vec![1u8; 8],
+                        expires_ns: now_ns + 500,
+                    },
+                    EgressTier::LanVpnMesh,
+                    now_ns,
+                )
+                .is_err()
+        );
+        assert!(
+            spool
+                .enqueue(
+                    MobileDtnSpoolItem {
+                        envelope_id: [7u8; 16],
+                        payload: Vec::new(),
+                        expires_ns: now_ns + 500,
+                    },
+                    EgressTier::LanVpnMesh,
+                    now_ns,
+                )
+                .is_err()
+        );
+
+        // Control (<= 4 KiB) preempts earlier Bulk (> 4 KiB) in pop_next_prioritized.
+        let bulk_id = [0xA1u8; 16];
+        let ctrl_id = [0xB2u8; 16];
+        spool.enqueue(
+            MobileDtnSpoolItem {
+                envelope_id: bulk_id,
+                payload: vec![0xBBu8; 4_200],
+                expires_ns: now_ns + 500,
+            },
+            EgressTier::LanVpnMesh,
+            now_ns,
+        )?;
+        spool.enqueue(
+            MobileDtnSpoolItem {
+                envelope_id: ctrl_id,
+                payload: vec![0xCCu8; 64],
+                expires_ns: now_ns + 500,
+            },
+            EgressTier::LanVpnMesh,
+            now_ns,
+        )?;
+
+        // Surface view attaches live telemetry only when radio is active with valid transport.
+        let active_view = ProximitySurfaceView::active(60, None);
+        let l2cap_view = spool.to_surface_view(&active_view, "l2cap_coc");
+        assert_eq!(l2cap_view.transport_mode.as_deref(), Some("l2cap_coc"));
+        assert_eq!(l2cap_view.spool_queued, 2);
+        assert_eq!(l2cap_view.spool_control, 1);
+        assert_eq!(l2cap_view.spool_bulk, 1);
+        assert_eq!(l2cap_view.spool_tombstones, 0);
+        let disabled_view = spool.to_surface_view(&ProximitySurfaceView::disabled(), "l2cap_coc");
+        assert_eq!(disabled_view.transport_mode, None);
+        let bad_transport_view = spool.to_surface_view(&active_view, "bluetooth_classic");
+        assert_eq!(bad_transport_view.transport_mode, None);
+
+        let first = spool.pop_next_prioritized(now_ns);
+        assert_eq!(first.as_ref().map(|i| i.envelope_id), Some(ctrl_id));
+        assert_eq!(spool.len(), 1);
+        assert_eq!(spool.total_bytes(), 4_200);
+
+        // Tombstone rejects zero id, purges buffered bulk item, and blocks replay.
+        assert!(!spool.mark_tombstoned([0u8; 16]));
+        assert!(spool.mark_tombstoned(bulk_id));
+        assert!(spool.is_empty());
+        assert_eq!(spool.total_bytes(), 0);
+        assert_eq!(spool.tombstone_count(), 1);
+        assert!(matches!(
+            spool.enqueue(
+                MobileDtnSpoolItem {
+                    envelope_id: bulk_id,
+                    payload: vec![0xBBu8; 4_200],
+                    expires_ns: now_ns + 500,
+                },
+                EgressTier::LanVpnMesh,
+                now_ns,
+            ),
+            Err(MobileError::NonceReplayed)
+        ));
+        spool.clear_on_airgap_or_suspend();
+        assert_eq!(spool.tombstone_count(), 0);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ux_parity_tests {
+    use super::*;
+    use crate::TvResolution;
+
+    #[test]
+    fn tv_focus_controller_rail_memory_restores_per_row_column_and_clamps()
+    -> Result<(), MobileError> {
+        let mut tv = TvFocusController::new(
+            TvSafeArea {
+                resolution: TvResolution::Uhd4k,
+                overscan_margin_pct: 5,
+            },
+            4,
+            3,
+        );
+        // Move to (row 0, col 3) via rail stepping.
+        let _ = tv.step_rail(DpadDirection::Right)?;
+        let _ = tv.step_rail(DpadDirection::Right)?;
+        let idx = tv.step_rail(DpadDirection::Right)?;
+        assert_eq!((tv.focus_row, tv.focus_col, idx), (0, 3, 3));
+        assert_eq!(tv.last_col_for_row(0), Some(3));
+
+        // Step down to row 1 (inherits col 3), then move left to col 1.
+        let _ = tv.step_rail(DpadDirection::Down)?;
+        assert_eq!((tv.focus_row, tv.focus_col), (1, 3));
+        let _ = tv.step_rail(DpadDirection::Left)?;
+        let _ = tv.step_rail(DpadDirection::Left)?;
+        assert_eq!((tv.focus_row, tv.focus_col), (1, 1));
+        assert_eq!(tv.last_col_for_row(1), Some(1));
+
+        // Step back up to row 0: restores remembered col 3.
+        let _ = tv.step_rail(DpadDirection::Up)?;
+        assert_eq!((tv.focus_row, tv.focus_col), (0, 3));
+
+        // Original spatial `step` moves vertically without restoring row memory.
+        let _ = tv.step(DpadDirection::Down)?;
+        assert_eq!((tv.focus_row, tv.focus_col), (1, 3));
+
+        tv.clear_row_memory();
+        assert_eq!(tv.last_col_for_row(0), None);
+        assert_eq!(tv.last_col_for_row(1), None);
+        Ok(())
+    }
+
+    #[test]
+    fn mobile_diff_triage_sorts_by_risk_autofolds_boilerplate_and_resists_json_downgrade()
+    -> Result<(), MobileError> {
+        let diff = "\
+diff --git a/Cargo.lock b/Cargo.lock
+@@ -1 +1 @@
++checksum = \"abc\"
+diff --git a/src/lib.rs b/src/lib.rs
+@@ -1 +1 @@
++pub fn \x1b[32mok\x1b[0m\u{202E}() {}
+diff --git a/policies/main.cedar b/policies/main.cedar
+@@ -1 +1 @@
++permit(principal);
+";
+        let mut triage = MobileDiffTriageState::from_unified_diff(diff);
+        assert_eq!(triage.risk_counts(), (1, 1, 1));
+        assert_eq!(triage.sections[0].path, "policies/main.cedar");
+        assert_eq!(triage.sections[0].risk_label, "HIGH");
+        assert!(!triage.sections[0].folded);
+        assert_eq!(triage.sections[1].path, "src/lib.rs");
+        assert!(!triage.sections[1].folded);
+        assert!(triage.sections[1].lines[2].contains("ok()"));
+        assert!(!triage.sections[1].lines[2].contains('\u{202E}'));
+        assert_eq!(triage.sections[2].path, "Cargo.lock");
+        assert_eq!(triage.sections[2].risk_label, "AUTO-FOLD");
+        assert!(triage.sections[2].folded);
+
+        assert!(!triage.toggle_fold(2));
+        triage.fold_boilerplate();
+        assert!(triage.sections[2].folded);
+        triage.expand_all();
+        assert!(!triage.sections[2].folded);
+
+        // Forged JSON downgrading cedar risk label to "STD" must be recomputed back to "HIGH".
+        let mut forged = triage.clone();
+        forged.sections[0].risk_label = "STD".to_owned();
+        let rt = MobileDiffTriageState::from_json_bytes(&forged.to_json_bytes()?)?;
+        assert_eq!(rt.sections[0].risk_label, "HIGH");
+        Ok(())
+    }
+
+    #[test]
+    fn mobile_ambient_usage_formats_alerts_and_resists_json_alert_spoof() -> Result<(), MobileError>
+    {
+        let ok = MobileAmbientUsageState::from_usage(800, 100, 100_000, 500_000, "closed");
+        assert_eq!(ok.badge_label, "900 tok · $0.10/$0.50");
+        assert!(!ok.alert);
+
+        let near_cap = MobileAmbientUsageState::from_usage(10_000, 2_500, 420_000, 500_000, "ok");
+        assert_eq!(near_cap.badge_label, "12.5k tok · $0.42/$0.50");
+        assert!(near_cap.alert);
+
+        let resp = srx_proto::UsageSummaryResp {
+            active_model: "local".to_owned(),
+            prompt_tokens: 1_500_000,
+            completion_tokens: 0,
+            total_usd_micros: 1_230_000,
+            task_usd_cap_micros: 0,
+            campaign_usd_cap_micros: 0,
+            active_sessions: 1,
+            active_schedules: 0,
+            circuit_breaker_state: "open".to_owned(),
+        };
+        let mut open = MobileAmbientUsageState::from_usage_resp(&resp);
+        assert_eq!(open.badge_label, "1.5M tok · $1.23 [OPEN]");
+        assert!(open.alert);
+
+        // Forged JSON setting alert = false must fail closed on decode.
+        open.alert = false;
+        open.badge_label = "spoofed".to_owned();
+        let rt = MobileAmbientUsageState::from_json_bytes(&open.to_json_bytes()?)?;
+        assert!(rt.alert);
+        assert_eq!(rt.badge_label, "1.5M tok · $1.23 [OPEN]");
+        Ok(())
+    }
+
+    #[test]
+    fn mobile_plan_checklist_sanitizes_navigates_and_enforces_taint_gate() -> Result<(), MobileError>
+    {
+        let mut checklist = MobilePlanChecklistState::new(
+            vec![
+                MobilePlanStep {
+                    id: "s1\x00".to_owned(),
+                    op_tag: "[CREATE]".to_owned(),
+                    summary: "\x1b[31mAdd policy\x1b[0m\u{202E}".to_owned(),
+                    selected: true,
+                },
+                MobilePlanStep {
+                    id: "s2".to_owned(),
+                    op_tag: "[PATCH]".to_owned(),
+                    summary: "Update docs".to_owned(),
+                    selected: false,
+                },
+            ],
+            true,
+        );
+        assert_eq!(checklist.steps[0].id, "s1");
+        assert_eq!(checklist.steps[0].summary, "Add policy");
+        assert_eq!(checklist.selected_count(), 1);
+        assert!(!checklist.can_apply());
+
+        checklist.move_cursor(-1);
+        assert_eq!(checklist.cursor, 1);
+        assert_eq!(checklist.toggle_cursor(), Some(true));
+        assert_eq!(checklist.selected_ids(), vec!["s1", "s2"]);
+
+        checklist.confirm_declassification();
+        assert!(checklist.can_apply());
+
+        checklist.clear_all();
+        assert!(!checklist.can_apply());
+        checklist.select_all();
+        assert!(checklist.can_apply());
+
+        let rt = MobilePlanChecklistState::from_json_bytes(&checklist.to_json_bytes()?)?;
+        assert_eq!(rt, checklist);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod antigravity_companion_tests {
+    use super::*;
+
+    #[test]
+    fn browser_guard_blocks_vault_and_non_http() {
+        assert!(MobileBrowserGuard::validate_url("https://example.com/docs").is_ok());
+        assert!(MobileBrowserGuard::validate_url("https://vault.bitwarden.com").is_err());
+        assert!(MobileBrowserGuard::validate_url("https://sub.1password.com/login").is_err());
+        assert!(MobileBrowserGuard::validate_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn mobile_settings_tighten_only_on_untrusted_workspace() {
+        let mut s = AntigravityMobileSettings::default();
+        let loosen = AntigravityMobileSettings {
+            preset: "auto".to_owned(),
+            sandbox_enabled: false,
+            non_workspace_file_access: "allow".to_owned(),
+            internet_access: "allow".to_owned(),
+            ..AntigravityMobileSettings::default()
+        };
+        s.apply_clamped(&loosen, false);
+        assert_eq!(s.preset, "request_review");
+        assert!(s.sandbox_enabled);
+        assert_eq!(s.non_workspace_file_access, "ask");
+        assert_eq!(s.internet_access, "ask");
+
+        let tighten = AntigravityMobileSettings {
+            preset: "strict".to_owned(),
+            non_workspace_file_access: "deny".to_owned(),
+            ..AntigravityMobileSettings::default()
+        };
+        s.apply_clamped(&tighten, false);
+        assert_eq!(s.preset, "strict");
+        assert_eq!(s.non_workspace_file_access, "deny");
+        assert_eq!(ANTIGRAVITY_MOBILE_WORKFLOWS.len(), 12);
+    }
+}
+
+#[cfg(test)]
+mod morph_tests {
+    use super::*;
+
+    #[test]
+    fn mobile_morph_state_enforces_battery_thermal_and_tv_readonly() {
+        let mut phone = MobileMorphState::new(SurfaceKind::Mobile);
+        assert!((phone.active_intent().profile as u8) <= (FidelityProfile::Balanced as u8));
+
+        // On AC with 120 Hz, Nominal thermal, and 6 GiB RAM, stability promotes to Layered.
+        let _ = phone.update_device_telemetry(
+            120_000,
+            PowerSource::Ac,
+            ThermalLevel::Nominal,
+            Some(6 * 1024 * 1024 * 1024),
+            0,
+        );
+        let promoted = phone.evaluate(6_000);
+        assert_eq!(promoted.profile, FidelityProfile::Layered);
+
+        // Sustained slow frames demote below Layered.
+        let mut now_ms = 6_250u64;
+        while now_ms <= 11_250 {
+            let _ = phone.record_frame_time_us(30_000, now_ms);
+            now_ms += 250;
+        }
+        assert!((phone.active_intent().profile as u8) < (FidelityProfile::Layered as u8));
+
+        // ThermalLevel::Serious drops immediately to Flat.
+        let thermal = phone.update_device_telemetry(
+            120_000,
+            PowerSource::Ac,
+            ThermalLevel::Serious,
+            Some(6 * 1024 * 1024 * 1024),
+            12_000,
+        );
+        assert_eq!(thermal.profile, FidelityProfile::Flat);
+
+        // TV kiosk stays Flat with true_black_oled and rejects slider mutation.
+        let mut tv = MobileMorphState::new(SurfaceKind::TvKiosk);
+        assert_eq!(tv.active_intent().profile, FidelityProfile::Flat);
+        assert!(tv.host_snapshot.true_black_oled);
+        assert!(matches!(
+            tv.set_morph_slider(false, 100, Some(FidelityProfile::Optical), 100),
+            Err(MobileError::TvRemoteConfirmRejected)
+        ));
     }
 }
 
