@@ -453,6 +453,38 @@ unsafe impl Send for MappedWeightFile {}
 unsafe impl Sync for MappedWeightFile {}
 
 #[cfg(unix)]
+const fn is_invisible_or_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+#[cfg(unix)]
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(unix)]
 impl MappedWeightFile {
     /// Opens a regular non-empty file with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` and maps it read-only.
     pub fn open_readonly(path: &Path) -> Result<Self, SandboxSysError> {
@@ -466,6 +498,13 @@ impl MappedWeightFile {
                 "weight path is empty or ends with separator".into(),
             ));
         }
+        if raw_bytes.iter().any(|&b| b < 0x20 || b == 0x7f)
+            || path.to_string_lossy().chars().any(is_invisible_or_bidi)
+        {
+            return Err(SandboxSysError::SpawnFailed(
+                "weight path contains control, BiDi, or invisible characters".into(),
+            ));
+        }
         if path
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
@@ -477,13 +516,18 @@ impl MappedWeightFile {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            let meta = std::fs::symlink_metadata(parent).map_err(|e| {
-                SandboxSysError::SpawnFailed(format!("stat weight parent failed: {e}"))
-            })?;
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(SandboxSysError::SpawnFailed(
-                    "weight path parent must be a real directory".into(),
-                ));
+            for ancestor in parent.ancestors() {
+                if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+                    continue;
+                }
+                let meta = std::fs::symlink_metadata(ancestor).map_err(|e| {
+                    SandboxSysError::SpawnFailed(format!("stat weight ancestor failed: {e}"))
+                })?;
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(SandboxSysError::SpawnFailed(
+                        "weight path ancestor must be a real non-symlink directory".into(),
+                    ));
+                }
             }
         }
         let c_path = CString::new(raw_bytes)
@@ -525,6 +569,11 @@ impl MappedWeightFile {
         if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
             return Err(SandboxSysError::SpawnFailed(
                 "weight path is not a regular file".into(),
+            ));
+        }
+        if (st.st_mode & 0o002) != 0 {
+            return Err(SandboxSysError::SpawnFailed(
+                "weight file must not be world-writable".into(),
             ));
         }
         if st.st_size <= 0 {
@@ -759,8 +808,23 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link)?;
 
         let res = MappedWeightFile::open_readonly(&link.join("w.bin"));
-        let _ = std::fs::remove_dir_all(&base);
         assert!(res.is_err());
+
+        let nested = real.join("nested");
+        std::fs::create_dir_all(&nested)?;
+        std::fs::write(nested.join("w2.bin"), b"weights2")?;
+        assert!(MappedWeightFile::open_readonly(&link.join("nested").join("w2.bin")).is_err());
+
+        assert!(MappedWeightFile::open_readonly(Path::new("/tmp/bad\u{E0041}.bin")).is_err());
+        assert!(MappedWeightFile::open_readonly(Path::new("/tmp/bad\u{200B}.bin")).is_err());
+
+        use std::os::unix::fs::PermissionsExt;
+        let ww = real.join("world_writable.bin");
+        std::fs::write(&ww, b"weights3")?;
+        std::fs::set_permissions(&ww, std::fs::Permissions::from_mode(0o646))?;
+        assert!(MappedWeightFile::open_readonly(&ww).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
         Ok(())
     }
 }
