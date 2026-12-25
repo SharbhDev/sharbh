@@ -21,12 +21,57 @@ const fn is_bidi_or_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
+}
+
+fn strip_ansi_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn strip_invisible_and_nul(s: &str) -> String {
@@ -678,7 +723,8 @@ pub fn build_jira_update_payload(
 
 fn sanitize_plan_text(raw: &str) -> String {
     let matcher = cached_secret_matcher();
-    let stripped: String = raw
+    let de_ansi = strip_ansi_escapes(raw);
+    let stripped: String = de_ansi
         .chars()
         .filter(|&c| (c == '\n' || c == '\t' || !c.is_control()) && !is_bidi_or_invisible(c))
         .collect();
@@ -688,7 +734,8 @@ fn sanitize_plan_text(raw: &str) -> String {
 
 fn escape_toml_single_line(raw: &str, max_bytes: usize) -> String {
     let matcher = cached_secret_matcher();
-    let normalized: String = raw
+    let de_ansi = strip_ansi_escapes(raw);
+    let normalized: String = de_ansi
         .chars()
         .filter(|&c| !is_bidi_or_invisible(c))
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -757,4 +804,21 @@ trust_rank = 0\n\
 \n\
 {clean_body}\n"
     )
+}
+
+#[cfg(test)]
+mod trackers_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_and_href_block_ansi_and_unicode_tags() {
+        assert!(!is_safe_link_href("https://example.com/a\u{E0061}"));
+        assert!(is_safe_link_href("https://example.com/issues/1"));
+
+        let cleaned = sanitize_plan_text("\x1b[31mIssue\x1b[0m \x1b]0;evil\x07body\u{E0061}");
+        assert_eq!(cleaned, "Issue body");
+
+        let toml = escape_toml_single_line("\x1b[1mTitle\x1b[0m\u{3164}", 64);
+        assert_eq!(toml, "Title");
+    }
 }
