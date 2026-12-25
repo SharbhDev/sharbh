@@ -248,7 +248,14 @@ pub fn parse_deck(repo_root: &Path, raw: &str) -> Result<PitchDeck, PitchError> 
                 "{ctx}: hero_visual '{hero_visual}' must live under assets/pitch/."
             ))
         })?;
-        if svg_rel.contains('/') || svg_rel.contains('\\') || svg_rel.contains("..") {
+        if svg_rel.is_empty()
+            || !svg_rel.ends_with(".svg")
+            || svg_rel.contains('/')
+            || svg_rel.contains('\\')
+            || svg_rel.contains("..")
+            || svg_rel.contains(':')
+            || svg_rel.chars().any(char::is_control)
+        {
             return Err(PitchError::InvalidSpec(format!(
                 "{ctx}: unsafe hero_visual filename '{hero_visual}'."
             )));
@@ -313,9 +320,11 @@ pub fn parse_deck(repo_root: &Path, raw: &str) -> Result<PitchDeck, PitchError> 
         if let Some(arr) = item.get_array("diligence_refs") {
             for (ridx, rv) in arr.iter().enumerate() {
                 let rctx = format!("{ctx}.diligence_refs[{ridx}]");
+                let href = req_str(rv, "href", &rctx)?;
+                validate_diligence_href(&href, &rctx)?;
                 diligence_refs.push(DiligenceRef {
                     label: req_str(rv, "label", &rctx)?,
-                    href: req_str(rv, "href", &rctx)?,
+                    href,
                 });
             }
         }
@@ -467,32 +476,31 @@ pub fn sanitize_svg(path: &Path, content: &str) -> Result<(), PitchError> {
         )));
     }
     let lower = trimmed.to_ascii_lowercase();
+    let cleaned_ns = lower
+        .replace(r#"xmlns="http://www.w3.org/2000/svg""#, "")
+        .replace("xmlns='http://www.w3.org/2000/svg'", "");
     for banned in [
         "<script",
         "<!doctype",
         "<!entity",
         "<!element",
         "<![cdata[",
+        "<iframe",
+        "<object",
+        "<embed",
+        "<animate",
+        "<set",
         "foreignobject",
+        "xlink:href",
         "<?xml-stylesheet",
         "http://",
         "https://",
+        "file://",
         "data:",
         "javascript:",
         "vbscript:",
     ] {
-        // Allow the standard SVG XML namespace URI only.
-        if banned == "http://" {
-            let cleaned = lower.replace("http://www.w3.org/2000/svg", "");
-            if cleaned.contains("http://") {
-                return Err(PitchError::ComplianceViolation(format!(
-                    "{}: forbidden external http:// reference in SVG.",
-                    path.display()
-                )));
-            }
-            continue;
-        }
-        if lower.contains(banned) {
+        if cleaned_ns.contains(banned) {
             return Err(PitchError::ComplianceViolation(format!(
                 "{}: forbidden token '{banned}' in SVG.",
                 path.display()
@@ -572,6 +580,28 @@ fn req_str(val: &JsonValue, key: &str, ctx: &str) -> Result<String, PitchError> 
     Ok(trimmed.to_owned())
 }
 
+fn validate_diligence_href(href: &str, ctx: &str) -> Result<(), PitchError> {
+    if href.len() > 512
+        || href.chars().any(char::is_control)
+        || href.contains('\\')
+        || href.contains("..")
+    {
+        return Err(PitchError::InvalidSpec(format!(
+            "{ctx}: unsafe diligence href '{href}'."
+        )));
+    }
+    let valid_relative = href.starts_with('/') && !href.starts_with("//");
+    let valid_https = href
+        .strip_prefix("https://")
+        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'));
+    if !valid_relative && !valid_https {
+        return Err(PitchError::InvalidSpec(format!(
+            "{ctx}: diligence href '{href}' must be site-relative or https://."
+        )));
+    }
+    Ok(())
+}
+
 pub fn is_safe_slug(slug: &str) -> bool {
     !slug.is_empty()
         && !slug.contains("..")
@@ -580,4 +610,47 @@ pub fn is_safe_slug(slug: &str) -> bool {
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_svg_blocks_xxe_event_handlers_ns_spoof_and_active_tags() {
+        let p = Path::new("slide.svg");
+        assert!(sanitize_svg(p, r#"<svg xmlns="http://www.w3.org/2000/svg"></svg>"#).is_ok());
+        for bad in [
+            r#"<svg xmlns="http://www.w3.org/2000/svg" onmouseover="alert(1)"></svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" onload = "x"></svg>"#,
+            r#"<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg></svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg.evil.com"></svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><animate onbegin="x"/></svg>"#,
+            r##"<svg xmlns="http://www.w3.org/2000/svg"><use xlink:href="#x"/></svg>"##,
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><iframe src="a"/></svg>"#,
+        ] {
+            assert!(
+                sanitize_svg(p, bad).is_err(),
+                "expected SVG rejection for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn diligence_href_allows_site_relative_and_https_and_rejects_unsafe_schemes() {
+        assert!(validate_diligence_href("/docs/guides/proof/", "ctx").is_ok());
+        assert!(validate_diligence_href("https://sharbh.dev/proof", "ctx").is_ok());
+        for bad in [
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "//evil.example/x",
+            "/docs/../secret",
+            "/docs/foo\nbar",
+        ] {
+            assert!(
+                validate_diligence_href(bad, "ctx").is_err(),
+                "expected href rejection for {bad:?}"
+            );
+        }
+    }
 }
