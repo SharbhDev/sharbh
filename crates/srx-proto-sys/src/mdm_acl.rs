@@ -4,6 +4,8 @@ use crate::SysIpcError;
 
 /// Maximum ACE entries inspected inside one Windows DACL before failing closed.
 pub const MAX_WINDOWS_ACL_ENTRIES: usize = 1024;
+/// Minimum byte length of a valid binary Windows SID (Revision + SubAuthorityCount + 6-byte Authority).
+pub const MIN_WINDOWS_SID_BYTES: usize = 8;
 /// Maximum byte length of a Windows security identifier (`SECURITY_MAX_SID_SIZE`).
 pub const MAX_WINDOWS_SID_BYTES: usize = 68;
 
@@ -12,9 +14,12 @@ pub const WINDOWS_SID_LOCAL_SYSTEM: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 
 /// Well-known binary SID for `BUILTIN\Administrators` (`S-1-5-32-544`).
 pub const WINDOWS_SID_BUILTIN_ADMINS: &[u8] = &[1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0];
 
-/// Access mask bits that permit writing, deleting, or modifying ACL/ownership state.
+/// Access mask bits that permit writing, deleting, modifying ACL/ownership state,
+/// or requesting elevated/SACL access.
 pub const WINDOWS_WRITE_ACCESS_MASK: u32 = 0x1000_0000 // GENERIC_ALL
     | 0x4000_0000 // GENERIC_WRITE
+    | 0x0200_0000 // MAXIMUM_ALLOWED
+    | 0x0100_0000 // ACCESS_SYSTEM_SECURITY
     | 0x0004_0000 // WRITE_DAC
     | 0x0008_0000 // WRITE_OWNER
     | 0x0001_0000 // DELETE
@@ -41,6 +46,17 @@ pub struct WindowsAclSnapshot {
     pub aces: Vec<WindowsAceEntry>,
 }
 
+fn is_well_formed_windows_sid(sid: &[u8]) -> bool {
+    if sid.len() < MIN_WINDOWS_SID_BYTES || sid.len() > MAX_WINDOWS_SID_BYTES {
+        return false;
+    }
+    if sid[0] != 1 {
+        return false;
+    }
+    let expected_len = MIN_WINDOWS_SID_BYTES + 4 * usize::from(sid[1]);
+    sid.len() == expected_len
+}
+
 /// Returns `true` strictly for `SYSTEM` (`S-1-5-18`) or `BUILTIN\Administrators` (`S-1-5-32-544`).
 pub fn is_trusted_windows_admin_sid(sid: &[u8]) -> bool {
     sid == WINDOWS_SID_LOCAL_SYSTEM || sid == WINDOWS_SID_BUILTIN_ADMINS
@@ -49,8 +65,7 @@ pub fn is_trusted_windows_admin_sid(sid: &[u8]) -> bool {
 /// Validates that a Windows object is owned by `SYSTEM` or `BUILTIN\Administrators`
 /// and that its DACL grants no write, delete, or ACL-modification rights to any other SID.
 pub fn validate_windows_admin_acl(snapshot: &WindowsAclSnapshot) -> Result<(), SysIpcError> {
-    if snapshot.owner_sid.is_empty()
-        || snapshot.owner_sid.len() > MAX_WINDOWS_SID_BYTES
+    if !is_well_formed_windows_sid(&snapshot.owner_sid)
         || !is_trusted_windows_admin_sid(&snapshot.owner_sid)
     {
         return Err(SysIpcError::InsecureWindowsAcl(
@@ -68,6 +83,11 @@ pub fn validate_windows_admin_acl(snapshot: &WindowsAclSnapshot) -> Result<(), S
         ));
     }
     for ace in &snapshot.aces {
+        if !is_well_formed_windows_sid(&ace.sid) {
+            return Err(SysIpcError::InsecureWindowsAcl(
+                "DACL contains malformed or oversized binary SID".to_owned(),
+            ));
+        }
         if ace.is_allow
             && (ace.access_mask & WINDOWS_WRITE_ACCESS_MASK) != 0
             && !is_trusted_windows_admin_sid(&ace.sid)
@@ -183,6 +203,8 @@ mod tests {
         let bits = [
             0x1000_0000u32, // GENERIC_ALL
             0x4000_0000,    // GENERIC_WRITE
+            0x0200_0000,    // MAXIMUM_ALLOWED
+            0x0100_0000,    // ACCESS_SYSTEM_SECURITY
             0x0004_0000,    // WRITE_DAC
             0x0008_0000,    // WRITE_OWNER
             0x0001_0000,    // DELETE
@@ -210,6 +232,32 @@ mod tests {
                 ),
                 "expected rejection for mask {mask:#x}"
             );
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_or_oversized_ace_sids() {
+        for bad_sid in [
+            vec![],
+            vec![1, 0, 0, 0],
+            vec![2, 0, 0, 0, 0, 0, 0, 5],
+            vec![1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0],
+            vec![1; MAX_WINDOWS_SID_BYTES + 1],
+        ] {
+            let snap = WindowsAclSnapshot {
+                owner_sid: WINDOWS_SID_LOCAL_SYSTEM.to_vec(),
+                dacl_present: true,
+                dacl_is_null: false,
+                aces: vec![WindowsAceEntry {
+                    is_allow: true,
+                    access_mask: FILE_GENERIC_READ,
+                    sid: bad_sid,
+                }],
+            };
+            assert!(matches!(
+                validate_windows_admin_acl(&snap),
+                Err(SysIpcError::InsecureWindowsAcl(_))
+            ));
         }
     }
 
