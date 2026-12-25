@@ -2082,7 +2082,7 @@ impl OrchestrationStore {
         }
         reject_secret("message", msg)?;
         let wt = self.find_worktree(&req.worktree_id)?;
-        let cwd = PathBuf::from(&wt.path);
+        let cwd = self.verified_worktree_dir(&wt)?;
         if req.stage_all {
             let mut add_cmd = hardened_git_command(&cwd);
             add_cmd.args(["add", "-A"]);
@@ -2158,13 +2158,13 @@ impl OrchestrationStore {
         let remote = req.remote.as_deref().unwrap_or("origin").trim();
         validate_git_ref(remote, "remote")?;
         let wt = self.find_worktree(&req.worktree_id)?;
-        let cwd = PathBuf::from(&wt.path);
+        let cwd = self.verified_worktree_dir(&wt)?;
         let mut cmd = hardened_git_command(&cwd);
         cmd.arg("push");
         if req.set_upstream {
             cmd.arg("-u");
         }
-        cmd.arg(remote).arg(&wt.branch);
+        cmd.arg("--").arg(remote).arg(&wt.branch);
         let out = run_command_bounded(
             &mut cmd,
             "git push",
@@ -2194,7 +2194,7 @@ impl OrchestrationStore {
         req: &WorktreePrDraftReq,
     ) -> Result<WorktreePrDraftResp, DaemonError> {
         let wt = self.find_worktree(&req.worktree_id)?;
-        let cwd = PathBuf::from(&wt.path);
+        let cwd = self.verified_worktree_dir(&wt)?;
         let base_branch = req
             .base_branch
             .as_deref()
@@ -2253,10 +2253,29 @@ impl OrchestrationStore {
         })
     }
 
+    fn verified_worktree_dir(&self, wt: &WorktreeRecord) -> Result<PathBuf, DaemonError> {
+        let path = PathBuf::from(&wt.path);
+        if path.parent() != Some(self.worktrees_dir.as_path()) {
+            return Err(DaemonError::BadRequest(
+                "worktree path escapes state directory".to_owned(),
+            ));
+        }
+        let meta = std::fs::symlink_metadata(&path).map_err(|e| {
+            DaemonError::BadRequest(format!("cannot stat worktree {}: {e}", path.display()))
+        })?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(DaemonError::BadRequest(format!(
+                "refusing symlink or non-directory worktree: {}",
+                path.display()
+            )));
+        }
+        Ok(path)
+    }
+
     fn thread_git_dir(&self, thread: &ThreadRecord) -> Result<PathBuf, DaemonError> {
         if let Some(wt_id) = thread.worktree_id.as_deref() {
             let wt = self.find_worktree(wt_id)?;
-            Ok(PathBuf::from(wt.path))
+            self.verified_worktree_dir(&wt)
         } else {
             Ok(self.workspace_root.clone())
         }
@@ -2473,13 +2492,22 @@ fn validate_patch_path(raw: &str) -> Result<(), DaemonError> {
     if trimmed == "/dev/null" || trimmed.is_empty() {
         return Ok(());
     }
+    if trimmed.starts_with('"') || trimmed.ends_with('"') || trimmed.contains('"') {
+        return Err(DaemonError::BadRequest(format!(
+            "quoted or escaped patch paths are rejected: {raw}"
+        )));
+    }
     let stripped = trimmed
         .strip_prefix("a/")
         .or_else(|| trimmed.strip_prefix("b/"))
         .unwrap_or(trimmed);
-    if stripped.starts_with('/') || stripped.starts_with('\\') {
+    if stripped.starts_with('/')
+        || stripped.starts_with('\\')
+        || stripped.contains(':')
+        || stripped.chars().any(char::is_control)
+    {
         return Err(DaemonError::BadRequest(format!(
-            "patch path must be relative: {raw}"
+            "patch path must be a safe relative path: {raw}"
         )));
     }
     for comp in stripped.split(['/', '\\']) {
@@ -2488,7 +2516,9 @@ fn validate_patch_path(raw: &str) -> Result<(), DaemonError> {
                 "patch path contains traversal: {raw}"
             )));
         }
-        let lower = comp.to_ascii_lowercase();
+        let lower = comp
+            .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+            .to_ascii_lowercase();
         if lower == ".git" || lower == ".githooks" {
             return Err(DaemonError::BadRequest(format!(
                 "patch targets protected path: {raw}"
@@ -2533,6 +2563,22 @@ fn validate_patch_payload(patch: &str) -> Result<(), DaemonError> {
         } else if let Some(rest) = line.strip_prefix("+++ ") {
             let path_part = rest.split('\t').next().unwrap_or(rest);
             validate_patch_path(path_part)?;
+        } else if let Some(rest) = line
+            .strip_prefix("rename from ")
+            .or_else(|| line.strip_prefix("rename to "))
+            .or_else(|| line.strip_prefix("copy from "))
+            .or_else(|| line.strip_prefix("copy to "))
+        {
+            validate_patch_path(rest)?;
+        } else if let Some(mode) = line
+            .strip_prefix("new file mode ")
+            .or_else(|| line.strip_prefix("new mode "))
+            .or_else(|| line.strip_prefix("old mode "))
+            && mode.trim().starts_with("120")
+        {
+            return Err(DaemonError::BadRequest(
+                "patch symlink mode (120xxx) is forbidden".to_owned(),
+            ));
         }
     }
     Ok(())
@@ -2682,7 +2728,11 @@ fn capture_diff_stat(cwd: &Path) -> Result<String, DaemonError> {
         stat = "clean working tree".to_owned();
     }
     if stat.len() > 256 {
-        stat.truncate(256);
+        let mut end = 256;
+        while end > 0 && !stat.is_char_boundary(end) {
+            end -= 1;
+        }
+        stat.truncate(end);
     }
     Ok(stat)
 }
@@ -2866,5 +2916,23 @@ mod tests {
             msg.contains("timed out") && msg.contains("hang-probe"),
             "unexpected timeout error: {msg}"
         );
+    }
+
+    #[test]
+    fn validate_patch_payload_rejects_symlinks_renames_quotes_drive_and_trailing_dot_git() {
+        for bad in [
+            "diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+/etc/passwd\n",
+            "diff --git a/foo b/foo\nrename from foo\nrename to .git/hooks/pre-commit\n",
+            "diff --git a/foo b/foo\ncopy from foo\ncopy to ../escape.txt\n",
+            "--- \"a/.git/config\"\n+++ \"b/.git/config\"\n@@ -1,1 +1,1 @@\n-a\n+b\n",
+            "--- a/\\056git/config\n+++ \"b/\\056git/config\"\n@@ -1,1 +1,1 @@\n-a\n+b\n",
+            "--- a/.git./config\n+++ b/.git./config\n@@ -1,1 +1,1 @@\n-a\n+b\n",
+            "--- C:/Windows/win.ini\n+++ C:/Windows/win.ini\n@@ -1,1 +1,1 @@\n-a\n+b\n",
+        ] {
+            assert!(
+                validate_patch_payload(bad).is_err(),
+                "expected patch rejection for {bad:?}"
+            );
+        }
     }
 }
