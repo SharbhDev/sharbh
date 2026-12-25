@@ -44,6 +44,7 @@ impl DeterministicZip {
         let mut entry_count: u16 = 0;
 
         for (name, (bytes, deflate)) in &self.entries {
+            validate_zip_entry_name(name)?;
             let data = ZipEntryData {
                 bytes,
                 deflate: *deflate,
@@ -149,6 +150,16 @@ pub fn list_zip_entries(archive: &[u8]) -> Result<Vec<String>, PitchError> {
             "ZIP archive missing EOCD signature.".to_owned(),
         ));
     }
+    let disk_num = read_u16_le(archive, eocd_pos + 4)?;
+    let cd_disk = read_u16_le(archive, eocd_pos + 6)?;
+    let entries_disk = read_u16_le(archive, eocd_pos + 8)?;
+    let entries_total = read_u16_le(archive, eocd_pos + 10)?;
+    let comment_len = read_u16_le(archive, eocd_pos + 20)?;
+    if disk_num != 0 || cd_disk != 0 || entries_disk != entries_total || comment_len != 0 {
+        return Err(PitchError::VerificationFailed(
+            "Unsupported or malformed ZIP EOCD metadata.".to_owned(),
+        ));
+    }
     let cd_size = read_u32_le(archive, eocd_pos + 12)? as usize;
     let cd_offset = read_u32_le(archive, eocd_pos + 16)? as usize;
     let cd_end = cd_offset
@@ -159,28 +170,57 @@ pub fn list_zip_entries(archive: &[u8]) -> Result<Vec<String>, PitchError> {
         })?;
 
     let mut names = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     let mut pos = cd_offset;
     while pos < cd_end {
-        if pos + 46 > cd_end || &archive[pos..pos + 4] != b"PK\x01\x02" {
+        let Some(name_start) = pos.checked_add(46) else {
+            return Err(PitchError::VerificationFailed(
+                "ZIP central directory offset overflow.".to_owned(),
+            ));
+        };
+        if name_start > cd_end || &archive[pos..pos + 4] != b"PK\x01\x02" {
             return Err(PitchError::VerificationFailed(
                 "Corrupt ZIP central directory entry.".to_owned(),
             ));
         }
         let name_len = read_u16_le(archive, pos + 28)? as usize;
         let extra_len = read_u16_le(archive, pos + 30)? as usize;
-        let comment_len = read_u16_le(archive, pos + 32)? as usize;
-        let name_start = pos + 46;
-        let name_end = name_start + name_len;
-        if name_end > cd_end {
+        let entry_comment_len = read_u16_le(archive, pos + 32)? as usize;
+        let Some(name_end) = name_start.checked_add(name_len) else {
             return Err(PitchError::VerificationFailed(
-                "ZIP entry name out of bounds.".to_owned(),
+                "ZIP entry name bounds overflow.".to_owned(),
+            ));
+        };
+        let Some(next_pos) = name_end
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(entry_comment_len))
+        else {
+            return Err(PitchError::VerificationFailed(
+                "ZIP central directory entry bounds overflow.".to_owned(),
+            ));
+        };
+        if next_pos > cd_end {
+            return Err(PitchError::VerificationFailed(
+                "ZIP entry metadata extends past central directory.".to_owned(),
             ));
         }
         let name = String::from_utf8(archive[name_start..name_end].to_vec()).map_err(|_| {
             PitchError::VerificationFailed("ZIP entry name is not valid UTF-8.".to_owned())
         })?;
+        validate_zip_entry_name(&name)
+            .map_err(|e| PitchError::VerificationFailed(e.to_string()))?;
+        if !seen.insert(name.clone()) {
+            return Err(PitchError::VerificationFailed(format!(
+                "Duplicate ZIP entry name: {name}"
+            )));
+        }
         names.push(name);
-        pos = name_end + extra_len + comment_len;
+        pos = next_pos;
+    }
+    if names.len() != usize::from(entries_total) {
+        return Err(PitchError::VerificationFailed(
+            "ZIP EOCD entry count does not match central directory.".to_owned(),
+        ));
     }
     Ok(names)
 }
@@ -197,4 +237,76 @@ fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, PitchError> {
         .get(off..off + 4)
         .ok_or_else(|| PitchError::VerificationFailed("Unexpected EOF in ZIP.".to_owned()))?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn validate_zip_entry_name(name: &str) -> Result<(), PitchError> {
+    if name.is_empty()
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.chars().any(|c| c == '\0' || c.is_control())
+        || name
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(PitchError::InvalidSpec(format!(
+            "Unsafe ZIP entry path: {name}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finish_rejects_zip_slip_and_unsafe_entry_paths() {
+        for bad in [
+            "",
+            "/etc/passwd",
+            "../escape.xml",
+            "ppt/../escape.xml",
+            "ppt\\slide.xml",
+            "C:slide.xml",
+            "ppt/slide\0.xml",
+            "ppt/dir/",
+        ] {
+            let mut z = DeterministicZip::new();
+            z.add_stored(bad, b"x".to_vec());
+            assert!(z.finish().is_err(), "expected err for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn list_zip_entries_detects_extra_len_past_cd_and_eocd_count_mismatch() {
+        let mut z = DeterministicZip::new();
+        z.add_stored("a.txt", b"hello".to_vec());
+        let Ok(archive) = z.finish() else {
+            panic!("valid zip failed");
+        };
+        assert_eq!(
+            list_zip_entries(&archive).ok(),
+            Some(vec!["a.txt".to_owned()])
+        );
+
+        // Corrupt EOCD entry count to 2 when only 1 entry exists.
+        let mut bad_count = archive.clone();
+        let eocd = bad_count.len() - 22;
+        bad_count[eocd + 8] = 2;
+        bad_count[eocd + 10] = 2;
+        assert!(list_zip_entries(&bad_count).is_err());
+
+        // Corrupt central directory extra_len to point past cd_end.
+        let mut bad_extra = archive;
+        let cd_off = u32::from_le_bytes([
+            bad_extra[eocd + 16],
+            bad_extra[eocd + 17],
+            bad_extra[eocd + 18],
+            bad_extra[eocd + 19],
+        ]) as usize;
+        bad_extra[cd_off + 30] = 0xFF;
+        assert!(list_zip_entries(&bad_extra).is_err());
+    }
 }
