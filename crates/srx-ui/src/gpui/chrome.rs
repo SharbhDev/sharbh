@@ -426,6 +426,7 @@ pub fn render_status_bar(
     let chrome = spec.chrome();
     let border = chrome_border(theme_id, chrome);
     let live = view.shell.live_state();
+    let kiosk = view.shell.is_kiosk_tv();
     let mesh_badge = view.shell.mesh_banner.badge_label();
     let mesh_alert = view.shell.mesh_banner.is_alert();
     let id_badge = view.shell.identity_view.badge_label();
@@ -522,12 +523,13 @@ pub fn render_status_bar(
                         } else {
                             chrome.status_warn
                         }))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let res = this.execute_palette_action("workspace: toggle trust");
-                            this.apply_action_status(res);
-                            cx.notify();
-                        }))
+                        .when(!kiosk, |el| {
+                            el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.execute_palette_action("workspace: toggle trust");
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                        })
                         .child(if trust_trusted {
                             "Trusted"
                         } else {
@@ -737,12 +739,13 @@ pub fn render_status_bar(
                         .px_1()
                         .rounded_sm()
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let res = this.execute_palette_action("profile: cycle");
-                            this.apply_action_status(res);
-                            cx.notify();
-                        }))
+                        .when(!kiosk, |el| {
+                            el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.execute_palette_action("profile: cycle");
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                        })
                         .child(active_profile),
                 )
                 .child(cursor_meta)
@@ -783,7 +786,7 @@ pub fn render_status_bar(
                         .rounded_sm()
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                         .text_color(rgba8(chrome.fg_secondary))
-                        .when(!view.shell.is_kiosk_tv(), |el| {
+                        .when(!kiosk, |el| {
                             el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                                 let res = this.execute_palette_action("agent: cycle profile");
                                 this.apply_action_status(res);
@@ -799,12 +802,13 @@ pub fn render_status_bar(
                         .rounded_sm()
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                         .text_color(rgba8(chrome.accent_primary))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let res = this.execute_palette_action("zed: toggle layout style");
-                            this.apply_action_status(res);
-                            cx.notify();
-                        }))
+                        .when(!kiosk, |el| {
+                            el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.execute_palette_action("zed: toggle layout style");
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                        })
                         .child(format!(
                             "Delta: {} ({} ops)",
                             view.zed_delta.active_worktree_id,
