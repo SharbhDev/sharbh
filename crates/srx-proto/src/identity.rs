@@ -297,6 +297,11 @@ impl IdentityCtxTlv {
                 "unexpected identity context TLV tag".into(),
             ));
         }
+        if entry.flags != 0 {
+            return Err(ProtoError::Codec(
+                "identity context TLV flags must be zero".into(),
+            ));
+        }
         if entry.value.len() != IDENTITY_CTX_TLV_LEN {
             return Err(ProtoError::Codec(
                 "identity context TLV must be 40 bytes".into(),
@@ -304,6 +309,11 @@ impl IdentityCtxTlv {
         }
         let mut srx_id = [0u8; 32];
         srx_id.copy_from_slice(&entry.value[..32]);
+        if srx_id == [0u8; 32] {
+            return Err(ProtoError::Codec(
+                "identity context TLV srx_id must not be all zeros".into(),
+            ));
+        }
         let mut epoch_bytes = [0u8; 8];
         epoch_bytes.copy_from_slice(&entry.value[32..40]);
         Ok(Self {
@@ -673,6 +683,21 @@ mod tests {
             value: alloc::vec![0u8; 16],
         };
         assert!(IdentityCtxTlv::from_tlv_entry(&bad_len).is_err());
+
+        let zero_id = ExtTlvEntry {
+            tag: EXT_TAG_IDENTITY_CTX,
+            flags: 0,
+            value: alloc::vec![0u8; IDENTITY_CTX_TLV_LEN],
+        };
+        assert!(IdentityCtxTlv::from_tlv_entry(&zero_id).is_err());
+
+        let mut nonzero_flags = IdentityCtxTlv {
+            srx_id: [0xAB; 32],
+            vault_epoch: 1,
+        }
+        .to_tlv_entry();
+        nonzero_flags.flags = 1;
+        assert!(IdentityCtxTlv::from_tlv_entry(&nonzero_flags).is_err());
     }
 
     #[test]
