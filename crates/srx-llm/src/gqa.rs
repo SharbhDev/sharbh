@@ -279,6 +279,9 @@ impl MoeFfn {
         indexed.truncate(self.top_k);
         if self.norm_topk_prob {
             let sum: f32 = indexed.iter().map(|(_, w)| *w).sum();
+            if !sum.is_finite() {
+                candle_core::bail!("non-finite MoE top-k probability sum");
+            }
             if sum > 0.0 {
                 for (_, w) in &mut indexed {
                     *w /= sum;
@@ -615,9 +618,14 @@ impl GqaModel {
                 return Ok(deny());
             }
             let row = logits_2d.get(i)?.to_vec1::<f32>()?;
+            if !row.iter().all(|v| v.is_finite()) {
+                kv.truncate(prefix_len);
+                candle_core::bail!("non-finite logits row in speculative verifier");
+            }
             let max_v = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             let denom: f32 = row.iter().map(|&v| (v - max_v).exp()).sum();
             if !denom.is_finite() || denom <= 0.0 {
+                kv.truncate(prefix_len);
                 candle_core::bail!("non-finite softmax denominator in speculative verifier");
             }
             let prob = ((row[draft_id] - max_v).exp() / denom).clamp(0.0, 1.0);
@@ -625,24 +633,36 @@ impl GqaModel {
             target_probs_bps.push(bps);
         }
 
-        let (accepted_count, _) = crate::speculative::verify_draft_tokens_bps(
+        let (accepted_count, _) = match crate::speculative::verify_draft_tokens_bps(
             &req.draft_tokens,
             &req.draft_probs_bps,
             &target_probs_bps,
             None,
             uniform_draws_bps,
-        )
-        .map_err(candle_core::Error::Msg)?;
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                kv.truncate(prefix_len);
+                return Err(candle_core::Error::Msg(e));
+            }
+        };
 
         let bonus_row = logits_2d
             .get(usize::from(accepted_count))?
             .to_vec1::<f32>()?;
+        if !bonus_row.iter().all(|v| v.is_finite()) {
+            kv.truncate(prefix_len);
+            candle_core::bail!("non-finite bonus logits row in speculative verifier");
+        }
         let (argmax_idx, _) = bonus_row
             .iter()
             .copied()
             .enumerate()
             .max_by(|a, b| a.1.total_cmp(&b.1))
-            .ok_or_else(|| candle_core::Error::Msg("empty bonus logits row".to_owned()))?;
+            .ok_or_else(|| {
+                kv.truncate(prefix_len);
+                candle_core::Error::Msg("empty bonus logits row".to_owned())
+            })?;
         let bonus_token = u32::try_from(argmax_idx)
             .map_err(|_| candle_core::Error::Msg("bonus token index overflow".to_owned()))?;
 
@@ -1022,6 +1042,12 @@ impl GqaStageSession {
             .map_err(|_| "activation seq_len overflow".to_owned())?;
         let hidden_dim = usize::try_from(block.header.hidden_dim)
             .map_err(|_| "activation hidden_dim overflow".to_owned())?;
+        if seq_len == 0 || hidden_dim != self.stage.spec().embedding_length {
+            return Err(format!(
+                "activation geometry mismatch: seq_len={seq_len} hidden_dim={hidden_dim} expected_hidden={}",
+                self.stage.spec().embedding_length
+            ));
+        }
         let recon = crate::pipeline::dequantize_activation_group_i8(&block)?;
         let hidden = Tensor::from_vec(recon, (1, seq_len, hidden_dim), self.stage.device())
             .map_err(|e| format!("build activation tensor: {e}"))?;
@@ -1126,6 +1152,26 @@ impl GqaStageSession {
     }
 }
 
+fn is_unsafe_uds_path_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 /// Validates and binds a private (`0o600`) non-blocking local `SRXT` Unix domain socket.
 #[cfg(unix)]
 pub fn bind_stage_session_uds(
@@ -1133,20 +1179,38 @@ pub fn bind_stage_session_uds(
 ) -> Result<std::os::unix::net::UnixListener, String> {
     use std::fs;
     use std::io::ErrorKind;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::os::unix::net::UnixListener;
 
     if sock_path.as_os_str().is_empty()
         || sock_path
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
+        || sock_path
+            .to_string_lossy()
+            .chars()
+            .any(is_unsafe_uds_path_char)
     {
         return Err("invalid stage worker socket path".to_owned());
     }
+    if let Some(parent) = sock_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let pmeta = fs::symlink_metadata(parent)
+            .map_err(|e| format!("stat stage socket parent {}: {e}", parent.display()))?;
+        if pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir() {
+            return Err(
+                "stage worker socket parent must be a real non-symlink directory".to_owned(),
+            );
+        }
+    }
     match fs::symlink_metadata(sock_path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err("stage worker socket path must not be a symlink".to_owned());
+            if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
+                return Err(
+                    "stage worker socket path must not overwrite a symlink or non-socket file"
+                        .to_owned(),
+                );
             }
             let _ = fs::remove_file(sock_path);
         }
@@ -1866,5 +1930,54 @@ fn meta_bool(ct: &gguf_file::Content, key: &str) -> Option<bool> {
     match ct.metadata.get(key)? {
         gguf_file::Value::Bool(v) => Some(*v),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod gqa_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn uds_path_char_guard_blocks_control_bidi_and_unicode_tags() {
+        assert!(is_unsafe_uds_path_char('\0'));
+        assert!(is_unsafe_uds_path_char('\u{202E}'));
+        assert!(is_unsafe_uds_path_char('\u{E0061}'));
+        assert!(is_unsafe_uds_path_char('\u{034F}'));
+        assert!(!is_unsafe_uds_path_char('a'));
+        assert!(!is_unsafe_uds_path_char('/'));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bind_stage_session_uds_refuses_regular_file_symlink_and_unsafe_paths() {
+        let dir = std::env::temp_dir().join(format!("srx-gqa-uds-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            panic!("create temp dir: {e}");
+        }
+
+        // Must refuse to overwrite an existing regular file and leave it untouched.
+        let reg = dir.join("important.dat");
+        if let Err(e) = std::fs::write(&reg, b"keep-me") {
+            panic!("write reg: {e}");
+        }
+        assert!(bind_stage_session_uds(&reg).is_err());
+        assert_eq!(
+            std::fs::read(&reg).ok().as_deref(),
+            Some(b"keep-me".as_slice())
+        );
+
+        // Must reject parent traversal and Unicode Tag characters.
+        assert!(bind_stage_session_uds(&dir.join("../escape.sock")).is_err());
+        assert!(bind_stage_session_uds(&dir.join("bad\u{E0061}.sock")).is_err());
+
+        // Must reject symlink parent directory.
+        let sym_parent = dir.join("sym_dir");
+        if let Err(e) = std::os::unix::fs::symlink(&dir, &sym_parent) {
+            panic!("symlink parent: {e}");
+        }
+        assert!(bind_stage_session_uds(&sym_parent.join("stage.sock")).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
