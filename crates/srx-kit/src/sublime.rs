@@ -22,6 +22,69 @@ pub const MAX_SUBLIME_JSON_DEPTH: usize = 16;
 /// Maximum array/object entries permitted during Sublime import.
 pub const MAX_SUBLIME_ENTRIES: usize = 2_048;
 
+const MAX_SUBLIME_PATH_BYTES: usize = 1_024;
+const MAX_SUBLIME_MACRO_NAME_BYTES: usize = 128;
+const MAX_SUBLIME_INSERT_BYTES: usize = 64 * 1024;
+
+fn has_unsafe_sublime_chars(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{115F}'
+                    | '\u{1160}'
+                    | '\u{17B4}'
+                    | '\u{17B5}'
+                    | '\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{3164}'
+                    | '\u{FEFF}'
+                    | '\u{FFA0}'
+                    | '\u{FFF9}'..='\u{FFFB}'
+                    | '\u{E0000}'..='\u{E007F}'
+            )
+    })
+}
+
+fn is_sensitive_segment_path(path_str: &str) -> bool {
+    let normalized = path_str.replace('\\', "/");
+    if srx_policy::is_sensitive_search_path(&normalized)
+        || srx_policy::is_protected_path(&normalized)
+    {
+        return true;
+    }
+    normalized.split('/').any(|seg| {
+        let low = seg.to_ascii_lowercase();
+        matches!(
+            low.as_str(),
+            ".ssh" | ".git" | ".gnupg" | ".aws" | ".kube" | ".env" | "id_rsa" | "id_ed25519"
+        ) || low.starts_with(".env.")
+    })
+}
+
+fn is_valid_setting_value(key: &str, val: &Value) -> bool {
+    match key {
+        "tab_size" => val.as_u64().is_some_and(|n| (1..=16).contains(&n)),
+        "font_size" => val.as_u64().is_some_and(|n| (6..=72).contains(&n)),
+        "translate_tabs_to_spaces"
+        | "word_wrap"
+        | "draw_minimap_border"
+        | "trim_trailing_white_space_on_save" => val.is_boolean(),
+        "rulers" => val.as_array().is_some_and(|arr| {
+            arr.len() <= 16
+                && arr
+                    .iter()
+                    .all(|v| v.as_u64().is_some_and(|n| (1..=512).contains(&n)))
+        }),
+        _ => false,
+    }
+}
+
 /// Structured outcome summary returned by every passive Sublime importer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportReport {
@@ -94,12 +157,25 @@ fn map_sublime_command(cmd: &str) -> Option<&'static str> {
 }
 
 fn normalize_sublime_chord(raw: &str) -> String {
-    raw.replace("super+", "Primary+")
-        .replace("ctrl+", "Ctrl+")
-        .replace("alt+", "Alt+")
-        .replace("shift+", "Shift+")
-        .replace("primary+", "Primary+")
-        .replace("escape", "Esc")
+    let mut parts = Vec::new();
+    for step in raw.split_whitespace() {
+        let tokens: Vec<String> = step
+            .split('+')
+            .filter(|t| !t.is_empty())
+            .map(|tok| match tok.to_ascii_lowercase().as_str() {
+                "super" | "primary" | "cmd" | "meta" => "Primary".to_owned(),
+                "ctrl" | "control" => "Ctrl".to_owned(),
+                "alt" | "option" => "Alt".to_owned(),
+                "shift" => "Shift".to_owned(),
+                "escape" | "esc" => "Esc".to_owned(),
+                _ => tok.to_owned(),
+            })
+            .collect();
+        if !tokens.is_empty() {
+            parts.push(tokens.join("+"));
+        }
+    }
+    parts.join(" ")
 }
 
 /// Passively imports allowlisted `.sublime-keymap` JSONC entries.
@@ -122,11 +198,21 @@ pub fn import_sublime_keymap_jsonc(
         let Some(keys) = entry.get("keys").and_then(Value::as_array) else {
             continue;
         };
+        if has_unsafe_sublime_chars(cmd) {
+            report.skipped_commands.push("invalid-command".to_owned());
+            continue;
+        }
         let raw_chord = keys
             .iter()
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join(" ");
+        if raw_chord.len() > 128 || has_unsafe_sublime_chars(&raw_chord) {
+            report
+                .blocked_safety_chords
+                .push("invalid-chord".to_owned());
+            continue;
+        }
         let chord = normalize_sublime_chord(&raw_chord);
         if chord.is_empty() {
             continue;
@@ -194,23 +280,28 @@ pub fn import_sublime_project_jsonc(
             let Some(path_str) = item.get("path").and_then(Value::as_str) else {
                 continue;
             };
-            let is_external = path_str.contains("..")
-                || (Path::new(path_str).is_absolute()
-                    && !Path::new(path_str).starts_with(root_norm));
-            if is_external && !allow_external_roots {
-                report.rejected_paths.push(path_str.to_owned());
-                continue;
-            }
-            if !is_external
-                && (srx_policy::is_sensitive_search_path(path_str)
-                    || srx_policy::is_protected_path(path_str))
+            if path_str.is_empty()
+                || path_str.len() > MAX_SUBLIME_PATH_BYTES
+                || path_str.trim() != path_str
+                || has_unsafe_sublime_chars(path_str)
             {
                 report.rejected_paths.push(path_str.to_owned());
                 continue;
             }
-            // Also guard absolute/external paths by basename/segments when allowed.
-            let lower = path_str.to_ascii_lowercase();
-            if lower.contains("/.ssh") || lower.ends_with("/.env") || lower.contains("/.git") {
+            let bytes = path_str.as_bytes();
+            let has_drive_prefix =
+                bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+            let is_abs_like = Path::new(path_str).is_absolute()
+                || path_str.starts_with('/')
+                || path_str.starts_with('\\')
+                || has_drive_prefix;
+            let is_external = path_str.split(['/', '\\']).any(|seg| seg == "..")
+                || (is_abs_like && !Path::new(path_str).starts_with(root_norm));
+            if is_external && !allow_external_roots {
+                report.rejected_paths.push(path_str.to_owned());
+                continue;
+            }
+            if is_sensitive_segment_path(path_str) {
                 report.rejected_paths.push(path_str.to_owned());
                 continue;
             }
@@ -225,20 +316,11 @@ pub fn import_sublime_project_jsonc(
                 report.skipped_commands.push(format!("setting:{k}"));
                 continue;
             }
-            match k.as_str() {
-                "tab_size"
-                | "translate_tabs_to_spaces"
-                | "word_wrap"
-                | "rulers"
-                | "font_size"
-                | "draw_minimap_border"
-                | "trim_trailing_white_space_on_save" => {
-                    settings.insert(k.clone(), v.clone());
-                    report.imported_count = report.imported_count.saturating_add(1);
-                }
-                _ => {
-                    report.skipped_commands.push(format!("setting:{k}"));
-                }
+            if is_valid_setting_value(k, v) {
+                settings.insert(k.clone(), v.clone());
+                report.imported_count = report.imported_count.saturating_add(1);
+            } else {
+                report.skipped_commands.push(format!("setting:{k}"));
             }
         }
     }
@@ -251,6 +333,13 @@ pub fn import_sublime_macro_jsonc(
     raw: &str,
     name: &str,
 ) -> Result<(DeclarativeMacro, ImportReport), SublimeImportError> {
+    if name.is_empty()
+        || name.len() > MAX_SUBLIME_MACRO_NAME_BYTES
+        || name.trim() != name
+        || has_unsafe_sublime_chars(name)
+    {
+        return Err(SublimeImportError::Parse("invalid macro name".to_owned()));
+    }
     let val = parse_bounded_jsonc(raw)?;
     let Some(items) = val.as_array() else {
         return Err(SublimeImportError::Parse(
@@ -259,6 +348,7 @@ pub fn import_sublime_macro_jsonc(
     };
     let mut steps = Vec::new();
     let mut report = ImportReport::default();
+    let mut total_insert_bytes = 0usize;
 
     for entry in items.iter().take(MAX_MACRO_STEPS.min(MAX_SUBLIME_ENTRIES)) {
         let Some(cmd) = entry.get("command").and_then(Value::as_str) else {
@@ -269,7 +359,15 @@ pub fn import_sublime_macro_jsonc(
                 .get("args")
                 .and_then(|a| a.get("characters"))
                 .and_then(Value::as_str)
-                .map(|s| EditorMacroOp::InsertText { text: s.to_owned() }),
+                .and_then(|s| {
+                    let next = total_insert_bytes.saturating_add(s.len());
+                    if next > MAX_SUBLIME_INSERT_BYTES {
+                        None
+                    } else {
+                        total_insert_bytes = next;
+                        Some(EditorMacroOp::InsertText { text: s.to_owned() })
+                    }
+                }),
             "find_under_expand" => Some(EditorMacroOp::AddNextMatch),
             "find_under_expand_skip" => Some(EditorMacroOp::SkipNextMatch),
             "find_all_under" => Some(EditorMacroOp::SelectAllMatches),
@@ -363,5 +461,37 @@ mod tests {
                 .skipped_commands
                 .contains(&"build_systems".to_owned())
         );
+    }
+
+    #[test]
+    fn hardens_uppercase_safety_chords_backslash_sensitive_paths_and_setting_types() {
+        let keymap = r#"[
+            { "keys": ["OPTION+A"], "command": "find_under_expand" },
+            { "keys": ["ESCAPE"], "command": "find_under_expand" }
+        ]"#;
+        let (rules, rep) = match import_sublime_keymap_jsonc(keymap) {
+            Ok(v) => v,
+            Err(err) => panic!("keymap failed: {err}"),
+        };
+        assert!(rules.is_empty());
+        assert_eq!(rep.blocked_safety_chords.len(), 2);
+
+        let proj = r#"{
+            "folders": [
+                { "path": "C:\\Users\\alice\\.ssh" },
+                { "path": "sub\\.env.local" }
+            ],
+            "settings": { "tab_size": "4\n[evil]", "word_wrap": true }
+        }"#;
+        let (folders, settings, prep) = match import_sublime_project_jsonc(proj, "/ws/app", true) {
+            Ok(v) => v,
+            Err(err) => panic!("proj failed: {err}"),
+        };
+        assert!(folders.is_empty());
+        assert_eq!(prep.rejected_paths.len(), 2);
+        assert!(!settings.contains_key("tab_size"));
+        assert!(settings.contains_key("word_wrap"));
+
+        assert!(import_sublime_macro_jsonc("[]", "bad\u{202E}").is_err());
     }
 }
