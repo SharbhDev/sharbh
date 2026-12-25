@@ -660,6 +660,68 @@ pub struct DiagnosticAutoFixPlan {
     pub prompt: String,
 }
 
+/// Maximum UTF-8 bytes retained per surrounding source line in an auto-fix prompt.
+pub const MAX_DIAGNOSTIC_LINE_BYTES: usize = 512;
+
+fn is_forbidden_diag_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn sanitize_diagnostic_text(raw: &str, max_bytes: usize) -> String {
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') | Some('P') | Some('_') | Some('^') | Some('X') => {
+                    let is_osc = chars.next() == Some(']');
+                    while let Some(next) = chars.next() {
+                        if is_osc && next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        let mapped = if ch == '\t' { ' ' } else { ch };
+        if is_forbidden_diag_char(mapped) {
+            continue;
+        }
+        if out.len().saturating_add(mapped.len_utf8()) > max_bytes {
+            break;
+        }
+        out.push(mapped);
+    }
+    out
+}
+
 /// Builds a bounded diagnostic auto-fix prompt from `diag` and surrounding source lines.
 pub fn build_diagnostic_autofix(
     diag: &EditorDiagnostic,
@@ -667,21 +729,18 @@ pub fn build_diagnostic_autofix(
 ) -> DiagnosticAutoFixPlan {
     let mut context = String::new();
     for line in surrounding_lines.iter().take(MAX_DIAGNOSTIC_CONTEXT_LINES) {
-        context.push_str(line);
+        context.push_str(&sanitize_diagnostic_text(line, MAX_DIAGNOSTIC_LINE_BYTES));
         context.push('\n');
     }
-    let clean_msg: String = diag
-        .message
-        .chars()
-        .filter(|c| !c.is_control() || *c == ' ')
-        .take(512)
-        .collect();
+    let clean_code = sanitize_diagnostic_text(&diag.code, 64);
+    let clean_path = sanitize_diagnostic_text(&diag.file_path, 512);
+    let clean_msg = sanitize_diagnostic_text(&diag.message, 512);
     let prompt = format!(
         "Fix {:?} [{}] in {}:{}:{} — {}\n\nContext:\n{}",
-        diag.severity, diag.code, diag.file_path, diag.line, diag.col, clean_msg, context
+        diag.severity, clean_code, clean_path, diag.line, diag.col, clean_msg, context
     );
     DiagnosticAutoFixPlan {
-        file_path: diag.file_path.clone(),
+        file_path: clean_path,
         line: diag.line,
         prompt,
     }
@@ -806,5 +865,31 @@ mod tests {
         assert!(plan.prompt.contains("E0308"));
         assert!(plan.prompt.contains("src/lib.rs:10:5"));
         Ok(())
+    }
+
+    #[test]
+    fn diagnostic_autofix_strips_ansi_invisibles_and_caps_surrounding_lines() {
+        let oversized = "x".repeat(MAX_DIAGNOSTIC_LINE_BYTES * 3);
+        let plan = build_diagnostic_autofix(
+            &EditorDiagnostic {
+                file_path: "src/\x1b[31mlib\u{202E}.rs".to_owned(),
+                line: 4,
+                col: 1,
+                code: "E0308\x1b]0;spoof\x07".to_owned(),
+                message: "bad\u{E0041}\x1b[2Jtype".to_owned(),
+                severity: DiagnosticSeverity::Error,
+            },
+            &["\x1b[32mlet a = 1;\x1b[0m\u{200B}", &oversized],
+        );
+        assert_eq!(plan.file_path, "src/lib.rs");
+        assert!(!plan.prompt.contains('\x1b'));
+        assert!(!plan.prompt.contains('\u{202E}'));
+        assert!(!plan.prompt.contains('\u{E0041}'));
+        assert!(!plan.prompt.contains('\u{200B}'));
+        assert!(plan.prompt.contains("[E0308]"));
+        assert!(plan.prompt.contains("badtype"));
+        assert!(plan.prompt.contains("let a = 1;"));
+        let last_line = plan.prompt.lines().last().unwrap_or("");
+        assert_eq!(last_line.len(), MAX_DIAGNOSTIC_LINE_BYTES);
     }
 }
