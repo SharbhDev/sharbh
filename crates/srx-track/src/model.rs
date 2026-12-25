@@ -9,6 +9,28 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const LEDGER_SCHEMA_VERSION: u32 = 1;
+
+fn is_forbidden_ledger_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn validate_ledger_field(field: &str, value: &str) -> Result<(), String> {
+    if contains_unsafe_control(value) || value.chars().any(is_forbidden_ledger_char) {
+        return Err(format!(
+            "invalid {field}: contains forbidden control or invisible characters"
+        ));
+    }
+    Ok(())
+}
 pub const LEDGER_REL_PATH: &str = "features/ledger.yaml";
 pub const UNIFIED_REL_PATH: &str = "features/unified.md";
 pub const CACHE_REL_PATH: &str = ".srx/track-cache.json";
@@ -240,6 +262,19 @@ impl SourceEntry {
         let verdict = v.get_str("verdict").unwrap_or("Unknown").to_owned();
         let license = v.get_str("license").unwrap_or("Unknown").to_owned();
         let dossier_path = v.get_str("dossier_path").unwrap_or("").to_owned();
+        if !dossier_path.is_empty() && !is_safe_rel_subpath(&dossier_path) {
+            return Err(format!(
+                "invalid dossier_path for source {slug}: {dossier_path}"
+            ));
+        }
+        for (field, val) in [
+            ("name", name.as_str()),
+            ("track", track.as_str()),
+            ("verdict", verdict.as_str()),
+            ("license", license.as_str()),
+        ] {
+            validate_ledger_field(field, val)?;
+        }
         let local_checkout = v.get_opt_str("local_checkout");
         if let Some(ref rel) = local_checkout
             && !is_safe_rel_subpath(rel)
@@ -253,6 +288,18 @@ impl SourceEntry {
             return Err(format!("invalid upstream_repo for source {slug}: {repo}"));
         }
         let poll_tier = PollTier::parse(v.get_str("poll_tier").unwrap_or("none"))?;
+        let last_checked_ref = v.get_opt_str("last_checked_ref");
+        let last_release_tag = v.get_opt_str("last_release_tag");
+        let last_polled_at = v.get_opt_str("last_polled_at");
+        for (field, opt) in [
+            ("last_checked_ref", last_checked_ref.as_deref()),
+            ("last_release_tag", last_release_tag.as_deref()),
+            ("last_polled_at", last_polled_at.as_deref()),
+        ] {
+            if let Some(val) = opt {
+                validate_ledger_field(field, val)?;
+            }
+        }
         Ok(Self {
             slug,
             name,
@@ -263,9 +310,9 @@ impl SourceEntry {
             local_checkout,
             upstream_repo,
             poll_tier,
-            last_checked_ref: v.get_opt_str("last_checked_ref"),
-            last_release_tag: v.get_opt_str("last_release_tag"),
-            last_polled_at: v.get_opt_str("last_polled_at"),
+            last_checked_ref,
+            last_release_tag,
+            last_polled_at,
         })
     }
 }
@@ -334,7 +381,11 @@ impl TrackedItem {
             .get_str("id")
             .ok_or_else(|| "item missing 'id'".to_owned())?
             .to_owned();
-        if id.is_empty() || contains_unsafe_control(&id) {
+        if id.trim().is_empty()
+            || id != id.trim()
+            || contains_unsafe_control(&id)
+            || id.chars().any(is_forbidden_ledger_char)
+        {
             return Err(format!("invalid item id: {id}"));
         }
         let kind = ItemKind::parse(
@@ -348,10 +399,12 @@ impl TrackedItem {
             return Err(format!("invalid source_slug for item {id}: {source_slug}"));
         }
         let title = v.get_str("title").unwrap_or("").to_owned();
+        validate_ledger_field("title", &title)?;
         let fingerprint = v
             .get_str("fingerprint")
             .map(str::to_owned)
             .unwrap_or_else(|| compute_fingerprint(kind, &source_slug, &title));
+        validate_ledger_field("fingerprint", &fingerprint)?;
         Ok(Self {
             id,
             kind,
@@ -448,8 +501,13 @@ impl Ledger {
                     path.display()
                 ));
             };
+            let mut seen_slugs = std::collections::BTreeSet::new();
             for entry in arr {
-                sources.push(SourceEntry::from_json(entry)?);
+                let src = SourceEntry::from_json(entry)?;
+                if !seen_slugs.insert(src.slug.clone()) {
+                    return Err(format!("duplicate source slug in ledger: {}", src.slug));
+                }
+                sources.push(src);
             }
         }
         let mut items = Vec::new();
@@ -460,8 +518,13 @@ impl Ledger {
                     path.display()
                 ));
             };
+            let mut seen_ids = std::collections::BTreeSet::new();
             for entry in arr {
-                items.push(TrackedItem::from_json(entry)?);
+                let item = TrackedItem::from_json(entry)?;
+                if !seen_ids.insert(item.id.clone()) {
+                    return Err(format!("duplicate item id in ledger: {}", item.id));
+                }
+                items.push(item);
             }
         }
         Ok(Self {
@@ -721,4 +784,38 @@ pub fn today_utc() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if m <= 2 { y + 1 } else { y };
     format!("{year:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_and_item_from_json_reject_dossier_traversal_invisibles_and_padded_ids() {
+        let mut bad_src = JsonValue::empty_object();
+        bad_src.set("slug", JsonValue::String("demo".to_owned()));
+        bad_src.set(
+            "dossier_path",
+            JsonValue::String("../etc/passwd".to_owned()),
+        );
+        assert!(SourceEntry::from_json(&bad_src).is_err());
+
+        let mut tag_src = JsonValue::empty_object();
+        tag_src.set("slug", JsonValue::String("demo".to_owned()));
+        tag_src.set("name", JsonValue::String("Demo\u{E0041}".to_owned()));
+        assert!(SourceEntry::from_json(&tag_src).is_err());
+
+        let mut padded_item = JsonValue::empty_object();
+        padded_item.set("id", JsonValue::String(" FEAT-DEMO-001 ".to_owned()));
+        padded_item.set("kind", JsonValue::String("feature".to_owned()));
+        padded_item.set("source_slug", JsonValue::String("demo".to_owned()));
+        assert!(TrackedItem::from_json(&padded_item).is_err());
+
+        let mut tag_item = JsonValue::empty_object();
+        tag_item.set("id", JsonValue::String("FEAT-DEMO-001".to_owned()));
+        tag_item.set("kind", JsonValue::String("feature".to_owned()));
+        tag_item.set("source_slug", JsonValue::String("demo".to_owned()));
+        tag_item.set("title", JsonValue::String("Clean\u{202E}title".to_owned()));
+        assert!(TrackedItem::from_json(&tag_item).is_err());
+    }
 }
