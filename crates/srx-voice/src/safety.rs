@@ -10,14 +10,58 @@ use srx_proto::{ActionRisk, ApprovalDecision, ApprovalReceipt, ContentDigest, Ha
 const MAX_GRANT_SCOPE_BYTES: usize = 128;
 const MAX_SESSION_GRANT_TTL_S: u32 = 86_400;
 
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    core::hint::black_box(diff) == 0
+}
+
+fn parse_der_positive_int(slice: &[u8]) -> Option<&[u8]> {
+    if slice.len() < 3 || slice[0] != 0x02 {
+        return None;
+    }
+    let len = usize::from(slice[1]);
+    if len == 0 || len > 33 || slice.len() < 2 + len {
+        return None;
+    }
+    let body = &slice[2..2 + len];
+    if (body[0] & 0x80) != 0 {
+        return None;
+    }
+    if len > 1 && body[0] == 0x00 && (body[1] & 0x80) == 0 {
+        return None;
+    }
+    if !body.iter().any(|&b| b != 0) {
+        return None;
+    }
+    Some(&slice[2 + len..])
+}
+
 fn is_valid_hardware_sig(sig: &HardwareSig) -> bool {
     match sig {
-        HardwareSig::Ed25519(bytes) => *bytes != [0u8; 64],
+        HardwareSig::Ed25519(bytes) => {
+            let mut acc = 0u8;
+            for &b in bytes {
+                acc |= b;
+            }
+            core::hint::black_box(acc) != 0
+        }
         HardwareSig::EcdsaP256Der(der) => {
-            (8..=72).contains(&der.len())
-                && der[0] == 0x30
-                && usize::from(der[1]) + 2 == der.len()
-                && der[2..].iter().any(|&b| b != 0)
+            if !(8..=72).contains(&der.len())
+                || der[0] != 0x30
+                || usize::from(der[1]) + 2 != der.len()
+            {
+                return false;
+            }
+            let Some(after_r) = parse_der_positive_int(&der[2..]) else {
+                return false;
+            };
+            let Some(after_s) = parse_der_positive_int(after_r) else {
+                return false;
+            };
+            after_s.is_empty()
         }
     }
 }
@@ -99,8 +143,9 @@ pub fn evaluate_voice_action_barrier(
         || receipt.request_id == [0u8; 16]
         || receipt.challenge_nonce == [0u8; 32]
         || receipt.card_display_digest.0 == [0u8; 32]
+        || now_ns <= 0
         || receipt.expires_ns <= now_ns
-        || receipt.action_digest != expected_action_digest
+        || !ct_eq_32(&receipt.action_digest.0, &expected_action_digest.0)
         || !is_valid_hardware_sig(&receipt.signature)
     {
         return Err(VoiceError::ApprovalReceiptInvalid);
@@ -124,5 +169,79 @@ pub fn evaluate_voice_action_barrier(
             })
         }
         _ => Err(VoiceError::ApprovalReceiptInvalid),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_proto::{SessionId, Sha256Digest};
+
+    fn sample_receipt(digest: ContentDigest, sig: HardwareSig) -> ApprovalReceipt {
+        ApprovalReceipt {
+            receipt_id: [1u8; 16],
+            host_node_id: [0u8; 32],
+            device_id: [2u8; 16],
+            session_id: SessionId([3u8; 16]),
+            request_id: [4u8; 16],
+            challenge_nonce: [5u8; 32],
+            card_display_digest: Sha256Digest([6u8; 32]),
+            action_digest: digest,
+            decision: ApprovalDecision::ApproveOnce,
+            expires_ns: 100,
+            signature: sig,
+        }
+    }
+
+    #[test]
+    fn rejects_non_positive_clock_and_malformed_der_ecdsa_signatures() {
+        let draft = VoiceTranscriptDraft::from_transcript("deploy".to_owned(), 9_000, "parakeet");
+        let digest = ContentDigest([9u8; 32]);
+        let valid_der =
+            HardwareSig::EcdsaP256Der(vec![0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01]);
+        let receipt = sample_receipt(digest, valid_der);
+
+        assert_eq!(
+            evaluate_voice_action_barrier(
+                &draft,
+                ActionRisk::ExternalMutation,
+                Some(&receipt),
+                digest,
+                0,
+                false,
+            ),
+            Err(VoiceError::ApprovalReceiptInvalid)
+        );
+        assert_eq!(
+            evaluate_voice_action_barrier(
+                &draft,
+                ActionRisk::ExternalMutation,
+                Some(&receipt),
+                digest,
+                -5,
+                false,
+            ),
+            Err(VoiceError::ApprovalReceiptInvalid)
+        );
+
+        for bad_der in [
+            vec![0x30, 0x06, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+            vec![0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01],
+            vec![0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01],
+            vec![0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01],
+        ] {
+            let bad = sample_receipt(digest, HardwareSig::EcdsaP256Der(bad_der));
+            assert_eq!(
+                evaluate_voice_action_barrier(
+                    &draft,
+                    ActionRisk::ExternalMutation,
+                    Some(&bad),
+                    digest,
+                    10,
+                    false,
+                ),
+                Err(VoiceError::ApprovalReceiptInvalid)
+            );
+        }
     }
 }
