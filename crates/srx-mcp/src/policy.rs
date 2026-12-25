@@ -511,7 +511,7 @@ pub fn validate_launcher(spec: &McpServerSpec) -> Result<(), McpError> {
             reason: "binary path is empty or contains invalid characters".to_owned(),
         });
     }
-    if bin.starts_with(r"\\") {
+    if bin.starts_with(r"\\") || bin.starts_with("//") {
         return Err(McpError::UnpinnedLauncher {
             reason: "UNC and Windows device paths are blocked".to_owned(),
         });
@@ -608,11 +608,20 @@ pub fn validate_launcher(spec: &McpServerSpec) -> Result<(), McpError> {
         "nu",
         "cmd",
         "powershell",
+        "powershell_ise",
         "pwsh",
         "wscript",
         "cscript",
         "mshta",
         "env",
+        "nice",
+        "ionice",
+        "stdbuf",
+        "chrt",
+        "taskset",
+        "script",
+        "watch",
+        "time",
         "sudo",
         "doas",
         "busybox",
@@ -643,6 +652,9 @@ pub fn validate_launcher(spec: &McpServerSpec) -> Result<(), McpError> {
         "tclsh",
         "python",
         "python3",
+        "pythonw",
+        "pythonw3",
+        "py",
         "node",
         "perl",
         "ruby",
@@ -701,7 +713,19 @@ pub fn validate_launcher(spec: &McpServerSpec) -> Result<(), McpError> {
                 || has_arg("-toolexec")
                 || lower_args.iter().any(|a| a.starts_with("-toolexec="))
         }
-        "cargo" => has_arg("run") || has_arg("test") || has_arg("build") || has_arg("install"),
+        "cargo" => {
+            has_arg("run")
+                || has_arg("test")
+                || has_arg("build")
+                || has_arg("install")
+                || has_arg("check")
+                || has_arg("bench")
+                || has_arg("clippy")
+                || has_arg("doc")
+                || has_arg("fix")
+                || has_arg("rustc")
+                || has_arg("nextest")
+        }
         "nix" => {
             has_arg("run")
                 || has_arg("shell")
@@ -732,7 +756,7 @@ fn is_versioned_interpreter(base: &str) -> bool {
         return true;
     }
     const PREFIXES: &[&str] = &[
-        "python", "node", "ruby", "perl", "php", "lua", "bash", "zsh",
+        "pythonw", "python", "node", "ruby", "perl", "php", "lua", "bash", "zsh",
     ];
     PREFIXES.iter().any(|p| {
         if let Some(rest) = base.strip_prefix(p) {
@@ -2221,5 +2245,40 @@ mod ptc_tests {
             router.server_concurrency_limits.get("github").copied(),
             Some(MAX_SERVER_CONCURRENCY)
         );
+    }
+}
+
+#[cfg(test)]
+mod launcher_hardening_tests {
+    use super::*;
+
+    fn spec(binary_path: &str, args: &[&str]) -> McpServerSpec {
+        McpServerSpec {
+            server_id: "srv-1".to_owned(),
+            binary_path: binary_path.to_owned(),
+            expected_sha256: Some(ContentDigest([1u8; 32])),
+            args: args.iter().map(|s| (*s).to_owned()).collect(),
+            env_allowlist: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn validate_launcher_blocks_forward_unc_pythonw_py_wrappers_and_cargo_build_subcmds() {
+        for (bin, args) in [
+            ("//attacker.example/share/tool.exe", &[][..]),
+            ("/usr/bin/pythonw3.12", &["-c", "print(1)"][..]),
+            ("C:\\Windows\\py.exe", &["-3"][..]),
+            ("/usr/bin/nice", &["/bin/sh"][..]),
+            ("/usr/bin/stdbuf", &["-o0", "/bin/sh"][..]),
+            ("/usr/bin/cargo", &["check"][..]),
+            ("/usr/bin/cargo", &["clippy"][..]),
+            ("/usr/bin/cargo", &["doc"][..]),
+        ] {
+            assert!(
+                validate_launcher(&spec(bin, args)).is_err(),
+                "expected launcher rejected: {bin} {args:?}"
+            );
+        }
+        assert!(validate_launcher(&spec("/usr/local/bin/my-mcp-server", &["--stdio"])).is_ok());
     }
 }
