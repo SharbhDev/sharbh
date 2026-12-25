@@ -15,6 +15,59 @@ use std::collections::VecDeque;
 pub const MAX_PREDICTION_HISTORY: usize = 64;
 /// Maximum retained Agent Panel transcript messages.
 pub const MAX_AGENT_TRANSCRIPT_MESSAGES: usize = 256;
+/// Maximum UTF-8 byte length for an Agent Panel tool name.
+pub const MAX_TOOL_NAME_BYTES: usize = 256;
+/// Maximum UTF-8 byte length for an Agent Panel role label.
+pub const MAX_AGENT_ROLE_BYTES: usize = 64;
+/// Maximum UTF-8 byte length for one Agent Panel message body.
+pub const MAX_AGENT_MESSAGE_BYTES: usize = 64 * 1024;
+/// Maximum context mentions attached to one Agent Panel message.
+pub const MAX_AGENT_MENTIONS: usize = 64;
+/// Maximum UTF-8 byte length for an Inline Assistant prompt.
+pub const MAX_INLINE_PROMPT_BYTES: usize = 16 * 1024;
+/// Maximum UTF-8 byte length for an Inline Assistant proposed replacement.
+pub const MAX_INLINE_PROPOSED_BYTES: usize = 256 * 1024;
+
+fn has_unsafe_ui_chars(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{115F}'
+                    | '\u{1160}'
+                    | '\u{17B4}'
+                    | '\u{17B5}'
+                    | '\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{3164}'
+                    | '\u{FEFF}'
+                    | '\u{FFA0}'
+                    | '\u{FFF9}'..='\u{FFFB}'
+                    | '\u{E0000}'..='\u{E007F}'
+            )
+    })
+}
+
+fn is_valid_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_TOOL_NAME_BYTES
+        && name.trim() == name
+        && !has_unsafe_ui_chars(name)
+        && !name.split(['/', '\\']).any(|seg| seg == "..")
+}
+
+fn is_valid_context_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 1_024
+        && path.trim() == path
+        && !has_unsafe_ui_chars(path)
+        && !path.split(['/', '\\']).any(|seg| seg == "..")
+}
 
 /// Display posture for Zed-style Edit Prediction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -108,6 +161,9 @@ impl EditPredictionController {
                 "stale prediction revision".to_owned(),
             ));
         }
+        if prop.replacement.is_empty() {
+            return Ok(None);
+        }
         let pos = prop.byte_offset.min(buf.len_bytes().0 as usize);
         let edit = TextEdit {
             range: ByteOffset(pos as u64)..ByteOffset(pos as u64),
@@ -135,6 +191,10 @@ impl EditPredictionController {
             return Err(SurfaceError::Platform(
                 "stale prediction revision".to_owned(),
             ));
+        }
+        if prop.replacement.is_empty() {
+            self.active = None;
+            return Ok(None);
         }
         let split_at = next_word_boundary(&prop.replacement);
         let chunk = prop.replacement[..split_at].to_owned();
@@ -176,6 +236,10 @@ impl EditPredictionController {
             return Err(SurfaceError::Platform(
                 "stale prediction revision".to_owned(),
             ));
+        }
+        if prop.replacement.is_empty() {
+            self.active = None;
+            return Ok(None);
         }
         let split_at = prop
             .replacement
@@ -256,12 +320,22 @@ impl InlineAssistantController {
         if start_byte > end_byte {
             return Err(SurfaceError::Platform("invalid selection range".to_owned()));
         }
+        let prompt = prompt.into();
+        if prompt.trim().is_empty() || prompt.len() > MAX_INLINE_PROMPT_BYTES {
+            return Err(SurfaceError::Platform("invalid inline prompt".to_owned()));
+        }
+        let proposed_text = proposed_text.into();
+        if proposed_text.len() > MAX_INLINE_PROPOSED_BYTES {
+            return Err(SurfaceError::Platform(
+                "inline proposed text exceeds size cap".to_owned(),
+            ));
+        }
         self.draft = Some(InlineAssistantDraft {
-            prompt: prompt.into(),
+            prompt,
             buffer_rev,
             start_byte,
             end_byte,
-            proposed_text: proposed_text.into(),
+            proposed_text,
             generation: 1,
         });
         Ok(())
@@ -275,12 +349,18 @@ impl InlineAssistantController {
         if kiosk_tv {
             return Err(SurfaceError::TvKioskReadOnly);
         }
+        let next_text = next_text.into();
+        if next_text.len() > MAX_INLINE_PROPOSED_BYTES {
+            return Err(SurfaceError::Platform(
+                "inline proposed text exceeds size cap".to_owned(),
+            ));
+        }
         let Some(draft) = self.draft.as_mut() else {
             return Err(SurfaceError::Platform(
                 "no active inline assistant draft".to_owned(),
             ));
         };
-        draft.proposed_text = next_text.into();
+        draft.proposed_text = next_text;
         draft.generation = draft.generation.saturating_add(1);
         Ok(())
     }
@@ -409,12 +489,54 @@ impl AgentPanelController {
         if kiosk_tv {
             return Err(SurfaceError::TvKioskReadOnly);
         }
+        let role = role.into();
+        if role.is_empty()
+            || role.len() > MAX_AGENT_ROLE_BYTES
+            || role.trim() != role
+            || has_unsafe_ui_chars(&role)
+        {
+            return Err(SurfaceError::Platform("invalid agent role".to_owned()));
+        }
+        let text = text.into();
+        if text.len() > MAX_AGENT_MESSAGE_BYTES {
+            return Err(SurfaceError::Platform(
+                "agent message exceeds size cap".to_owned(),
+            ));
+        }
+        if mentions.len() > MAX_AGENT_MENTIONS {
+            return Err(SurfaceError::Platform(
+                "agent message exceeds mention cap".to_owned(),
+            ));
+        }
+        for mention in &mentions {
+            match mention {
+                ContextMention::File(path) | ContextMention::Rules(path) => {
+                    if !is_valid_context_path(path) {
+                        return Err(SurfaceError::Platform(
+                            "invalid context mention path".to_owned(),
+                        ));
+                    }
+                }
+                ContextMention::Symbol(sym) => {
+                    if sym.is_empty()
+                        || sym.len() > MAX_TOOL_NAME_BYTES
+                        || sym.trim() != sym
+                        || has_unsafe_ui_chars(sym)
+                    {
+                        return Err(SurfaceError::Platform(
+                            "invalid context mention symbol".to_owned(),
+                        ));
+                    }
+                }
+                ContextMention::Diagnostics | ContextMention::Diff => {}
+            }
+        }
         if self.transcript.len() >= MAX_AGENT_TRANSCRIPT_MESSAGES {
             self.transcript.pop_front();
         }
         self.transcript.push_back(AgentPanelMessage {
-            role: role.into(),
-            text: text.into(),
+            role,
+            text,
             mentions,
         });
         Ok(())
@@ -429,6 +551,11 @@ impl AgentPanelController {
     ) -> Result<PolicyVerdict, SurfaceError> {
         if kiosk_tv {
             return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if !is_valid_tool_name(tool_name) {
+            return Ok(PolicyVerdict::Forbid {
+                rule_id: "invalid-tool-name".to_owned(),
+            });
         }
         match self.profile {
             AgentProfileKind::Minimal => {
@@ -501,5 +628,88 @@ impl AgentPanelController {
             .evaluate(&req, now_ns)
             .map_err(|e| SurfaceError::Platform(e.to_string()))?;
         Ok(decision.verdict)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authorize_tool_call_forbids_invalid_traversal_and_invisible_names()
+    -> Result<(), SurfaceError> {
+        let panel = AgentPanelController::new(AgentProfileKind::Write);
+        for bad in [
+            "",
+            " edit_file",
+            "../etc/passwd",
+            "edit\x1b[31m_file",
+            "edit\u{202E}file",
+            "edit\u{E0001}file",
+        ] {
+            let verdict = panel.authorize_tool_call(bad, false, false)?;
+            assert!(matches!(
+                verdict,
+                PolicyVerdict::Forbid { ref rule_id } if rule_id == "invalid-tool-name"
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_prediction_does_not_bump_buffer_revision() -> Result<(), SurfaceError> {
+        let mut buf = RopeBuffer::from_str("hello");
+        let rev = buf.rev();
+        let mut ctrl = EditPredictionController::new(EditPredictionMode::Subtle);
+        ctrl.propose(rev, "a.rs", 0, "", "empty");
+        assert_eq!(ctrl.accept_next_word(&mut buf, false)?, None);
+        assert_eq!(buf.rev(), rev);
+        assert!(ctrl.active().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn push_message_and_inline_assistant_enforce_bounds_and_safe_mentions() {
+        let mut panel = AgentPanelController::new(AgentProfileKind::Write);
+        assert!(
+            panel
+                .push_message("user\x1b[0m", "hi", vec![], false)
+                .is_err()
+        );
+        assert!(
+            panel
+                .push_message(
+                    "user",
+                    "hi",
+                    vec![ContextMention::File("../secret.txt".to_owned())],
+                    false,
+                )
+                .is_err()
+        );
+        assert!(
+            panel
+                .push_message(
+                    "user",
+                    "x".repeat(MAX_AGENT_MESSAGE_BYTES + 1),
+                    vec![],
+                    false,
+                )
+                .is_err()
+        );
+
+        let mut ia = InlineAssistantController::default();
+        let buf = RopeBuffer::from_str("abc");
+        assert!(ia.start("   ", buf.rev(), 0, 1, "x", false).is_err());
+        assert!(
+            ia.start(
+                "fix",
+                buf.rev(),
+                0,
+                1,
+                "x".repeat(MAX_INLINE_PROPOSED_BYTES + 1),
+                false,
+            )
+            .is_err()
+        );
     }
 }
