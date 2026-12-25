@@ -37,8 +37,12 @@ pub enum GatewayAttestationError {
     PackStreamLimitExceeded { active: u32, max: u32 },
 }
 
+const MAX_ATTESTATION_FIELD_BYTES: usize = 256;
+
 fn is_unsafe_field(value: &str) -> bool {
     value.is_empty()
+        || value.len() > MAX_ATTESTATION_FIELD_BYTES
+        || value.trim() != value
         || value
             .chars()
             .any(|c| c == '\0' || c.is_control() || is_invisible_format(c))
@@ -175,6 +179,9 @@ pub fn verify_route_attestation_header(
     let pk_bytes = decode_hex_32(pk_hex)?;
     let vk = VerifyingKey::from_bytes(&pk_bytes)
         .map_err(|_| GatewayAttestationError::SignatureInvalid)?;
+    if vk.is_weak() {
+        return Err(GatewayAttestationError::SignatureInvalid);
+    }
     let sig_bytes = decode_base64_bounded(&att.signature_b64, 64).map_err(|e| {
         GatewayAttestationError::InvalidEncoding {
             detail: e.to_string(),
@@ -228,4 +235,51 @@ pub fn evaluate_pack_job_admission(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+    use srx_proto::RouteAttestationPayload;
+
+    fn sample_payload() -> RouteAttestationPayload {
+        RouteAttestationPayload {
+            request_id: "req-1".to_owned(),
+            upstream_provider: "anthropic".to_owned(),
+            model_id: "claude-sonnet".to_owned(),
+            zdr_contract_id: "zdr-v1".to_owned(),
+            cost_micros: 1_200,
+            cache_hit_tokens: 0,
+        }
+    }
+
+    #[test]
+    fn rejects_weak_small_order_ed25519_key_and_untrimmed_or_oversized_fields()
+    -> Result<(), GatewayAttestationError> {
+        let sk = SigningKey::from_bytes(&[0x33; 32]);
+        let payload = sample_payload();
+        let att = sign_route_attestation(&payload, "gw-weak", &sk)?;
+        let hdr = encode_route_attestation_header(&att)?;
+
+        // Ed25519 identity point [0x01, 0x00, ..., 0x00] is a weak small-order key.
+        let mut weak_keys = BTreeMap::new();
+        weak_keys.insert("gw-weak".to_owned(), format!("01{}", "00".repeat(31)));
+        assert!(matches!(
+            verify_route_attestation_header(&hdr, &weak_keys, &BTreeSet::new(), Some("req-1")),
+            Err(GatewayAttestationError::SignatureInvalid)
+        ));
+
+        assert!(matches!(
+            sign_route_attestation(&payload, " gw-1 ", &sk),
+            Err(GatewayAttestationError::UnsafeField { .. })
+        ));
+        let mut oversized = payload;
+        oversized.model_id = "m".repeat(MAX_ATTESTATION_FIELD_BYTES + 1);
+        assert!(matches!(
+            sign_route_attestation(&oversized, "gw-1", &sk),
+            Err(GatewayAttestationError::UnsafeField { .. })
+        ));
+        Ok(())
+    }
 }
