@@ -53,23 +53,30 @@ impl MeshBannerState {
         }
     }
 
+    const fn has_active_pause(&self) -> bool {
+        match self.paused_until_ns {
+            Some(ns) => ns > 0,
+            None => false,
+        }
+    }
+
     /// Returns a compact status badge label (`MESH:1P`, `MESH:PAUSED`, `MESH:HOLD:*`).
     pub fn badge_label(&self) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
         if let Some(reason) = self.hold_reason {
             return Some(format!("MESH:HOLD:{reason:?}"));
         }
-        if self.enabled && self.paused_until_ns.is_some() {
+        if self.has_active_pause() {
             return Some("MESH:PAUSED".to_owned());
         }
-        if self.enabled {
-            return Some(format!("MESH:{}P", self.peers.len()));
-        }
-        None
+        Some(format!("MESH:{}P", self.peers.len()))
     }
 
-    /// Returns `true` when the mesh is paused or holding a request.
+    /// Returns `true` when the enabled mesh is paused or holding a request.
     pub const fn is_alert(&self) -> bool {
-        self.hold_reason.is_some() || self.paused_until_ns.is_some()
+        self.enabled && (self.hold_reason.is_some() || self.has_active_pause())
     }
 }
 
@@ -118,5 +125,23 @@ mod tests {
         assert!(!ag.enabled);
         assert!(ag.peers.is_empty());
         assert_eq!(ag.badge_label(), None);
+
+        let disabled_with_stale_hold = MeshBannerState {
+            enabled: false,
+            paused_until_ns: Some(42),
+            hold_reason: Some(HoldReason::DonorPreempted),
+            peers: Vec::new(),
+        };
+        assert_eq!(disabled_with_stale_hold.badge_label(), None);
+        assert!(!disabled_with_stale_hold.is_alert());
+
+        let non_positive_pause = MeshBannerState {
+            enabled: true,
+            paused_until_ns: Some(0),
+            hold_reason: None,
+            peers: Vec::new(),
+        };
+        assert_eq!(non_positive_pause.badge_label().as_deref(), Some("MESH:0P"));
+        assert!(!non_positive_pause.is_alert());
     }
 }
