@@ -121,11 +121,23 @@ pub fn capture_cargo_stdout(repo_root: &Path, args: &[&str]) -> Result<String, S
     Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
+fn normalize_crate_byte(b: u8) -> u8 {
+    if b == b'_' {
+        b'-'
+    } else {
+        b.to_ascii_lowercase()
+    }
+}
+
 pub fn tree_contains_crate(tree: &str, name: &str) -> bool {
     tree.lines().any(|line| {
         let trimmed = line.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
         let pkg = trimmed.split_whitespace().next().unwrap_or("");
-        pkg == name
+        pkg.len() == name.len()
+            && pkg
+                .bytes()
+                .zip(name.bytes())
+                .all(|(a, b)| normalize_crate_byte(a) == normalize_crate_byte(b))
     })
 }
 
