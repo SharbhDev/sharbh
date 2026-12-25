@@ -96,29 +96,48 @@ impl RpcLanes {
     /// new requests.
     #[cfg(any(unix, test))]
     pub(crate) async fn drain_then_close(&self, budget: Duration) {
-        let lanes = [
-            (&self.serial, 1),
-            (&self.relay, 1),
-            (&self.swarm, 1),
-            (&self.mcp, MCP_LANE_PERMITS),
-            (&self.git, GIT_LANE_PERMITS),
-        ];
-        let mut held = Vec::with_capacity(lanes.len());
+        let mut held_serial = None;
+        let mut held_relay = None;
+        let mut held_swarm = None;
+        let mut held_mcp = None;
+        let mut held_git = None;
         let _ = tokio::time::timeout(budget, async {
-            for (lane, permits) in lanes {
-                if let Ok(permit) = Arc::clone(lane)
-                    .acquire_many_owned(u32::from(permits))
-                    .await
-                {
-                    held.push(permit);
-                }
-            }
+            tokio::join!(
+                async {
+                    held_serial = Arc::clone(&self.serial).acquire_many_owned(1).await.ok();
+                },
+                async {
+                    held_relay = Arc::clone(&self.relay).acquire_many_owned(1).await.ok();
+                },
+                async {
+                    held_swarm = Arc::clone(&self.swarm).acquire_many_owned(1).await.ok();
+                },
+                async {
+                    held_mcp = Arc::clone(&self.mcp)
+                        .acquire_many_owned(u32::from(MCP_LANE_PERMITS))
+                        .await
+                        .ok();
+                },
+                async {
+                    held_git = Arc::clone(&self.git)
+                        .acquire_many_owned(u32::from(GIT_LANE_PERMITS))
+                        .await
+                        .ok();
+                },
+            );
         })
         .await;
-        for (lane, _) in lanes {
+        for lane in [
+            &self.serial,
+            &self.relay,
+            &self.swarm,
+            &self.mcp,
+            &self.git,
+            &self.control,
+        ] {
             lane.close();
         }
-        self.control.close();
+        drop((held_serial, held_relay, held_swarm, held_mcp, held_git));
     }
 }
 
@@ -210,6 +229,37 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "drain exceeded budget margin: {elapsed:?}"
         );
+        assert!(lanes.semaphore(Lane::Mcp).is_closed());
+        assert!(lanes.semaphore(Lane::Control).is_closed());
+    }
+
+    #[tokio::test]
+    async fn drain_then_close_quiesces_other_lanes_while_serial_is_hung() {
+        let lanes = Arc::new(RpcLanes::new());
+        let _stuck_serial = Arc::clone(lanes.semaphore(Lane::Serial))
+            .acquire_owned()
+            .await
+            .unwrap_or_else(|e| panic!("acquire serial permit: {e}"));
+
+        let drain_lanes = Arc::clone(&lanes);
+        let drainer = tokio::spawn(async move {
+            drain_lanes
+                .drain_then_close(Duration::from_millis(120))
+                .await;
+        });
+
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        for lane in [Lane::Relay, Lane::Swarm, Lane::Mcp, Lane::Git] {
+            assert!(
+                lanes.semaphore(lane).try_acquire().is_err(),
+                "lane {lane:?} must stop admitting new work even while Serial is hung"
+            );
+        }
+
+        drainer
+            .await
+            .unwrap_or_else(|e| panic!("drainer panicked: {e}"));
+        assert!(lanes.semaphore(Lane::Serial).is_closed());
         assert!(lanes.semaphore(Lane::Mcp).is_closed());
         assert!(lanes.semaphore(Lane::Control).is_closed());
     }
