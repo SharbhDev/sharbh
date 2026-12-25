@@ -9,12 +9,30 @@ pub fn run(repo_root: &Path, version: &str, opts: &PackageOpts) -> Result<(), St
     package_fonts(repo_root, version, &opts.out_dir, opts.dry_run)
 }
 
+fn validate_release_version(version: &str) -> Result<(), String> {
+    let bytes = version.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 64
+        || !bytes[0].is_ascii_alphanumeric()
+        || version.contains("..")
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+    {
+        return Err(format!(
+            "Invalid release version '{version}': must be 1..=64 ASCII semver bytes without path traversal."
+        ));
+    }
+    Ok(())
+}
+
 pub fn package_fonts(
     repo_root: &Path,
     version: &str,
     out_dir: &Path,
     dry_run: bool,
 ) -> Result<(), String> {
+    validate_release_version(version)?;
     if dry_run {
         println!("[fonts v{version}] Dry-run plan:");
         println!(
@@ -76,4 +94,29 @@ pub fn package_fonts(
         tar_path.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_fonts_rejects_traversal_and_unsafe_version_strings() {
+        let root = Path::new(".");
+        let out = Path::new("dist");
+        for bad in [
+            "",
+            "../escape",
+            "1.0/../../pwn",
+            "1.0\\evil",
+            "-1.0",
+            "1.0\0",
+        ] {
+            assert!(
+                package_fonts(root, bad, out, true).is_err(),
+                "expected version {bad:?} to be rejected"
+            );
+        }
+        assert!(package_fonts(root, "0.2.1-rc.1+build.4", out, true).is_ok());
+    }
 }
