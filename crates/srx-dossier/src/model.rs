@@ -361,12 +361,7 @@ impl ResearchFacts {
         if let Some(rel) = &self.latest_release {
             parts.push(format!("release `{}`", sanitize_snapshot_token(rel, 64)));
         } else if let Some(sha) = &self.latest_commit {
-            let clean_sha = sanitize_snapshot_token(sha, 64);
-            let short = if clean_sha.len() > 10 {
-                &clean_sha[..10]
-            } else {
-                &clean_sha
-            };
+            let short = sanitize_snapshot_token(sha, 10);
             parts.push(format!("commit `{short}`"));
         }
         if let Some(stars) = self.stars {
@@ -759,4 +754,34 @@ pub fn parse_gitmodules(path: &Path) -> BTreeMap<String, String> {
         }
     }
     map
+}
+
+#[cfg(test)]
+mod render_block_utf8_tests {
+    use super::ResearchFacts;
+
+    #[test]
+    fn render_block_truncates_multibyte_commit_without_utf8_panic() {
+        let facts = ResearchFacts {
+            slug: "demo".to_owned(),
+            upstream_url: "https://github.com/example/demo".to_owned(),
+            upstream_repo: None,
+            spdx_license: None,
+            latest_release: None,
+            default_branch: None,
+            latest_commit: Some("012345678\u{1f600}xyz".to_owned()),
+            stars: None,
+            open_issues: None,
+            archived: false,
+            pushed_at: None,
+            description: None,
+            homepage: None,
+            last_verified: "2026-12-25".to_owned(),
+            method: "test".to_owned(),
+            etag: None,
+            release_etag: None,
+        };
+        let rendered = facts.render_block();
+        assert!(rendered.contains("commit `012345678`"));
+    }
 }
