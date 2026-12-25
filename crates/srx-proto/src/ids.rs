@@ -205,6 +205,9 @@ impl TraceContext {
         let mut span_id = [0u8; 8];
         trace_id.copy_from_slice(&bytes[..16]);
         span_id.copy_from_slice(&bytes[16..24]);
+        if trace_id == [0u8; 16] || span_id == [0u8; 8] {
+            return None;
+        }
         Some(Self {
             trace_id: TraceId(trace_id),
             span_id: SpanId(span_id),
@@ -360,6 +363,14 @@ mod tests {
             Some(decoded_ext)
         );
         assert_eq!(TraceContext::from_ext_bytes(&[0u8; 23]), None);
+        assert_eq!(TraceContext::from_ext_bytes(&[0u8; 24]), None);
+        assert_eq!(TraceContext::from_ext_bytes(&[1u8; 25]), None);
+        let mut zero_trace_ext = [0x01u8; TRACE_CTX_WIRE_LEN];
+        zero_trace_ext[..16].fill(0);
+        assert_eq!(TraceContext::from_ext_bytes(&zero_trace_ext), None);
+        let mut zero_span_ext = [0x01u8; TRACE_CTX_WIRE_LEN];
+        zero_span_ext[16..].fill(0);
+        assert_eq!(TraceContext::from_ext_bytes(&zero_span_ext), None);
         Ok(())
     }
 
