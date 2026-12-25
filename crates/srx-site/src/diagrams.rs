@@ -151,6 +151,8 @@ pub fn render_subtrack_heatmap_svg(
 
 /// Hard node cap matching `srx-kit` `PlanBoardModel` (`VER-SURF-60`).
 pub const MAX_MERMAID_NODES: usize = 250;
+/// Hard edge cap preventing quadratic fanout blowup during Mermaid parsing.
+pub const MAX_MERMAID_EDGES: usize = 2_048;
 /// Hard byte cap for Mermaid DAG source (`32 KiB`, `VER-SURF-60`).
 pub const MAX_MERMAID_BYTES: usize = 32 * 1024;
 
@@ -183,12 +185,19 @@ pub fn sanitize_mermaid_block(raw: &str) -> Option<String> {
             (c.is_control() && c != '\t')
                 || matches!(
                     c,
-                    '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
-                        | '\u{200E}'
-                        | '\u{200F}'
+                    '\u{00AD}'
+                        | '\u{034F}'
                         | '\u{061C}'
+                        | '\u{115F}'..='\u{1160}'
+                        | '\u{17B4}'..='\u{17B5}'
+                        | '\u{180E}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{3164}'
                         | '\u{FEFF}'
+                        | '\u{FFA0}'
+                        | '\u{E0000}'..='\u{E007F}'
                 )
         }) {
             continue;
@@ -308,6 +317,9 @@ pub fn compile_mermaid_layout(src: &str) -> Option<(Vec<LayoutRect>, String)> {
             // Standalone node declaration (e.g., P4["Plane 04: Six Surfaces"]).
             for part in split_fanout(segments[0].1) {
                 let _ = upsert_node_tracked(&mut nodes, part, &mut subgraphs, &sg_stack);
+                if nodes.len() > MAX_MERMAID_NODES {
+                    return None;
+                }
             }
             continue;
         }
@@ -318,6 +330,9 @@ pub fn compile_mermaid_layout(src: &str) -> Option<(Vec<LayoutRect>, String)> {
             let mut cur_group = Vec::new();
             for part in split_fanout(cleaned) {
                 if let Some(id) = upsert_node_tracked(&mut nodes, part, &mut subgraphs, &sg_stack) {
+                    if nodes.len() > MAX_MERMAID_NODES {
+                        return None;
+                    }
                     cur_group.push(id);
                 }
             }
@@ -325,6 +340,9 @@ pub fn compile_mermaid_layout(src: &str) -> Option<(Vec<LayoutRect>, String)> {
                 let dashed = *sep == "-.->";
                 for &from in &prev_group {
                     for &to in &cur_group {
+                        if edges.len() >= MAX_MERMAID_EDGES {
+                            return None;
+                        }
                         edges.push(FlowEdge {
                             from,
                             to,
@@ -731,7 +749,7 @@ fn split_edge_segments(line: &str) -> Vec<(&'static str, &str)> {
                 }
                 _ => {}
             }
-            if bracket_depth == 0 {
+            if bracket_depth == 0 && matches!(b, b'-' | b'=') {
                 let tail = &line[i..];
                 let mut matched = false;
                 for sep in ["-.->", "==>", "-->", "---"] {
@@ -978,7 +996,10 @@ pub fn render_cas_dag_svg() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{compile_mermaid_layout, rects_overlap, render_ipc_topology_svg};
+    use super::{
+        MAX_MERMAID_EDGES, compile_mermaid_layout, rects_overlap, render_ipc_topology_svg,
+        sanitize_mermaid_block,
+    };
 
     #[test]
     fn mermaid_multiline_wrapping_avoids_truncation_and_overlap() {
@@ -1029,6 +1050,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mermaid_handles_multibyte_utf8_without_panicking_and_blocks_invisibles() {
+        let src = "flowchart LR\n  α_node[α — β] --> γ_node[γ → δ]\n  cl\u{200B}ick α_node \"javascript:alert(1)\"\n  A --> B\u{E0041}";
+        let cleaned = sanitize_mermaid_block(src).unwrap_or_default();
+        assert!(!cleaned.contains("javascript:"));
+        assert!(!cleaned.contains('\u{200B}'));
+        assert!(!cleaned.contains('\u{E0041}'));
+        let layout = compile_mermaid_layout(src);
+        assert!(layout.is_some());
+        if let Some((rects, svg)) = layout {
+            assert_eq!(rects.len(), 2);
+            assert!(svg.contains("α — β"));
+        }
+    }
+
+    #[test]
+    fn mermaid_rejects_quadratic_fanout_exceeding_edge_cap() {
+        let lhs = (0..60)
+            .map(|i| format!("L{i}"))
+            .collect::<Vec<_>>()
+            .join(" & ");
+        let rhs = (0..60)
+            .map(|i| format!("R{i}"))
+            .collect::<Vec<_>>()
+            .join(" & ");
+        const { assert!(60 * 60 > MAX_MERMAID_EDGES) };
+        let src = format!("flowchart LR\n  {lhs} --> {rhs}\n");
+        assert!(compile_mermaid_layout(&src).is_none());
     }
 
     #[test]
