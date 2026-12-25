@@ -19,7 +19,7 @@ use srx_proto::{
     ThreadRecord, ThreadSwitchModelReq, UsageSummaryResp, WorktreeRecord,
 };
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Default loopback port for `srx up` and `srx serve` (T3 Code ergonomics).
 pub const DEFAULT_SRX_PORT: u16 = 3773;
@@ -179,7 +179,12 @@ pub fn resolve_host_port_with_persisted(
         .unwrap_or("127.0.0.1")
         .trim()
         .to_owned();
-    if host.is_empty() || host.chars().any(char::is_control) {
+    if host.is_empty()
+        || host.len() > 253
+        || host.chars().any(|c| {
+            c.is_whitespace() || is_unsafe_t3_char(c) || matches!(c, '/' | '\\' | '?' | '#' | '@')
+        })
+    {
         return Err("invalid host value".to_owned());
     }
     let base_port = match (cli_port, env_port) {
@@ -295,7 +300,7 @@ fn resolve_host_port_for_state_dir(
     let dir = instance_state_dir(
         state_dir.map(Path::to_path_buf),
         env_instance.as_deref().map(str::trim),
-    );
+    )?;
     let persisted = fetch_persisted_settings(&dir);
     let bind = resolve_host_port_with_persisted(
         cli_host,
@@ -312,12 +317,30 @@ fn resolve_host_port_for_state_dir(
     Ok((bind, dir, persisted))
 }
 
-fn instance_state_dir(base: Option<PathBuf>, instance: Option<&str>) -> PathBuf {
-    let dir = base.unwrap_or_else(default_state_dir);
-    if let Some(slug) = instance {
-        dir.join("instances").join(slug)
+fn is_unsafe_t3_char(ch: char) -> bool {
+    crate::audit::is_unsafe_path_char(ch) || matches!(ch, '\u{E0000}'..='\u{E007F}')
+}
+
+fn resolve_checked_state_dir(base: Option<PathBuf>) -> Result<PathBuf, String> {
+    let Some(dir) = base else {
+        return Ok(default_state_dir());
+    };
+    validate_cli_file_path(&dir, "--state-dir")?;
+    Ok(dir)
+}
+
+fn instance_state_dir(base: Option<PathBuf>, instance: Option<&str>) -> Result<PathBuf, String> {
+    let dir = resolve_checked_state_dir(base)?;
+    if let Some(raw_slug) = instance {
+        let slug = raw_slug.trim();
+        if !is_valid_instance_slug(slug) {
+            return Err(format!(
+                "invalid SRX_INSTANCE '{slug}' (expected 1..=32 ASCII [A-Za-z0-9_-])"
+            ));
+        }
+        Ok(dir.join("instances").join(slug))
     } else {
-        dir
+        Ok(dir)
     }
 }
 
@@ -595,7 +618,7 @@ pub fn cmd_status(state_dir: Option<PathBuf>, json: bool) -> Result<(), String> 
     let env_instance = std::env::var("SRX_INSTANCE")
         .ok()
         .filter(|s| !s.trim().is_empty());
-    let dir = instance_state_dir(state_dir, env_instance.as_deref());
+    let dir = instance_state_dir(state_dir, env_instance.as_deref())?;
     let ping = rpc_call_empty::<serde_json::Value>(&dir, SocketPlane::Client, CMD_PING).ok();
     let threads: Vec<ThreadRecord> =
         rpc_call_empty(&dir, SocketPlane::Client, CMD_THREAD_LIST).unwrap_or_default();
@@ -747,7 +770,7 @@ pub fn cmd_connect(
     state_dir: Option<PathBuf>,
     json: bool,
 ) -> Result<(), String> {
-    let dir = state_dir.unwrap_or_else(default_state_dir);
+    let dir = resolve_checked_state_dir(state_dir)?;
     let surface = if lan { "web" } else { "mobile" }.to_owned();
     let rec: PairedDeviceRecord = rpc_call(
         &dir,
@@ -821,7 +844,7 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_checked_state_dir(state_dir)?;
             let provider = provider.unwrap_or_else(|| "default".to_owned());
             let persisted_env = if env.is_none() {
                 fetch_persisted_settings(&dir).map(|s| s.default_thread_env_mode)
@@ -852,7 +875,7 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
             )
         }
         ThreadAction::List { state_dir, json } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_checked_state_dir(state_dir)?;
             let items: Vec<ThreadRecord> =
                 rpc_call_empty(&dir, SocketPlane::Client, CMD_THREAD_LIST)?;
             let human = items
@@ -880,7 +903,7 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_checked_state_dir(state_dir)?;
             let items: Vec<ThreadRecord> =
                 rpc_call_empty(&dir, SocketPlane::Client, CMD_THREAD_LIST)?;
             let thread = items
@@ -930,7 +953,7 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_checked_state_dir(state_dir)?;
             let item: ThreadQueueItem = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -955,7 +978,7 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_checked_state_dir(state_dir)?;
             let rec: ThreadRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -980,7 +1003,7 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_checked_state_dir(state_dir)?;
             let persisted_mode = if mode.is_none() {
                 fetch_persisted_settings(&dir).map(|s| s.default_prompt_delivery)
             } else {
@@ -1013,7 +1036,7 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_checked_state_dir(state_dir)?;
             let items: Vec<ThreadQueueItem> = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1052,7 +1075,7 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_checked_state_dir(state_dir)?;
             let resp: ThreadHandoffResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1084,7 +1107,7 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_checked_state_dir(state_dir)?;
             let cp: ThreadCheckpointRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1109,7 +1132,7 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_checked_state_dir(state_dir)?;
             let items: Vec<ThreadCheckpointRecord> = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1144,7 +1167,7 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_checked_state_dir(state_dir)?;
             let resp: ThreadCheckpointRevertResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1170,7 +1193,7 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_checked_state_dir(state_dir)?;
             let rec: ThreadRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1184,10 +1207,8 @@ pub fn cmd_thread(action: ThreadAction) -> Result<(), String> {
 
 fn validate_cli_file_path(path: &Path, label: &str) -> Result<(), String> {
     if path.as_os_str().is_empty()
-        || path
-            .to_string_lossy()
-            .chars()
-            .any(crate::audit::is_unsafe_path_char)
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+        || path.to_string_lossy().chars().any(is_unsafe_t3_char)
     {
         return Err(format!("invalid {label}"));
     }
@@ -1564,6 +1585,68 @@ mod tests {
                 false,
             )
             .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod t3_cli_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn instance_state_dir_and_cli_path_reject_traversal_and_tags() {
+        assert!(instance_state_dir(None, Some("../../etc")).is_err());
+        assert!(instance_state_dir(Some(PathBuf::from("/tmp/../escape")), None).is_err());
+        assert!(instance_state_dir(Some(PathBuf::from("/tmp/ok\u{E0001}")), None).is_err());
+        assert!(instance_state_dir(Some(PathBuf::from("/tmp/srx")), Some("dev-1")).is_ok());
+        assert!(validate_cli_file_path(Path::new("../t3.json"), "t3.json").is_err());
+        assert!(validate_cli_file_path(Path::new("t3\u{E0020}.json"), "t3.json").is_err());
+    }
+
+    #[test]
+    fn resolve_host_port_from_rejects_url_delimiters_and_whitespace_in_host() {
+        assert!(
+            resolve_host_port_from(
+                Some("127.0.0.1/evil"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_host_port_from(Some("host name"), None, None, None, None, None, true, false)
+                .is_err()
+        );
+        assert!(
+            resolve_host_port_from(
+                Some("127.0.0.1\u{E0001}"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_host_port_from(
+                Some("127.0.0.1"),
+                Some(3773),
+                None,
+                None,
+                None,
+                None,
+                false,
+                false
+            )
+            .is_ok()
         );
     }
 }
