@@ -41,8 +41,13 @@ impl DualChannelStatus {
         }
     }
 
-    /// Updates state from the nonce-authenticated daemon hook receiver.
+    /// Updates state from the nonce-authenticated daemon hook receiver, ignoring stale timestamps.
     pub fn record_hook(&mut self, state: AgentState, now_ns: i64) {
+        if let Some((_, prev_ns)) = self.hook_state
+            && now_ns < prev_ns
+        {
+            return;
+        }
         self.hook_state = Some((state, now_ns));
     }
 
@@ -181,21 +186,88 @@ pub fn evaluate_fenced_write(
     }
 }
 
+const MAX_PRE_SCRUB_LOOKAHEAD_BYTES: usize = 4_096;
+
+fn strip_ansi_controls_and_invisibles(raw: &str, max_clean_bytes: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_clean_bytes));
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    for next in chars.by_ref() {
+                        if !('\x20'..='\x2F').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => {
+                if ch.is_control() || crate::is_invisible_format(ch) {
+                    continue;
+                }
+                if out.len().saturating_add(ch.len_utf8()) > max_clean_bytes {
+                    break;
+                }
+                out.push(ch);
+            }
+        }
+    }
+    out
+}
+
 fn scrub_and_truncate(scrubber: &LinearSecretMatcher, raw: &str, max_bytes: usize) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| !c.is_control() && !crate::is_invisible_format(*c))
-        .collect();
-    let bounded = if cleaned.len() <= max_bytes {
-        cleaned.as_str()
+    let pre_cap = max_bytes.saturating_add(MAX_PRE_SCRUB_LOOKAHEAD_BYTES);
+    let cleaned = strip_ansi_controls_and_invisibles(raw, pre_cap);
+    let (redacted, _) = scrubber.redact(&cleaned);
+    if redacted.len() <= max_bytes {
+        redacted
     } else {
         let mut end = max_bytes;
-        while !cleaned.is_char_boundary(end) {
+        while !redacted.is_char_boundary(end) {
             end -= 1;
         }
-        &cleaned[..end]
-    };
-    scrubber.redact(bounded).0
+        redacted[..end].to_owned()
+    }
 }
 
 /// Builds a `StdinWaitPrompt`, redacting the excerpt whenever `!ECHO` is active.
@@ -350,5 +422,55 @@ impl Drop for VtActorHandle {
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrub_strips_ansi_sequences_and_redacts_boundary_spanning_secrets() {
+        let ansi_split = "tok ghp_\x1b[31m1234567890abcdefghij1234567890123456\x1b[0m";
+        let prompt = build_stdin_wait_prompt(
+            SessionId([3u8; 16]),
+            SeqId(1),
+            100,
+            StdinWaitSource::PtyWaitChannel,
+            ansi_split,
+            true,
+            vec![ansi_split.to_owned()],
+        );
+        assert!(!prompt.prompt_excerpt.contains("ghp_"));
+        assert!(!prompt.prompt_excerpt.contains("[31m"));
+        assert!(!prompt.suggested_choices[0].contains("ghp_"));
+        assert!(!prompt.suggested_choices[0].contains("[31m"));
+
+        // Secret straddling the 1024-byte prompt cap and 128-byte choice cap must be redacted first.
+        let mut long_excerpt = "a".repeat(MAX_PROMPT_EXCERPT_BYTES - 13);
+        long_excerpt.push_str(" ghp_1234567890abcdefghij1234567890123456");
+        let mut long_choice = "b".repeat(MAX_SUGGESTED_CHOICE_BYTES - 13);
+        long_choice.push_str(" ghp_1234567890abcdefghij1234567890123456");
+        let bounded = build_stdin_wait_prompt(
+            SessionId([4u8; 16]),
+            SeqId(2),
+            100,
+            StdinWaitSource::PtyWaitChannel,
+            &long_excerpt,
+            true,
+            vec![long_choice],
+        );
+        assert!(bounded.prompt_excerpt.len() <= MAX_PROMPT_EXCERPT_BYTES);
+        assert!(!bounded.prompt_excerpt.contains("ghp_"));
+        assert!(bounded.suggested_choices[0].len() <= MAX_SUGGESTED_CHOICE_BYTES);
+        assert!(!bounded.suggested_choices[0].contains("ghp_"));
+    }
+
+    #[test]
+    fn dual_channel_status_ignores_out_of_order_stale_hooks() {
+        let mut status = DualChannelStatus::new();
+        status.record_hook(AgentState::Running, 5_000);
+        status.record_hook(AgentState::Idle, 4_000);
+        assert_eq!(status.effective(6_000), AgentState::Running);
     }
 }
