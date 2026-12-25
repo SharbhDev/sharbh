@@ -26,6 +26,24 @@ pub const MAX_PROVIDERS: usize = 64;
 pub const MAX_ACCOUNTS_PER_PROVIDER: usize = 64;
 /// Timeout for one single-flight token refresh call in milliseconds.
 pub const DEFAULT_REFRESH_TIMEOUT_MS: u64 = 10_000;
+const MAX_POOL_ID_BYTES: usize = 256;
+
+fn is_safe_pool_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_POOL_ID_BYTES
+        && s.trim() == s
+        && !s.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{061C}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{2069}'
+                        | '\u{FEFF}'
+                )
+        })
+}
 
 /// Sync snapshot emitted whenever an account transitions state.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,6 +254,9 @@ impl StickyCredentialPool {
         weight: u32,
         auth_kind: AuthKind,
     ) {
+        if !is_safe_pool_id(provider) || !is_safe_pool_id(&handle.0) {
+            return;
+        }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         for (existing_provider, slots) in &inner.providers {
             if existing_provider != provider && slots.iter().any(|s| s.handle == handle) {
@@ -578,6 +599,15 @@ impl CredentialPool for StickyCredentialPool {
                 let Some(slot) = slots.iter_mut().find(|s| &s.handle == account) else {
                     continue;
                 };
+                // Only explicit reset_account clears quarantine (V-LLM-03), and quota
+                // depletion must not overwrite an expired/in-flight OAuth refresh state.
+                if matches!(
+                    slot.state,
+                    QuarantineState::Quarantined { .. } | QuarantineState::AuthExpired { .. }
+                ) {
+                    out = (slot.state, None);
+                    break;
+                }
                 // Rolling-window exhaustion never increments `consecutive_faults`
                 // and never trips permanent quarantine (`ADR-0014`).
                 slot.state = QuarantineState::QuotaDepleted { until_ns, window };
@@ -599,6 +629,9 @@ impl CredentialPool for StickyCredentialPool {
                 if let Some(slot) = slots.iter().find(|s| &s.handle == account) {
                     if let QuarantineState::Quarantined { reason_code } = slot.state {
                         return quarantine_error(reason_code, provider);
+                    }
+                    if slot.auth_kind == AuthKind::StaticApiKey {
+                        return Err(LlmError::PermissionDenied { status: 401 });
                     }
                     found = Some((
                         provider.clone(),
@@ -623,7 +656,11 @@ impl CredentialPool for StickyCredentialPool {
                     if let QuarantineState::Quarantined { reason_code } = slot.state {
                         return quarantine_error(reason_code, &provider_name);
                     }
-                    if let QuarantineState::Cooldown { until_ns, .. } = slot.state
+                    if slot.auth_kind == AuthKind::StaticApiKey {
+                        return Err(LlmError::PermissionDenied { status: 401 });
+                    }
+                    if let QuarantineState::Cooldown { until_ns, .. }
+                    | QuarantineState::QuotaDepleted { until_ns, .. } = slot.state
                         && now_ns < until_ns
                     {
                         let retry_after_ms =
@@ -719,4 +756,119 @@ fn system_now_ns() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+    use std::sync::atomic::AtomicI64;
+
+    struct CountRefresher(AtomicU64);
+
+    #[async_trait]
+    impl TokenRefresher for CountRefresher {
+        async fn refresh(&self, _account: &AccountHandle) -> Result<(), LlmError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn quota_exhausted_never_clears_quarantine_or_auth_expired() {
+        let now = Arc::new(AtomicI64::new(1_000_000_000));
+        let now_c = Arc::clone(&now);
+        let refresher = Arc::new(CountRefresher(AtomicU64::new(0)));
+        let pool = StickyCredentialPool::with_clock(
+            refresher,
+            Arc::new(move || now_c.load(Ordering::SeqCst)),
+        );
+        let q_acct = AccountHandle("acct-q".to_owned());
+        let auth_acct = AccountHandle("acct-auth".to_owned());
+        pool.add_account("openai", q_acct.clone(), 1).await;
+        pool.add_account("openai", auth_acct.clone(), 1).await;
+
+        assert_eq!(
+            pool.report_status(&q_acct, 402, None).await,
+            QuarantineState::Quarantined { reason_code: 402 }
+        );
+        assert_eq!(
+            pool.report_quota_window_exhausted(&q_acct, QuotaWindowKind::Burst, 1)
+                .await,
+            QuarantineState::Quarantined { reason_code: 402 }
+        );
+
+        assert_eq!(
+            pool.report_status(&auth_acct, 401, None).await,
+            QuarantineState::AuthExpired {
+                refresh_in_flight: false,
+            }
+        );
+        assert_eq!(
+            pool.report_quota_window_exhausted(&auth_acct, QuotaWindowKind::Rolling5h, 1)
+                .await,
+            QuarantineState::AuthExpired {
+                refresh_in_flight: false,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_once_preserves_quota_depleted_and_rejects_static_api_key() {
+        let now = Arc::new(AtomicI64::new(1_000_000_000));
+        let now_c = Arc::clone(&now);
+        let refresher = Arc::new(CountRefresher(AtomicU64::new(0)));
+        let pool = StickyCredentialPool::with_clock(
+            refresher.clone(),
+            Arc::new(move || now_c.load(Ordering::SeqCst)),
+        );
+        let oauth = AccountHandle("oauth-1".to_owned());
+        let static_key = AccountHandle("static-1".to_owned());
+        pool.add_account_with_kind("openai", oauth.clone(), 1, AuthKind::OAuth)
+            .await;
+        pool.add_account_with_kind("openai", static_key.clone(), 1, AuthKind::StaticApiKey)
+            .await;
+
+        let _ = pool
+            .report_quota_window_exhausted(&oauth, QuotaWindowKind::Rolling5h, 60_000)
+            .await;
+        assert!(matches!(
+            pool.refresh_once(&oauth).await,
+            Err(LlmError::RateLimited {
+                retry_after_ms: 60_000
+            })
+        ));
+        assert!(matches!(
+            pool.state_of(&oauth).await,
+            Some(QuarantineState::QuotaDepleted { .. })
+        ));
+
+        assert!(matches!(
+            pool.refresh_once(&static_key).await,
+            Err(LlmError::PermissionDenied { status: 401 })
+        ));
+        assert_eq!(
+            pool.state_of(&static_key).await,
+            Some(QuarantineState::Active)
+        );
+        assert_eq!(refresher.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn add_account_rejects_empty_untrimmed_control_and_bidi_ids() {
+        let refresher = Arc::new(CountRefresher(AtomicU64::new(0)));
+        let pool = StickyCredentialPool::new(refresher);
+        for (prov, handle) in [
+            ("", "ok"),
+            (" openai", "ok"),
+            ("openai\n", "ok"),
+            ("openai", ""),
+            ("openai", " ok"),
+            ("openai", "bad\u{202E}id"),
+            ("openai", "bad\u{200B}id"),
+        ] {
+            let h = AccountHandle(handle.to_owned());
+            pool.add_account(prov, h.clone(), 1).await;
+            assert_eq!(pool.state_of(&h).await, None);
+        }
+    }
 }
