@@ -62,7 +62,7 @@ enum Lang {
 }
 
 fn detect_lang(rel_path: &str) -> Lang {
-    let lower = rel_path.to_ascii_lowercase();
+    let lower = rel_path.trim().to_ascii_lowercase();
     if lower.ends_with(".rs") {
         Lang::Rust
     } else if lower.ends_with(".sn") {
@@ -135,6 +135,55 @@ fn consume_quoted(line: &str, mut i: usize, quote: u8) -> usize {
         }
     }
     i
+}
+
+fn consume_single_quoted_literal(line: &str, mut i: usize) -> usize {
+    let bytes = line.as_bytes();
+    i += 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let step = line[i..].chars().next().map_or(1, char::len_utf8);
+        i += step;
+        if b == b'\'' {
+            break;
+        }
+    }
+    i
+}
+
+fn find_unquoted_kv_sep(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut in_quote: Option<u8> = None;
+    let mut escaped = false;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if q == b'"' && b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+            continue;
+        }
+        if b == b'#' {
+            return None;
+        }
+        if b == b'=' {
+            return (idx > 0).then_some(idx);
+        }
+        if b == b':' {
+            let next_ok = bytes
+                .get(idx + 1)
+                .is_none_or(|nb| *nb == b' ' || *nb == b'\t');
+            return (idx > 0 && next_ok).then_some(idx);
+        }
+    }
+    None
 }
 
 fn consume_number(bytes: &[u8], mut i: usize) -> usize {
@@ -281,23 +330,31 @@ fn lex_c_like(line: &str, is_rust: bool, is_cedar: bool) -> Vec<(Range<usize>, S
             continue;
         }
         if is_rust && b == b'\'' {
-            let rest = &bytes[i + 1..];
-            let lit_len = if rest.first() == Some(&b'\\') && rest.get(2) == Some(&b'\'') {
-                Some(4)
-            } else if rest.get(1) == Some(&b'\'') {
-                Some(3)
+            let rest = &line[i + 1..];
+            let lit_len = if let Some(after_esc) = rest.strip_prefix('\\') {
+                after_esc.chars().next().and_then(|c| {
+                    let next_idx = 1 + c.len_utf8();
+                    (rest.as_bytes().get(next_idx) == Some(&b'\'')).then_some(next_idx + 2)
+                })
             } else {
-                None
+                rest.chars().next().and_then(|c| {
+                    let next_idx = c.len_utf8();
+                    (rest.as_bytes().get(next_idx) == Some(&b'\'')).then_some(next_idx + 2)
+                })
             };
             if let Some(len) = lit_len {
-                out.push((i..(i + len).min(bytes.len()), SyntaxRole::String));
+                out.push((i..i + len, SyntaxRole::String));
                 i += len;
                 continue;
             }
         }
-        if b.is_ascii_digit() {
+        if (b == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) || b.is_ascii_digit() {
+            let start = i;
+            if b == b'-' {
+                i += 1;
+            }
             let end = consume_number(bytes, i);
-            out.push((i..end, SyntaxRole::Number));
+            out.push((start..end, SyntaxRole::Number));
             i = end;
             continue;
         }
@@ -346,20 +403,20 @@ fn lex_kv_line(line: &str, allow_single_quote: bool) -> Vec<(Range<usize>, Synta
         out.push((indent..line.len(), SyntaxRole::Comment));
         return out;
     }
-    if trimmed.starts_with('[') {
+    if trimmed.starts_with('[') && trimmed.ends_with(']') {
         out.push((indent..line.len(), SyntaxRole::Tag));
         return out;
     }
     let mut val_start = indent;
-    if let Some(sep_rel) = trimmed.find(['=', ':']) {
+    if let Some(sep_rel) = find_unquoted_kv_sep(trimmed) {
         let key_part = &trimmed[..sep_rel];
-        if !key_part.trim().is_empty() && !key_part.contains('"') {
+        if !key_part.trim().is_empty() {
             out.push((indent..indent + sep_rel, SyntaxRole::Property));
             out.push((indent + sep_rel..indent + sep_rel + 1, SyntaxRole::Operator));
             val_start = indent + sep_rel + 1;
         }
     }
-    lex_inline_values(line, val_start, allow_single_quote, &mut out);
+    lex_inline_values(line, val_start, allow_single_quote, false, &mut out);
     out
 }
 
@@ -448,9 +505,13 @@ fn lex_shulni_line(line: &str) -> Vec<(Range<usize>, SyntaxRole)> {
             i = end;
             continue;
         }
-        if b.is_ascii_digit() {
+        if (b == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) || b.is_ascii_digit() {
+            let start = i;
+            if b == b'-' {
+                i += 1;
+            }
             let end = consume_number(bytes, i);
-            out.push((i..end, SyntaxRole::Number));
+            out.push((start..end, SyntaxRole::Number));
             i = end;
             continue;
         }
@@ -511,9 +572,13 @@ fn lex_json_line(line: &str) -> Vec<(Range<usize>, SyntaxRole)> {
             i = end;
             continue;
         }
-        if b.is_ascii_digit() {
+        if (b == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) || b.is_ascii_digit() {
+            let start = i;
+            if b == b'-' {
+                i += 1;
+            }
             let end = consume_number(bytes, i);
-            out.push((i..end, SyntaxRole::Number));
+            out.push((start..end, SyntaxRole::Number));
             i = end;
             continue;
         }
@@ -574,7 +639,7 @@ fn lex_shell_line(line: &str) -> Vec<(Range<usize>, SyntaxRole)> {
         out.push((indent..line.len(), SyntaxRole::Comment));
         return out;
     }
-    lex_inline_values(line, 0, true, &mut out);
+    lex_inline_values(line, 0, true, true, &mut out);
     out
 }
 
@@ -582,6 +647,7 @@ fn lex_inline_values(
     line: &str,
     start_offset: usize,
     allow_single_quote: bool,
+    posix_single_quote: bool,
     out: &mut Vec<(Range<usize>, SyntaxRole)>,
 ) {
     let bytes = line.as_bytes();
@@ -593,16 +659,24 @@ fn lex_inline_values(
             break;
         }
         if b == b'"' || (allow_single_quote && b == b'\'') {
-            let end = consume_quoted(line, i, b);
+            let end = if posix_single_quote && b == b'\'' {
+                consume_single_quoted_literal(line, i)
+            } else {
+                consume_quoted(line, i, b)
+            };
             out.push((i..end, SyntaxRole::String));
             i = end;
             continue;
         }
-        if b.is_ascii_digit() {
+        if (b == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) || b.is_ascii_digit() {
             let prev_ident = i > start_offset && is_ident_cont(bytes[i - 1]);
             if !prev_ident {
+                let start = i;
+                if b == b'-' {
+                    i += 1;
+                }
                 let end = consume_number(bytes, i);
-                out.push((i..end, SyntaxRole::Number));
+                out.push((start..end, SyntaxRole::Number));
                 i = end;
                 continue;
             }
@@ -756,5 +830,55 @@ mod tests {
             assert!(utf8_line.is_char_boundary(r.start));
             assert!(utf8_line.is_char_boundary(r.end));
         }
+    }
+
+    #[test]
+    fn lexes_multibyte_char_escaped_kv_negative_json_and_posix_shell_quotes() {
+        let rust_line = "let ch = 'é';";
+        let r_spans = tokenize_line("src/lib.rs", rust_line);
+        assert!(
+            r_spans
+                .iter()
+                .any(|(r, role)| &rust_line[r.clone()] == "'é'" && *role == SyntaxRole::String)
+        );
+
+        let yaml_url = "- https://example.com";
+        let y_spans = tokenize_line("config.yaml", yaml_url);
+        assert!(
+            !y_spans
+                .iter()
+                .any(|(_, role)| *role == SyntaxRole::Property),
+            "URL colon must not split YAML value into property"
+        );
+
+        let toml_kv = r#""a\"=b" = 7"#;
+        let t_spans = tokenize_line("Cargo.toml", toml_kv);
+        assert!(
+            t_spans
+                .iter()
+                .any(|(r, role)| &toml_kv[r.clone()] == r#""a\"=b" "#
+                    && *role == SyntaxRole::Property)
+        );
+
+        let json_line = r#"{"delta": -42}"#;
+        let j_spans = tokenize_line("data.json", json_line);
+        assert!(
+            j_spans
+                .iter()
+                .any(|(r, role)| &json_line[r.clone()] == "-42" && *role == SyntaxRole::Number)
+        );
+
+        let sh_line = r#"echo 'foo\' true"#;
+        let s_spans = tokenize_line("run.sh", sh_line);
+        assert!(
+            s_spans
+                .iter()
+                .any(|(r, role)| &sh_line[r.clone()] == r#"'foo\'"# && *role == SyntaxRole::String)
+        );
+        assert!(
+            s_spans
+                .iter()
+                .any(|(r, role)| &sh_line[r.clone()] == "true" && *role == SyntaxRole::Keyword)
+        );
     }
 }
