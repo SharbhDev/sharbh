@@ -144,13 +144,12 @@ pub fn validate_user_global_swarm_config(cfg: &UserGlobalSwarmConfig) -> Result<
                 "alias `{name}` shadows reserved command"
             )));
         }
-        let trimmed = expansion.trim();
-        if trimmed.len() > MAX_ALIAS_EXPANSION_BYTES {
+        if expansion.len() > MAX_ALIAS_EXPANSION_BYTES {
             return Err(KernelError::ConfigWeakenDenied(format!(
                 "alias `{name}` expansion exceeds {MAX_ALIAS_EXPANSION_BYTES} bytes"
             )));
         }
-        if trimmed
+        if expansion
             .chars()
             .any(|c| c.is_control() || crate::is_invisible_format(c))
         {
@@ -158,13 +157,20 @@ pub fn validate_user_global_swarm_config(cfg: &UserGlobalSwarmConfig) -> Result<
                 "alias `{name}` contains control or invisible character"
             )));
         }
+        let trimmed = expansion.trim();
         if !trimmed.starts_with('/') {
             return Err(KernelError::ConfigWeakenDenied(format!(
                 "alias `{name}` must start with `/`"
             )));
         }
         for tok in trimmed.split_whitespace() {
-            let flag = tok.split('=').next().unwrap_or(tok).to_ascii_lowercase();
+            let unquoted = tok.trim_matches(|c| matches!(c, '"' | '\''));
+            let flag = unquoted
+                .split('=')
+                .next()
+                .unwrap_or(unquoted)
+                .to_ascii_lowercase()
+                .replace('_', "-");
             if FORBIDDEN_ALIAS_FLAGS.contains(&flag.as_str()) {
                 return Err(KernelError::ConfigWeakenDenied(format!(
                     "alias `{name}` contains forbidden flag `{flag}`"
@@ -488,8 +494,30 @@ fn apply_llm_layer(
     }
     if let Some(path) = parsed.llama_server_path {
         let p = Path::new(&path);
+        let after_drive = if path.len() >= 2
+            && path.as_bytes()[0].is_ascii_alphabetic()
+            && path.as_bytes()[1] == b':'
+        {
+            &path[2..]
+        } else {
+            path.as_str()
+        };
+        let lower_clean = path
+            .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+            .to_ascii_lowercase();
+        let bad_ext = [
+            ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".com", ".js", ".jse", ".wsh", ".wsf", ".hta",
+            ".pif", ".scr", ".msi", ".msc", ".cpl",
+        ]
+        .iter()
+        .any(|ext| lower_clean.ends_with(ext));
         if path.trim().is_empty()
+            || path != path.trim()
             || path.len() > MAX_LLAMA_SERVER_PATH_BYTES
+            || path.starts_with("\\\\")
+            || path.starts_with("//")
+            || after_drive.contains(':')
+            || bad_ext
             || path
                 .chars()
                 .any(|c| c.is_control() || crate::is_invisible_format(c))
@@ -2817,5 +2845,42 @@ engine = "interop"
         let non_str = parse_surface_config_layers(None, Some("[surface]\ndensity = 42\n"), None);
         assert_eq!(non_str.density, "normal");
         assert_eq!(non_str.invalid_user_density_value.as_deref(), Some("42"));
+    }
+
+    #[test]
+    fn alias_guard_blocks_pre_trim_controls_quoted_and_underscore_flags() {
+        for bad_exp in [
+            "\n/work",
+            "/work\r\n",
+            "/work '--no-verify'",
+            "/work \"--no-sandbox\"",
+            "/work --no_verify",
+            "/work --skip_verify=1",
+        ] {
+            let mut cfg = UserGlobalSwarmConfig::default();
+            cfg.aliases.insert("fast".to_owned(), bad_exp.to_owned());
+            assert!(
+                validate_user_global_swarm_config(&cfg).is_err(),
+                "expected alias rejection for {bad_exp:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn llm_llama_server_path_blocks_unc_ads_and_script_wrappers() {
+        let mut cfg = LlmConfig::default();
+        for bad_path in [
+            "//evil/share/llama-server",
+            "/opt/bin/llama-server.bat",
+            "/opt/bin/llama-server.cmd.",
+            "/opt/bin/llama-server:stream",
+            " /opt/bin/llama-server",
+        ] {
+            let raw = serde_json::json!({ "llm.llama_server_path": bad_path }).to_string();
+            assert!(
+                apply_llm_layer(&mut cfg, &raw, LayerMode::Unrestricted).is_err(),
+                "expected rejection for llama_server_path {bad_path:?}"
+            );
+        }
     }
 }
