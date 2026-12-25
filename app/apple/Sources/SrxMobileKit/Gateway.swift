@@ -88,7 +88,11 @@ public final class GatewayClient: @unchecked Sendable {
     }
 
     private var cleanBase: String {
-        baseUrl.hasSuffix("/") ? String(baseUrl.dropLast()) : baseUrl
+        var trimmed = baseUrl
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        return trimmed
     }
 
     private func ensureWritable() throws {
@@ -1220,13 +1224,39 @@ public final class GatewayClient: @unchecked Sendable {
 
     private static func validateSelfHostedDeltaRelay(_ relayUrl: String) throws -> String {
         let trimmed = relayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              let host = url.host?.lowercased()
+        if trimmed.isEmpty
+            || trimmed.contains("\\")
+            || trimmed.unicodeScalars.contains(where: {
+                $0.value < 0x20 || $0.value == 0x7F || CharacterSet.whitespacesAndNewlines.contains($0)
+            })
+        {
+            throw GatewayError.invalidUrl(relayUrl)
+        }
+        guard let components = URLComponents(string: trimmed),
+              let url = components.url,
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host?.lowercased(),
+              !host.isEmpty
         else {
             throw GatewayError.invalidUrl(relayUrl)
         }
-        let hostNorm = host.hasSuffix(".") ? String(host.dropLast()) : host
+        if components.user != nil
+            || components.password != nil
+            || components.percentEncodedQuery != nil
+            || components.percentEncodedFragment != nil
+            || url.user != nil
+            || url.password != nil
+            || host.contains("..")
+        {
+            throw GatewayError.invalidUrl(relayUrl)
+        }
+        var hostNorm = host
+        while hostNorm.hasSuffix(".") {
+            hostNorm.removeLast()
+        }
+        guard !hostNorm.isEmpty else {
+            throw GatewayError.invalidUrl(relayUrl)
+        }
         if forbiddenDeltaCloudHosts.contains(where: { hostNorm == $0 || hostNorm.hasSuffix(".\($0)") }) {
             throw GatewayError.invalidUrl("proprietary Zed/Delta Cloud endpoints are refused")
         }

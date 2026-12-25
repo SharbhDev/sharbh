@@ -736,7 +736,18 @@ final class SrxMobileKitTests: XCTestCase {
         }
 
         let writable = GatewayClient(baseUrl: "http://127.0.0.1:7840", token: "tok", tvKiosk: false)
-        for forbidden in ["https://delta.dev/relay", "https://api.zed.dev/relay", "https://zed.industries/sync", "http://evil.example.org/relay"] {
+        for forbidden in [
+            "https://delta.dev/relay",
+            "https://delta.dev../relay",
+            "https://api.zed.dev/relay",
+            "https://zed.dev../relay",
+            "https://zed.industries/sync",
+            "http://evil.example.org/relay",
+            "https://user:pass@relay.example.org/relay",
+            "https://@relay.example.org/relay",
+            "https://relay.example.org/relay?token=secret",
+            "https://relay.example.org/relay#frag",
+        ] {
             do {
                 _ = try await writable.shareDeltaThread(threadId: "thread-main", relayUrl: forbidden)
                 XCTFail("Expected proprietary cloud refusal for \(forbidden)")
