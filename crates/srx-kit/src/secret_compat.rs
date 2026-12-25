@@ -397,4 +397,14 @@ mod tests {
         assert_eq!(wasm_scan_rule(bearer.as_bytes()), Some("bearer-token"));
         assert_eq!(wasm_redact(bearer), ("[REDACTED:SRX]".to_owned(), 1));
     }
+
+    #[test]
+    fn strips_unicode_tags_hangul_fillers_and_ansi_before_redact() {
+        let raw = "ghp_\x1b[31m\u{E0001}\u{3164}1234567890abcdefghij1234567890123456\x1b[0m";
+        let clean = strip_unsafe_before_redact(raw);
+        assert_eq!(clean, "ghp_1234567890abcdefghij1234567890123456");
+        let (redacted, count) = LinearSecretMatcher::new().redact(&clean);
+        assert_eq!(count, 1);
+        assert!(!redacted.contains("ghp_1234567890"));
+    }
 }
