@@ -34,6 +34,8 @@ pub const DEPOT_MAX_ENTRIES: usize = 4_096;
 pub const DEPOT_MAX_REVOKED_KEYS: usize = 16_384;
 /// Maximum permitted byte size of an offline revoked-keys list (`2 MiB`).
 pub const DEPOT_MAX_REVOKED_KEYS_BYTES: u64 = 2 * 1024 * 1024;
+/// Maximum staging root entries scanned during orphan staging GC.
+pub const DEPOT_MAX_STAGING_GC_ENTRIES: usize = 4_096;
 const DEPOT_MAX_PATH_BYTES: usize = 512;
 const DEPOT_MAX_KIND_BYTES: usize = 64;
 const DEPOT_MAX_SPDX_BYTES: usize = 128;
@@ -837,15 +839,20 @@ pub fn cleanup_stale_staging_dirs(staging_root: &Path, max_age_secs: u64) -> Res
     }
     let now = std::time::SystemTime::now();
     let mut removed = 0u64;
+    let mut scanned = 0usize;
     for entry in fs::read_dir(staging_root)
         .map_err(|e| SysError::Io(format!("read staging root failed: {e}")))?
     {
+        bump_staging_gc_entries(&mut scanned)?;
         let entry = entry.map_err(|e| SysError::Io(format!("read staging entry failed: {e}")))?;
         let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if !meta.file_type().is_dir() || fs::symlink_metadata(path.join(".lock")).is_ok() {
+        if meta.file_type().is_symlink()
+            || !meta.file_type().is_dir()
+            || fs::symlink_metadata(path.join(".lock")).is_ok()
+        {
             continue;
         }
         let Ok(modified) = meta.modified() else {
@@ -1759,5 +1766,28 @@ mod optical_tests {
                 "expected rejection for frame={frame:?}"
             );
         }
+    }
+}
+
+fn bump_staging_gc_entries(scanned: &mut usize) -> Result<(), SysError> {
+    if *scanned >= DEPOT_MAX_STAGING_GC_ENTRIES {
+        return Err(SysError::Io(format!(
+            "staging GC directory scan exceeds {DEPOT_MAX_STAGING_GC_ENTRIES} entries"
+        )));
+    }
+    *scanned += 1;
+    Ok(())
+}
+
+#[cfg(test)]
+mod staging_gc_limit_tests {
+    use super::*;
+
+    #[test]
+    fn bump_staging_gc_entries_enforces_limit() {
+        let mut scanned = DEPOT_MAX_STAGING_GC_ENTRIES - 1;
+        assert!(bump_staging_gc_entries(&mut scanned).is_ok());
+        assert_eq!(scanned, DEPOT_MAX_STAGING_GC_ENTRIES);
+        assert!(bump_staging_gc_entries(&mut scanned).is_err());
     }
 }
