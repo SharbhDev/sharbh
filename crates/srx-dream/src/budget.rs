@@ -1,6 +1,6 @@
 //! Fail-closed budget caps, stop reasons, and error types for `srx-dream`.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use srx_oracle::OracleError;
 use srx_proto::EgressTier;
 use thiserror::Error;
@@ -38,8 +38,7 @@ pub enum DreamError {
 }
 
 /// Fail-closed execution budget enforcing offline operation and finite resource caps (`FF-040`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DreamBudget {
     pub max_rounds: u32,
     pub max_stall_rounds: u32,
@@ -47,6 +46,36 @@ pub struct DreamBudget {
     pub max_wall_ms: u64,
     pub max_oracle_probes: u32,
     pub egress_tier: EgressTier,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDreamBudget {
+    max_rounds: u32,
+    max_stall_rounds: u32,
+    max_total_tokens: u64,
+    max_wall_ms: u64,
+    max_oracle_probes: u32,
+    egress_tier: EgressTier,
+}
+
+impl<'de> Deserialize<'de> for DreamBudget {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawDreamBudget::deserialize(deserializer)?;
+        let budget = Self {
+            max_rounds: raw.max_rounds,
+            max_stall_rounds: raw.max_stall_rounds,
+            max_total_tokens: raw.max_total_tokens,
+            max_wall_ms: raw.max_wall_ms,
+            max_oracle_probes: raw.max_oracle_probes,
+            egress_tier: raw.egress_tier,
+        };
+        budget.validate().map_err(de::Error::custom)?;
+        Ok(budget)
+    }
 }
 
 impl Default for DreamBudget {
@@ -181,8 +210,8 @@ impl DreamBudgetTracker {
 
     /// Charges a proposal's round, token, and wall-time consumption fail-closed before grading.
     pub fn charge_proposal(&mut self, tokens: u64, wall_ms: u64) -> Option<StopReason> {
-        if self.rounds_used >= self.budget.max_rounds {
-            return Some(StopReason::MaxRoundsExhausted);
+        if let Some(stop) = self.pre_round_stop() {
+            return Some(stop);
         }
         let next_tokens = self.tokens_used.saturating_add(tokens);
         if next_tokens > self.budget.max_total_tokens {
@@ -227,5 +256,50 @@ impl DreamBudgetTracker {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serde_rejects_invalid_egress_or_zero_budget_caps() {
+        let bad_egress = r#"{"max_rounds":1,"max_stall_rounds":1,"max_total_tokens":100,"max_wall_ms":100,"max_oracle_probes":1,"egress_tier":"InternetRelay"}"#;
+        assert!(serde_json::from_str::<DreamBudget>(bad_egress).is_err());
+
+        let zero_rounds = r#"{"max_rounds":0,"max_stall_rounds":1,"max_total_tokens":100,"max_wall_ms":100,"max_oracle_probes":1,"egress_tier":"AirgapLocal"}"#;
+        assert!(serde_json::from_str::<DreamBudget>(zero_rounds).is_err());
+    }
+
+    #[test]
+    fn charge_proposal_blocks_zero_cost_bypass_after_exhaustion_or_stall() -> Result<(), DreamError>
+    {
+        let mut tok_tracker = DreamBudgetTracker::new(DreamBudget {
+            max_rounds: 5,
+            max_total_tokens: 100,
+            ..DreamBudget::default()
+        })?;
+        assert_eq!(tok_tracker.charge_proposal(100, 1), None);
+        assert_eq!(
+            tok_tracker.charge_proposal(0, 0),
+            Some(StopReason::TokenBudgetExhausted)
+        );
+
+        let mut stall_tracker = DreamBudgetTracker::new(DreamBudget {
+            max_rounds: 5,
+            max_stall_rounds: 1,
+            ..DreamBudget::default()
+        })?;
+        assert_eq!(stall_tracker.record_score(500), None);
+        assert_eq!(
+            stall_tracker.record_score(500),
+            Some(StopReason::StallLimitReached)
+        );
+        assert_eq!(
+            stall_tracker.charge_proposal(0, 0),
+            Some(StopReason::StallLimitReached)
+        );
+        Ok(())
     }
 }
