@@ -15,6 +15,14 @@ pub const MAX_MODAL_COUNT: usize = 999;
 const MAX_MACRO_KEYS: usize = 1_024;
 /// Maximum replay recursion depth for nested `@a` macro invocations.
 const MAX_MACRO_DEPTH: usize = 8;
+/// Maximum total keystrokes executed across one top-level macro replay.
+const MAX_MACRO_REPLAY_STEPS: usize = 4_096;
+/// Maximum byte length retained in command (`:`) or search (`/`) input buffers.
+const MAX_MODAL_CMD_BYTES: usize = 4_096;
+/// Maximum byte length retained in any single modal register.
+const MAX_REGISTER_BYTES: usize = 1024 * 1024;
+/// Maximum expanded byte length permitted for one `:s/` or `:%s/` substitution.
+const MAX_EX_SUBST_BYTES: usize = 4 * 1024 * 1024;
 
 /// Active modal keymap family (`specs/surfaces.md` Section 2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
@@ -454,6 +462,7 @@ pub struct DefaultModalEngine {
     capture_dot: bool,
     dot_replaying: bool,
     macro_depth: usize,
+    macro_steps_remaining: usize,
     timestamp_seq: u64,
     visual_anchor: Option<u64>,
 }
@@ -482,6 +491,7 @@ impl DefaultModalEngine {
             capture_dot: false,
             dot_replaying: false,
             macro_depth: 0,
+            macro_steps_remaining: 0,
             timestamp_seq: 1,
             visual_anchor: None,
         }
@@ -665,16 +675,33 @@ impl DefaultModalEngine {
             .unwrap_or_default()
     }
 
+    fn truncate_utf8_cap(text: &str, max_bytes: usize) -> String {
+        if text.len() <= max_bytes {
+            return text.to_owned();
+        }
+        let mut end = max_bytes;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text[..end].to_owned()
+    }
+
     fn store_register(&mut self, text: String, linewise: bool) {
+        let bounded = Self::truncate_utf8_cap(&text, MAX_REGISTER_BYTES);
         let reg = ModalRegister {
-            text: text.clone(),
+            text: bounded.clone(),
             linewise,
         };
         if let Some(name) = self.selected_register.take() {
             if name.is_ascii_uppercase() {
                 let lower = name.to_ascii_lowercase();
                 let entry = self.registers.entry(lower).or_default();
-                entry.text.push_str(&text);
+                let room = MAX_REGISTER_BYTES.saturating_sub(entry.text.len());
+                if room > 0 {
+                    entry
+                        .text
+                        .push_str(&Self::truncate_utf8_cap(&bounded, room));
+                }
                 entry.linewise = linewise;
             } else {
                 self.registers.insert(name, reg.clone());
@@ -1566,10 +1593,17 @@ impl DefaultModalEngine {
                 {
                     let count = self.take_count();
                     self.last_macro = Some(reg);
+                    if self.macro_depth == 0 {
+                        self.macro_steps_remaining = MAX_MACRO_REPLAY_STEPS;
+                    }
                     self.macro_depth += 1;
                     let mut dirty = false;
-                    for _ in 0..count {
+                    'replay: for _ in 0..count {
                         for k in &seq {
+                            if self.macro_steps_remaining == 0 {
+                                break 'replay;
+                            }
+                            self.macro_steps_remaining -= 1;
                             dirty |= self.handle_key(k, buf, cursors, history).dirty;
                         }
                     }
@@ -1867,7 +1901,9 @@ impl DefaultModalEngine {
                 self.exec_ex_command(&cmd, buf, cursors, history)
             }
             s if s.chars().count() == 1 => {
-                self.command_buf.push_str(s);
+                if self.command_buf.len().saturating_add(s.len()) <= MAX_MODAL_CMD_BYTES {
+                    self.command_buf.push_str(s);
+                }
                 ModalOutcome {
                     handled: true,
                     status_hint: Some(format!(":{}", self.command_buf)),
@@ -1915,6 +1951,22 @@ impl DefaultModalEngine {
                         line_span_bytes(&text, line, 1)
                     };
                     let slice = &text[sb..eb];
+                    let match_count = if global {
+                        slice.matches(pat).count()
+                    } else {
+                        usize::from(slice.contains(pat))
+                    };
+                    let delta_per_match = rep.len().saturating_sub(pat.len());
+                    let est_len = slice
+                        .len()
+                        .saturating_add(match_count.saturating_mul(delta_per_match));
+                    if est_len > MAX_EX_SUBST_BYTES {
+                        return ModalOutcome {
+                            handled: true,
+                            status_hint: Some("substitution exceeds size cap".to_owned()),
+                            ..Default::default()
+                        };
+                    }
                     let replaced = if global {
                         slice.replace(pat, rep)
                     } else {
@@ -2000,7 +2052,9 @@ impl DefaultModalEngine {
                 }
             }
             s if s.chars().count() == 1 => {
-                self.search_buf.push_str(s);
+                if self.search_buf.len().saturating_add(s.len()) <= MAX_MODAL_CMD_BYTES {
+                    self.search_buf.push_str(s);
+                }
                 ModalOutcome {
                     handled: true,
                     status_hint: Some(format!(
@@ -2830,4 +2884,78 @@ fn dedent_lines(slice: &str, width: usize) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod modal_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn nested_macro_replay_stops_at_step_budget_and_caps_cmd_buf() {
+        let mut eng = DefaultModalEngine::new();
+        eng.mode = KeymapMode::Vim;
+        let mut buf = RopeBuffer::from_str("hello\n");
+        let mut cursors = MultiCursorState::new(CursorSelection::caret(CharOffset(0)));
+        let mut history = UndoTree::new();
+
+        // Register a macro `@a` that calls `9@b`, and `@b` that calls `9@c`, etc.
+        eng.macros
+            .insert('c', vec![ModalKey::plain("l"), ModalKey::plain("h")]);
+        eng.macros.insert(
+            'b',
+            vec![
+                ModalKey::plain("9"),
+                ModalKey::plain("9"),
+                ModalKey::plain("@"),
+                ModalKey::plain("c"),
+            ],
+        );
+        eng.macros.insert(
+            'a',
+            vec![
+                ModalKey::plain("9"),
+                ModalKey::plain("9"),
+                ModalKey::plain("@"),
+                ModalKey::plain("b"),
+            ],
+        );
+        let _ = eng.feed_keys(
+            &[
+                ModalKey::plain("9"),
+                ModalKey::plain("9"),
+                ModalKey::plain("@"),
+                ModalKey::plain("a"),
+            ],
+            &mut buf,
+            &mut cursors,
+            &mut history,
+        );
+        assert_eq!(eng.macro_depth, 0);
+        assert_eq!(eng.macro_steps_remaining, 0);
+
+        // Command buffer caps at MAX_MODAL_CMD_BYTES.
+        let _ = eng.handle_key(&ModalKey::plain(":"), &mut buf, &mut cursors, &mut history);
+        for _ in 0..(MAX_MODAL_CMD_BYTES + 64) {
+            let _ = eng.handle_key(&ModalKey::plain("x"), &mut buf, &mut cursors, &mut history);
+        }
+        assert!(eng.command_buffer().len() <= MAX_MODAL_CMD_BYTES);
+    }
+
+    #[test]
+    fn ex_substitute_rejects_excessive_expansion() {
+        let mut eng = DefaultModalEngine::new();
+        eng.mode = KeymapMode::Vim;
+        let mut buf = RopeBuffer::from_str(&"a".repeat(20_000));
+        let mut cursors = MultiCursorState::new(CursorSelection::caret(CharOffset(0)));
+        let mut history = UndoTree::new();
+        let big_rep = "b".repeat(512);
+        let out = eng.exec_ex_command(
+            &format!("%s/a/{big_rep}/g"),
+            &mut buf,
+            &mut cursors,
+            &mut history,
+        );
+        assert!(!out.dirty);
+        assert_eq!(buf.len_bytes().0, 20_000);
+    }
 }
