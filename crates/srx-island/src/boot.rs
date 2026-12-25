@@ -53,10 +53,24 @@ if(!ok){say("Copy URL from address bar.","warn");return;}
 navigator.clipboard.writeText(location.href).then(()=>{cp.textContent="Copied";say("Permalink copied.","info");setTimeout(()=>cp.textContent="Copy Permalink",1500);}).catch(()=>say("Copy URL from address bar.","warn"));
 });
 if(rs)rs.addEventListener("click",()=>{history.replaceState(null,"",location.pathname+location.search);pr.value="0";apply(0,0);});
+const pick=(el,v,d)=>{el.value=v;if(el.selectedIndex<0)el.value=d;};
 const hp=new URLSearchParams(location.hash.slice(1));
-if(hp.has("preset")){const i=+hp.get("preset")||0;pr.value=String(i);apply(i,0);}
-else if(hp.has("p")){pn.value=hp.get("p")||"0";ac.value=hp.get("a")||"0";au.value=hp.get("au")||"0";tr.value=hp.get("t")||"1";eg.value=hp.get("e")||"1";setF(+hp.get("f")||0);run(0);}
+if(hp.has("preset")){const raw=+hp.get("preset"),i=Number.isInteger(raw)&&PRESETS[raw]?raw:0;pr.value=String(i);apply(i,0);}
+else if(hp.has("p")){pick(pn,hp.get("p")||"0","0");pick(ac,hp.get("a")||"0","0");pick(au,hp.get("au")||"0","0");pick(tr,hp.get("t")||"1","1");pick(eg,hp.get("e")||"1","1");setF((+hp.get("f")||0)&127);run(0);}
 else apply(0,0);
 }catch(e){say("WASM studio failed ("+(e?.message||"error")+"); showing static receipt.","warn");}})();
 }
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::STUDIO_BOOT_JS;
+
+    #[test]
+    fn hash_permalink_validation_guards_present_within_budget() {
+        assert!(STUDIO_BOOT_JS.len() < 4096);
+        assert!(STUDIO_BOOT_JS.contains("Number.isInteger(raw)&&PRESETS[raw]"));
+        assert!(STUDIO_BOOT_JS.contains("el.selectedIndex<0"));
+        assert!(STUDIO_BOOT_JS.contains("&127"));
+    }
+}
