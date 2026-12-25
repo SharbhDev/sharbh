@@ -195,23 +195,23 @@ fn wildcard_matches_literal(pattern: &[u8], text: &[u8]) -> bool {
 }
 
 pub(crate) fn is_plan_dir_glob(glob: &str) -> bool {
-    let trimmed = glob.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > MAX_OWNED_GLOB_BYTES
-        || trimmed
+    if glob.is_empty()
+        || glob != glob.trim()
+        || glob.len() > MAX_OWNED_GLOB_BYTES
+        || glob
             .chars()
             .any(|c| c.is_control() || crate::is_invisible_format(c))
     {
         return true;
     }
-    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+    if glob.starts_with('/') || glob.starts_with('\\') {
         return true;
     }
-    let bytes = trimmed.as_bytes();
+    let bytes = glob.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         return true;
     }
-    let norm = trimmed.replace('\\', "/");
+    let norm = glob.replace('\\', "/");
     let mut first_seg: Option<String> = None;
     for seg in norm.split('/') {
         if seg.is_empty() || seg == "." {
@@ -227,10 +227,17 @@ pub(crate) fn is_plan_dir_glob(glob: &str) -> bool {
     let Some(first) = first_seg else {
         return true;
     };
-    if first == "plan" || first == "**" || first.contains('[') {
+    let normalized_first = first.trim_end_matches(['.', ' ']);
+    if normalized_first.is_empty()
+        || normalized_first == "plan"
+        || normalized_first == "**"
+        || normalized_first.contains('[')
+        || normalized_first.contains('{')
+        || normalized_first.contains('}')
+    {
         return true;
     }
-    wildcard_matches_literal(first.as_bytes(), b"plan")
+    wildcard_matches_literal(normalized_first.as_bytes(), b"plan")
 }
 
 fn work_task_reaches(start: &str, goal: &str, deps: &BTreeMap<&str, Vec<&str>>) -> bool {
@@ -286,7 +293,8 @@ impl WorkDagPlanner {
                     task.key
                 )));
             }
-            if task.verify_cmd.trim().is_empty()
+            if task.verify_cmd.is_empty()
+                || task.verify_cmd != task.verify_cmd.trim()
                 || task.verify_cmd.len() > MAX_VERIFY_CMD_BYTES
                 || task
                     .verify_cmd
@@ -583,6 +591,11 @@ mod tests {
             "pla?/**",
             "[pq]lan/a.md",
             "plan\nfoo",
+            "{plan,src}/**",
+            "plan./**",
+            "plan /**",
+            " crates/a/**",
+            "crates/a/** ",
         ] {
             assert!(is_plan_dir_glob(bad), "expected forbidden glob: {bad:?}");
         }
