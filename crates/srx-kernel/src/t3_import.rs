@@ -215,7 +215,7 @@ pub fn validate_loopback_preview_url(raw: &str) -> Result<String, TaskError> {
             reason: "empty authority or embedded credentials rejected".to_owned(),
         });
     }
-    let (host, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
+    let (is_bracketed, host, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
         let Some((ipv6, tail)) = after_open.split_once(']') else {
             return Err(TaskError::InvalidField {
                 field: "previewUrl",
@@ -223,9 +223,9 @@ pub fn validate_loopback_preview_url(raw: &str) -> Result<String, TaskError> {
             });
         };
         if let Some(port_str) = tail.strip_prefix(':') {
-            (ipv6, Some(port_str))
+            (true, ipv6, Some(port_str))
         } else if tail.is_empty() {
-            (ipv6, None)
+            (true, ipv6, None)
         } else {
             return Err(TaskError::InvalidField {
                 field: "previewUrl",
@@ -233,19 +233,37 @@ pub fn validate_loopback_preview_url(raw: &str) -> Result<String, TaskError> {
             });
         }
     } else if let Some((h, p)) = authority.split_once(':') {
-        (h, Some(p))
+        (false, h, Some(p))
     } else {
-        (authority, None)
+        (false, authority, None)
     };
     let host_lower = host.to_ascii_lowercase();
-    if !matches!(host_lower.as_str(), "localhost" | "127.0.0.1" | "::1") {
+    let valid_host = if is_bracketed {
+        host_lower == "::1"
+    } else {
+        matches!(host_lower.as_str(), "localhost" | "127.0.0.1")
+    };
+    if !valid_host {
         return Err(TaskError::InvalidField {
             field: "previewUrl",
-            reason: format!("non-loopback host '{host}' rejected"),
+            reason: format!("non-loopback or malformed host '{host}' rejected"),
+        });
+    }
+    let path_and_query = rest.get(authority.len()..).unwrap_or("");
+    let path_part = path_and_query.split(['?', '#']).next().unwrap_or("");
+    let lower_pq = path_and_query.to_ascii_lowercase();
+    if path_part.split('/').any(|seg| seg == "..")
+        || ["%2e", "%2f", "%5c", "%00", "%0d", "%0a"]
+            .iter()
+            .any(|needle| lower_pq.contains(needle))
+    {
+        return Err(TaskError::InvalidField {
+            field: "previewUrl",
+            reason: "path traversal or encoded control sequence rejected".to_owned(),
         });
     }
     if let Some(port_str) = port_opt {
-        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        if !(1..=5).contains(&port_str.len()) || !port_str.bytes().all(|b| b.is_ascii_digit()) {
             return Err(TaskError::InvalidField {
                 field: "previewUrl",
                 reason: format!("invalid port '{port_str}'"),
@@ -779,5 +797,21 @@ mod tests {
         ));
         let schema_bidi = "{\"$schema\":\"https://example.com/\u{202E}t3.json\",\"scripts\":[]}";
         assert!(import_t3_json(schema_bidi, WorkspaceTrustDecision::Trusted).is_err());
+
+        // Bracketed non-IPv6 hosts, traversal, and encoded CRLF/NUL in previewUrl rejected.
+        for bad_preview in [
+            "http://[localhost]:3000",
+            "http://[127.0.0.1]:3000",
+            "http://localhost:3000/../../admin",
+            "http://127.0.0.1:3000/%2e%2e/secret",
+            "http://[::1]:3000/?x=%0d%0aInjected:1",
+            "http://localhost:000003000",
+        ] {
+            assert!(
+                validate_loopback_preview_url(bad_preview).is_err(),
+                "expected rejection for {bad_preview}"
+            );
+        }
+        assert!(validate_loopback_preview_url("http://[::1]:3000/app").is_ok());
     }
 }
