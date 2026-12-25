@@ -224,13 +224,19 @@ pub fn resolve_worktree_root(repo: &Path) -> Result<PathBuf, String> {
 pub(crate) fn is_bidi_override(c: char) -> bool {
     matches!(
         c,
-        '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{200E}'
-            | '\u{200F}'
+        '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
-            | '\u{200B}'..='\u{200D}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -264,11 +270,17 @@ pub(crate) fn hardened_git_cmd(repo: &Path) -> Command {
 pub fn validate_git_ref(git_ref: &str) -> Result<(), String> {
     if git_ref.is_empty()
         || git_ref.len() > 256
+        || git_ref == "@"
         || git_ref.starts_with('-')
+        || git_ref.starts_with('/')
+        || git_ref.ends_with('/')
+        || git_ref.ends_with('.')
+        || git_ref.ends_with(".lock")
         || git_ref.contains("..")
         || git_ref.contains("@{")
         || git_ref.contains("//")
-        || git_ref.contains([':', '\\', '*', '?', '['])
+        || git_ref.contains("/.")
+        || git_ref.contains([':', '\\', '*', '?', '[', '~', '^'])
         || git_ref
             .chars()
             .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_bidi_override(c))
@@ -731,5 +743,23 @@ mod tests {
             elapsed < Duration::from_secs(5),
             "bounded command timeout took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn validate_git_ref_and_meta_reject_git_metachars_and_unicode_tags() {
+        for bad in [
+            "HEAD~1",
+            "main^",
+            "/leading",
+            "trailing/",
+            "refs/heads/foo.lock",
+            "refs/heads/.hidden",
+            "@",
+            "main\u{E0061}",
+        ] {
+            assert!(super::validate_git_ref(bad).is_err());
+        }
+        assert!(super::validate_git_ref("refs/heads/main").is_ok());
+        assert!(super::validate_meta_value("ok\u{E0061}", "owner").is_err());
     }
 }
