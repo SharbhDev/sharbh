@@ -187,7 +187,7 @@ enum SpdxToken {
 }
 
 fn is_valid_field(value: &str) -> bool {
-    !value.trim().is_empty() && !value.chars().any(char::is_control)
+    !value.trim().is_empty() && !value.chars().any(|c| c.is_control() || is_bidi_override(c))
 }
 
 fn normalize_component_name(name: &str) -> String {
@@ -623,6 +623,9 @@ use srx_proto::is_invisible_format as is_bidi_override;
 fn validate_purl_segment(val: &str, label: &str) -> Result<(), SupplyChainError> {
     if val.is_empty()
         || val.len() > 128
+        || val == "."
+        || val == ".."
+        || val.contains("..")
         || val.chars().any(|c| {
             c.is_control()
                 || is_bidi_override(c)
@@ -773,4 +776,21 @@ pub fn generate_workspace_cyclonedx_16_sbom_json(
     serde_json::to_string_pretty(&bom).map_err(|e| {
         SupplyChainError::ForbiddenLicense(format!("serialize workspace CycloneDX 1.6 SBOM: {e}"))
     })
+}
+
+#[cfg(test)]
+mod sbom_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn valid_field_and_purl_reject_unicode_tags_invisibles_and_traversal() {
+        assert!(!is_valid_field("openssl\u{E0061}"));
+        assert!(!is_valid_field("pkg\u{202E}name"));
+        assert!(is_valid_field("srx-verify"));
+
+        assert!(validate_purl_segment("..", "name").is_err());
+        assert!(validate_purl_segment("a..b", "name").is_err());
+        assert!(validate_purl_segment("pkg\u{E0061}", "name").is_err());
+        assert!(validate_purl_segment("srx-verify", "name").is_ok());
+    }
 }
