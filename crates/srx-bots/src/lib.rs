@@ -84,12 +84,30 @@ pub(crate) const fn is_invisible_format(ch: char) -> bool {
     is_bidi_override(ch)
         || matches!(
             ch,
-            '\u{200B}'..='\u{200D}'
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200D}'
                 | '\u{2028}'..='\u{2029}'
                 | '\u{2060}'..='\u{2065}'
+                | '\u{3164}'
                 | '\u{FEFF}'
-                | '\u{00AD}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
         )
+}
+
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let base = segment.split('.').next().unwrap_or(segment).trim();
+    WINDOWS_RESERVED_NAMES.contains(&base.to_ascii_lowercase().as_str())
 }
 pub(crate) fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
@@ -116,23 +134,49 @@ pub(crate) fn validate_no_symlink_ancestors(path: &Path) -> Result<(), BotError>
             "path contains control or BiDi characters".to_owned(),
         ));
     }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(BotError::InvalidInput(format!(
-            "unsafe parent traversal in path '{}'",
-            path.display()
-        )));
+    for comp in path.components() {
+        match comp {
+            Component::ParentDir => {
+                return Err(BotError::InvalidInput(format!(
+                    "unsafe parent traversal in path '{}'",
+                    path.display()
+                )));
+            }
+            Component::Normal(seg) => {
+                let seg_str = seg.to_string_lossy();
+                if is_windows_reserved_name(&seg_str)
+                    || seg_str.ends_with('.')
+                    || seg_str.ends_with(' ')
+                {
+                    return Err(BotError::InvalidInput(format!(
+                        "unsafe path component '{}' in '{}'",
+                        seg_str,
+                        path.display()
+                    )));
+                }
+            }
+            _ => {}
+        }
     }
     for ancestor in path.ancestors() {
         if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
             continue;
         }
-        if let Ok(meta) = fs::symlink_metadata(ancestor)
-            && meta.file_type().is_symlink()
-        {
-            return Err(BotError::InvalidInput(format!(
-                "refusing symlink in path '{}'",
-                ancestor.display()
-            )));
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(BotError::InvalidInput(format!(
+                    "refusing symlink in path '{}'",
+                    ancestor.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(BotError::Io(format!(
+                    "failed to inspect ancestor '{}': {e}",
+                    ancestor.display()
+                )));
+            }
         }
     }
     Ok(())
@@ -320,11 +364,29 @@ pub(crate) fn validate_ident(label: &str, value: &str, max_len: usize) -> Result
         .chars()
         .any(|c| char::is_control(c) || is_invisible_format(c))
         || value.trim().is_empty()
+        || value.trim() != value
         || value.len() > max_len
     {
         return Err(BotError::InvalidInput(format!(
-            "{label} must be 1..={max_len} bytes without control or BiDi chars"
+            "{label} must be 1..={max_len} trimmed bytes without control or invisible chars"
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod lib_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_untrimmed_idents_unicode_tags_and_reserved_windows_paths() {
+        assert!(validate_ident("nonce", " nonce-1 ", 64).is_err());
+        assert!(validate_ident("bot_id", "bot\u{E0001}1", 64).is_err());
+        assert!(validate_ident("bot_id", "bot\u{3164}1", 64).is_err());
+        assert!(validate_ident("bot_id", "bot-1", 64).is_ok());
+
+        assert!(validate_no_symlink_ancestors(Path::new("dir/CON.md")).is_err());
+        assert!(validate_no_symlink_ancestors(Path::new("dir/file.")).is_err());
+        assert!(validate_no_symlink_ancestors(Path::new("dir/a\u{E0041}.md")).is_err());
+    }
 }
