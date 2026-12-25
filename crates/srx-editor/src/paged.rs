@@ -22,6 +22,15 @@ pub const PAGER_LRU_TUI_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum overlap width used when streaming regex search across page boundaries (`64 KiB`).
 pub const PAGER_SEARCH_OVERLAP_BYTES: usize = 65_536;
 
+/// Maximum byte span accepted by a single [`PagedBuffer::read_bytes`] call (`16 MiB`).
+pub const MAX_PAGED_READ_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum LRU page-cache budget permitted by [`PagedBuffer::open`] (`64 MiB`).
+pub const MAX_PAGER_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum streaming regex matches returned by [`PagedBuffer::search_regex_streaming`].
+pub const MAX_PAGED_SEARCH_MATCHES: usize = 100_000;
+
 /// Cross-platform identity snapshot checked on each page fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileFingerprint {
@@ -84,7 +93,7 @@ impl<R: PagedReader> PagedBuffer<R> {
             reader,
             fingerprint,
             page_bytes,
-            max_cache_bytes: max_cache_bytes.max(page_bytes),
+            max_cache_bytes: max_cache_bytes.clamp(page_bytes, MAX_PAGER_CACHE_BYTES),
             cache_bytes: 0,
             pages: VecDeque::new(),
         })
@@ -119,7 +128,13 @@ impl<R: PagedReader> PagedBuffer<R> {
             });
         }
         let available = self.fingerprint.size.saturating_sub(offset);
-        let want = (len as u64).min(available) as usize;
+        let want_u64 = (len as u64).min(available);
+        if want_u64 > MAX_PAGED_READ_BYTES as u64 {
+            return Err(PagedError::Io(format!(
+                "paged read size {want_u64} exceeds cap {MAX_PAGED_READ_BYTES}"
+            )));
+        }
+        let want = want_u64 as usize;
         if want == 0 {
             return Ok(Vec::new());
         }
@@ -175,7 +190,8 @@ impl<R: PagedReader> PagedBuffer<R> {
         re: &Regex,
         max_matches: usize,
     ) -> Result<Vec<PagedSearchMatch>, PagedError> {
-        if max_matches == 0 || self.fingerprint.size == 0 {
+        let limit = max_matches.min(MAX_PAGED_SEARCH_MATCHES);
+        if limit == 0 || self.fingerprint.size == 0 {
             return Ok(Vec::new());
         }
         let chunk_size = self.page_bytes.saturating_mul(2);
@@ -186,7 +202,7 @@ impl<R: PagedReader> PagedBuffer<R> {
         let mut results = Vec::new();
         let mut pos = 0u64;
 
-        while pos < self.fingerprint.size && results.len() < max_matches {
+        while pos < self.fingerprint.size && results.len() < limit {
             let (win_start, text) = self.read_utf8_window(pos, chunk_size)?;
             if !text.is_empty() {
                 for m in re.find_iter(&text) {
@@ -196,7 +212,7 @@ impl<R: PagedReader> PagedBuffer<R> {
                         results.push(PagedSearchMatch {
                             range: ByteOffset(abs_start)..ByteOffset(abs_end),
                         });
-                        if results.len() >= max_matches {
+                        if results.len() >= limit {
                             break;
                         }
                     }
@@ -245,9 +261,18 @@ impl<R: PagedReader> PagedBuffer<R> {
             if n == 0 {
                 break;
             }
+            if n > to_read - filled {
+                return Err(PagedError::Io(
+                    "reader returned more bytes than buffer capacity".to_owned(),
+                ));
+            }
             filled = filled.saturating_add(n);
         }
-        buf.truncate(filled);
+        if filled < to_read {
+            return Err(PagedError::Io(
+                "unexpected EOF before fingerprinted file size".to_owned(),
+            ));
+        }
 
         let page_len = buf.len();
         while self.cache_bytes.saturating_add(page_len) > self.max_cache_bytes {
@@ -410,5 +435,68 @@ mod tests {
         };
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].range.start.0, pos as u64);
+    }
+
+    struct FaultyReader {
+        fp: FileFingerprint,
+        mode: u8,
+    }
+
+    impl PagedReader for FaultyReader {
+        fn fingerprint(&self) -> Result<FileFingerprint, PagedError> {
+            Ok(self.fp)
+        }
+
+        fn read_at(&self, _offset: u64, buf: &mut [u8]) -> Result<usize, PagedError> {
+            if self.mode == 0 {
+                Ok(buf.len().saturating_add(1))
+            } else {
+                Ok(0)
+            }
+        }
+    }
+
+    #[test]
+    fn paged_buffer_caps_read_and_fails_closed_on_overread_or_short_read() {
+        let big_fp = FileFingerprint {
+            dev: 1,
+            ino: 9,
+            size: (MAX_PAGED_READ_BYTES as u64) + 1024,
+            mtime_ns: 1,
+        };
+        let mut big = match PagedBuffer::open(
+            FaultyReader {
+                fp: big_fp,
+                mode: 1,
+            },
+            usize::MAX,
+        ) {
+            Ok(p) => p,
+            Err(err) => panic!("open failed: {err}"),
+        };
+        assert_eq!(big.max_cache_bytes(), MAX_PAGER_CACHE_BYTES);
+        assert!(matches!(
+            big.read_bytes(0, MAX_PAGED_READ_BYTES + 1),
+            Err(PagedError::Io(_))
+        ));
+        assert!(matches!(big.read_bytes(0, 16), Err(PagedError::Io(_))));
+
+        let over_fp = FileFingerprint {
+            dev: 1,
+            ino: 10,
+            size: 64,
+            mtime_ns: 1,
+        };
+        let mut over = match PagedBuffer::open(
+            FaultyReader {
+                fp: over_fp,
+                mode: 0,
+            },
+            PAGER_PAGE_BYTES,
+        ) {
+            Ok(p) => p,
+            Err(err) => panic!("open failed: {err}"),
+        };
+        assert!(matches!(over.read_bytes(0, 16), Err(PagedError::Io(_))));
     }
 }
