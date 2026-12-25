@@ -31,6 +31,7 @@ const EDIT_PREDICT_MAX_PROMPT_TOKENS: usize = 2_048;
 const DEFAULT_MAX_PROMPT_TOKENS: usize = 8_192;
 const MAX_DECODE_TOKENS: u32 = 4_096;
 const MAX_GRAMMAR_CACHE: usize = 32;
+const MAX_GRAMMAR_BYTES: usize = 256 * 1024;
 const PREFILL_CHUNK_TOKENS: usize = 128;
 const INSTRUCT_EOT_TOKENS: &[&str] = &[
     "<|eot_id|>",
@@ -102,15 +103,29 @@ pub fn compile_top_level_grammar(
             )))
         }
         GrammarConstraint::JsonSchema(raw) => {
+            if raw.is_empty() || raw.len() > MAX_GRAMMAR_BYTES || raw.contains('\0') {
+                return Err(LlmError::GrammarRejected);
+            }
             let val: serde_json::Value =
                 serde_json::from_str(raw).map_err(|_| LlmError::GrammarRejected)?;
+            if !matches!(
+                val,
+                serde_json::Value::Object(_) | serde_json::Value::Bool(_)
+            ) {
+                return Err(LlmError::GrammarRejected);
+            }
             Ok(Some(TopLevelGrammar::from_json_schema(
                 with_bounded_json_whitespace(val),
             )))
         }
-        GrammarConstraint::Ebnf(raw) => TopLevelGrammar::from_lark_or_grammar_list(raw)
-            .map(Some)
-            .map_err(|_| LlmError::GrammarRejected),
+        GrammarConstraint::Ebnf(raw) => {
+            if raw.trim().is_empty() || raw.len() > MAX_GRAMMAR_BYTES || raw.contains('\0') {
+                return Err(LlmError::GrammarRejected);
+            }
+            TopLevelGrammar::from_lark_or_grammar_list(raw)
+                .map(Some)
+                .map_err(|_| LlmError::GrammarRejected)
+        }
     }
 }
 
@@ -1615,5 +1630,69 @@ mod tests {
             super::pick_argmax_tensor_vob(&wider, &short_mask).ok(),
             Some(Some(1))
         );
+    }
+
+    #[test]
+    fn compile_top_level_grammar_bounds_size_nul_empty_and_non_schema_json() {
+        assert!(
+            matches!(
+                super::compile_top_level_grammar(&GrammarConstraint::None),
+                Ok(None)
+            ),
+            "None grammar should compile to Ok(None)"
+        );
+        assert!(
+            matches!(
+                super::compile_top_level_grammar(&GrammarConstraint::JsonObject),
+                Ok(Some(_))
+            ),
+            "JsonObject should compile"
+        );
+        assert!(
+            matches!(
+                super::compile_top_level_grammar(&GrammarConstraint::JsonSchema(
+                    r#"{"type":"object","properties":{"ok":{"type":"boolean"}}}"#.to_owned()
+                )),
+                Ok(Some(_))
+            ),
+            "valid object JSON schema should compile"
+        );
+        let bool_schema = GrammarConstraint::JsonSchema("true".to_owned());
+        assert!(
+            matches!(super::compile_top_level_grammar(&bool_schema), Ok(Some(_))),
+            "boolean JSON schema should compile"
+        );
+        assert!(
+            matches!(
+                super::compile_top_level_grammar(&GrammarConstraint::Ebnf(
+                    "start: \"ok\"".to_owned()
+                )),
+                Ok(Some(_))
+            ),
+            "valid Lark grammar should compile"
+        );
+
+        let oversized = " ".repeat(super::MAX_GRAMMAR_BYTES + 1);
+        for bad in [
+            GrammarConstraint::JsonSchema(String::new()),
+            GrammarConstraint::JsonSchema("null".to_owned()),
+            GrammarConstraint::JsonSchema("[1, 2, 3]".to_owned()),
+            GrammarConstraint::JsonSchema("42".to_owned()),
+            GrammarConstraint::JsonSchema("\"not-a-schema\"".to_owned()),
+            GrammarConstraint::JsonSchema("{\"type\":\"object\"}\0".to_owned()),
+            GrammarConstraint::JsonSchema(oversized.clone()),
+            GrammarConstraint::Ebnf(String::new()),
+            GrammarConstraint::Ebnf("   \n\t ".to_owned()),
+            GrammarConstraint::Ebnf("start: \"ok\"\0".to_owned()),
+            GrammarConstraint::Ebnf(oversized),
+        ] {
+            assert!(
+                matches!(
+                    super::compile_top_level_grammar(&bad),
+                    Err(crate::LlmError::GrammarRejected)
+                ),
+                "grammar should be rejected: {bad:?}"
+            );
+        }
     }
 }
