@@ -265,10 +265,50 @@ pub struct HubDisplayRow {
     pub sha256: String,
 }
 
+/// Maximum byte length accepted for a [`HubDisplayRow::coordinate`] install target.
+pub const HUB_COORDINATE_MAX_BYTES: usize = 256;
+
+fn is_safe_hub_coordinate(coord: &str) -> bool {
+    if coord.is_empty() || coord.len() > HUB_COORDINATE_MAX_BYTES || coord.starts_with('-') {
+        return false;
+    }
+    let Some((path, version)) = coord.split_once('@') else {
+        return false;
+    };
+    if path.is_empty() || version.is_empty() {
+        return false;
+    }
+    let mut segments = 0usize;
+    for seg in path.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return false;
+        }
+        if !seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return false;
+        }
+        segments += 1;
+    }
+    if segments < 2 {
+        return false;
+    }
+    let ver_bytes = version.as_bytes();
+    ver_bytes[0].is_ascii_alphanumeric()
+        && ver_bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+}
+
 impl HubDisplayRow {
-    /// Returns a copyable `srx plugin add` command unless tombstoned or blocked.
+    /// Returns a copyable `srx plugin add` command unless tombstoned, blocked,
+    /// or carrying an unsafe or malformed coordinate.
     pub fn install_command(&self) -> Option<String> {
-        if self.status == HubListingStatus::Tombstone || self.trust_tier == HubTrustTier::Blocked {
+        if self.status == HubListingStatus::Tombstone
+            || self.trust_tier == HubTrustTier::Blocked
+            || !is_safe_hub_coordinate(&self.coordinate)
+        {
             return None;
         }
         Some(alloc::format!("srx plugin add {}", self.coordinate))
@@ -421,4 +461,67 @@ pub struct UserPinnedWeightRequest {
     pub expected_sha256: String,
     pub expected_bytes: u64,
     pub license_spdx: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_row(coordinate: &str) -> HubDisplayRow {
+        HubDisplayRow {
+            coordinate: String::from(coordinate),
+            id: String::from("skills/lint-fast"),
+            class: HubArtifactClass::Skill,
+            version: String::from("1.2.0"),
+            summary: String::from("Fast linter skill"),
+            license_spdx: String::from("Apache-2.0"),
+            trust_tier: HubTrustTier::SignedManifest,
+            status: HubListingStatus::Active,
+            byte_size: 4096,
+            sha256: "0".repeat(64),
+        }
+    }
+
+    #[test]
+    fn install_command_accepts_canonical_hub_coordinates() {
+        let row = sample_row("hub/skills/lint-fast@1.2.0-rc.1+build.4");
+        assert_eq!(
+            row.install_command().as_deref(),
+            Some("srx plugin add hub/skills/lint-fast@1.2.0-rc.1+build.4")
+        );
+    }
+
+    #[test]
+    fn install_command_rejects_shell_flag_traversal_and_control_injection() {
+        let hostile = [
+            "",
+            "hub/skills/lint@1.0.0; rm -rf /",
+            "hub/skills/lint@1.0.0$(id)",
+            "hub/skills/lint@1.0.0`whoami`",
+            "hub/skills/lint@1.0.0 | sh",
+            "hub/skills/lint@1.0.0\nmalicious",
+            "--allow-unsigned/skills/lint@1.0.0",
+            "../evil/skills/lint@1.0.0",
+            "hub/skills/lint",
+            "hub/skills/lint@",
+            "single-segment@1.0.0",
+            "hub/skills/lint@1.0.0@2.0.0",
+            "hub//skills/lint@1.0.0",
+        ];
+        for coord in hostile {
+            let row = sample_row(coord);
+            assert_eq!(
+                row.install_command(),
+                None,
+                "coordinate {coord:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn install_command_rejects_oversized_coordinate() {
+        let long_name = "a".repeat(HUB_COORDINATE_MAX_BYTES);
+        let coord = alloc::format!("hub/skills/{long_name}@1.0.0");
+        assert_eq!(sample_row(&coord).install_command(), None);
+    }
 }
