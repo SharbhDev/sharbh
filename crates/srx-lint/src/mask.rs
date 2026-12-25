@@ -78,7 +78,7 @@ pub fn mask_markdown_document(content: &str) -> String {
         let line = strip_cr(&bytes[s..e]);
         let trimmed = trim_ascii_leading(line);
 
-        if trimmed.starts_with(b"#")
+        if is_atx_heading(line)
             || is_horizontal_rule(trimmed)
             || is_reference_link_def(trimmed)
             || trimmed.starts_with(b"|")
@@ -219,6 +219,25 @@ fn is_closing_fence(line: &[u8], f_char: u8, min_len: usize) -> bool {
     line[spaces + count..]
         .iter()
         .all(|&b| b == b' ' || b == b'\t')
+}
+
+fn is_atx_heading(line: &[u8]) -> bool {
+    let mut spaces = 0usize;
+    while spaces < line.len() && line[spaces] == b' ' {
+        spaces += 1;
+    }
+    if spaces > 3 || spaces >= line.len() || line[spaces] != b'#' {
+        return false;
+    }
+    let mut hashes = 0usize;
+    while spaces + hashes < line.len() && line[spaces + hashes] == b'#' {
+        hashes += 1;
+    }
+    if !(1..=6).contains(&hashes) {
+        return false;
+    }
+    let after = spaces + hashes;
+    after == line.len() || matches!(line[after], b' ' | b'\t')
 }
 
 fn is_horizontal_rule(trimmed: &[u8]) -> bool {
@@ -366,6 +385,16 @@ fn mask_comments_and_inline_code_linear(bytes: &mut [u8]) {
         }
 
         if bytes[i] == b'`' {
+            let mut backslashes = 0usize;
+            let mut k = i;
+            while k > 0 && bytes[k - 1] == b'\\' {
+                backslashes += 1;
+                k -= 1;
+            }
+            if backslashes % 2 == 1 {
+                i += 1;
+                continue;
+            }
             let open_start = i;
             let p_end = para_end_for_pos[open_start];
             while i < bytes.len() && bytes[i] == b'`' {
@@ -422,7 +451,19 @@ fn mask_link_destinations_linear(bytes: &mut [u8]) {
     let mut stack: Vec<(usize, bool)> = Vec::new();
     let mut spans: Vec<(usize, usize)> = Vec::new();
 
+    let mut escaped = false;
     for i in 0..n {
+        if escaped {
+            escaped = false;
+            if bytes[i] == b'\n' {
+                stack.clear();
+            }
+            continue;
+        }
+        if bytes[i] == b'\\' && !stack.is_empty() {
+            escaped = true;
+            continue;
+        }
         match bytes[i] {
             b'(' => {
                 let is_link = i > 0 && bytes[i - 1] == b']';
@@ -492,5 +533,45 @@ fn mask_bare_urls_linear(bytes: &mut [u8]) {
         } else {
             i += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn does_not_mask_issue_hashtags_as_atx_headings() {
+        let doc = "#123 utilize this\n## Real Heading\n";
+        let masked = mask_markdown_document(doc);
+        assert_eq!(masked.len(), doc.len());
+        assert!(masked.contains("utilize this"));
+        assert!(!masked.contains("Real Heading"));
+    }
+
+    #[test]
+    fn escaped_opening_backtick_does_not_steal_following_code_span() {
+        let doc = r"Use \` literal then `hidden` and utilize.";
+        let masked = mask_markdown_document(doc);
+        assert_eq!(masked.len(), doc.len());
+        assert!(masked.contains("literal then"));
+        assert!(!masked.contains("hidden"));
+        assert!(masked.contains("utilize."));
+
+        // Backslash inside code span stays literal so closing backtick still terminates it.
+        let inner = r"Use `a\` then utilize.";
+        let masked_inner = mask_markdown_document(inner);
+        assert_eq!(masked_inner.len(), inner.len());
+        assert!(!masked_inner.contains("a\\"));
+        assert!(masked_inner.contains("utilize."));
+    }
+
+    #[test]
+    fn link_destination_masker_ignores_escaped_closing_paren() {
+        let doc = r"See [Rust](https://example.org/rust_\)utilize) now.";
+        let masked = mask_markdown_document(doc);
+        assert_eq!(masked.len(), doc.len());
+        assert!(!masked.contains("utilize"));
+        assert!(masked.contains("now."));
     }
 }
