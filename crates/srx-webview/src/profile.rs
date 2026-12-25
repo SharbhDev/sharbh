@@ -58,6 +58,19 @@ impl ProfileStorageLayout {
             ));
         }
         reject_symlink_or_non_dir(base_dir)?;
+        fs::create_dir_all(base_dir).map_err(|e| {
+            WebviewError::Storage(format!(
+                "create profile base dir {} failed: {e}",
+                base_dir.display()
+            ))
+        })?;
+        reject_symlink_or_non_dir(base_dir)?;
+        let canon_base = fs::canonicalize(base_dir).map_err(|e| {
+            WebviewError::Storage(format!(
+                "canonicalize profile base dir {} failed: {e}",
+                base_dir.display()
+            ))
+        })?;
         let root_dir = base_dir.join(validated.as_str());
         let cookies_dir = root_dir.join("cookies");
         let cache_dir = root_dir.join("cache");
@@ -67,10 +80,22 @@ impl ProfileStorageLayout {
             fs::create_dir_all(dir).map_err(|e| {
                 WebviewError::Storage(format!("create profile dir {} failed: {e}", dir.display()))
             })?;
+            reject_symlink_or_non_dir(dir)?;
+            let canon_dir = fs::canonicalize(dir).map_err(|e| {
+                WebviewError::Storage(format!(
+                    "canonicalize profile dir {} failed: {e}",
+                    dir.display()
+                ))
+            })?;
+            if !canon_dir.starts_with(&canon_base) {
+                return Err(WebviewError::Storage(format!(
+                    "profile directory escaped base dir: {}",
+                    dir.display()
+                )));
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                reject_symlink_or_non_dir(dir)?;
                 let perms = fs::Permissions::from_mode(0o700);
                 fs::set_permissions(dir, perms).map_err(|e| {
                     WebviewError::Storage(format!("chmod 0700 {} failed: {e}", dir.display()))
@@ -121,6 +146,49 @@ fn sanitize_label(raw: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     trimmed[..end].to_owned()
+}
+
+fn scrub_url_userinfo(raw: &str) -> String {
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return raw.to_owned();
+    };
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    let suffix = &rest[auth_end..];
+    if let Some((_, host_port)) = authority.rsplit_once('@') {
+        format!("{scheme}://[REDACTED:SRX]@{host_port}{suffix}")
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn is_windows_reserved_filename(file_name: &str) -> bool {
+    let base = file_name.split('.').next().unwrap_or(file_name).trim();
+    matches!(
+        base.to_ascii_lowercase().as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
 }
 
 /// Seeded DOM element descriptor stored inside one profile frame.
@@ -346,7 +414,7 @@ impl IsolatedWebviewEngine {
             })
             || value
                 .chars()
-                .any(|c| c.is_control() || crate::is_invisible_format(c))
+                .any(|c| c.is_control() || crate::is_invisible_format(c) || c == ';')
         {
             return Err(WebviewError::Storage(format!(
                 "cookie name/value must be <= {MAX_PROFILE_KV_BYTES} bytes without control, BiDi, or delimiter chars"
@@ -385,7 +453,7 @@ impl IsolatedWebviewEngine {
         key: &str,
         value: &str,
     ) -> Result<(), WebviewError> {
-        if key.is_empty()
+        if key.trim().is_empty()
             || key.len() > MAX_PROFILE_KV_BYTES
             || value.len() > MAX_PROFILE_KV_BYTES
             || key
@@ -475,7 +543,7 @@ impl IsolatedWebviewEngine {
         }
         state.network_logs.push_back(NetworkRequestSummary {
             method: sanitize_label(method, 16),
-            url_origin: sanitize_label(url_origin, 256),
+            url_origin: sanitize_label(&scrub_url_userinfo(url_origin), 256),
             status,
             timestamp_ns,
         });
@@ -630,9 +698,12 @@ impl IsolatedWebviewEngine {
                     || file_name.contains('\\')
                     || file_name.contains(':')
                     || file_name.contains("..")
-                    || file_name
-                        .chars()
-                        .any(|c| c.is_control() || crate::is_invisible_format(c))
+                    || is_windows_reserved_filename(&file_name)
+                    || file_name.chars().any(|c| {
+                        c.is_control()
+                            || crate::is_invisible_format(c)
+                            || matches!(c, '<' | '>' | '"' | '|' | '?' | '*')
+                    })
                 {
                     return Err(WebviewError::Ipc(
                         "invalid file_name for FileUpload".to_owned(),
@@ -805,6 +876,75 @@ mod tests {
             snap.console.first().map(|e| e.message.as_str()),
             Some("msg-10")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn cookie_delimiters_storage_keys_network_userinfo_and_upload_reserved_names_are_guarded()
+    -> Result<(), WebviewError> {
+        let engine = IsolatedWebviewEngine::new(None, EgressTier::InternetRelay, false);
+        let profile = BrowserProfileId::parse("guard-test")?;
+        engine.open_profile_sync(WebviewPolicy {
+            profile: profile.clone(),
+            user_agent_override: None,
+            allow_downloads: false,
+            preview_proxy_only: false,
+        })?;
+
+        assert!(matches!(
+            engine.set_cookie(&profile, "sid", "ok; admin=true"),
+            Err(WebviewError::Storage(_))
+        ));
+        assert!(matches!(
+            engine.set_storage(&profile, "   ", "val"),
+            Err(WebviewError::Storage(_))
+        ));
+
+        engine.record_network_event(
+            &profile,
+            "GET",
+            "https://alice:hunter2@example.com/api",
+            200,
+            42,
+        )?;
+        let snap = engine.inspect_logs(&profile)?;
+        let logged_url = snap
+            .network
+            .first()
+            .map(|e| e.url_origin.as_str())
+            .unwrap_or("");
+        assert!(!logged_url.contains("hunter2"));
+        assert!(logged_url.contains("[REDACTED:SRX]@example.com"));
+
+        let public_ip = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
+        let epoch = engine.navigate(
+            &profile,
+            "https://example.com/",
+            &[public_ip],
+            &[FrameElementSpec {
+                role: "button".to_owned(),
+                accessible_name: "Upload".to_owned(),
+            }],
+            100,
+        )?;
+        let target = ElementRef {
+            handle: "@e1".to_owned(),
+            frame_epoch: epoch,
+            role: "button".to_owned(),
+            accessible_name: "Upload".to_owned(),
+        };
+        for bad_name in ["NUL.txt", "con", "LPT1.pdf", "bad|name.txt", "a?b.md"] {
+            let payload = format!(
+                r#"{{"kind":"FileUpload","file_name":"{bad_name}","target_origin":"https://example.com","user_approved":true}}"#
+            );
+            assert!(
+                matches!(
+                    engine.invoke_ref_sync(&profile, &target, &payload),
+                    Err(WebviewError::Ipc(_))
+                ),
+                "expected Ipc error for {bad_name}"
+            );
+        }
         Ok(())
     }
 }
