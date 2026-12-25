@@ -78,78 +78,82 @@ const H0: [u32; 8] = [
     0x5be0_cd19,
 ];
 
-/// Computes raw SHA-256 digest bytes for `input`.
+fn compress_block(state: &mut [u32; 8], block: &[u8]) {
+    let mut w = [0u32; 64];
+    for (i, slot) in w.iter_mut().enumerate().take(16) {
+        let off = i * 4;
+        *slot = u32::from_be_bytes([block[off], block[off + 1], block[off + 2], block[off + 3]]);
+    }
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
+    }
+
+    let mut a = state[0];
+    let mut b = state[1];
+    let mut c = state[2];
+    let mut d = state[3];
+    let mut e = state[4];
+    let mut f = state[5];
+    let mut g = state[6];
+    let mut h = state[7];
+
+    for (i, &ki) in K.iter().enumerate() {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = h
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(ki)
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
+}
+
+/// Computes raw SHA-256 digest bytes for `input` without heap allocation.
 pub fn sha256_bytes(input: &[u8]) -> [u8; 32] {
     let mut state = H0;
     let bit_len = (input.len() as u64).wrapping_mul(8);
 
-    let mut padded = Vec::with_capacity(input.len() + 72);
-    padded.extend_from_slice(input);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0x00);
+    let full_chunks = input.len() / 64;
+    for chunk_idx in 0..full_chunks {
+        let start = chunk_idx * 64;
+        compress_block(&mut state, &input[start..start + 64]);
     }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    let mut chunk_idx = 0usize;
-    while chunk_idx < padded.len() {
-        let block = &padded[chunk_idx..chunk_idx + 64];
-        let mut w = [0u32; 64];
-        for (i, slot) in w.iter_mut().enumerate().take(16) {
-            let off = i * 4;
-            *slot =
-                u32::from_be_bytes([block[off], block[off + 1], block[off + 2], block[off + 3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let mut a = state[0];
-        let mut b = state[1];
-        let mut c = state[2];
-        let mut d = state[3];
-        let mut e = state[4];
-        let mut f = state[5];
-        let mut g = state[6];
-        let mut h = state[7];
-
-        for (i, &ki) in K.iter().enumerate() {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(ki)
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        state[0] = state[0].wrapping_add(a);
-        state[1] = state[1].wrapping_add(b);
-        state[2] = state[2].wrapping_add(c);
-        state[3] = state[3].wrapping_add(d);
-        state[4] = state[4].wrapping_add(e);
-        state[5] = state[5].wrapping_add(f);
-        state[6] = state[6].wrapping_add(g);
-        state[7] = state[7].wrapping_add(h);
-
-        chunk_idx += 64;
+    let rem = &input[full_chunks * 64..];
+    let mut tail = [0u8; 128];
+    tail[..rem.len()].copy_from_slice(rem);
+    tail[rem.len()] = 0x80;
+    let pad_len = if rem.len() < 56 { 64 } else { 128 };
+    tail[pad_len - 8..pad_len].copy_from_slice(&bit_len.to_be_bytes());
+    compress_block(&mut state, &tail[..64]);
+    if pad_len == 128 {
+        compress_block(&mut state, &tail[64..128]);
     }
 
     let mut digest = [0u8; 32];
@@ -174,4 +178,29 @@ pub fn sha256_hex(input: &[u8]) -> String {
         out.push(char::from(HEX[(byte & 0x0f) as usize]));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_matches_fips_180_4_and_block_boundaries() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // 56 bytes forces a second padding block (rem.len() == 56).
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        // 55 bytes fits in a single block; 64 bytes is exact block boundary.
+        assert_eq!(sha256_hex(&[b'a'; 55]).len(), 64);
+        assert_eq!(sha256_hex(&[b'a'; 64]).len(), 64);
+    }
 }
