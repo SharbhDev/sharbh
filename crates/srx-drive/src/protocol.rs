@@ -5,7 +5,7 @@ use crate::pixeldiff::{
 };
 use serde::{Deserialize, Serialize};
 use srx_icons::theme::{ThemeId, spec_for};
-use srx_kit::{SurfaceError, WorkspaceMode};
+use srx_kit::SurfaceError;
 use srx_ui::{DesktopShell, HeadlessDesktopBackend};
 use std::time::Instant;
 use thiserror::Error;
@@ -40,7 +40,9 @@ pub(crate) fn is_invisible_format(c: char) -> bool {
                 | '\u{17B5}'
                 | '\u{180E}'
                 | '\u{200B}'..='\u{200D}'
-                | '\u{2060}'..='\u{2064}'
+                | '\u{2028}'..='\u{2029}'
+                | '\u{2060}'..='\u{2065}'
+                | '\u{206A}'..='\u{206F}'
                 | '\u{3164}'
                 | '\u{FEFF}'
                 | '\u{FFA0}'
@@ -267,8 +269,9 @@ impl DriveTransportGuard {
         if path.contains("://")
             || path.contains('\\')
             || !path.starts_with('/')
-            || path.starts_with("//")
+            || path.contains("//")
             || path.ends_with('/')
+            || path.ends_with('.')
             || path.len() < 2
             || path.len() > 104
             || path.split('/').any(|seg| seg == ".." || seg == ".")
@@ -347,8 +350,9 @@ impl DriveRunner {
                 "morph cycles must be between 1 and {MAX_DRIVE_MORPH_CYCLES}"
             )));
         }
+        let initial_mode = shell.layout.mode;
         let before = RgbaImage::from_frame(shell.render_frame(0)?);
-        let mut expected_mode = shell.layout.mode;
+        let mut expected_mode = initial_mode;
         for _ in 0..cycles {
             let next = shell.morph_workspace();
             if next == expected_mode {
@@ -356,8 +360,8 @@ impl DriveRunner {
             }
             expected_mode = next;
         }
-        // Toggle once more if cycles is even so we compare distinct modes.
-        if shell.layout.mode == WorkspaceMode::ThreadFirst {
+        // Toggle once more if cycles returned to the initial mode so we compare distinct modes.
+        if shell.layout.mode == initial_mode {
             let _ = shell.morph_workspace();
         }
         let after = RgbaImage::from_frame(shell.render_frame(0)?);
@@ -876,3 +880,62 @@ mod uds {
 
 #[cfg(unix)]
 pub use uds::{DriveUdsClient, DriveUdsServer};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_kit::WorkspaceMode;
+
+    #[test]
+    fn endpoint_and_error_guards_block_double_slash_trailing_dot_and_line_separators() {
+        let guard = DriveTransportGuard::new();
+        for bad in [
+            "/tmp//srx-drive.sock",
+            "/tmp/srx-drive.sock.",
+            "/tmp/srx\u{2028}drive.sock",
+            "/tmp/srx\u{2029}drive.sock",
+            "/tmp/srx\u{206A}drive.sock",
+        ] {
+            assert!(
+                matches!(
+                    guard.validate_endpoint(bad),
+                    Err(DriveError::ForbiddenTransport(_))
+                ),
+                "expected ForbiddenTransport for {bad:?}"
+            );
+        }
+
+        let cleaned = sanitize_drive_error("err\u{2028}line\u{206A}end");
+        assert_eq!(cleaned, "errlineend");
+
+        let resp = DriveResponse {
+            opcode: DriveOpcode::Ping.as_u16(),
+            ok: false,
+            payload: Vec::new(),
+            error: Some("bad\u{2028}sep".to_owned()),
+        };
+        if let Ok(encoded) = resp.encode() {
+            assert!(matches!(
+                DriveResponse::decode(&encoded),
+                Err(DriveError::Codec(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn morph_stability_succeeds_for_even_cycles_starting_in_ide_full() -> Result<(), DriveError> {
+        let mut shell = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            false,
+            ThemeId::SharbhDark,
+        );
+        if shell.layout.mode == WorkspaceMode::ThreadFirst {
+            let _ = shell.morph_workspace();
+        }
+        assert_eq!(shell.layout.mode, WorkspaceMode::IdeFull);
+        let report = DriveRunner::new().run_morph_stability(&mut shell, 2)?;
+        assert_eq!(report.cycles, 2);
+        assert!(report.mode_diff_ratio > 0.0);
+        Ok(())
+    }
+}
