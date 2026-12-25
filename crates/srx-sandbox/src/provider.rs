@@ -21,6 +21,39 @@ pub const MIN_KDF_MEMORY_KIB: u32 = 65_536;
 /// Maximum concurrent active sandbox child handles tracked by [`LocalSandboxProvider`].
 pub const MAX_SANDBOX_HANDLES: usize = 256;
 
+const MAX_SANDBOX_RO_MOUNTS: usize = 64;
+const MAX_SANDBOX_PATH_BYTES: usize = 4_096;
+const MAX_SANDBOX_COMMAND_ARGS: usize = 1_024;
+const MAX_SANDBOX_ENV_VARS: usize = 256;
+
+fn is_valid_sandbox_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_SANDBOX_PATH_BYTES
+        && path.trim() == path
+        && !path.chars().any(is_bidi_or_invisible_control)
+        && !Path::new(path)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+fn is_dangerous_loader_env_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_uppercase().as_str(),
+        "LD_PRELOAD"
+            | "LD_LIBRARY_PATH"
+            | "LD_AUDIT"
+            | "DYLD_INSERT_LIBRARIES"
+            | "DYLD_LIBRARY_PATH"
+            | "DYLD_FRAMEWORK_PATH"
+            | "BASH_ENV"
+            | "ENV"
+            | "PYTHONSTARTUP"
+            | "NODE_OPTIONS"
+            | "RUBYOPT"
+            | "PERL5OPT"
+    )
+}
+
 /// Local OS confinement provider backed by `srx-sandbox-sys`.
 pub struct LocalSandboxProvider {
     probe: HostSandboxProbe,
@@ -232,22 +265,50 @@ impl SandboxProvider for LocalSandboxProvider {
     }
 
     fn spawn(&self, spec: &SandboxSpec) -> Result<SandboxHandle, SandboxError> {
-        if spec.command.is_empty() || spec.command[0].is_empty() {
+        if spec.command.is_empty()
+            || spec.command.len() > MAX_SANDBOX_COMMAND_ARGS
+            || spec.command[0].is_empty()
+            || spec.command[0].len() > MAX_SANDBOX_PATH_BYTES
+            || spec.command[0].trim() != spec.command[0]
+            || spec.command[0].chars().any(is_bidi_or_invisible_control)
+            || spec.command.iter().any(|arg| arg.contains('\0'))
+        {
             return Err(SandboxError::PolicyDenied(
-                "sandbox command must be non-empty".to_owned(),
+                "invalid sandbox command or arguments".to_owned(),
             ));
         }
-        if spec.worktree_root.is_empty()
-            || spec.worktree_root.chars().any(is_bidi_or_invisible_control)
-        {
+        if !is_valid_sandbox_path(&spec.worktree_root) {
             return Err(SandboxError::PolicyDenied(
                 "invalid sandbox worktree_root path".to_owned(),
             ));
         }
+        if spec.read_only_mounts.len() > MAX_SANDBOX_RO_MOUNTS {
+            return Err(SandboxError::PolicyDenied(format!(
+                "sandbox read_only_mounts exceeds cap ({MAX_SANDBOX_RO_MOUNTS})"
+            )));
+        }
         for mount in &spec.read_only_mounts {
-            if mount.is_empty() || mount.chars().any(is_bidi_or_invisible_control) {
+            if !is_valid_sandbox_path(mount) {
                 return Err(SandboxError::PolicyDenied(
                     "invalid sandbox read_only_mount path".to_owned(),
+                ));
+            }
+        }
+        if spec.clean_env.len() > MAX_SANDBOX_ENV_VARS {
+            return Err(SandboxError::PolicyDenied(format!(
+                "sandbox clean_env exceeds cap ({MAX_SANDBOX_ENV_VARS})"
+            )));
+        }
+        for (k, v) in &spec.clean_env {
+            if k.is_empty()
+                || k.trim() != k
+                || k.contains('=')
+                || k.chars().any(is_bidi_or_invisible_control)
+                || v.contains('\0')
+                || is_dangerous_loader_env_key(k)
+            {
+                return Err(SandboxError::PolicyDenied(
+                    "invalid or forbidden sandbox environment variable".to_owned(),
                 ));
             }
         }
@@ -429,4 +490,57 @@ impl LocalSandboxProvider {
 /// Convenience helper for `srx doctor` and `srxd`.
 pub fn run_doctor_probes() -> DoctorReport {
     LocalSandboxProvider::default().doctor_report()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_proto::SessionId;
+
+    fn sample_spec() -> SandboxSpec {
+        SandboxSpec {
+            session_id: SessionId([1u8; 16]),
+            requested_tier: SandboxTier::Tier3WorktreeOnly,
+            egress_tier: EgressTier::AirgapLocal,
+            worktree_root: ".".to_owned(),
+            read_only_mounts: Vec::new(),
+            command: vec!["echo".to_owned(), "ok".to_owned()],
+            clean_env: BTreeMap::new(),
+            wall_timeout: Duration::from_secs(5),
+            memory_limit_bytes: 64 * 1024 * 1024,
+            cpu_quota_percent: 50,
+            max_pids: 16,
+            local_ca_bundle_path: None,
+            proxy_listen_addr: None,
+            writable_dirs: Vec::new(),
+            allow_unix_socket_dir: None,
+            inherit_handles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn provider_spawn_rejects_parent_traversal_nul_args_and_loader_env_injection() {
+        let provider = LocalSandboxProvider::new(false);
+
+        let mut bad_wt = sample_spec();
+        bad_wt.worktree_root = "../escape".to_owned();
+        assert!(provider.spawn(&bad_wt).is_err());
+
+        let mut bad_arg = sample_spec();
+        bad_arg.command.push("a\0b".to_owned());
+        assert!(provider.spawn(&bad_arg).is_err());
+
+        let mut bad_env = sample_spec();
+        bad_env
+            .clean_env
+            .insert("LD_PRELOAD".to_owned(), "/tmp/evil.so".to_owned());
+        assert!(provider.spawn(&bad_env).is_err());
+
+        let mut bad_dyld = sample_spec();
+        bad_dyld.clean_env.insert(
+            "dyld_insert_libraries".to_owned(),
+            "/tmp/evil.dylib".to_owned(),
+        );
+        assert!(provider.spawn(&bad_dyld).is_err());
+    }
 }
