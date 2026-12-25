@@ -63,6 +63,10 @@ pub struct PluginCrlGossipEnvelope {
 fn validate_tap_id(tap_id: &str) -> Result<(), CollabError> {
     if tap_id.is_empty()
         || tap_id.len() > 64
+        || tap_id.starts_with('-')
+        || tap_id.ends_with('-')
+        || tap_id.starts_with('_')
+        || tap_id.ends_with('_')
         || !tap_id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -189,6 +193,9 @@ pub fn verify_plugin_crl_gossip(
         return Err(CollabError::SignatureInvalid { op_id_hex });
     }
     let raw_sig = decode_sshsig_armor(&env.sshsig_armor, &op_id_hex)?;
+    if raw_sig == [0u8; 64] {
+        return Err(CollabError::SignatureInvalid { op_id_hex });
+    }
     let verifying_key = validate_ed25519_pubkey(trusted_pubkey, &op_id_hex)?;
     let sig = Signature::from_bytes(&raw_sig);
     let digest = plugin_crl_signing_digest(env)?;
@@ -266,6 +273,17 @@ impl PluginCrlGossipCache {
         signer_pin: Option<&str>,
         now_ns: i64,
     ) -> bool {
+        let has_unsafe = |s: &str| {
+            s.chars()
+                .any(|c| c.is_control() || c.is_whitespace() || is_invisible_format(c))
+        };
+        if plugin_id.is_empty()
+            || has_unsafe(plugin_id)
+            || bundle_digest.is_some_and(has_unsafe)
+            || signer_pin.is_some_and(has_unsafe)
+        {
+            return true;
+        }
         if now_ns <= 0 {
             return false;
         }
@@ -279,7 +297,10 @@ impl PluginCrlGossipCache {
                 return true;
             }
             if let Some(digest) = bundle_digest
-                && env.revoked_bundle_digests.iter().any(|d| d == digest)
+                && env
+                    .revoked_bundle_digests
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(digest))
             {
                 return true;
             }
@@ -503,6 +524,33 @@ mod tests {
             sshsig_armor: String::new(),
         };
         assert!(sign_plugin_crl_gossip(&mut ws, &key).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn revocation_matches_digest_case_insensitively_and_fails_closed_on_obfuscated_queries()
+    -> Result<(), CollabError> {
+        let key = test_key(11);
+        let pubkey = key.verifying_key().to_bytes();
+        let mut cache = PluginCrlGossipCache::new();
+        assert!(cache.register_trusted_tap("-bad", pubkey).is_err());
+        assert!(cache.register_trusted_tap("bad_", pubkey).is_err());
+        cache.register_trusted_tap("hub", pubkey)?;
+
+        let env = signed_env(
+            1,
+            BASE_NOW_NS,
+            BASE_NOW_NS + ONE_HOUR_NS,
+            vec!["acme/bad"],
+            vec!["blake3:deadbeef"],
+            vec!["ed25519:pin1"],
+            &key,
+        )?;
+        cache.ingest(env, BASE_NOW_NS + 1)?;
+
+        assert!(cache.is_revoked("acme/ok", Some("BLAKE3:DEADBEEF"), None, BASE_NOW_NS + 10));
+        assert!(cache.is_revoked("acme/\u{200B}bad", None, None, BASE_NOW_NS + 10));
+        assert!(cache.is_revoked(" acme/bad ", None, None, BASE_NOW_NS + 10));
         Ok(())
     }
 }
