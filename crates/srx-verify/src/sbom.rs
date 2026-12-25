@@ -187,7 +187,7 @@ enum SpdxToken {
 }
 
 fn is_valid_field(value: &str) -> bool {
-    !value.trim().is_empty() && !value.chars().any(char::is_control)
+    !value.trim().is_empty() && !value.chars().any(|c| c.is_control() || is_bidi_override(c))
 }
 
 fn normalize_component_name(name: &str) -> String {
@@ -621,13 +621,28 @@ pub const MAX_SBOM_COMPONENTS: usize = 8_192;
 fn is_bidi_override(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
 fn validate_purl_segment(val: &str, label: &str) -> Result<(), SupplyChainError> {
     if val.is_empty()
         || val.len() > 128
+        || val == "."
+        || val == ".."
+        || val.contains("..")
         || val.chars().any(|c| {
             c.is_control()
                 || is_bidi_override(c)
@@ -778,4 +793,21 @@ pub fn generate_workspace_cyclonedx_16_sbom_json(
     serde_json::to_string_pretty(&bom).map_err(|e| {
         SupplyChainError::ForbiddenLicense(format!("serialize workspace CycloneDX 1.6 SBOM: {e}"))
     })
+}
+
+#[cfg(test)]
+mod sbom_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn valid_field_and_purl_reject_unicode_tags_invisibles_and_traversal() {
+        assert!(!is_valid_field("openssl\u{E0061}"));
+        assert!(!is_valid_field("pkg\u{202E}name"));
+        assert!(is_valid_field("srx-verify"));
+
+        assert!(validate_purl_segment("..", "name").is_err());
+        assert!(validate_purl_segment("a..b", "name").is_err());
+        assert!(validate_purl_segment("pkg\u{E0061}", "name").is_err());
+        assert!(validate_purl_segment("srx-verify", "name").is_ok());
+    }
 }
