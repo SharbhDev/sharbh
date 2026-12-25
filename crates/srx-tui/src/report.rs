@@ -113,8 +113,10 @@ impl ReportComposerModal {
         self.invalidate_confirmation();
     }
 
-    /// Clears stale digest confirmation and exported bundle state after any edit.
+    /// Clears stale preview, digest confirmation, and exported bundle state after any edit.
     fn invalidate_confirmation(&mut self) {
+        self.preview_markdown = None;
+        self.preview_sha256 = None;
         self.confirmed_sha256 = None;
         self.last_bundle = None;
     }
@@ -191,6 +193,7 @@ impl ReportComposerModal {
         self.confirmed_sha256 = None;
         self.last_bundle = None;
         self.path_redaction_count = validated.redaction_count;
+        self.secret_redaction_count = 0;
         self.warnings = validated.warnings;
         self.last_error = None;
         Ok(hex)
@@ -292,14 +295,100 @@ impl ReportComposerModal {
     }
 }
 
+const fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn strip_ansi_and_invisibles(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    for next in chars.by_ref() {
+                        if !('\x20'..='\x2F').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => {
+                if !is_invisible_format(ch) {
+                    out.push(ch);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn scrub_draft_secrets(draft: &ReportDraft, matcher: &dyn SecretMatcher) -> (ReportDraft, u32) {
     let mut total: u32 = 0;
-    let (title, n1) = matcher.redact(&draft.title);
+    let clean_title = strip_ansi_and_invisibles(&draft.title);
+    let (title, n1) = matcher.redact(&clean_title);
     total = total.saturating_add(n1);
-    let (rendered_body, n2) = matcher.redact(&draft.rendered_body);
+    let clean_body = strip_ansi_and_invisibles(&draft.rendered_body);
+    let (rendered_body, n2) = matcher.redact(&clean_body);
     total = total.saturating_add(n2);
     let crate_scope = draft.crate_scope.as_deref().map(|scope| {
-        let (clean, n) = matcher.redact(scope);
+        let stripped = strip_ansi_and_invisibles(scope);
+        let (clean, n) = matcher.redact(&stripped);
         total = total.saturating_add(n);
         clean
     });
@@ -307,7 +396,8 @@ fn scrub_draft_secrets(draft: &ReportDraft, matcher: &dyn SecretMatcher) -> (Rep
         .labels
         .iter()
         .map(|label| {
-            let (clean, n) = matcher.redact(label);
+            let stripped = strip_ansi_and_invisibles(label);
+            let (clean, n) = matcher.redact(&stripped);
             total = total.saturating_add(n);
             clean
         })
@@ -347,4 +437,35 @@ fn digests_eq_ct(a: &Sha256Digest, b: &Sha256Digest) -> bool {
         diff |= core::hint::black_box(*x ^ *y);
     }
     core::hint::black_box(diff) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_policy::LinearSecretMatcher;
+
+    #[test]
+    fn edits_invalidate_stale_preview_and_scrub_catches_ansi_split_secrets() -> Result<(), TuiError>
+    {
+        let matcher = LinearSecretMatcher::new();
+        let mut modal = ReportComposerModal::open(ReportKind::Bug, PathRedactionContext::default());
+        modal.set_title("Report title");
+        modal.set_body("tok ghp_\x1b[31m1234567890abcdefghij1234567890123456\x1b[0m\u{202E}");
+        let sha = modal.prepare_preview(&matcher)?;
+        assert!(modal.secret_redaction_count >= 1);
+        assert!(!modal.body.contains("ghp_1234567890"));
+        assert!(!modal.body.contains("\x1b[31m"));
+        assert!(!modal.body.contains('\u{202E}'));
+
+        // Editing after preview invalidates both preview and digest confirmation.
+        modal.set_body("mutated after preview");
+        assert!(modal.preview_markdown.is_none());
+        assert!(modal.preview_sha256.is_none());
+        assert!(modal.confirm_digest(&sha).is_err());
+
+        // validate_strict resets stale secret_redaction_count.
+        let _ = modal.validate_strict(&matcher)?;
+        assert_eq!(modal.secret_redaction_count, 0);
+        Ok(())
+    }
 }
