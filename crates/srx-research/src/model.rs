@@ -723,6 +723,8 @@ impl Catalog {
             ));
         }
         for artifact in &paper.target_artifacts {
+            validate_target_artifact_rel_path(artifact)
+                .map_err(|msg| format!("paper `{}`: {msg}", paper.canonical_id))?;
             if !root.join(artifact).exists() {
                 return Err(format!(
                     "paper `{}` references missing artifact `{artifact}`",
@@ -758,6 +760,8 @@ impl Catalog {
                     ));
                 }
             }
+            validate_target_artifact_rel_path(&c.target_artifact)
+                .map_err(|msg| format!("paper `{}` claim `{}`: {msg}", paper.canonical_id, c.id))?;
             if !root.join(&c.target_artifact).exists() {
                 return Err(format!(
                     "paper `{}` claim `{}` references missing artifact `{}`",
@@ -874,20 +878,61 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
+fn validate_target_artifact_rel_path(artifact: &str) -> Result<(), String> {
+    if artifact.trim().is_empty()
+        || artifact.len() > 512
+        || artifact.starts_with('/')
+        || artifact.starts_with('\\')
+        || artifact.contains(':')
+        || artifact
+            .chars()
+            .any(|c| c.is_control() || crate::fetch::is_invisible_format(c))
+    {
+        return Err(format!("invalid target artifact path `{artifact}`"));
+    }
+    let path = Path::new(artifact);
+    if path.is_absolute()
+        || path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(format!(
+            "target artifact path must be repo-relative without traversal: `{artifact}`"
+        ));
+    }
+    Ok(())
+}
+
 /// Convert a paper ID into a filesystem-safe lowercase stem.
 pub fn safe_slug(input: &str) -> String {
+    const MAX_SLUG_BYTES: usize = 128;
     let mut out = String::new();
     let mut prev_dash = false;
     for ch in input.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '.' {
+        if out.len() >= MAX_SLUG_BYTES {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
             out.push(ch.to_ascii_lowercase());
             prev_dash = false;
+        } else if ch == '.' && !out.is_empty() && !out.ends_with('.') && !prev_dash {
+            out.push('.');
         } else if !prev_dash && !out.is_empty() {
             out.push('-');
             prev_dash = true;
         }
     }
-    out.trim_end_matches('-').to_owned()
+    let trimmed = out.trim_matches(|c| c == '-' || c == '.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "item".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 /// Normalize a paper title for cross-channel duplicate detection.
@@ -898,4 +943,27 @@ pub fn normalize_title_key(title: &str) -> String {
         .filter(|tok| !tok.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod model_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn safe_slug_prevents_dot_and_parent_traversal_stems() {
+        assert_eq!(safe_slug("arXiv:2401.12345v1"), "arxiv-2401.12345v1");
+        assert_eq!(safe_slug(".."), "item");
+        assert_eq!(safe_slug("."), "item");
+        assert_eq!(safe_slug("..."), "item");
+        assert!(!safe_slug("../../etc/passwd").contains(".."));
+        assert!(!safe_slug(".hidden").starts_with('.'));
+    }
+
+    #[test]
+    fn validate_target_artifact_rel_path_blocks_absolute_traversal_and_tags() {
+        assert!(validate_target_artifact_rel_path("specs/verify.md").is_ok());
+        assert!(validate_target_artifact_rel_path("/etc/passwd").is_err());
+        assert!(validate_target_artifact_rel_path("../outside.md").is_err());
+        assert!(validate_target_artifact_rel_path("specs/v\u{E0061}.md").is_err());
+    }
 }
