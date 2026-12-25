@@ -1,6 +1,6 @@
 //! Hardened out-of-process `git` writer with isolated `ghost-odb` and CoW worktrees.
 
-use crate::audit::{ConfigAudit, ConfigAuditReport};
+use crate::audit::{ConfigAudit, ConfigAuditReport, is_bidi_override};
 use crate::cow::{
     CowProbeError, CowStrategyBackend, NativeCowStrategyBackend, StagingCleanup,
     StagingCleanupReport, WorktreeProvisionOptions, clear_dir_except_git, remove_tree_clear_ro,
@@ -23,11 +23,53 @@ use srx_proto::{ChangeId, Oid, RepoHashAlgo};
 use srx_sys::{CowClone, NativeCowClone};
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn is_invisible_format(ch: char) -> bool {
+    is_bidi_override(ch)
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn validate_writer_path(path: &Path, field: &str) -> Result<(), VcsError> {
+    if path.as_os_str().is_empty() {
+        return Err(VcsError::Io(format!("{field}: path cannot be empty")));
+    }
+    let lossy = path.to_string_lossy();
+    validate_no_flag_prefix(&lossy, field)?;
+    if lossy != lossy.trim()
+        || lossy
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+    {
+        return Err(VcsError::Io(format!(
+            "{field}: path contains padded whitespace, control, or invisible characters"
+        )));
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(VcsError::Io(format!(
+            "{field}: path must not contain '..' traversal"
+        )));
+    }
+    Ok(())
+}
 
 /// Out-of-process `git` write adapter with hardened environment, `ghost-odb`, and CoW worktrees.
 pub struct HardenedGitWriter {
@@ -197,14 +239,22 @@ impl HardenedGitWriter {
                 found: base.algo,
             });
         }
+        validate_writer_path(dst, "worktree_dst")?;
+        if dst == self.repo_root {
+            return Err(VcsError::Io(
+                "worktree_dst: destination worktree cannot equal repo_root".to_owned(),
+            ));
+        }
         let dst_str = dst.to_string_lossy().into_owned();
-        validate_no_flag_prefix(&dst_str, "worktree_dst")?;
         if let Ok(meta) = fs::symlink_metadata(dst)
             && meta.file_type().is_symlink()
         {
             return Err(VcsError::CowFallbackExhausted {
                 reason: "destination worktree path is a symlink".to_owned(),
             });
+        }
+        if let Some(ref custom_staging) = opts.staging_root {
+            validate_writer_path(custom_staging, "staging_root")?;
         }
 
         let staging_root = opts.staging_root.clone().unwrap_or_else(|| {
@@ -306,6 +356,13 @@ impl HardenedGitWriter {
             }
 
             if let Some(parent) = dst.parent().filter(|p| !p.as_os_str().is_empty()) {
+                if let Ok(pmeta) = fs::symlink_metadata(parent)
+                    && pmeta.file_type().is_symlink()
+                {
+                    return Err(VcsError::CowFallbackExhausted {
+                        reason: "destination worktree parent is a symlink".to_owned(),
+                    });
+                }
                 fs::create_dir_all(parent).map_err(|e| VcsError::CowFallbackExhausted {
                     reason: e.to_string(),
                 })?;
@@ -362,6 +419,14 @@ impl HardenedGitWriter {
 
 impl VcsWriter for HardenedGitWriter {
     fn init_repo(&self, path: &Path, algo: RepoHashAlgo, reftable: bool) -> Result<(), VcsError> {
+        validate_writer_path(path, "repo_path")?;
+        if let Ok(meta) = fs::symlink_metadata(path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(VcsError::Io(
+                "repo_path: repo path must not be a symlink".to_owned(),
+            ));
+        }
         fs::create_dir_all(path).map_err(|e| VcsError::Io(e.to_string()))?;
         let obj_fmt = match algo {
             RepoHashAlgo::Sha1 => "--object-format=sha1",
@@ -452,7 +517,19 @@ impl VcsWriter for HardenedGitWriter {
         self.enforce_repo_clean()?;
         validate_single_segment(&ghost.checkpoint_id, "checkpoint_id")?;
         validate_ref_name(branch, "branch")?;
+        if branch == "HEAD" || branch.starts_with("refs/") {
+            return Err(VcsError::Io(
+                "branch: must be a short branch name, not HEAD or refs/*".to_owned(),
+            ));
+        }
+        validate_canonical_oid(&ghost.base_oid)?;
         let algo = probe_repo_algo(&self.runner, &self.repo_root)?;
+        if ghost.base_oid.algo != algo {
+            return Err(VcsError::HashAlgoMismatch {
+                expected: algo,
+                found: ghost.base_oid.algo,
+            });
+        }
         let ref_name = format!("refs/heads/{branch}");
         let (code, stdout, _) = self.runner.run_status(
             &self.repo_root,
@@ -546,8 +623,20 @@ impl VcsWriter for HardenedGitWriter {
 
     fn drop_worktree(&self, path: &Path) -> Result<(), VcsError> {
         self.enforce_repo_clean()?;
+        validate_writer_path(path, "worktree_path")?;
+        if path == self.repo_root {
+            return Err(VcsError::Io(
+                "worktree_path: refusing to drop main repository root".to_owned(),
+            ));
+        }
+        if let Ok(meta) = fs::symlink_metadata(path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(VcsError::Io(
+                "worktree_path: worktree path must not be a symlink".to_owned(),
+            ));
+        }
         let path_str = path.to_string_lossy().into_owned();
-        validate_no_flag_prefix(&path_str, "worktree_path")?;
         let _ = self.runner.run(
             &self.repo_root,
             &["worktree", "remove", "--force", "--", &path_str],
@@ -597,4 +686,27 @@ fn create_private_scratch_dir() -> Result<PathBuf, VcsError> {
     Err(VcsError::Io(
         "unable to create unique scratch dir".to_owned(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_writer_path_rejects_traversal_flags_padding_and_invisibles() {
+        assert!(validate_writer_path(Path::new("/tmp/wt-1"), "worktree_dst").is_ok());
+        for bad in [
+            "",
+            "-evil",
+            " /tmp/wt",
+            "/tmp/../wt",
+            "/tmp/wt\u{202E}",
+            "/tmp/wt\u{E0001}",
+        ] {
+            assert!(
+                validate_writer_path(Path::new(bad), "worktree_dst").is_err(),
+                "expected reject: {bad}"
+            );
+        }
+    }
 }
