@@ -22,6 +22,26 @@ pub const MAX_GITIGNORE_BYTES: u64 = 64 * 1024;
 /// Maximum rules parsed from a root `.gitignore` file.
 pub const MAX_GITIGNORE_RULES: usize = 512;
 const MAX_OVERLAY_ID_BYTES: usize = 256;
+const MAX_GITIGNORE_LINE_BYTES: usize = 4_096;
+
+fn is_invisible_format(ch: char) -> bool {
+    is_bidi_override(ch)
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
 
 fn normalize_rel_path(rel_path: &str) -> String {
     let slash = rel_path.replace('\\', "/");
@@ -40,9 +60,15 @@ fn normalize_rel_path(rel_path: &str) -> String {
 
 /// Returns `true` when `rel_path` targets VCS metadata, build artifacts, or credential files.
 pub fn is_excluded_index_path(rel_path: &str) -> bool {
+    if rel_path
+        .chars()
+        .any(|c| c.is_control() || is_invisible_format(c))
+    {
+        return true;
+    }
     let normalized = normalize_rel_path(rel_path);
     for raw_seg in normalized.split('/') {
-        let seg = raw_seg.to_ascii_lowercase();
+        let seg = raw_seg.trim_end_matches(['.', ' ']).to_ascii_lowercase();
         if matches!(
             seg.as_str(),
             ".git"
@@ -121,7 +147,13 @@ impl GitignoreMatcher {
                 break;
             }
             let line = raw_line.trim_end_matches('\r');
-            if line.trim().is_empty() || line.starts_with('#') {
+            if line.trim().is_empty()
+                || line.starts_with('#')
+                || line.len() > MAX_GITIGNORE_LINE_BYTES
+                || line
+                    .chars()
+                    .any(|c| c.is_control() || is_invisible_format(c))
+            {
                 continue;
             }
             let (negated, mut pat) = if let Some(rest) = line.strip_prefix('!') {
@@ -345,14 +377,15 @@ fn segment_glob_match(pattern: &str, text: &str) -> bool {
 }
 
 fn validate_id(value: &str, field: &str) -> Result<(), IndexError> {
-    if value.trim().is_empty()
+    if value.is_empty()
+        || value != value.trim()
         || value.len() > MAX_OVERLAY_ID_BYTES
         || value
             .chars()
-            .any(|c| char::is_control(c) || is_bidi_override(c))
+            .any(|c| char::is_control(c) || is_invisible_format(c))
     {
         return Err(IndexError::InvalidInput(format!(
-            "{field} must be 1..={MAX_OVERLAY_ID_BYTES} bytes and free of control or BiDi characters"
+            "{field} must be 1..={MAX_OVERLAY_ID_BYTES} bytes and free of padding, control, or invisible characters"
         )));
     }
     Ok(())
@@ -360,13 +393,24 @@ fn validate_id(value: &str, field: &str) -> Result<(), IndexError> {
 
 fn validate_overlay_rel_path(rel_path: &str) -> Result<(), IndexError> {
     validate_id(rel_path, "rel_path")?;
-    if rel_path.starts_with('/')
-        || rel_path.contains('\\')
-        || rel_path.split('/').any(|seg| seg == "..")
-    {
+    if rel_path.starts_with('/') || rel_path.contains('\\') || rel_path.contains(':') {
         return Err(IndexError::InvalidInput(
-            "rel_path must be a relative path without backslashes or '..' traversal".to_owned(),
+            "rel_path must be a relative path without backslashes, colons, or '..' traversal"
+                .to_owned(),
         ));
+    }
+    for seg in rel_path.split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.starts_with(' ')
+            || seg.ends_with(' ')
+            || seg.ends_with('.')
+        {
+            return Err(IndexError::InvalidInput(
+                "rel_path contains empty, traversal, or trailing-dot/space segment".to_owned(),
+            ));
+        }
     }
     Ok(())
 }
@@ -635,5 +679,48 @@ pub fn read_file_skeleton_first(
         content: out.join("\n"),
         is_skeleton: true,
         total_lines,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excluded_index_path_blocks_invisibles_and_trailing_dots_or_spaces() {
+        for blocked in [
+            ".env.",
+            ".env ",
+            "keys/secret.pem.",
+            "src/.env\u{200B}",
+            "src/.git\u{E0001}/config",
+            "src/main\u{202E}.rs",
+        ] {
+            assert!(
+                is_excluded_index_path(blocked),
+                "expected excluded: {blocked}"
+            );
+        }
+        assert!(!is_excluded_index_path("src/main.rs"));
+    }
+
+    #[test]
+    fn overlay_validators_reject_padding_invisibles_and_bad_segments() {
+        assert!(validate_id(" wt-1", "worktree_id").is_err());
+        assert!(validate_id("wt\u{E0001}", "worktree_id").is_err());
+        assert!(validate_overlay_rel_path("src/lib.rs").is_ok());
+        for bad in [
+            "src//lib.rs",
+            "./src/lib.rs",
+            "C:src/lib.rs",
+            "src/lib.rs.",
+            "src/ lib.rs",
+            "src/lib\u{200B}.rs",
+        ] {
+            assert!(
+                validate_overlay_rel_path(bad).is_err(),
+                "expected reject: {bad}"
+            );
+        }
     }
 }
