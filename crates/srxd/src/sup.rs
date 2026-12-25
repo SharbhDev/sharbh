@@ -57,11 +57,13 @@ pub const MESH_PREEMPT_REAP_TIMEOUT_MS: u64 = 500;
 /// Donor cooldown period in seconds after evicting a guest lease.
 pub const MESH_DONOR_COOLDOWN_SECS: u64 = 60;
 
+const MAX_REAP_TIMEOUT_MS: u64 = 60_000;
+
 /// Terminates a guest worker PID safely without `unsafe` and waits up to `timeout_ms` for exit.
 ///
-/// Refuses PID `0` and the current daemon PID.
+/// Refuses PID `0`, PID `1`, PIDs exceeding `i32::MAX`, and the current daemon PID.
 pub fn kill_and_reap_pid_bounded(pid: u32, timeout_ms: u64) -> bool {
-    if pid == 0 || pid == std::process::id() {
+    if pid <= 1 || pid == std::process::id() || i32::try_from(pid).is_err() {
         return false;
     }
     #[cfg(unix)]
@@ -72,7 +74,10 @@ pub fn kill_and_reap_pid_bounded(pid: u32, timeout_ms: u64) -> bool {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let clamped_ms = timeout_ms.min(MAX_REAP_TIMEOUT_MS);
+        let Some(deadline) = Instant::now().checked_add(Duration::from_millis(clamped_ms)) else {
+            return false;
+        };
         loop {
             let alive = std::process::Command::new("kill")
                 .args(["-0", &pid_str])
@@ -132,11 +137,58 @@ const UNIX_O_NOFOLLOW: i32 = 0x20000;
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0;
 
-fn is_bidi_override(c: char) -> bool {
+fn is_invisible_or_bidi(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
+}
+
+fn is_safe_approval_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_bidi(c))
+        && !path.split(['/', '\\']).any(|seg| seg == "..")
+}
+
+fn help_supports_flag(help_text: &str, flag: &str) -> bool {
+    if flag.is_empty() {
+        return false;
+    }
+    let bytes = help_text.as_bytes();
+    let mut start = 0usize;
+    while let Some(rel) = help_text[start..].find(flag) {
+        let idx = start + rel;
+        let end = idx + flag.len();
+        let before_ok = idx == 0 || {
+            let b = bytes[idx - 1];
+            b.is_ascii_whitespace() || matches!(b, b'[' | b',' | b'(' | b'|' | b'\'')
+        };
+        let after_ok = end == bytes.len() || {
+            let b = bytes[end];
+            b.is_ascii_whitespace()
+                || matches!(b, b'=' | b'[' | b']' | b',' | b')' | b'|' | b'\'' | b':')
+        };
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
 }
 
 /// Validates a `llama-server` executable path before probing or spawning it.
@@ -146,7 +198,9 @@ pub fn validate_llama_binary_path(bin: &Path, reject_symlink: bool) -> Result<Pa
         .ok_or_else(|| "llama-server binary path must be valid UTF-8".to_owned())?;
     if text.is_empty()
         || text.starts_with('-')
-        || text.chars().any(|c| c.is_control() || is_bidi_override(c))
+        || text
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_bidi(c))
     {
         return Err("invalid llama-server binary path".to_owned());
     }
@@ -297,6 +351,18 @@ impl ApprovalLedger {
 
     /// Inserts or replaces an approval session grant, enforcing [`MAX_APPROVAL_SESSIONS`].
     pub fn insert_session(&self, session_id: SessionId, session: ApprovalSession) -> bool {
+        const MAX_ALLOWED_FILE_PATHS: usize = 256;
+        if session.expires_ns <= 0
+            || session.max_turns == Some(0)
+            || session.allowed_file_paths.is_empty()
+            || session.allowed_file_paths.len() > MAX_ALLOWED_FILE_PATHS
+            || session
+                .allowed_file_paths
+                .iter()
+                .any(|p| !is_safe_approval_path(p))
+        {
+            return false;
+        }
         let Ok(mut guard) = self.sessions.lock() else {
             return false;
         };
@@ -309,13 +375,7 @@ impl ApprovalLedger {
 
     /// Validates that all `files` are safe and approved for `session_id` before expiry and consumes one turn.
     pub fn check_turn_files(&self, session_id: SessionId, files: &[&str], now_ns: i64) -> bool {
-        if files.is_empty()
-            || files.iter().any(|f| {
-                f.is_empty()
-                    || f.bytes().any(|b| b < 0x20 || b == 0x7F)
-                    || f.split(['/', '\\']).any(|seg| seg == "..")
-            })
-        {
+        if files.is_empty() || files.iter().any(|f| !is_safe_approval_path(f)) {
             return false;
         }
         let Ok(mut guard) = self.sessions.lock() else {
@@ -340,8 +400,14 @@ impl ApprovalLedger {
         if !all_allowed {
             return false;
         }
-        if let Some(remaining) = sess.max_turns.as_mut() {
+        let exhausted = if let Some(remaining) = sess.max_turns.as_mut() {
             *remaining = remaining.saturating_sub(1);
+            *remaining == 0
+        } else {
+            false
+        };
+        if exhausted {
+            guard.remove(&session_id.0);
         }
         true
     }
@@ -1195,9 +1261,9 @@ impl Supervisor {
         let llama_bin = validate_llama_binary_path(&raw_llama_bin, configured_explicit)?;
 
         let help_text = probe_llama_help(&llama_bin);
-        let uds_mode = if help_text.contains("--socket") {
+        let uds_mode = if help_supports_flag(&help_text, "--socket") {
             Some(LlamaUdsFlag::Socket)
-        } else if help_text.contains("--host")
+        } else if help_supports_flag(&help_text, "--host")
             && (help_text.to_ascii_lowercase().contains("unix socket")
                 || help_text.contains(".sock"))
         {
@@ -1260,10 +1326,10 @@ impl Supervisor {
             allow_loopback_bind = true;
         }
 
-        if help_text.contains("--lookup") {
+        if help_supports_flag(&help_text, "--lookup") {
             args.push("--lookup".to_owned());
         }
-        if help_text.contains("--slots") {
+        if help_supports_flag(&help_text, "--slots") {
             args.push("--slots".to_owned());
         }
         append_llama_kv_quant_args(&mut args, &help_text, kv_quant);
@@ -1493,6 +1559,19 @@ fn build_worker_jail_plan(
 }
 
 fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+    let text = dir
+        .to_str()
+        .ok_or_else(|| "private directory path must be valid UTF-8".to_owned())?;
+    if text.is_empty()
+        || text
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_bidi(c))
+        || dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("invalid private directory path {}", dir.display()));
+    }
     match std::fs::symlink_metadata(dir) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
@@ -1570,7 +1649,7 @@ fn validate_model_file(model_path: &str, require_gguf: bool) -> Result<PathBuf, 
         || model_path.starts_with('-')
         || model_path
             .chars()
-            .any(|c| c.is_control() || is_bidi_override(c))
+            .any(|c| c.is_control() || is_invisible_or_bidi(c))
     {
         return Err("invalid model_path".to_owned());
     }
@@ -1695,8 +1774,21 @@ fn parse_listening_url(line: &str) -> Option<String> {
     let marker = "listening on http://127.0.0.1:";
     let idx = line.find(marker)?;
     let rest = &line[idx + marker.len()..];
-    let port_str: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    let port: u16 = port_str.parse().ok()?;
+    let digit_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digit_len == 0 {
+        return None;
+    }
+    let after = &rest[digit_len..];
+    if let Some(next_ch) = after.chars().next()
+        && !next_ch.is_whitespace()
+        && !matches!(
+            next_ch,
+            '/' | '?' | '#' | ',' | ';' | ')' | ']' | '"' | '\''
+        )
+    {
+        return None;
+    }
+    let port: u16 = rest[..digit_len].parse().ok()?;
     if port == 0 {
         return None;
     }
@@ -1847,15 +1939,15 @@ fn append_llama_kv_quant_args(args: &mut Vec<String>, help_text: &str, kv_quant:
     match kv_quant {
         LlmKvQuant::F16 => {}
         LlmKvQuant::Q8_0 | LlmKvQuant::Q4_0 => {
-            if help_text.contains("--flash-attn") {
+            if help_supports_flag(help_text, "--flash-attn") {
                 args.push("--flash-attn".to_owned());
                 args.push("on".to_owned());
             }
-            if help_text.contains("--cache-type-k") {
+            if help_supports_flag(help_text, "--cache-type-k") {
                 args.push("--cache-type-k".to_owned());
                 args.push(kv_quant.as_str().to_owned());
             }
-            if help_text.contains("--cache-type-v") {
+            if help_supports_flag(help_text, "--cache-type-v") {
                 args.push("--cache-type-v".to_owned());
                 args.push(kv_quant.as_str().to_owned());
             }
@@ -1913,5 +2005,117 @@ mod tests {
         let mut q4_k_only = Vec::new();
         append_llama_kv_quant_args(&mut q4_k_only, "--cache-type-k", LlmKvQuant::Q4_0);
         assert_eq!(q4_k_only, vec!["--cache-type-k", "q4_0"]);
+
+        let mut spoofed = Vec::new();
+        append_llama_kv_quant_args(
+            &mut spoofed,
+            "--no-flash-attn --cache-type-key --cache-type-value",
+            LlmKvQuant::Q8_0,
+        );
+        assert!(spoofed.is_empty());
+    }
+
+    #[test]
+    fn kill_and_reap_refuses_pid_zero_one_self_and_i32_overflow() {
+        assert!(!kill_and_reap_pid_bounded(0, 100));
+        assert!(!kill_and_reap_pid_bounded(1, 100));
+        assert!(!kill_and_reap_pid_bounded(std::process::id(), 100));
+        assert!(!kill_and_reap_pid_bounded(u32::MAX, u64::MAX));
+        assert!(!kill_and_reap_pid_bounded((i32::MAX as u32) + 1, 100));
+    }
+
+    #[test]
+    fn parse_listening_url_requires_clean_port_delimiter() {
+        assert_eq!(
+            parse_listening_url("server listening on http://127.0.0.1:8080/v1"),
+            Some("http://127.0.0.1:8080".to_owned())
+        );
+        assert_eq!(
+            parse_listening_url("listening on http://127.0.0.1:9001"),
+            Some("http://127.0.0.1:9001".to_owned())
+        );
+        assert_eq!(
+            parse_listening_url("listening on http://127.0.0.1:8080.evil.com"),
+            None
+        );
+        assert_eq!(
+            parse_listening_url("listening on http://127.0.0.1:8080@evil.com"),
+            None
+        );
+        assert_eq!(parse_listening_url("listening on http://127.0.0.1:0"), None);
+    }
+
+    #[test]
+    fn help_supports_flag_enforces_token_boundaries() {
+        assert!(help_supports_flag("  --socket PATH  --slots", "--socket"));
+        assert!(help_supports_flag("--socket=PATH", "--socket"));
+        assert!(!help_supports_flag("--socket-timeout 5", "--socket"));
+        assert!(!help_supports_flag("--no-slots", "--slots"));
+    }
+
+    #[test]
+    fn approval_ledger_validates_sessions_and_evicts_exhausted_entries() {
+        let ledger = ApprovalLedger::new();
+        let sid = SessionId([0x77; 16]);
+        assert!(!ledger.insert_session(
+            sid,
+            ApprovalSession {
+                allowed_file_paths: Vec::new(),
+                max_turns: Some(1),
+                expires_ns: 1_000,
+            },
+        ));
+        assert!(!ledger.insert_session(
+            sid,
+            ApprovalSession {
+                allowed_file_paths: vec!["src/main.rs".to_owned()],
+                max_turns: Some(0),
+                expires_ns: 1_000,
+            },
+        ));
+        assert!(!ledger.insert_session(
+            sid,
+            ApprovalSession {
+                allowed_file_paths: vec!["src/main.rs".to_owned()],
+                max_turns: Some(1),
+                expires_ns: 0,
+            },
+        ));
+        assert!(!ledger.insert_session(
+            sid,
+            ApprovalSession {
+                allowed_file_paths: vec!["src/a\u{E0001}b.rs".to_owned()],
+                max_turns: Some(1),
+                expires_ns: 1_000,
+            },
+        ));
+        assert!(!ledger.insert_session(
+            sid,
+            ApprovalSession {
+                allowed_file_paths: vec!["../secret.rs".to_owned()],
+                max_turns: Some(1),
+                expires_ns: 1_000,
+            },
+        ));
+
+        // Exhausting a 1-turn session immediately frees its slot.
+        assert!(ledger.insert_session(
+            sid,
+            ApprovalSession {
+                allowed_file_paths: vec!["src/main.rs".to_owned()],
+                max_turns: Some(1),
+                expires_ns: 1_000,
+            },
+        ));
+        assert!(ledger.check_turn_files(sid, &["src/main.rs"], 100));
+        assert!(!ledger.check_turn_files(sid, &["src/main.rs"], 101));
+        assert!(!ledger.check_turn_files(sid, &["src/a\u{200B}b.rs"], 100));
+    }
+
+    #[test]
+    fn validate_llama_and_private_dir_reject_unicode_tags() {
+        assert!(validate_llama_binary_path(Path::new("/tmp/a\u{E0001}b"), true).is_err());
+        assert!(ensure_private_dir(Path::new("/tmp/a\u{E0001}b")).is_err());
+        assert!(ensure_private_dir(Path::new("/tmp/../escape")).is_err());
     }
 }
