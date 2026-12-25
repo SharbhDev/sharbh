@@ -323,6 +323,12 @@ impl McpAppHost for DefaultMcpAppHost {
                 "widget manifest title invalid".to_owned(),
             ));
         }
+        if manifest.max_payload_bytes > MAX_WIDGET_FRAME_BYTES {
+            return Err(SurfaceError::WidgetFrameTooLarge {
+                bytes: manifest.max_payload_bytes,
+                cap: MAX_WIDGET_FRAME_BYTES,
+            });
+        }
         if manifest.tui_fallback.len() > MAX_WIDGET_FALLBACK_NODES
             || manifest.requested_caps.len() > MAX_WIDGET_CAPABILITIES
         {
@@ -823,9 +829,12 @@ pub fn validate_ui_slot_tree(tree: &UiSlotTree) -> Result<(), SurfaceError> {
     if tree.plugin_id.trim().is_empty()
         || tree.slot_id.trim().is_empty()
         || tree.title.trim().is_empty()
+        || tree.plugin_id.contains("..")
+        || tree.plugin_id.contains('\\')
+        || tree.plugin_id.chars().any(char::is_whitespace)
     {
         return Err(SurfaceError::Platform(
-            "UiSlotTree plugin_id, slot_id, and title must be non-empty".to_owned(),
+            "UiSlotTree plugin_id, slot_id, and title must be non-empty and safe".to_owned(),
         ));
     }
     validate_plugin_id(&tree.plugin_id)?;
@@ -1003,6 +1012,19 @@ fn sanitize_approval_token(raw: &str) -> String {
     single[..end].to_owned()
 }
 
+fn sanitize_cli_arg_hint(raw: &str) -> String {
+    sanitize_approval_token(raw)
+        .chars()
+        .filter(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    ';' | '|' | '&' | '$' | '`' | '(' | ')' | '<' | '>' | '"' | '\'' | '\\'
+                )
+        })
+        .collect()
+}
+
 fn validate_plugin_id(plugin_id: &str) -> Result<(), SurfaceError> {
     srx_proto::validate_canonical_plugin_id(plugin_id, true)
         .map_err(|msg| SurfaceError::Platform(msg.to_owned()))
@@ -1015,13 +1037,14 @@ pub fn plan_plugin_approval_for_surface(
     voice_origin: bool,
 ) -> PluginApprovalSurfacePlan {
     let clean_plugin_id = sanitize_approval_token(&prompt.plugin_id);
-    let clean_digest = sanitize_approval_token(&prompt.bundle_cas_digest);
+    let safe_plugin_arg = sanitize_cli_arg_hint(&prompt.plugin_id);
+    let safe_digest_arg = sanitize_cli_arg_hint(&prompt.bundle_cas_digest);
     let (can_approve, prompt_mode, action_hint, requires_biometric, read_only_tv_chip) =
         match surface {
             SurfaceKind::Cli => (
                 true,
                 "cli_command",
-                format!("srx plugin approve {clean_plugin_id} --digest {clean_digest}"),
+                format!("srx plugin approve {safe_plugin_arg} --digest {safe_digest_arg}"),
                 false,
                 None,
             ),
@@ -1368,8 +1391,8 @@ mod ui_slot_tests {
         assert!(validate_ui_slot_tree(&empty_btn).is_err());
 
         let dirty_prompt = PluginApprovalPrompt {
-            plugin_id: "acme/ok\x1b[31m\n\u{202E}\u{E0001}".to_owned(),
-            bundle_cas_digest: "blake3:aa\x1b[32m\n".to_owned(),
+            plugin_id: "acme/ok;rm -rf /\x1b[31m\n\u{202E}\u{E0001}".to_owned(),
+            bundle_cas_digest: "blake3:aa$(id)\x1b[32m\n".to_owned(),
             license_spdx: "MIT".to_owned(),
             trust_rank: TrustRank::VerifiedArtifact,
             crl_state: PluginCrlState::Fresh,
@@ -1381,6 +1404,8 @@ mod ui_slot_tests {
         assert!(!cli.action_hint.contains('\n'));
         assert!(!cli.action_hint.contains('\u{202E}'));
         assert!(!cli.action_hint.contains('\u{E0001}'));
+        assert!(!cli.action_hint.contains(';'));
+        assert!(!cli.action_hint.contains('$'));
         let tv = plan_plugin_approval_for_surface(&dirty_prompt, SurfaceKind::TvKiosk, false);
         let chip = tv.read_only_tv_chip.unwrap_or_default();
         assert!(!chip.contains('\x1b'));
