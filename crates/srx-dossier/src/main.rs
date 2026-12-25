@@ -38,11 +38,109 @@ fn default_repo() -> Result<PathBuf, String> {
     env::current_dir().map_err(|e| format!("failed to read current directory: {e}"))
 }
 
+fn is_unsafe_cli_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn sanitize_terminal_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    for next in chars.by_ref() {
+                        if !('\x20'..='\x2F').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            '\r' | '\n' | '\t' => out.push(' '),
+            c if is_unsafe_cli_char(c) => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn next_val<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, String> {
     *i += 1;
-    args.get(*i)
+    let val = args
+        .get(*i)
         .map(String::as_str)
-        .ok_or_else(|| format!("missing value after {flag}"))
+        .ok_or_else(|| format!("missing value after {flag}"))?;
+    if val.chars().any(is_unsafe_cli_char) {
+        return Err(format!("invalid control or invisible characters in {flag}"));
+    }
+    Ok(val)
+}
+
+fn parse_score_bound(raw: &str, flag: &str) -> Result<u32, String> {
+    let val = raw
+        .parse::<u32>()
+        .map_err(|_| format!("invalid {flag}: {raw}"))?;
+    if val > 100 {
+        return Err(format!("{flag} must be between 0 and 100, got {val}"));
+    }
+    Ok(val)
 }
 
 fn main() -> ExitCode {
@@ -54,12 +152,20 @@ fn main() -> ExitCode {
     let rest = &args[1..];
     let res = match cmd.as_str() {
         "-h" | "--help" | "help" => {
-            print_help();
-            Ok(())
+            if !rest.is_empty() {
+                Err(format!("unexpected argument: {}", rest[0]))
+            } else {
+                print_help();
+                Ok(())
+            }
         }
         "-V" | "--version" => {
-            println!("srx-dossier {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
+            if !rest.is_empty() {
+                Err(format!("unexpected argument: {}", rest[0]))
+            } else {
+                println!("srx-dossier {}", env!("CARGO_PKG_VERSION"));
+                Ok(())
+            }
         }
         "audit" => cmd_audit(rest),
         "queue" => cmd_queue(rest),
@@ -72,7 +178,7 @@ fn main() -> ExitCode {
     match res {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("ERROR: {msg}");
+            eprintln!("ERROR: {}", sanitize_terminal_text(&msg));
             ExitCode::FAILURE
         }
     }
@@ -198,10 +304,7 @@ fn cmd_queue(args: &[String]) -> Result<(), String> {
             "--tier" => tier = TierFilter::parse(next_val(args, &mut i, "--tier")?)?,
             "--below" => {
                 let raw = next_val(args, &mut i, "--below")?;
-                below = Some(
-                    raw.parse::<u32>()
-                        .map_err(|_| format!("invalid --below: {raw}"))?,
-                );
+                below = Some(parse_score_bound(raw, "--below")?);
             }
             "--missing-product-depth" => missing_product_depth = true,
             "--missing-frameworks" => missing_frameworks = true,
@@ -242,10 +345,10 @@ fn cmd_queue(args: &[String]) -> Result<(), String> {
                 "{t1} {:3}/100 {:8} {:12} {:26} {:30} {}",
                 a.score,
                 a.grade.as_str(),
-                a.verdict,
-                a.slug,
-                repo_label,
-                gaps
+                sanitize_terminal_text(&a.verdict),
+                sanitize_terminal_text(&a.slug),
+                sanitize_terminal_text(repo_label),
+                sanitize_terminal_text(&gaps)
             );
         }
     }
@@ -287,7 +390,7 @@ fn cmd_refresh(args: &[String]) -> Result<(), String> {
         report.warnings.len()
     );
     for w in report.warnings.iter().take(40) {
-        println!("  WARN: {w}");
+        println!("  WARN: {}", sanitize_terminal_text(w));
     }
     if report.warnings.len() > 40 {
         println!("  ... and {} more warning(s)", report.warnings.len() - 40);
@@ -326,7 +429,7 @@ fn cmd_discover(args: &[String]) -> Result<(), String> {
         report.candidates.len()
     );
     for b in &report.broken_links {
-        println!("  BROKEN: {b}");
+        println!("  BROKEN: {}", sanitize_terminal_text(b));
     }
     for c in &report.candidates {
         let stars = c
@@ -334,10 +437,16 @@ fn cmd_discover(args: &[String]) -> Result<(), String> {
             .map(|n| format!("{n}*"))
             .unwrap_or_else(|| "-".to_owned());
         let lic = c.license.as_deref().unwrap_or("-");
-        println!("  NEW: {:36} {:8} {:12} [{}]", c.repo, stars, lic, c.source);
+        println!(
+            "  NEW: {:36} {:8} {:12} [{}]",
+            sanitize_terminal_text(&c.repo),
+            stars,
+            sanitize_terminal_text(lic),
+            sanitize_terminal_text(&c.source)
+        );
     }
     for w in report.warnings.iter().take(10) {
-        println!("  WARN: {w}");
+        println!("  WARN: {}", sanitize_terminal_text(w));
     }
     if !report.broken_links.is_empty() {
         return Err(format!(
@@ -398,18 +507,12 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
             "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
             "--min-tier1-score" => {
                 let raw = next_val(args, &mut i, "--min-tier1-score")?;
-                opts.min_tier1_score = Some(
-                    raw.parse::<u32>()
-                        .map_err(|_| format!("invalid --min-tier1-score: {raw}"))?,
-                );
+                opts.min_tier1_score = Some(parse_score_bound(raw, "--min-tier1-score")?);
             }
             "--require-frameworks" => opts.require_frameworks_tier1 = true,
             "--min-score" => {
                 let raw = next_val(args, &mut i, "--min-score")?;
-                opts.min_all_score = Some(
-                    raw.parse::<u32>()
-                        .map_err(|_| format!("invalid --min-score: {raw}"))?,
-                );
+                opts.min_all_score = Some(parse_score_bound(raw, "--min-score")?);
             }
             "--require-build-grade" => opts.require_all_build_grade = true,
             "--require-all-frameworks" => {
@@ -449,8 +552,37 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
         Ok(())
     } else {
         for v in &violations {
-            eprintln!("{}:{} [{}] {}", v.file, v.line, v.code, v.message);
+            eprintln!(
+                "{}:{} [{}] {}",
+                sanitize_terminal_text(&v.file),
+                v.line,
+                sanitize_terminal_text(v.code),
+                sanitize_terminal_text(&v.message)
+            );
         }
         Err(format!("{} dossier violation(s)", violations.len()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_terminal_text_strips_escapes_and_invisibles() {
+        let dirty = "ok\x1b[31m\x1b]0;spoof\x07\u{009B}2J\u{202E}\u{E0001}end";
+        assert_eq!(sanitize_terminal_text(dirty), "okend");
+    }
+
+    #[test]
+    fn next_val_and_score_bound_reject_controls_and_out_of_range_scores() {
+        let args = vec!["--slug".to_owned(), "bad\u{202E}slug".to_owned()];
+        let mut idx = 0;
+        assert!(next_val(&args, &mut idx, "--slug").is_err());
+
+        assert_eq!(parse_score_bound("0", "--below").ok(), Some(0));
+        assert_eq!(parse_score_bound("100", "--below").ok(), Some(100));
+        assert!(parse_score_bound("101", "--below").is_err());
+        assert!(parse_score_bound("abc", "--below").is_err());
     }
 }
