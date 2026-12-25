@@ -388,13 +388,54 @@ pub const TUI_AUX_TABS: &[&str] = &[
 pub const MAX_TUI_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Validates a workspace-confined file attachment path, rejecting `..`, symlinks, and > 10 MiB.
+fn is_unsafe_attachment_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 pub fn validate_workspace_attachment(
     workspace_root: &std::path::Path,
     rel_path: &str,
 ) -> Result<String, String> {
     use std::path::{Component, Path};
+    if workspace_root.as_os_str().is_empty()
+        || workspace_root
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        || workspace_root
+            .to_string_lossy()
+            .chars()
+            .any(is_unsafe_attachment_char)
+    {
+        return Err("Workspace root path is invalid.".to_owned());
+    }
+    let root_meta = std::fs::symlink_metadata(workspace_root)
+        .map_err(|e| format!("Workspace root not accessible: {e}"))?;
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return Err("Workspace root must be a real non-symlink directory.".to_owned());
+    }
     let clean = rel_path.trim();
-    if clean.is_empty() || clean.len() > 256 || clean.chars().any(char::is_control) {
+    if clean.is_empty()
+        || clean.len() > 256
+        || clean.contains('\\')
+        || clean.contains(':')
+        || clean.chars().any(is_unsafe_attachment_char)
+    {
         return Err("Attachment path must be 1..=256 printable bytes.".to_owned());
     }
     let rel = Path::new(clean);
@@ -764,5 +805,29 @@ mod tests {
                 spec.command
             );
         }
+    }
+
+    #[test]
+    fn validate_workspace_attachment_rejects_tags_backslashes_and_symlink_root() {
+        let dir = std::env::temp_dir().join(format!("srx-tui-attach-hard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        assert!(std::fs::write(dir.join("ok.txt"), b"ok").is_ok());
+
+        assert!(validate_workspace_attachment(&dir, "ok\u{E0061}.txt").is_err());
+        assert!(validate_workspace_attachment(&dir, "sub\\ok.txt").is_err());
+        assert!(validate_workspace_attachment(&dir, "C:ok.txt").is_err());
+        assert!(validate_workspace_attachment(&dir, "ok.txt").is_ok());
+
+        #[cfg(unix)]
+        {
+            let link =
+                std::env::temp_dir().join(format!("srx-tui-attach-link-{}", std::process::id()));
+            let _ = std::fs::remove_file(&link);
+            assert!(std::os::unix::fs::symlink(&dir, &link).is_ok());
+            assert!(validate_workspace_attachment(&link, "ok.txt").is_err());
+            let _ = std::fs::remove_file(&link);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
