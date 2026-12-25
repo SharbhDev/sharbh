@@ -74,7 +74,12 @@ fn bytes_per_token(
     kv_dtype: DType,
     quant: KvQuant,
 ) -> Option<u64> {
-    let per_vec_bytes: u64 = match quant {
+    let effective_quant = if quant == KvQuant::Q4_0 && !head_dim.is_multiple_of(2) {
+        KvQuant::Q8_0
+    } else {
+        quant
+    };
+    let per_vec_bytes: u64 = match effective_quant {
         KvQuant::Uncompressed => (head_dim as u64).checked_mul(kv_dtype.size_in_bytes() as u64)?,
         KvQuant::Q8_0 => (head_dim as u64).checked_add(kv_dtype.size_in_bytes() as u64)?,
         KvQuant::Q4_0 => ((head_dim / 2) as u64).checked_add(kv_dtype.size_in_bytes() as u64)?,
@@ -594,9 +599,10 @@ impl KvSlot {
 
     /// Atomically updates the committed logical token prefix after all layers finish forward.
     pub fn commit_tokens(&mut self, new_tokens: &[u32], expected_offset: usize) {
-        let keep = expected_offset.min(self.tokens.len()).min(self.max_tokens);
+        let limit = self.capacity.min(self.max_tokens);
+        let keep = expected_offset.min(self.tokens.len()).min(limit);
         self.tokens.truncate(keep);
-        let avail = self.max_tokens.saturating_sub(keep);
+        let avail = limit.saturating_sub(keep);
         self.tokens
             .extend_from_slice(&new_tokens[..new_tokens.len().min(avail)]);
         self.valid_len = self.tokens.len();
@@ -604,9 +610,10 @@ impl KvSlot {
 
     /// Advances committed KV length for intermediate pipeline stages without token IDs.
     pub fn commit_hidden_positions(&mut self, seq_len: usize, expected_offset: usize) {
-        let keep = expected_offset.min(self.valid_len).min(self.max_tokens);
+        let limit = self.capacity.min(self.max_tokens);
+        let keep = expected_offset.min(self.valid_len).min(limit);
         self.tokens.truncate(keep.min(self.tokens.len()));
-        self.valid_len = keep.saturating_add(seq_len).min(self.max_tokens);
+        self.valid_len = keep.saturating_add(seq_len).min(limit);
     }
 
     /// Returns the length of the leading token prefix matching `prompt_ids`.
@@ -1270,5 +1277,35 @@ mod tests {
             }
             assert!(slot.append_layer_window(0, &k_tail, &v_tail, 4, 6).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod kv_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn commit_tokens_and_hidden_positions_never_exceed_allocated_capacity() {
+        let mut slot = KvSlot::new(1, 2, 4, 1_024, DType::F32, Device::Cpu);
+        // Before any allocation, committing must stay bounded at capacity (0).
+        slot.commit_tokens(&[1, 2, 3], 0);
+        assert_eq!(slot.valid_len(), 0);
+        slot.commit_hidden_positions(4, 0);
+        assert_eq!(slot.valid_len(), 0);
+
+        assert!(slot.ensure_capacity(10).is_ok());
+        // Committing more than allocated capacity (512) must clamp and never break growth.
+        let oversize = vec![7u32; 900];
+        slot.commit_tokens(&oversize, 0);
+        assert_eq!(slot.valid_len(), 512);
+        assert!(slot.ensure_capacity(700).is_ok());
+        assert_eq!(slot.valid_len(), 512);
+    }
+
+    #[test]
+    fn odd_head_dim_q4_bytes_per_token_matches_q8_fallback() {
+        let q4_odd = bytes_per_token(4, 2, 5, DType::F16, KvQuant::Q4_0);
+        let q8_odd = bytes_per_token(4, 2, 5, DType::F16, KvQuant::Q8_0);
+        assert_eq!(q4_odd, q8_odd);
     }
 }
