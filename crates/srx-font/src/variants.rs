@@ -1091,6 +1091,49 @@ pub fn render_manifest_toml(variants: &[BuiltVariant]) -> String {
     out
 }
 
+const fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn sanitize_manifest_token(raw: &str) -> String {
+    let mut out = String::new();
+    for (idx, ch) in raw.chars().enumerate() {
+        if idx >= 64 {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() || is_invisible_format(ch) {
+            out.push('?');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn parse_toml_quoted_str(raw: &str) -> Option<&str> {
+    let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
+    if inner.contains('"') {
+        return None;
+    }
+    Some(inner)
+}
+
 /// Parses `(file -> sha256)` entries from `brand/fonts/sharbh/MANIFEST.toml`.
 ///
 /// # Errors
@@ -1101,6 +1144,7 @@ pub fn parse_manifest_hashes(text: &str) -> Result<BTreeMap<String, String>, Str
         return Err("Manifest references forbidden OFL license.".to_owned());
     }
     let mut map = BTreeMap::new();
+    let mut in_fonts_section = false;
     let mut cur_file: Option<String> = None;
     let mut cur_sha: Option<String> = None;
     let flush = |f: &mut Option<String>,
@@ -1111,27 +1155,43 @@ pub fn parse_manifest_hashes(text: &str) -> Result<BTreeMap<String, String>, Str
             (None, None) => Ok(()),
             (Some(file), Some(sha)) => {
                 if file.is_empty()
+                    || file == "."
                     || file.len() > 128
+                    || file.trim().len() != file.len()
                     || file.contains('/')
                     || file.contains('\\')
                     || file.contains("..")
                     || file.contains('\0')
-                    || file.chars().any(char::is_control)
+                    || file
+                        .chars()
+                        .any(|c| c.is_control() || is_invisible_format(c))
                 {
-                    return Err(format!("Manifest contains invalid font filename `{file}`."));
+                    return Err(format!(
+                        "Manifest contains invalid font filename `{}`.",
+                        sanitize_manifest_token(&file)
+                    ));
                 }
                 if sha.len() != 64
                     || !sha.bytes().all(|b| b.is_ascii_hexdigit())
                     || sha.bytes().all(|b| b == b'0')
                 {
-                    return Err(format!("Manifest contains invalid sha256 for `{file}`."));
+                    return Err(format!(
+                        "Manifest contains invalid sha256 for `{}`.",
+                        sanitize_manifest_token(&file)
+                    ));
                 }
                 if out.insert(file.clone(), sha).is_some() {
-                    return Err(format!("Manifest contains duplicate entry for `{file}`."));
+                    return Err(format!(
+                        "Manifest contains duplicate entry for `{}`.",
+                        sanitize_manifest_token(&file)
+                    ));
                 }
                 Ok(())
             }
-            (Some(file), None) => Err(format!("Manifest entry `{file}` is missing sha256.")),
+            (Some(file), None) => Err(format!(
+                "Manifest entry `{}` is missing sha256.",
+                sanitize_manifest_token(&file)
+            )),
             (None, Some(_)) => Err("Manifest entry is missing file field.".to_owned()),
         }
     };
@@ -1139,14 +1199,33 @@ pub fn parse_manifest_hashes(text: &str) -> Result<BTreeMap<String, String>, Str
         let line = raw.split('#').next().unwrap_or("").trim();
         if line == "[[fonts]]" {
             flush(&mut cur_file, &mut cur_sha, &mut map)?;
+            in_fonts_section = true;
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            flush(&mut cur_file, &mut cur_sha, &mut map)?;
+            in_fonts_section = false;
+            continue;
+        }
+        if !in_fonts_section {
             continue;
         }
         if let Some((k, v)) = line.split_once('=') {
             let key = k.trim();
-            let val = v.trim().trim_matches('"');
             if key == "file" {
+                if cur_file.is_some() {
+                    return Err("Manifest entry contains duplicate `file` field.".to_owned());
+                }
+                let val = parse_toml_quoted_str(v.trim())
+                    .ok_or_else(|| "Manifest contains malformed quoted `file` field.".to_owned())?;
                 cur_file = Some(val.to_owned());
             } else if key == "sha256" {
+                if cur_sha.is_some() {
+                    return Err("Manifest entry contains duplicate `sha256` field.".to_owned());
+                }
+                let val = parse_toml_quoted_str(v.trim()).ok_or_else(|| {
+                    "Manifest contains malformed quoted `sha256` field.".to_owned()
+                })?;
                 cur_sha = Some(val.to_owned());
             }
         }
@@ -1725,4 +1804,61 @@ pub fn render_web_manifest_toml(subsets: &[BuiltWebSubset]) -> String {
         let _ = writeln!(out, "sha256 = \"{}\"", s.audit.sha256);
     }
     out
+}
+
+#[cfg(test)]
+mod manifest_hardening_tests {
+    use super::parse_manifest_hashes;
+
+    #[test]
+    fn rejects_duplicate_fields_malformed_quotes_and_non_font_sections() {
+        let sha_a = "a".repeat(64);
+        let sha_b = "b".repeat(64);
+
+        // Duplicate sha256 inside one [[fonts]] entry must fail instead of overwriting.
+        let dup_sha =
+            format!("[[fonts]]\nfile = \"A.ttf\"\nsha256 = \"{sha_a}\"\nsha256 = \"{sha_b}\"\n");
+        assert!(parse_manifest_hashes(&dup_sha).is_err());
+
+        // Duplicate file inside one [[fonts]] entry must fail instead of overwriting.
+        let dup_file =
+            format!("[[fonts]]\nfile = \"A.ttf\"\nfile = \"B.ttf\"\nsha256 = \"{sha_a}\"\n");
+        assert!(parse_manifest_hashes(&dup_file).is_err());
+
+        // Malformed / unquoted values must be rejected.
+        let unquoted = format!("[[fonts]]\nfile = A.ttf\nsha256 = \"{sha_a}\"\n");
+        assert!(parse_manifest_hashes(&unquoted).is_err());
+        let unbalanced = format!("[[fonts]]\nfile = \"A.ttf\nsha256 = \"{sha_a}\"\n");
+        assert!(parse_manifest_hashes(&unbalanced).is_err());
+
+        // Entries outside [[fonts]] (top-level or [[subset]]) must not hijack font hashes.
+        let mixed = format!(
+            "file = \"Top.ttf\"\nsha256 = \"{sha_b}\"\n[[fonts]]\nfile = \"Real.ttf\"\nsha256 = \"{sha_a}\"\n[[subset]]\nfile = \"Sub.ttf\"\nsha256 = \"{sha_b}\"\n"
+        );
+        let Ok(parsed) = parse_manifest_hashes(&mixed) else {
+            panic!("valid [[fonts]] block alongside [[subset]] must parse");
+        };
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed.get("Real.ttf"), Some(&sha_a));
+    }
+
+    #[test]
+    fn rejects_invisible_format_and_sanitizes_invalid_filename_errors() {
+        let sha_a = "a".repeat(64);
+        let poisoned = format!(
+            "[[fonts]]\nfile = \"Bad\x1b[31m\u{202E}\u{3164}.ttf\"\nsha256 = \"{sha_a}\"\n"
+        );
+        let Err(err) = parse_manifest_hashes(&poisoned) else {
+            panic!("filename with ANSI/BiDi/Hangul filler must be rejected");
+        };
+        assert!(!err.contains('\x1b'));
+        assert!(!err.contains('\u{202E}'));
+        assert!(!err.contains('\u{3164}'));
+
+        let padded = format!("[[fonts]]\nfile = \" Space.ttf \"\nsha256 = \"{sha_a}\"\n");
+        assert!(parse_manifest_hashes(&padded).is_err());
+
+        let dot = format!("[[fonts]]\nfile = \".\"\nsha256 = \"{sha_a}\"\n");
+        assert!(parse_manifest_hashes(&dot).is_err());
+    }
 }
