@@ -134,6 +134,20 @@ fn set_cloexec(fd: RawFd) -> Result<(), SysIpcError> {
     Ok(())
 }
 
+fn is_disallowed_socket_dir_char(c: char) -> bool {
+    crate::is_bidi_control(c)
+        || matches!(
+            c,
+            '\u{0080}'..='\u{009F}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{2060}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 /// Verifies that `dir` is a real directory (not a symlink) with zero group, world, or special bits.
 pub fn verify_private_socket_dir(dir: &Path) -> Result<OsSocketProbe, SysIpcError> {
     let raw_display = dir.to_string_lossy();
@@ -152,11 +166,11 @@ pub fn verify_private_socket_dir(dir: &Path) -> Result<OsSocketProbe, SysIpcErro
         )));
     }
     if raw_bytes.iter().any(|&b| b < 0x20 || b == 0x7F)
-        || raw_display.chars().any(crate::is_bidi_control)
+        || raw_display.chars().any(is_disallowed_socket_dir_char)
     {
         return Err(SysIpcError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "socket directory path contains control or bidi characters",
+            "socket directory path contains control, bidi, or invisible characters",
         )));
     }
     if raw_bytes
@@ -1041,5 +1055,21 @@ mod tests {
             adopt_inherited_worker_fd(dup_fd as u64).is_err(),
             "closed fd must be rejected"
         );
+    }
+
+    #[test]
+    fn private_socket_dir_rejects_c1_zero_width_and_unicode_tag_chars() {
+        for bad in [
+            "/tmp/srx-\u{0085}-dir",
+            "/tmp/srx-\u{200B}-dir",
+            "/tmp/srx-\u{FEFF}-dir",
+            "/tmp/srx-\u{E0001}-dir",
+        ] {
+            let err = verify_private_socket_dir(Path::new(bad));
+            assert!(
+                matches!(err, Err(SysIpcError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidInput),
+                "expected InvalidInput for {bad:?}, got {err:?}"
+            );
+        }
     }
 }
