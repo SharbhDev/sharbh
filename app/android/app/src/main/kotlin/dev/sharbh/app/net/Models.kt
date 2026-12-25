@@ -1357,12 +1357,16 @@ data class BrowserRefItem(
 
 data class BrowserSnapshot(
     val elements: List<BrowserRefItem> = emptyList(),
+    val url: String = "",
+    val frameEpoch: Long = 0L,
 ) {
     companion object {
         fun fromJson(json: JSONObject): BrowserSnapshot {
             val arr = json.optJSONArray("elements") ?: org.json.JSONArray()
             return BrowserSnapshot(
                 elements = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(BrowserRefItem::fromJson) },
+                url = json.optString("url", ""),
+                frameEpoch = json.optLong("frame_epoch", 0L),
             )
         }
     }
