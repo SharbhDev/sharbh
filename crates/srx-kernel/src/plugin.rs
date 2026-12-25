@@ -98,13 +98,59 @@ pub fn apply_plugin_fault(rec: &mut PluginFaultRecord, now_ns: i64, reason: &str
     }
     rec.last_fault_ns = now_ns;
     let mut sanitized = String::new();
-    for ch in reason.chars() {
+    let mut chars = reason.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for nc in chars.by_ref() {
+                        if ('@'..='~').contains(&nc) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    let _ = chars.next();
+                    let mut prev_esc = false;
+                    for nc in chars.by_ref() {
+                        if nc == '\x07' || nc == '\u{009C}' || (prev_esc && nc == '\\') {
+                            break;
+                        }
+                        prev_esc = nc == '\x1b';
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if ch == '\u{009B}' {
+            for nc in chars.by_ref() {
+                if ('@'..='~').contains(&nc) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if matches!(
+            ch,
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}'
+        ) {
+            let mut prev_esc = false;
+            for nc in chars.by_ref() {
+                if nc == '\x07' || nc == '\u{009C}' || (prev_esc && nc == '\\') {
+                    break;
+                }
+                prev_esc = nc == '\x1b';
+            }
+            continue;
+        }
         let mapped = match ch {
-            '\r' | '\n' | '\t' => ' ',
+            '\r' | '\n' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
             c if c.is_control() || crate::is_invisible_format(c) => continue,
             c => c,
         };
-        if sanitized.len() + mapped.len_utf8() > MAX_PLUGIN_FAULT_REASON_BYTES {
+        if sanitized.len().saturating_add(mapped.len_utf8()) > MAX_PLUGIN_FAULT_REASON_BYTES {
             break;
         }
         sanitized.push(mapped);
@@ -126,17 +172,18 @@ pub fn can_auto_renew_plugin_update(
     new_caps: &[String],
     max_risk: ActionRisk,
 ) -> bool {
-    if max_risk > ActionRisk::LocalReversible {
+    if max_risk > ActionRisk::LocalReversible || new_caps.len() > 256 {
         return false;
     }
     let approved: BTreeSet<&str> = approved_caps.iter().map(String::as_str).collect();
     new_caps.iter().all(|cap| {
-        !cap.trim().is_empty()
+        !cap.is_empty()
             && cap.len() <= 128
+            && cap.trim() == cap
             && !cap.contains('*')
             && !cap
                 .chars()
-                .any(|c| c.is_control() || crate::is_invisible_format(c))
+                .any(|c| c.is_control() || c.is_whitespace() || crate::is_invisible_format(c))
             && approved.contains(cap.as_str())
     })
 }
@@ -191,9 +238,58 @@ pub fn resolve_plugin_mirror_url(
     Ok(resolved)
 }
 
+fn is_valid_mirror_host(authority: &str) -> bool {
+    let host = match authority.split_once(':') {
+        Some((h, port_str)) => {
+            if port_str.is_empty()
+                || port_str.contains(':')
+                || !port_str.bytes().all(|b| b.is_ascii_digit())
+            {
+                return false;
+            }
+            let Ok(port) = port_str.parse::<u16>() else {
+                return false;
+            };
+            if port == 0 {
+                return false;
+            }
+            h
+        }
+        None => authority,
+    };
+    if host.is_empty()
+        || host.len() > 253
+        || !host.contains('.')
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.starts_with('-')
+        || host.ends_with('-')
+        || host.contains("..")
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return false;
+    }
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return false;
+    }
+    let lower = host.to_ascii_lowercase();
+    let Some(tld) = lower.rsplit('.').next() else {
+        return false;
+    };
+    if tld.bytes().all(|b| b.is_ascii_digit()) || tld == "localhost" {
+        return false;
+    }
+    host.split('.').all(|label| {
+        (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-')
+    })
+}
+
 fn validate_plugin_url(url: &str, label: &str) -> Result<(), KernelError> {
     if url.is_empty()
         || url.len() > MAX_PLUGIN_URL_BYTES
+        || !url.is_ascii()
         || url
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || crate::is_invisible_format(c))
@@ -208,19 +304,35 @@ fn validate_plugin_url(url: &str, label: &str) -> Result<(), KernelError> {
             Some(idx) => rest.split_at(idx),
             None => (rest, ""),
         };
-        if authority.is_empty() || authority.contains('@') {
+        if authority.is_empty() || authority.contains('@') || !is_valid_mirror_host(authority) {
             return Err(KernelError::ConfigWeakenDenied(format!(
-                "{label} has empty host or embedded credentials"
+                "{label} has invalid host, port, or embedded credentials"
             )));
         }
         tail
     } else if let Some(rest) = url.strip_prefix("file://") {
+        if !rest.starts_with('/') {
+            return Err(KernelError::ConfigWeakenDenied(format!(
+                "{label} file:// URL must be local (file:///...)"
+            )));
+        }
         rest
     } else {
         return Err(KernelError::ConfigWeakenDenied(format!(
             "{label} must use https:// or file:// scheme"
         )));
     };
+    let lower_path = path_part.to_ascii_lowercase();
+    if lower_path.contains("%2e")
+        || lower_path.contains("%2f")
+        || lower_path.contains("%5c")
+        || lower_path.contains("%00")
+        || lower_path.contains("%252e")
+    {
+        return Err(KernelError::ConfigWeakenDenied(format!(
+            "{label} must not contain percent-encoded traversal or NUL"
+        )));
+    }
     if path_part
         .split(['?', '#'])
         .next()
@@ -471,5 +583,47 @@ mod tests {
         let stored = rec.last_reason.unwrap_or_default();
         assert!(!stored.contains('\x1b') && !stored.contains('\u{202E}'));
         assert!(stored.len() <= MAX_PLUGIN_FAULT_REASON_BYTES);
+    }
+
+    #[test]
+    fn fault_strips_ansi_payloads_and_mirror_blocks_encoded_traversal_ssrf_and_remote_file() {
+        let mut rec = PluginFaultRecord {
+            plugin_id: "acme/lint".to_owned(),
+            bundle_cas_digest: "blake3:dd".to_owned(),
+            crash_count: 0,
+            window_start_ns: 0,
+            last_fault_ns: 0,
+            quarantined_ns: None,
+            last_reason: None,
+        };
+        let _ = apply_plugin_fault(
+            &mut rec,
+            1_000,
+            "err \x1b[31mred\x1b]0;pwn\x07\u{009B}32mok",
+        );
+        let stored = rec.last_reason.unwrap_or_default();
+        assert_eq!(stored, "err redok");
+
+        let mirrors = BTreeMap::new();
+        for bad in [
+            "https://github.com/org/%2e%2e/secret",
+            "https://169.254.169.254/latest/meta-data",
+            "https://127.0.0.1/repo",
+            "https://github.com:0/repo",
+            "file://evil.example/share/plugin.wasm",
+        ] {
+            assert!(
+                resolve_plugin_mirror_url(bad, &mirrors).is_err(),
+                "expected reject for {bad}"
+            );
+        }
+        assert!(resolve_plugin_mirror_url("file:///opt/sharbh/mirror/", &mirrors).is_ok());
+
+        let padded = vec![" fs.read ".to_owned()];
+        assert!(!can_auto_renew_plugin_update(
+            &padded,
+            &padded,
+            ActionRisk::ReadOnly
+        ));
     }
 }
