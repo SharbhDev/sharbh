@@ -112,11 +112,19 @@ pub extern "C" fn srx_pqc_abi_version() -> u32 {
     SRX_PQC_ABI_VERSION
 }
 
+fn ptr_range_valid(ptr: *const u8, len: usize) -> bool {
+    len <= isize::MAX as usize && (ptr as usize).checked_add(len).is_some()
+}
+
 fn ranges_overlap(a: *const u8, a_len: usize, b: *const u8, b_len: usize) -> bool {
     let a_start = a as usize;
-    let a_end = a_start.saturating_add(a_len);
+    let Some(a_end) = a_start.checked_add(a_len) else {
+        return true;
+    };
     let b_start = b as usize;
-    let b_end = b_start.saturating_add(b_len);
+    let Some(b_end) = b_start.checked_add(b_len) else {
+        return true;
+    };
     a_start < b_end && b_start < a_end
 }
 
@@ -128,7 +136,7 @@ fn ranges_overlap(a: *const u8, a_len: usize, b: *const u8, b_len: usize) -> boo
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn srx_pqc_zeroize(ptr: *mut u8, len: usize) {
-    if ptr.is_null() || len > isize::MAX as usize {
+    if ptr.is_null() || !ptr_range_valid(ptr, len) {
         return;
     }
     let mut i = 0usize;
@@ -150,7 +158,7 @@ pub unsafe extern "C" fn srx_pqc_zeroize(ptr: *mut u8, len: usize) {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn srx_pqc_ct_eq(a: *const u8, b: *const u8, len: usize) -> u8 {
-    if a.is_null() || b.is_null() || len > isize::MAX as usize {
+    if a.is_null() || b.is_null() || !ptr_range_valid(a, len) || !ptr_range_valid(b, len) {
         return 0;
     }
     let mut diff: u8 = 0;
@@ -462,7 +470,8 @@ pub unsafe extern "C" fn srx_pqc_mldsa65_sign(
         || sig_out.is_null()
         || (msg.is_null() && msg_len > 0)
         || (ctx.is_null() && ctx_len > 0)
-        || msg_len > isize::MAX as usize
+        || (msg_len > 0 && !ptr_range_valid(msg, msg_len))
+        || (ctx_len > 0 && !ptr_range_valid(ctx, ctx_len))
         || ctx_len > MLDSA65_MAX_CTX_BYTES
     {
         return 0;
@@ -523,7 +532,8 @@ pub unsafe extern "C" fn srx_pqc_mldsa65_verify(
         || sig.is_null()
         || (msg.is_null() && msg_len > 0)
         || (ctx.is_null() && ctx_len > 0)
-        || msg_len > isize::MAX as usize
+        || (msg_len > 0 && !ptr_range_valid(msg, msg_len))
+        || (ctx_len > 0 && !ptr_range_valid(ctx, ctx_len))
         || ctx_len > MLDSA65_MAX_CTX_BYTES
     {
         return 0;
@@ -681,6 +691,13 @@ pub unsafe extern "C" fn srx_pqc_slab_alloc(
         || secret.is_null()
         || len == 0
         || len > HOST_SLAB_SLOT_BYTES
+        || !ptr_range_valid(secret, len)
+        || ranges_overlap(
+            slab.cast::<u8>(),
+            core::mem::size_of::<SrxPqcSlab>(),
+            secret,
+            len,
+        )
     {
         return 0;
     }
@@ -712,6 +729,7 @@ pub unsafe extern "C" fn srx_pqc_slab_ct_eq(
         || probe.is_null()
         || len == 0
         || len > HOST_SLAB_SLOT_BYTES
+        || !ptr_range_valid(probe, len)
     {
         return 0;
     }
@@ -835,7 +853,8 @@ pub unsafe extern "C" fn srx_pqc_compsig_sign(
         || sig_out.is_null()
         || (msg_len > 0 && msg.is_null())
         || (ctx_len > 0 && ctx.is_null())
-        || msg_len > isize::MAX as usize
+        || (msg_len > 0 && !ptr_range_valid(msg, msg_len))
+        || (ctx_len > 0 && !ptr_range_valid(ctx, ctx_len))
         || ctx_len > MLDSA65_MAX_CTX_BYTES
     {
         return 0;
@@ -892,7 +911,8 @@ pub unsafe extern "C" fn srx_pqc_compsig_verify(
         || sig.is_null()
         || (msg_len > 0 && msg.is_null())
         || (ctx_len > 0 && ctx.is_null())
-        || msg_len > isize::MAX as usize
+        || (msg_len > 0 && !ptr_range_valid(msg, msg_len))
+        || (ctx_len > 0 && !ptr_range_valid(ctx, ctx_len))
         || ctx_len > MLDSA65_MAX_CTX_BYTES
     {
         return 0;
@@ -954,6 +974,13 @@ pub unsafe extern "C" fn srx_pqc_mcu_vault_alloc(
         || secret.is_null()
         || len == 0
         || len > MCU_VAULT_SLOT_BYTES
+        || !ptr_range_valid(secret, len)
+        || ranges_overlap(
+            vault.cast::<u8>(),
+            core::mem::size_of::<McuStaticVault>(),
+            secret,
+            len,
+        )
     {
         return 0;
     }
@@ -984,6 +1011,7 @@ pub unsafe extern "C" fn srx_pqc_mcu_vault_ct_eq(
         || probe.is_null()
         || len == 0
         || len > MCU_VAULT_SLOT_BYTES
+        || !ptr_range_valid(probe, len)
     {
         return 0;
     }
@@ -1078,7 +1106,8 @@ pub unsafe extern "C" fn srx_pqc_slhdsa_shake_192s_verify(
         || sig.is_null()
         || (msg_len > 0 && msg.is_null())
         || (ctx_len > 0 && ctx.is_null())
-        || msg_len > isize::MAX as usize
+        || (msg_len > 0 && !ptr_range_valid(msg, msg_len))
+        || (ctx_len > 0 && !ptr_range_valid(ctx, ctx_len))
         || ctx_len > SLHDSA_MAX_CTX_BYTES
     {
         return 0;
@@ -1130,4 +1159,39 @@ pub fn xwing_combine(
         );
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ptr_range_valid, ranges_overlap};
+
+    #[test]
+    fn ptr_range_valid_rejects_oversized_and_wrapping_ranges() {
+        let buf = [0u8; 32];
+        assert!(ptr_range_valid(buf.as_ptr(), buf.len()));
+        assert!(ptr_range_valid(buf.as_ptr(), 0));
+        assert!(!ptr_range_valid(buf.as_ptr(), (isize::MAX as usize) + 1));
+
+        let high = (usize::MAX - 4) as *const u8;
+        assert!(ptr_range_valid(high, 4));
+        assert!(!ptr_range_valid(high, 5));
+        assert!(!ptr_range_valid(usize::MAX as *const u8, 1));
+    }
+
+    #[test]
+    fn ranges_overlap_handles_disjoint_overlapping_and_wrapping() {
+        let buf = [0u8; 64];
+        let base = buf.as_ptr();
+        let mid = buf[16..].as_ptr();
+        let tail = buf[32..].as_ptr();
+
+        assert!(ranges_overlap(base, 32, mid, 16));
+        assert!(ranges_overlap(mid, 16, base, 32));
+        assert!(!ranges_overlap(base, 16, mid, 16));
+        assert!(!ranges_overlap(base, 32, tail, 32));
+
+        let high = (usize::MAX - 4) as *const u8;
+        assert!(ranges_overlap(high, 16, base, 16));
+        assert!(ranges_overlap(base, 16, high, 16));
+    }
 }
