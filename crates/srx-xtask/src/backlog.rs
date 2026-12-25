@@ -74,7 +74,12 @@ const UNIX_O_NONBLOCK: i32 = 0;
 fn is_bidi_control(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -901,6 +906,14 @@ fn validate_priority(priority: &str) -> Result<(), String> {
 }
 
 fn validate_ext_key(key: &str) -> Result<(), String> {
+    if key.is_empty()
+        || key.len() > 64
+        || !key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        return Err(format!("Invalid metadata key '{key}' in [ext]."));
+    }
     let lower = key.to_ascii_lowercase();
     if FORBIDDEN_EXT_KEYS.contains(&lower.as_str()) {
         return Err(format!("Forbidden metadata key '{key}' in [ext]."));
@@ -1078,18 +1091,46 @@ fn parse_plan_file(
     let kind = kind.ok_or_else(|| format!("{rel_path}: missing kind."))?;
     validate_kind(&kind).map_err(|e| format!("{rel_path}: {e}"))?;
     let title = title.ok_or_else(|| format!("{rel_path}: missing title."))?;
-    if title.is_empty() || title.len() > MAX_TITLE_BYTES {
-        return Err(format!("{rel_path}: title length out of bounds."));
+    if title.trim().is_empty() || title.len() > MAX_TITLE_BYTES || has_control_or_bidi(&title) {
+        return Err(format!("{rel_path}: title length or characters invalid."));
     }
     let status = status.ok_or_else(|| format!("{rel_path}: missing status."))?;
     validate_status(&status).map_err(|e| format!("{rel_path}: {e}"))?;
     let priority = priority.ok_or_else(|| format!("{rel_path}: missing priority."))?;
     validate_priority(&priority).map_err(|e| format!("{rel_path}: {e}"))?;
-    if labels.len() > MAX_LABELS || labels.iter().any(|l| l.len() > MAX_LABEL_BYTES) {
-        return Err(format!("{rel_path}: labels exceed limits."));
+    if let Some(ep) = &epic
+        && !is_valid_plan_key(ep)
+    {
+        return Err(format!("{rel_path}: invalid epic key '{ep}'."));
     }
-    if depends_on.len() > MAX_DEPENDS_ON {
-        return Err(format!("{rel_path}: depends_on exceeds 64 entries."));
+    if labels.len() > MAX_LABELS
+        || labels
+            .iter()
+            .any(|l| l.trim().is_empty() || l.len() > MAX_LABEL_BYTES || has_control_or_bidi(l))
+    {
+        return Err(format!(
+            "{rel_path}: labels exceed limits or contain unsafe characters."
+        ));
+    }
+    if depends_on.len() > MAX_DEPENDS_ON || depends_on.iter().any(|d| !is_valid_plan_key(d)) {
+        return Err(format!(
+            "{rel_path}: depends_on exceeds limits or contains invalid key."
+        ));
+    }
+    for (ek, ev) in &ext {
+        match ev {
+            ExtValue::Str(val) if has_control_or_bidi(val) => {
+                return Err(format!(
+                    "{rel_path}: [ext].{ek} contains unsafe characters."
+                ));
+            }
+            ExtValue::StrList(vals) if vals.iter().any(|v| has_control_or_bidi(v)) => {
+                return Err(format!(
+                    "{rel_path}: [ext].{ek} contains unsafe characters."
+                ));
+            }
+            _ => {}
+        }
     }
 
     Ok(PlanItem {
@@ -1419,22 +1460,27 @@ pub fn update_status_in_file(path: &Path, new_status: &str) -> Result<(), String
     while let Some((line, next_pos)) = next_raw_line(&raw[..toml_end], pos) {
         let cr = line.ends_with(b"\r");
         let trimmed = trim_cr(line);
-        if let Ok(line_str) = std::str::from_utf8(trimmed)
-            && let Some((k, _)) = line_str.split_once('=')
-            && k.trim() == "status"
-        {
-            let mut out = Vec::with_capacity(raw.len() + 16);
-            out.extend_from_slice(&raw[..pos]);
-            out.extend_from_slice(format!("status = \"{new_status}\"").as_bytes());
-            if cr {
-                out.push(b'\r');
+        if let Ok(line_str) = std::str::from_utf8(trimmed) {
+            let clean = line_str.trim();
+            if clean.starts_with('[') && clean.ends_with(']') {
+                break;
             }
-            if next_pos > pos && raw.get(next_pos - 1) == Some(&b'\n') {
-                out.push(b'\n');
+            if let Some((k, _)) = clean.split_once('=')
+                && k.trim() == "status"
+            {
+                let mut out = Vec::with_capacity(raw.len() + 16);
+                out.extend_from_slice(&raw[..pos]);
+                out.extend_from_slice(format!("status = \"{new_status}\"").as_bytes());
+                if cr {
+                    out.push(b'\r');
+                }
+                if next_pos > pos && raw.get(next_pos - 1) == Some(&b'\n') {
+                    out.push(b'\n');
+                }
+                out.extend_from_slice(&raw[next_pos..]);
+                replaced = Some(out);
+                break;
             }
-            out.extend_from_slice(&raw[next_pos..]);
-            replaced = Some(out);
-            break;
         }
         pos = next_pos;
     }
@@ -1499,7 +1545,26 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 fn sanitize_mermaid_label(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     for ch in raw.chars() {
-        if matches!(ch, '"' | '`' | '<' | '>' | '#' | '&' | '\r' | '\n') || ch.is_control() {
+        if matches!(
+            ch,
+            '"' | '`'
+                | '<'
+                | '>'
+                | '#'
+                | '&'
+                | '['
+                | ']'
+                | '('
+                | ')'
+                | '{'
+                | '}'
+                | ';'
+                | '\\'
+                | '\r'
+                | '\n'
+        ) || ch.is_control()
+            || is_bidi_control(ch)
+        {
             cleaned.push(' ');
         } else {
             cleaned.push(ch);
@@ -1905,4 +1970,65 @@ fn item_to_json(it: &PlanItem) -> String {
         escape_json_str(&it.rel_path),
         ext_pairs.join(",")
     )
+}
+
+#[cfg(test)]
+mod backlog_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn parse_plan_file_rejects_bidi_invisible_and_invalid_ext_keys() {
+        let base = "<!-- srx:plan:meta -->\n```toml\nschema_version = 1\nid = \"01950000-0000-7000-8000-000000000001\"\nkey = \"ab-1\"\nkind = \"task\"\ntitle = \"Bad\u{200B}Title\"\nstatus = \"todo\"\npriority = \"p1\"\n```\n";
+        assert!(
+            parse_plan_file(
+                "ab-1",
+                "plan/tasks/ab-1.md",
+                Path::new("ab-1.md"),
+                base.as_bytes()
+            )
+            .is_err()
+        );
+
+        let blank = "<!-- srx:plan:meta -->\n```toml\nschema_version = 1\nid = \"01950000-0000-7000-8000-000000000001\"\nkey = \"ab-1\"\nkind = \"task\"\ntitle = \"   \"\nstatus = \"todo\"\npriority = \"p1\"\n```\n";
+        assert!(
+            parse_plan_file(
+                "ab-1",
+                "plan/tasks/ab-1.md",
+                Path::new("ab-1.md"),
+                blank.as_bytes()
+            )
+            .is_err()
+        );
+
+        assert!(validate_ext_key("milestone").is_ok());
+        assert!(validate_ext_key("bad key").is_err());
+        assert!(validate_ext_key("bad\"key").is_err());
+        assert!(validate_ext_key("command").is_err());
+    }
+
+    #[test]
+    fn mermaid_label_sanitizes_graph_breakout_and_bidi() {
+        let lbl = sanitize_mermaid_label("Fix] --> evil[\"pwn\"];\u{202E}ok");
+        assert!(!lbl.contains(']'));
+        assert!(!lbl.contains('['));
+        assert!(!lbl.contains(';'));
+        assert!(!lbl.contains('"'));
+        assert!(!lbl.contains('\u{202E}'));
+    }
+
+    #[test]
+    fn update_status_does_not_overwrite_ext_table_status() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-backlog-status-{}-{nanos}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("ab-1.md");
+        let raw = "<!-- srx:plan:meta -->\n```toml\nschema_version = 1\n[ext]\nstatus = \"ext-val\"\n```\n";
+        let _ = fs::write(&file, raw);
+        assert!(update_status_in_file(&file, "done").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
