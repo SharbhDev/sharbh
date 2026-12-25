@@ -17,30 +17,50 @@ pub const DEFAULT_RO_MAX_GLOB_RESULTS: usize = 500;
 pub const DEFAULT_RO_MAX_GREP_MATCHES: usize = 200;
 /// Default maximum directory recursion depth for workspace walks.
 pub const DEFAULT_RO_MAX_WALK_DEPTH: usize = 32;
+/// Hard cap on regular files collected during a single read-only workspace walk.
+pub const MAX_RO_WALK_FILES: usize = 10_000;
+/// Maximum byte length accepted for a read-only glob pattern.
+pub const MAX_RO_GLOB_PATTERN_BYTES: usize = 1_024;
+/// Maximum byte length accepted for a read-only literal grep query.
+pub const MAX_RO_GREP_QUERY_BYTES: usize = 1_024;
 
 const DENIED_EXACT_NAMES: &[&str] = &[
     ".env",
     ".git",
+    ".git-credentials",
     ".ssh",
     ".aws",
     ".gnupg",
     ".kube",
     "id_rsa",
+    "id_dsa",
     "id_ed25519",
+    "id_ed25519_sk",
     "id_ecdsa",
+    "id_ecdsa_sk",
+    "authorized_keys",
+    "known_hosts",
     ".netrc",
     ".npmrc",
     ".pypirc",
+    ".pgpass",
+    ".my.cnf",
     "credentials",
     "credentials.json",
+    "chat.db",
+    "chat.db-wal",
+    "chat.db-shm",
 ];
 
 const DENIED_EXTENSIONS: &[&str] = &[
     ".pem",
     ".key",
+    ".p8",
     ".p12",
     ".pfx",
     ".jks",
+    ".jwk",
+    ".kdb",
     ".kdbx",
     ".keychain",
     ".keychain-db",
@@ -52,7 +72,10 @@ pub fn is_denied_ro_path(rel_path: &str) -> bool {
         if raw_seg.is_empty() || raw_seg == "." {
             continue;
         }
-        let seg = raw_seg.to_ascii_lowercase();
+        let seg = raw_seg.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+        if seg.is_empty() {
+            continue;
+        }
         if DENIED_EXACT_NAMES.contains(&seg.as_str()) {
             return true;
         }
@@ -181,7 +204,12 @@ pub fn list_dir_ro(
         .map_err(|e| SysError::Io(format!("read_dir {}: {e}", dir.display())))?;
     let cap = max_entries.max(1);
     let mut out = Vec::new();
+    let mut scanned = 0usize;
     for entry in rd {
+        scanned += 1;
+        if scanned > MAX_RO_WALK_FILES {
+            break;
+        }
         let entry = entry.map_err(|e| SysError::Io(format!("dir entry: {e}")))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if is_denied_ro_path(&name) {
@@ -198,16 +226,15 @@ pub fn list_dir_ro(
             label.push('/');
         }
         out.push(label);
-        if out.len() >= cap {
-            break;
-        }
     }
     out.sort();
+    out.truncate(cap);
     Ok(out)
 }
 
 fn validate_glob_pattern(pattern: &str) -> Result<(), SysError> {
     if pattern.is_empty()
+        || pattern.len() > MAX_RO_GLOB_PATTERN_BYTES
         || pattern.contains('\0')
         || pattern.contains("..")
         || pattern.contains(':')
@@ -372,6 +399,10 @@ fn collect_regular_files(
                 }
             } else if is_file {
                 files.push(child_rel);
+                if files.len() >= MAX_RO_WALK_FILES {
+                    files.sort();
+                    return Ok(files);
+                }
             }
         }
     }
@@ -410,15 +441,18 @@ pub fn grep_search_ro(
     max_matches: usize,
     max_file_bytes: u64,
 ) -> Result<Vec<GrepMatchRo>, SysError> {
-    if query.is_empty() {
-        return Err(SysError::Io("grep query must not be empty".to_owned()));
+    if query.is_empty() || query.len() > MAX_RO_GREP_QUERY_BYTES || query.contains('\0') {
+        return Err(SysError::Io(
+            "grep query must be 1..=1024 non-NUL bytes".to_owned(),
+        ));
     }
     let parts = validate_rel_allow_dot(rel_path.unwrap_or("."))?;
     let targets = if parts.is_empty() {
         collect_regular_files(root, root.as_path(), "", DEFAULT_RO_MAX_WALK_DEPTH)?
     } else {
         let joined = parts.join("/");
-        let candidate = root.as_path().join(&joined);
+        let parent_dir = resolve_existing_dir(root, &parts[..parts.len().saturating_sub(1)])?;
+        let candidate = parent_dir.join(&parts[parts.len() - 1]);
         let meta = std::fs::symlink_metadata(&candidate)
             .map_err(|e| SysError::Io(format!("stat {joined}: {e}")))?;
         if meta.file_type().is_symlink() {
@@ -429,8 +463,7 @@ pub fn grep_search_ro(
         if meta.file_type().is_file() {
             vec![joined]
         } else if meta.file_type().is_dir() {
-            let dir = resolve_existing_dir(root, &parts)?;
-            collect_regular_files(root, &dir, &joined, DEFAULT_RO_MAX_WALK_DEPTH)?
+            collect_regular_files(root, &candidate, &joined, DEFAULT_RO_MAX_WALK_DEPTH)?
         } else {
             return Ok(Vec::new());
         }
@@ -571,6 +604,59 @@ mod tests {
                 .unwrap_or_default()
                 .is_empty()
         );
+
+        let _ = fs::remove_dir_all(&root_dir);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn denies_trailing_dot_aliases_and_sorts_list_dir_before_truncating() {
+        for alias in [
+            ".env.",
+            ".env ",
+            ".git.",
+            ".git ",
+            "certs/server.pem.",
+            "keys/id_rsa ",
+            "chat.db",
+            "db/chat.db-wal",
+            ".ssh/authorized_keys",
+        ] {
+            assert!(is_denied_ro_path(alias), "expected denied alias: {alias}");
+        }
+
+        let root_dir = temp_root();
+        for name in ["zeta.txt", "alpha.txt", "mid.txt", "beta.txt"] {
+            fs::write(root_dir.join(name), "ok").unwrap_or_else(|e| panic!("write {name}: {e}"));
+        }
+        let root = ConfinedDir::open(&root_dir).unwrap_or_else(|e| panic!("open root: {e}"));
+        let top_two = list_dir_ro(&root, None, 2).unwrap_or_else(|e| panic!("list_dir_ro: {e}"));
+        assert_eq!(top_two, vec!["alpha.txt".to_owned(), "beta.txt".to_owned()]);
+
+        let huge_pat = "*".repeat(MAX_RO_GLOB_PATTERN_BYTES + 1);
+        assert!(glob_files_ro(&root, &huge_pat, 10).is_err());
+        let huge_query = "a".repeat(MAX_RO_GREP_QUERY_BYTES + 1);
+        assert!(grep_search_ro(&root, &huge_query, None, 10, 1024).is_err());
+        assert!(grep_search_ro(&root, "a\0b", None, 10, 1024).is_err());
+
+        let _ = fs::remove_dir_all(&root_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn grep_rejects_symlinked_parent_directory_for_file_target() {
+        let root_dir = temp_root();
+        let outside = temp_root();
+        fs::write(outside.join("secret.txt"), "needle inside outside")
+            .unwrap_or_else(|e| panic!("write outside: {e}"));
+        std::os::unix::fs::symlink(&outside, root_dir.join("link_dir"))
+            .unwrap_or_else(|e| panic!("symlink dir: {e}"));
+
+        let root = ConfinedDir::open(&root_dir).unwrap_or_else(|e| panic!("open root: {e}"));
+        assert!(matches!(
+            grep_search_ro(&root, "needle", Some("link_dir/secret.txt"), 10, 1024),
+            Err(SysError::PathTraversal(_))
+        ));
 
         let _ = fs::remove_dir_all(&root_dir);
         let _ = fs::remove_dir_all(&outside);
