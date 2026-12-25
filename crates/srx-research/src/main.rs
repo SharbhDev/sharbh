@@ -100,6 +100,41 @@ fn main() -> ExitCode {
     }
 }
 
+const MAX_QUERY_RESULTS: usize = 500;
+
+fn is_forbidden_cli_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn parse_cli_path(raw: &str, flag: &str) -> Result<PathBuf, String> {
+    if raw.is_empty()
+        || raw.trim() != raw
+        || raw.len() > 4_096
+        || raw.chars().any(is_forbidden_cli_char)
+    {
+        return Err(format!(
+            "invalid {flag}: path must be non-empty, unpadded, and free of control/invisible chars"
+        ));
+    }
+    Ok(PathBuf::from(raw))
+}
+
 fn next_val<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, String> {
     *i += 1;
     args.get(*i)
@@ -117,15 +152,21 @@ fn cmd_query(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
+            "--repo" => repo = parse_cli_path(next_val(args, &mut i, "--repo")?, "--repo")?,
             "--substrate" => substrate = next_val(args, &mut i, "--substrate")?.to_owned(),
             "--query" => query = Some(next_val(args, &mut i, "--query")?.to_owned()),
             "--domain" => domain = next_val(args, &mut i, "--domain")?.to_owned(),
             "--max" => {
                 let raw = next_val(args, &mut i, "--max")?;
-                max_results = raw
+                let parsed = raw
                     .parse::<usize>()
                     .map_err(|_| format!("invalid --max: {raw}"))?;
+                if parsed == 0 || parsed > MAX_QUERY_RESULTS {
+                    return Err(format!(
+                        "--max must be between 1 and {MAX_QUERY_RESULTS}: {raw}"
+                    ));
+                }
+                max_results = parsed;
             }
             "--sort" => sort_by = next_val(args, &mut i, "--sort")?.to_owned(),
             other => return Err(format!("unknown argument: {other}")),
@@ -156,7 +197,7 @@ fn cmd_resolve(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
+            "--repo" => repo = parse_cli_path(next_val(args, &mut i, "--repo")?, "--repo")?,
             "--id" => id_arg = Some(next_val(args, &mut i, "--id")?.to_owned()),
             "--domain" => domain = next_val(args, &mut i, "--domain")?.to_owned(),
             other => return Err(format!("unknown argument: {other}")),
@@ -201,7 +242,7 @@ fn cmd_fetch(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
+            "--repo" => repo = parse_cli_path(next_val(args, &mut i, "--repo")?, "--repo")?,
             "--id" => id_filter = Some(next_val(args, &mut i, "--id")?.to_owned()),
             "--domain" => domain_filter = Some(next_val(args, &mut i, "--domain")?.to_owned()),
             "--all" => fetch_all = true,
@@ -274,8 +315,10 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
-            "--file" => file_arg = Some(PathBuf::from(next_val(args, &mut i, "--file")?)),
+            "--repo" => repo = parse_cli_path(next_val(args, &mut i, "--repo")?, "--repo")?,
+            "--file" => {
+                file_arg = Some(parse_cli_path(next_val(args, &mut i, "--file")?, "--file")?)
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
         i += 1;
@@ -320,7 +363,7 @@ fn cmd_reject(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
+            "--repo" => repo = parse_cli_path(next_val(args, &mut i, "--repo")?, "--repo")?,
             "--id" => id = Some(next_val(args, &mut i, "--id")?.to_owned()),
             "--title" => title = Some(next_val(args, &mut i, "--title")?.to_owned()),
             "--url" => url = Some(next_val(args, &mut i, "--url")?.to_owned()),
@@ -362,7 +405,7 @@ fn cmd_record_sweep(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
+            "--repo" => repo = parse_cli_path(next_val(args, &mut i, "--repo")?, "--repo")?,
             "--from" => from = Some(next_val(args, &mut i, "--from")?.to_owned()),
             "--to" => to = Some(next_val(args, &mut i, "--to")?.to_owned()),
             "--battery" => battery = Some(next_val(args, &mut i, "--battery")?.to_owned()),
@@ -427,7 +470,7 @@ fn cmd_due(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
+            "--repo" => repo = parse_cli_path(next_val(args, &mut i, "--repo")?, "--repo")?,
             "--class" => class = Some(next_val(args, &mut i, "--class")?.to_owned()),
             "--query" => query = Some(next_val(args, &mut i, "--query")?.to_owned()),
             other => return Err(format!("unknown argument: {other}")),
@@ -480,9 +523,13 @@ fn cmd_stop_eval(args: &[String]) -> Result<(), String> {
             }
             "--threshold" => {
                 let v = next_val(args, &mut i, "--threshold")?;
-                config.marginal_yield_threshold = v
+                let parsed = v
                     .parse::<f64>()
                     .map_err(|_| format!("invalid --threshold: {v}"))?;
+                if !parsed.is_finite() || !(0.0..=1.0).contains(&parsed) {
+                    return Err(format!("--threshold must be finite within 0.0..=1.0: {v}"));
+                }
+                config.marginal_yield_threshold = parsed;
             }
             "--deferred" => deferred = Some(next_val(args, &mut i, "--deferred")?.to_owned()),
             "--exhausted" => exhausted = true,
@@ -534,7 +581,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
+            "--repo" => repo = parse_cli_path(next_val(args, &mut i, "--repo")?, "--repo")?,
             other => return Err(format!("unknown argument: {other}")),
         }
         i += 1;
@@ -557,7 +604,7 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
+            "--repo" => repo = parse_cli_path(next_val(args, &mut i, "--repo")?, "--repo")?,
             "--min-domain-papers" => {
                 let raw = next_val(args, &mut i, "--min-domain-papers")?;
                 opts.min_domain_papers = Some(
@@ -715,7 +762,7 @@ fn cmd_audit_citations(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
+            "--repo" => repo = parse_cli_path(next_val(args, &mut i, "--repo")?, "--repo")?,
             other => return Err(format!("unknown argument: {other}")),
         }
         i += 1;
@@ -746,7 +793,7 @@ fn cmd_audit_coverage(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
+            "--repo" => repo = parse_cli_path(next_val(args, &mut i, "--repo")?, "--repo")?,
             "--require-spec-evidence" => opts.require_spec_evidence = true,
             "--require-feature-evidence" => opts.require_feature_evidence = true,
             "--require-adr-evidence" => opts.require_adr_evidence = true,
@@ -754,17 +801,23 @@ fn cmd_audit_coverage(args: &[String]) -> Result<(), String> {
             "--require-design-evidence" => opts.require_design_evidence = true,
             "--min-cited-pct" => {
                 let raw = next_val(args, &mut i, "--min-cited-pct")?;
-                opts.min_cited_pct = Some(
-                    raw.parse::<usize>()
-                        .map_err(|_| format!("invalid --min-cited-pct: {raw}"))?,
-                );
+                let pct = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --min-cited-pct: {raw}"))?;
+                if pct > 100 {
+                    return Err(format!("--min-cited-pct must be <= 100: {raw}"));
+                }
+                opts.min_cited_pct = Some(pct);
             }
             "--min-domain-cited-pct" => {
                 let raw = next_val(args, &mut i, "--min-domain-cited-pct")?;
-                opts.min_domain_cited_pct = Some(
-                    raw.parse::<usize>()
-                        .map_err(|_| format!("invalid --min-domain-cited-pct: {raw}"))?,
-                );
+                let pct = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --min-domain-cited-pct: {raw}"))?;
+                if pct > 100 {
+                    return Err(format!("--min-domain-cited-pct must be <= 100: {raw}"));
+                }
+                opts.min_domain_cited_pct = Some(pct);
             }
             "--strict" => opts = CoverageCheckOptions::strict(),
             "--json" => as_json = true,
@@ -888,7 +941,7 @@ fn cmd_sync(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
+            "--repo" => repo = parse_cli_path(next_val(args, &mut i, "--repo")?, "--repo")?,
             other => return Err(format!("unknown argument: {other}")),
         }
         i += 1;
@@ -899,7 +952,12 @@ fn cmd_sync(args: &[String]) -> Result<(), String> {
     let (checked, violations) = check_repo(&repo, true)?;
     if !violations.is_empty() {
         for v in &violations {
-            eprintln!("FAIL [{}] {}: {}", v.code, v.file, v.message);
+            eprintln!(
+                "FAIL [{}] {}: {}",
+                v.code,
+                srx_research::sanitize_terminal_text(&v.file),
+                srx_research::sanitize_terminal_text(&v.message)
+            );
         }
         return Err(format!(
             "{} research validation error(s) found",
@@ -936,7 +994,7 @@ fn cmd_stats(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" => repo = PathBuf::from(next_val(args, &mut i, "--repo")?),
+            "--repo" => repo = parse_cli_path(next_val(args, &mut i, "--repo")?, "--repo")?,
             "--json" => as_json = true,
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -1073,4 +1131,55 @@ fn cmd_stats(args: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_guards_reject_bad_paths_max_threshold_and_percentages() {
+        for bad in [
+            "",
+            " /tmp/repo",
+            "/tmp/repo\n",
+            "/tmp/\u{202E}repo",
+            "/tmp/\u{E0001}repo",
+        ] {
+            assert!(
+                parse_cli_path(bad, "--repo").is_err(),
+                "expected error for {bad:?}"
+            );
+        }
+        assert!(parse_cli_path("/tmp/repo", "--repo").is_ok());
+
+        let zero_max = vec![
+            "--query".to_owned(),
+            "rust".to_owned(),
+            "--max".to_owned(),
+            "0".to_owned(),
+        ];
+        assert!(cmd_query(&zero_max).is_err());
+
+        let huge_max = vec![
+            "--query".to_owned(),
+            "rust".to_owned(),
+            "--max".to_owned(),
+            "9999".to_owned(),
+        ];
+        assert!(cmd_query(&huge_max).is_err());
+
+        for bad_t in ["NaN", "inf", "-0.1", "1.5"] {
+            let args = vec!["--threshold".to_owned(), bad_t.to_owned()];
+            assert!(
+                cmd_stop_eval(&args).is_err(),
+                "expected error for threshold {bad_t}"
+            );
+        }
+
+        let bad_pct = vec!["--min-cited-pct".to_owned(), "101".to_owned()];
+        assert!(cmd_audit_coverage(&bad_pct).is_err());
+        let bad_dom_pct = vec!["--min-domain-cited-pct".to_owned(), "101".to_owned()];
+        assert!(cmd_audit_coverage(&bad_dom_pct).is_err());
+    }
 }
