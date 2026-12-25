@@ -57,16 +57,99 @@ impl DesktopNotifier {
     }
 }
 
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+const fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let base = segment.split('.').next().unwrap_or(segment).trim();
+    WINDOWS_RESERVED_NAMES.contains(&base.to_ascii_lowercase().as_str())
+}
+
 fn sanitize_notice_text(input: &str, max_bytes: usize) -> String {
     let mut out = String::new();
-    for ch in input.chars() {
-        if ch.is_control() && ch != ' ' {
-            continue;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    for next in chars.by_ref() {
+                        if !('\x20'..='\x2F').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => {
+                if (ch.is_control() && ch != ' ') || is_invisible_format(ch) {
+                    continue;
+                }
+                if out.len().saturating_add(ch.len_utf8()) > max_bytes {
+                    break;
+                }
+                out.push(ch);
+            }
         }
-        if out.len() + ch.len_utf8() > max_bytes {
-            break;
-        }
-        out.push(ch);
     }
     out.trim().to_owned()
 }
@@ -300,20 +383,68 @@ impl ExternalLauncher {
 }
 
 fn confine_target(workspace_root: &Path, rel_path: &str) -> Result<PathBuf, SysError> {
-    if rel_path.trim().is_empty() || rel_path.contains('\0') {
+    let root_str = workspace_root.to_string_lossy();
+    if workspace_root.as_os_str().is_empty()
+        || root_str.trim().is_empty()
+        || root_str.starts_with('-')
+        || root_str
+            .chars()
+            .any(|c| c == '\0' || c.is_control() || is_invisible_format(c))
+        || workspace_root
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(SysError::PathTraversal(format!(
+            "invalid workspace_root '{}'",
+            workspace_root.display()
+        )));
+    }
+    if rel_path.trim().is_empty()
+        || rel_path.contains('\0')
+        || rel_path.contains('\\')
+        || rel_path.contains(':')
+        || rel_path
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+    {
         return Err(SysError::PathTraversal(
-            "empty or NUL target path".to_owned(),
+            "empty, backslash, drive-prefixed, or control/invisible target path".to_owned(),
         ));
     }
     let rel = Path::new(rel_path);
-    if rel.is_absolute()
-        || rel.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::Prefix(_) | Component::RootDir
-            )
-        })
-    {
+    if rel.is_absolute() {
+        return Err(SysError::PathTraversal(rel_path.to_owned()));
+    }
+    let mut cur = workspace_root.to_path_buf();
+    let mut normal_count = 0usize;
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(seg) => {
+                let seg_str = seg.to_string_lossy();
+                if is_windows_reserved_name(&seg_str)
+                    || seg_str.ends_with('.')
+                    || seg_str.ends_with(' ')
+                {
+                    return Err(SysError::PathTraversal(rel_path.to_owned()));
+                }
+                cur.push(seg);
+                if let Ok(meta) = std::fs::symlink_metadata(&cur)
+                    && meta.file_type().is_symlink()
+                {
+                    return Err(SysError::PathTraversal(format!(
+                        "symlinked target component '{}'",
+                        cur.display()
+                    )));
+                }
+                normal_count += 1;
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::Prefix(_) | Component::RootDir => {
+                return Err(SysError::PathTraversal(rel_path.to_owned()));
+            }
+        }
+    }
+    if normal_count == 0 {
         return Err(SysError::PathTraversal(rel_path.to_owned()));
     }
     if is_sensitive_launch_path(rel_path) {
@@ -321,7 +452,11 @@ fn confine_target(workspace_root: &Path, rel_path: &str) -> Result<PathBuf, SysE
             "external launch denied for sensitive path '{rel_path}'"
         )));
     }
-    Ok(workspace_root.join(rel))
+    let target = workspace_root.join(rel);
+    if target.to_string_lossy().starts_with('-') {
+        return Err(SysError::PathTraversal(rel_path.to_owned()));
+    }
+    Ok(target)
 }
 
 #[cfg(test)]
@@ -449,6 +584,22 @@ mod tests {
                 root.join("assets/-flag.pdf").to_string_lossy().into_owned()
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn hardens_notice_ansi_bidi_and_launcher_path_confinement() -> Result<(), SysError> {
+        assert_eq!(
+            sanitize_notice_text("Hi \x1b[31mred\x1b[0m \u{202E}ok", 128),
+            "Hi red ok"
+        );
+        let root = Path::new("/tmp/ws");
+        assert!(ExternalLauncher::editor_command("zed", Path::new(""), "-o/tmp/pwn").is_err());
+        assert!(ExternalLauncher::editor_command("zed", Path::new("-ws"), "src/lib.rs").is_err());
+        assert!(ExternalLauncher::editor_command("zed", root, "..\\etc\\passwd").is_err());
+        assert!(ExternalLauncher::editor_command("zed", root, "C:boot.ini").is_err());
+        assert!(ExternalLauncher::editor_command("zed", root, "src/CON.txt").is_err());
+        assert!(ExternalLauncher::editor_command("zed", root, "src/a\u{202E}b.rs").is_err());
         Ok(())
     }
 }
