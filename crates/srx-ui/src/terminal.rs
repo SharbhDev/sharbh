@@ -41,12 +41,19 @@ const MAX_OSC_RAW_BYTES: usize = 2_048;
 fn is_bidi_or_invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{200E}'
-            | '\u{200F}'
+        '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -438,6 +445,10 @@ impl TerminalScreen {
         self.san_csi_overflow = false;
         self.san_osc_buf.clear();
         self.san_osc_poisoned = false;
+        self.title_cache.clear();
+        if let Ok(mut guard) = self.listener.title.lock() {
+            guard.clear();
+        }
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -508,6 +519,10 @@ impl TerminalScreen {
                         self.san_osc_poisoned = false;
                         self.san_state = SanState::Osc;
                     }
+                    'P' | 'X' | '^' | '_' => {
+                        // Drop 7-bit DCS/SOS/PM/APC strings identically to 8-bit C1 strings.
+                        self.san_state = SanState::C1String;
+                    }
                     '\x1b' => {
                         // Stay in Esc for consecutive ESC bytes.
                     }
@@ -558,7 +573,7 @@ impl TerminalScreen {
                         self.san_state = SanState::Ground;
                     }
                     '\x07' | '\u{009c}' => {
-                        if !self.san_osc_poisoned {
+                        if !self.san_osc_poisoned && !is_osc_clipboard_query(&self.san_osc_buf) {
                             self.san_osc_buf.push(b'\x07');
                             out.extend_from_slice(&self.san_osc_buf);
                         }
@@ -587,7 +602,7 @@ impl TerminalScreen {
                         self.san_state = SanState::Ground;
                     }
                     '\\' | '\x07' => {
-                        if !self.san_osc_poisoned {
+                        if !self.san_osc_poisoned && !is_osc_clipboard_query(&self.san_osc_buf) {
                             self.san_osc_buf.extend_from_slice(b"\x1b\\");
                             out.extend_from_slice(&self.san_osc_buf);
                         }
@@ -781,6 +796,13 @@ fn coalesce_grid_row(cells: Vec<(char, CellStyle, bool)>) -> TerminalRenderRow {
         });
     }
     TerminalRenderRow { spans }
+}
+
+fn is_osc_clipboard_query(buf: &[u8]) -> bool {
+    let Some(rest) = buf.strip_prefix(b"\x1b]") else {
+        return false;
+    };
+    rest == b"52" || rest.starts_with(b"52;")
 }
 
 fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
@@ -992,6 +1014,19 @@ mod tests {
         assert_eq!(term.title(), "zshdev");
         term.feed("\x1b]52;c;c2VjcmV0\x07");
         assert_eq!(term.title(), "zshdev");
+
+        // 7-bit DCS/APC/PM/SOS payloads and Unicode Tag chars must be stripped cleanly.
+        term.feed("ok\x1bP1$rsecret\x1b\\\x1b_G=evil\x1b\\\u{E0061}end");
+        let rows = term.visible_rows(6);
+        let line0 = row_text(&rows[0]);
+        assert!(line0.contains("okend"));
+        assert!(!line0.contains("secret"));
+        assert!(!line0.contains("evil"));
+        assert!(!line0.contains('\u{E0061}'));
+
+        // clear() must also wipe cached OSC title.
+        term.clear();
+        assert_eq!(term.title(), "");
     }
 
     #[test]
