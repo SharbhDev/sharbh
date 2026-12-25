@@ -71,12 +71,52 @@ impl ChildProcessHandle {
     }
 }
 
+fn is_unsafe_path_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn validate_jail_path(path: &str, label: &str) -> Result<(), SandboxSysError> {
+    if path.trim().is_empty()
+        || path.chars().any(is_unsafe_path_char)
+        || std::path::Path::new(path)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(SandboxSysError::SpawnFailed(format!(
+            "{label} is empty, contains control/invisible characters, or traverses '..'"
+        )));
+    }
+    Ok(())
+}
+
 /// Validates `.cmd`, `.bat`, `.btm`, `cmd.exe`, and `command.com` arguments against CVE-2024-24576 command injection.
 pub fn validate_windows_batch_args(program: &str, args: &[String]) -> Result<(), SandboxSysError> {
-    if program.is_empty() || program.contains(['\0', '\r', '\n']) {
+    if program.trim().is_empty() || program.chars().any(is_unsafe_path_char) {
         return Err(SandboxSysError::UnsafeBatchArgument(program.to_owned()));
     }
-    let trimmed = program
+    let unquoted = program.trim().trim_matches('"');
+    let basename_raw = unquoted.rsplit(['\\', '/']).next().unwrap_or(unquoted);
+    if basename_raw.contains(':') {
+        return Err(SandboxSysError::UnsafeBatchArgument(program.to_owned()));
+    }
+    let trimmed = unquoted
         .trim()
         .trim_end_matches([' ', '.'])
         .to_ascii_lowercase();
@@ -86,12 +126,13 @@ pub fn validate_windows_batch_args(program: &str, args: &[String]) -> Result<(),
         || trimmed.ends_with(".btm")
         || basename == "cmd"
         || basename == "cmd.exe"
+        || basename == "command"
         || basename == "command.com";
     if !is_batch {
         return Ok(());
     }
     for arg in args {
-        if arg.chars().any(|c| c.is_ascii_control())
+        if arg.chars().any(is_unsafe_path_char)
             || arg.contains(['"', '%', '&', '|', '<', '>', '^', '!', '(', ')', ';'])
         {
             return Err(SandboxSysError::UnsafeBatchArgument(arg.clone()));
@@ -105,7 +146,7 @@ pub fn spawn_confined_process(plan: &JailPlan) -> Result<ChildProcessHandle, San
     let Some((program, args)) = plan.command.split_first() else {
         return Err(SandboxSysError::EmptyCommand);
     };
-    if program.is_empty() || program.contains('\0') {
+    if program.trim().is_empty() || program.chars().any(is_unsafe_path_char) {
         return Err(SandboxSysError::SpawnFailed("invalid program name".into()));
     }
     if args.iter().any(|a| a.contains('\0')) {
@@ -113,13 +154,23 @@ pub fn spawn_confined_process(plan: &JailPlan) -> Result<ChildProcessHandle, San
             "argument contains NUL byte".into(),
         ));
     }
-    if plan.worktree_root.is_empty()
-        || plan.worktree_root.contains('\0')
-        || !std::path::Path::new(&plan.worktree_root).is_dir()
-    {
+    validate_jail_path(&plan.worktree_root, "worktree_root")?;
+    if !std::path::Path::new(&plan.worktree_root).is_dir() {
         return Err(SandboxSysError::SpawnFailed(
             "worktree_root is not an existing directory".into(),
         ));
+    }
+    for ro in &plan.read_only_mounts {
+        validate_jail_path(ro, "read_only_mounts")?;
+    }
+    for wdir in &plan.writable_dirs {
+        validate_jail_path(wdir, "writable_dirs")?;
+    }
+    if let Some(sock_dir) = &plan.allow_unix_socket_dir {
+        validate_jail_path(sock_dir, "allow_unix_socket_dir")?;
+    }
+    if let Some(cache_dir) = &plan.metal_cache_dir {
+        validate_jail_path(cache_dir, "metal_cache_dir")?;
     }
     validate_windows_batch_args(program, args)?;
     let scrubbed = scrub_child_env(&plan.clean_env);
@@ -602,4 +653,28 @@ fn apply_seccomp_filter(allow_udp: bool) -> Result<(), SandboxSysError> {
             .map_err(|e| SandboxSysError::JailFailed(format!("seccomp apply: {e}")))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod process_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn batch_validator_blocks_ads_quoted_batch_and_unicode_controls() {
+        assert!(validate_windows_batch_args("tool.bat::$DATA", &["ok".to_owned()]).is_err());
+        assert!(validate_windows_batch_args("cmd.exe:stream", &["ok".to_owned()]).is_err());
+        assert!(validate_windows_batch_args("\"tool.bat\"", &["a&b".to_owned()]).is_err());
+        assert!(validate_windows_batch_args("command", &["a|b".to_owned()]).is_err());
+        assert!(validate_windows_batch_args("tool.bat", &["a\u{2028}b".to_owned()]).is_err());
+        assert!(validate_windows_batch_args("tool\u{202E}.exe", &[]).is_err());
+    }
+
+    #[test]
+    fn validate_jail_path_rejects_traversal_and_control_injection() {
+        assert!(validate_jail_path("", "worktree_root").is_err());
+        assert!(validate_jail_path("/tmp/../etc", "worktree_root").is_err());
+        assert!(validate_jail_path("/tmp/ws\n(allow default)", "worktree_root").is_err());
+        assert!(validate_jail_path("/tmp/ws\u{202E}", "writable_dirs").is_err());
+        assert!(validate_jail_path("/tmp/ws", "worktree_root").is_ok());
+    }
 }
