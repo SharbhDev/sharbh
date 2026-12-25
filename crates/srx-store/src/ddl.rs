@@ -10,12 +10,17 @@ pub(crate) const fn is_invisible_format(ch: char) -> bool {
     matches!(
         ch,
         '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{2029}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -203,6 +208,7 @@ pub(crate) fn open_db_nofollow(path: &Path) -> Result<Connection, KernelError> {
     }
     #[cfg(not(unix))]
     let _ = pre_meta;
+    reject_sidecars(&resolved)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -253,6 +259,7 @@ pub(crate) fn open_db_read_only_nofollow(path: &Path) -> Result<Connection, Kern
             )));
         }
     }
+    reject_sidecars(&resolved)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NOFOLLOW
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -1475,3 +1482,20 @@ END;
 
 CREATE INDEX idx_verify_receipts_change_id ON verify_receipts (change_id);
 "#;
+
+#[cfg(test)]
+mod ddl_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn is_invisible_format_and_db_path_reject_unicode_tags_and_fillers() {
+        assert!(is_invisible_format('\u{E0001}'));
+        assert!(is_invisible_format('\u{E007F}'));
+        assert!(is_invisible_format('\u{034F}'));
+        assert!(is_invisible_format('\u{180E}'));
+        assert!(is_invisible_format('\u{FFA0}'));
+        assert!(!is_invisible_format('a'));
+        assert!(resolve_and_check_db_path(Path::new("/tmp/srx\u{E0020}.db")).is_err());
+        assert!(resolve_and_check_db_path(Path::new("/tmp/srx\u{034F}.db")).is_err());
+    }
+}
