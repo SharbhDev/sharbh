@@ -122,7 +122,7 @@ pub fn apply_hash_anchored_edit(
     out_lines.extend(edit.replacement.lines().map(str::to_owned));
     out_lines.extend(lines.drain(end_idx + 1..).map(str::to_owned));
     let mut updated = out_lines.join(eol);
-    if content.ends_with('\n') && !updated.is_empty() && !updated.ends_with('\n') {
+    if content.ends_with('\n') && !out_lines.is_empty() {
         updated.push_str(eol);
     }
     Ok(HashAnchorOutcome {
@@ -137,5 +137,60 @@ fn fallback_for_retries(retries: u8) -> EditFallbackMode {
         EditFallbackMode::ApplyPatch
     } else {
         EditFallbackMode::HashAnchored
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_trailing_blank_lines_and_blank_line_replacements() {
+        let content = "alpha\nbeta\n\n";
+        let (hash, tag) = compute_line_anchor("alpha");
+        let edit = HashAnchoredEdit {
+            file_id: "doc.txt".to_owned(),
+            start_line: 1,
+            end_line: 1,
+            expected_line_hash: hash,
+            expected_tag: tag,
+            replacement: "ALPHA".to_owned(),
+        };
+        let out = apply_hash_anchored_edit(content, &edit, 0)
+            .unwrap_or_else(|e| panic!("edit failed: {:?}", e.0));
+        assert_eq!(out.updated_content, "ALPHA\nbeta\n\n");
+
+        let content2 = "alpha\nbeta\n";
+        let (hash2, tag2) = compute_line_anchor("beta");
+        let blank_edit = HashAnchoredEdit {
+            file_id: "doc.txt".to_owned(),
+            start_line: 2,
+            end_line: 2,
+            expected_line_hash: hash2,
+            expected_tag: tag2,
+            replacement: "\n".to_owned(),
+        };
+        let out2 = apply_hash_anchored_edit(content2, &blank_edit, 0)
+            .unwrap_or_else(|e| panic!("blank edit failed: {:?}", e.0));
+        assert_eq!(out2.updated_content, "alpha\n\n");
+
+        let crlf = "alpha\r\nbeta\r\n\r\n";
+        let out_crlf = apply_hash_anchored_edit(crlf, &edit, 0)
+            .unwrap_or_else(|e| panic!("crlf edit failed: {:?}", e.0));
+        assert_eq!(out_crlf.updated_content, "ALPHA\r\nbeta\r\n\r\n");
+
+        let single_blank = "\n";
+        let (hb, tb) = compute_line_anchor("");
+        let keep_blank = HashAnchoredEdit {
+            file_id: "blank.txt".to_owned(),
+            start_line: 1,
+            end_line: 1,
+            expected_line_hash: hb,
+            expected_tag: tb,
+            replacement: "\n".to_owned(),
+        };
+        let out_blank = apply_hash_anchored_edit(single_blank, &keep_blank, 0)
+            .unwrap_or_else(|e| panic!("single blank failed: {:?}", e.0));
+        assert_eq!(out_blank.updated_content, "\n");
     }
 }
