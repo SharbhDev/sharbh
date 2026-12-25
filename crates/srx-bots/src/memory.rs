@@ -78,6 +78,11 @@ pub fn load_bot_markdown(path: &Path, origin: BotFileOrigin) -> Result<LoadedBot
     let bytes = read_regular_file_bounded(path, max_bytes)?;
     let content = String::from_utf8(bytes)
         .map_err(|_| BotError::InvalidInput("bot markdown file must be valid UTF-8".to_owned()))?;
+    if content.contains('\0') {
+        return Err(BotError::InvalidInput(
+            "bot markdown file must not contain NUL bytes".to_owned(),
+        ));
+    }
     let digest: [u8; 32] = Sha256::digest(content.as_bytes()).into();
     Ok(LoadedBotDoc {
         path: path.to_path_buf(),
@@ -104,8 +109,38 @@ pub struct LookAroundReport {
     pub min_trust_rank: TrustRank,
 }
 
+fn is_windows_reserved_stem(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn validate_rel_path(rel_path: &str) -> Result<(), BotError> {
     if rel_path.is_empty()
+        || rel_path.trim() != rel_path
         || rel_path.len() > 512
         || rel_path.starts_with('/')
         || rel_path.starts_with('\\')
@@ -121,9 +156,11 @@ fn validate_rel_path(rel_path: &str) -> Result<(), BotError> {
                 || seg == ".."
                 || seg.ends_with('.')
                 || seg.ends_with(' ')
+                || is_windows_reserved_stem(seg)
                 || matches!(
                     lower.as_str(),
                     ".git"
+                        | ".gitmodules"
                         | ".srx"
                         | ".env"
                         | ".ssh"
@@ -148,13 +185,43 @@ fn validate_rel_path(rel_path: &str) -> Result<(), BotError> {
 }
 
 fn sanitize_memory_line(raw: &str) -> String {
-    raw.chars()
-        .filter_map(|c| match c {
-            '\r' | '\n' | '\t' => Some(' '),
-            c if c.is_control() || is_invisible_format(c) => None,
-            c => Some(c),
-        })
-        .collect()
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            }
+        }
+        match ch {
+            '\r' | '\n' | '\t' => out.push(' '),
+            c if c.is_control() || is_invisible_format(c) => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Executes read-only `Look Around`, enforcing Cedar `Plan` posture and indexing digests.
@@ -399,4 +466,32 @@ pub fn run_memory_upkeep(
         secrets_scrubbed,
         rendered_markdown: rendered,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_rejects_reserved_and_gitmodules_paths_and_scrubs_ansi_split_secrets()
+    -> Result<(), BotError> {
+        for bad in ["CON.md", "docs/nul.md", ".gitmodules", " MEMORY.md"] {
+            assert!(
+                validate_rel_path(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+
+        let matcher = LinearSecretMatcher::new();
+        let entry = MemoryEntry {
+            text: "token=ghp_123456\x1b[31m7890abcdefghijklmnop".to_owned(),
+            trust_rank: TrustRank::ToolOutput,
+            updated_ns: 100,
+        };
+        let res = run_memory_upkeep(&[entry], &MemoryUpkeepConfig::default(), &matcher)?;
+        assert!(res.secrets_scrubbed >= 1);
+        assert!(!res.rendered_markdown.contains("ghp_"));
+        assert!(res.rendered_markdown.contains("[REDACTED:SRX]"));
+        Ok(())
+    }
 }
