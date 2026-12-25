@@ -275,8 +275,13 @@ fn validate_safe_finops_text(
     max_bytes: usize,
     allow_empty: bool,
 ) -> Result<(), KernelError> {
-    if !allow_empty && value.is_empty() {
+    if !allow_empty && value.trim().is_empty() {
         return Err(KernelError::Storage(format!("{field} must not be empty")));
+    }
+    if !allow_empty && value.trim() != value {
+        return Err(KernelError::Storage(format!(
+            "{field} must not have leading or trailing whitespace"
+        )));
     }
     if value.len() > max_bytes {
         return Err(KernelError::Storage(format!(
@@ -285,7 +290,7 @@ fn validate_safe_finops_text(
     }
     if value
         .chars()
-        .any(|c| c.is_ascii_control() || crate::is_invisible_format(c))
+        .any(|c| c.is_control() || crate::is_invisible_format(c))
     {
         return Err(KernelError::Storage(format!(
             "{field} contains control or invisible format characters"
@@ -302,6 +307,11 @@ fn validate_sha256_lower_hex(field: &str, value: &str) -> Result<(), KernelError
     {
         return Err(KernelError::Storage(format!(
             "{field} must be 64 lowercase hexadecimal characters"
+        )));
+    }
+    if value.bytes().all(|b| b == b'0') {
+        return Err(KernelError::Storage(format!(
+            "{field} must not be all-zero"
         )));
     }
     Ok(())
@@ -324,15 +334,16 @@ impl FinOpsExtV1 {
         if let Some(att) = &self.route_attestation_sha256 {
             validate_sha256_lower_hex("route_attestation_sha256", att)?;
         }
-        if let Some(lease) = &self.spend_lease_id
-            && (!lease
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-')
-                || Uuid::parse_str(lease).is_err())
-        {
-            return Err(KernelError::Storage(
-                "spend_lease_id must be a lowercase canonical UUID".to_owned(),
-            ));
+        if let Some(lease) = &self.spend_lease_id {
+            let valid_uuid = lease.len() == 36
+                && Uuid::parse_str(lease)
+                    .ok()
+                    .is_some_and(|u| u != Uuid::nil() && u.hyphenated().to_string() == *lease);
+            if !valid_uuid {
+                return Err(KernelError::Storage(
+                    "spend_lease_id must be a non-nil lowercase canonical UUID".to_owned(),
+                ));
+            }
         }
         if let Some(tp) = &self.traceparent {
             srx_proto::TraceContext::parse_traceparent(tp)
@@ -354,6 +365,11 @@ impl FinOpsExtV1 {
     pub fn merge_into_ext_jcs(&self, existing_ext_jcs: &str) -> Result<String, KernelError> {
         self.validate()?;
         let trimmed = existing_ext_jcs.trim();
+        if trimmed.len() > MAX_COMPUTE_EXT_JCS_BYTES {
+            return Err(KernelError::Storage(format!(
+                "ext_jcs exceeds {MAX_COMPUTE_EXT_JCS_BYTES} bytes"
+            )));
+        }
         let mut obj = if trimmed.is_empty() {
             serde_json::Map::new()
         } else {
@@ -465,5 +481,44 @@ mod finops_tests {
 
         let huge_sibling = format!(r#"{{"pad":"{}"}}"#, "x".repeat(MAX_COMPUTE_EXT_JCS_BYTES));
         assert!(sample_finops().merge_into_ext_jcs(&huge_sibling).is_err());
+    }
+
+    #[test]
+    fn finops_rejects_c1_controls_untrimmed_zero_digest_nil_uuid_and_oversized_input() {
+        let mut c1_cc = sample_finops();
+        c1_cc.cost_center = Some("eng\u{0085}101".to_owned());
+        assert!(c1_cc.validate().is_err());
+
+        let mut blank_cc = sample_finops();
+        blank_cc.cost_center = Some("   ".to_owned());
+        assert!(blank_cc.validate().is_err());
+
+        let mut padded_cc = sample_finops();
+        padded_cc.cost_center = Some(" eng-101 ".to_owned());
+        assert!(padded_cc.validate().is_err());
+
+        let mut zero_rev = sample_finops();
+        zero_rev.pricing_rev = Some("0".repeat(64));
+        assert!(zero_rev.validate().is_err());
+
+        let mut zero_att = sample_finops();
+        zero_att.route_attestation_sha256 = Some("0".repeat(64));
+        assert!(zero_att.validate().is_err());
+
+        let mut nil_lease = sample_finops();
+        nil_lease.spend_lease_id = Some(Uuid::nil().hyphenated().to_string());
+        assert!(nil_lease.validate().is_err());
+
+        let mut compact_lease = sample_finops();
+        compact_lease.spend_lease_id = Some("01950000000070008000000000000001".to_owned());
+        assert!(compact_lease.validate().is_err());
+
+        let oversized_garbage = "!".repeat(MAX_COMPUTE_EXT_JCS_BYTES + 1);
+        let err = sample_finops()
+            .merge_into_ext_jcs(&oversized_garbage)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(err.contains("exceeds"));
     }
 }
