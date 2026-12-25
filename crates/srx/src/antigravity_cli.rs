@@ -1051,9 +1051,36 @@ pub struct ImportAntigravitySummary {
     pub mapped_request: AntigravitySettingsUpdateReq,
 }
 
+fn is_valid_imported_domain(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 253
+        && !raw
+            .chars()
+            .any(|c| c.is_whitespace() || crate::audit::is_unsafe_path_char(c))
+        && !raw.contains([':', '/', '\\', '?', '#', '@', '%'])
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+}
+
+fn is_real_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
 fn read_regular_bounded(path: &Path) -> Result<Option<String>, String> {
     use std::io::Read as _;
 
+    if path.as_os_str().is_empty()
+        || path
+            .to_string_lossy()
+            .chars()
+            .any(crate::audit::is_unsafe_path_char)
+    {
+        return Err("Refusing empty or unsafe path".to_owned());
+    }
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1137,14 +1164,26 @@ fn map_antigravity_settings_json(
         .or_else(|| val.get("active_model"))
         .and_then(serde_json::Value::as_str)
     {
-        req.active_model = Some(m.trim().to_owned());
+        let trimmed = m.trim();
+        if trimmed.len() > 128 || trimmed.chars().any(crate::audit::is_unsafe_path_char) {
+            return Err("Invalid active_model in Antigravity settings JSON".to_owned());
+        }
+        if !trimmed.is_empty() {
+            req.active_model = Some(trimmed.to_owned());
+        }
     }
     if let Some(t) = val
         .get("thinkingLevel")
         .or_else(|| val.get("thinking_level"))
         .and_then(serde_json::Value::as_str)
     {
-        req.thinking_level = Some(t.trim().to_ascii_lowercase());
+        let trimmed = t.trim().to_ascii_lowercase();
+        if trimmed.len() > 32 || trimmed.chars().any(crate::audit::is_unsafe_path_char) {
+            return Err("Invalid thinking_level in Antigravity settings JSON".to_owned());
+        }
+        if !trimmed.is_empty() {
+            req.thinking_level = Some(trimmed);
+        }
     }
     if let Some(p) = val
         .get("toolExecutionPolicy")
@@ -1198,7 +1237,7 @@ fn map_antigravity_settings_json(
             .take(64)
             .filter_map(serde_json::Value::as_str)
             .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
+            .filter(|s| is_valid_imported_domain(s))
             .collect();
         if !domains.is_empty() {
             req.browser_allowlist = Some(domains);
@@ -1235,17 +1274,20 @@ pub fn cmd_import_antigravity(args: ImportAntigravityArgs) -> Result<(), String>
 
     let mut discovered_roots = Vec::new();
     let mut has_mcp_config = false;
-    for candidate in [".agents", ".agent", "_agents", "_agent"] {
-        let p = args.workspace.join(candidate);
-        if p.is_dir() {
-            discovered_roots.push(candidate.to_owned());
-            if p.join("mcp_config.json").is_file() {
-                has_mcp_config = true;
+    if is_real_dir(&args.workspace) {
+        for candidate in [".agents", ".agent", "_agents", "_agent"] {
+            let p = args.workspace.join(candidate);
+            if is_real_dir(&p) {
+                discovered_roots.push(candidate.to_owned());
+                if is_real_file(&p.join("mcp_config.json")) {
+                    has_mcp_config = true;
+                }
             }
         }
     }
-    let has_gemini_md = args.workspace.join("GEMINI.md").is_file();
-    if args.workspace.join("mcp_config.json").is_file() {
+    let has_gemini_md =
+        is_real_dir(&args.workspace) && is_real_file(&args.workspace.join("GEMINI.md"));
+    if is_real_dir(&args.workspace) && is_real_file(&args.workspace.join("mcp_config.json")) {
         has_mcp_config = true;
     }
 
@@ -1395,6 +1437,15 @@ mod tests {
         let trusted = map_antigravity_settings_json(raw, true)?;
         assert!(!trusted.project_scoped);
         assert!(trusted.trusted_workspace);
+
+        let bad_model = r#"{"model":"gemini\u001b[31m"}"#;
+        assert!(map_antigravity_settings_json(bad_model, true).is_err());
+
+        let dirty_domains =
+            r#"{"browserAllowlist":["https://evil.com","ok.dev","bad/path","a@b.com"]}"#;
+        let mapped = map_antigravity_settings_json(dirty_domains, true)?;
+        assert_eq!(mapped.browser_allowlist, Some(vec!["ok.dev".to_owned()]));
+        assert!(read_regular_bounded(Path::new("cfg\u{200B}.json")).is_err());
         Ok(())
     }
 
