@@ -57,6 +57,9 @@ impl PeerRegistry {
     /// Returns `Ok(())` iff `node_id` is registered and not revoked.
     pub fn check_active(&self, node_id: &[u8; 32]) -> Result<&PeerIdentity, CollabError> {
         let hex = hex_encode(node_id);
+        if node_id == &[0u8; 32] {
+            return Err(CollabError::SignatureInvalid { op_id_hex: hex });
+        }
         if self.revoked.contains(node_id) {
             return Err(CollabError::PeerRevoked { node_id_hex: hex });
         }
@@ -137,9 +140,16 @@ pub fn verify_cob_op(op: &CobOp, peers: &PeerRegistry) -> Result<(), CollabError
         .chars()
         .any(|c| c.is_control() || crate::is_invisible_format(c))
         || op.object_id.trim().is_empty()
+        || op.object_id.trim() != op.object_id
         || op.object_id.len() > MAX_COB_OBJECT_ID_BYTES
     {
         return Err(CollabError::Transport("invalid cob object_id".to_owned()));
+    }
+    if op.op_id == [0u8; 32]
+        || op.change_id == Some(ChangeId([0u8; 16]))
+        || op.parent_op_ids.contains(&[0u8; 32])
+    {
+        return Err(CollabError::SignatureInvalid { op_id_hex: op_hex });
     }
     if op.payload_cbor.len() > MAX_COB_PAYLOAD_BYTES {
         return Err(CollabError::CrdtRssBudgetExceeded {
@@ -274,7 +284,10 @@ impl CobStore for SignedCobStore {
         change_id: ChangeId,
         envelope: &VerificationEnvelope,
     ) -> Result<(), CollabError> {
-        if envelope.change_id != change_id {
+        if change_id == ChangeId([0u8; 16])
+            || envelope.envelope_id == [0u8; 16]
+            || envelope.change_id != change_id
+        {
             return Err(CollabError::SignatureInvalid {
                 op_id_hex: hex_encode(&envelope.envelope_id),
             });
@@ -307,5 +320,71 @@ impl CobStore for SignedCobStore {
         }
         badges.push(envelope.clone());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cob_rejects_zero_op_id_zero_parent_zero_change_id_and_untrimmed_object_id() {
+        let sk = SigningKey::from_bytes(&[0x55u8; 32]);
+        let mut peers = PeerRegistry::new();
+        peers.register(PeerIdentity {
+            node_id: sk.verifying_key().to_bytes(),
+            device_label: "dev".to_owned(),
+            surface: crate::CollabSurfaceKind::DesktopGui,
+            revoked: false,
+        });
+        assert!(peers.check_active(&[0u8; 32]).is_err());
+
+        let zero_op = sign_cob_op(
+            &sk,
+            CobKind::Plan,
+            "plan-1",
+            [0u8; 32],
+            Vec::new(),
+            None,
+            b"ok".to_vec(),
+            1,
+        );
+        assert!(verify_cob_op(&zero_op, &peers).is_err());
+
+        let zero_parent = sign_cob_op(
+            &sk,
+            CobKind::Plan,
+            "plan-1",
+            [0x01; 32],
+            vec![[0u8; 32]],
+            None,
+            b"ok".to_vec(),
+            1,
+        );
+        assert!(verify_cob_op(&zero_parent, &peers).is_err());
+
+        let zero_change = sign_cob_op(
+            &sk,
+            CobKind::Plan,
+            "plan-1",
+            [0x02; 32],
+            Vec::new(),
+            Some(ChangeId([0u8; 16])),
+            b"ok".to_vec(),
+            1,
+        );
+        assert!(verify_cob_op(&zero_change, &peers).is_err());
+
+        let padded_obj = sign_cob_op(
+            &sk,
+            CobKind::Plan,
+            " plan-1 ",
+            [0x03; 32],
+            Vec::new(),
+            None,
+            b"ok".to_vec(),
+            1,
+        );
+        assert!(verify_cob_op(&padded_obj, &peers).is_err());
     }
 }
