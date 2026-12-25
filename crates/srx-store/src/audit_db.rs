@@ -898,6 +898,10 @@ impl AuditStore {
 
     /// Idempotently appends one LLM `compute_receipts` row and returns its `seq`.
     pub fn append_compute_receipt(&self, row: &ComputeReceiptRow) -> Result<u64, KernelError> {
+        require_clean_text("target_id", &row.target_id)?;
+        let duration_i64 = checked_i64("duration_ms", row.duration_ms)?;
+        let llm_i64 = checked_i64("llm_ms", row.llm_ms)?;
+        let cost_i64 = checked_i64("cost_micro_usd", row.cost_micro_usd)?;
         let norm_ext = normalize_ext_jcs(&row.ext_jcs)?;
         let class = "llm";
         let target_kind = "engine";
@@ -974,9 +978,9 @@ impl AuditStore {
                     platform_os,
                     platform_arch,
                     row.input_digest.as_slice(),
-                    i64::try_from(row.duration_ms).unwrap_or(i64::MAX),
-                    i64::try_from(row.llm_ms).unwrap_or(i64::MAX),
-                    i64::try_from(row.cost_micro_usd).unwrap_or(i64::MAX),
+                    duration_i64,
+                    llm_i64,
+                    cost_i64,
                     norm_ext,
                     prev_hash.as_slice(),
                     row_hash.as_slice(),
@@ -3271,9 +3275,33 @@ mod finops_ext_tests {
             receipt_id: [30u8; 16],
             idempotency_key: [31u8; 16],
             ext_jcs: format!(r#"{{"pad":"{}"}}"#, "x".repeat(MAX_AUDIT_EXT_JCS_BYTES)),
-            ..valid_row
+            ..valid_row.clone()
         };
         assert!(audit.append_compute_receipt(&overflow_row).is_err());
+
+        // u64 values above i64::MAX must fail closed rather than clamping in SQL and breaking hash chain.
+        let bad_duration = ComputeReceiptRow {
+            receipt_id: [32u8; 16],
+            idempotency_key: [33u8; 16],
+            duration_ms: (i64::MAX as u64) + 1,
+            ..valid_row.clone()
+        };
+        assert!(audit.append_compute_receipt(&bad_duration).is_err());
+
+        let bad_target = ComputeReceiptRow {
+            receipt_id: [34u8; 16],
+            idempotency_key: [35u8; 16],
+            target_id: "bad\u{202E}target".into(),
+            ..valid_row
+        };
+        assert!(audit.append_compute_receipt(&bad_target).is_err());
+
+        // Chain remains intact after rejected rows.
+        assert!(
+            audit
+                .verify_table_chain(AuditTable::ComputeReceipts)
+                .is_ok()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
