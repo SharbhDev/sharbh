@@ -13,6 +13,7 @@ use srx_proto::{
     encode_handshake_msg, encode_worker_frame,
 };
 use std::collections::HashMap;
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,6 +36,24 @@ struct OutboundFrame {
     env: RpcEnvelope,
 }
 
+const fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 fn is_safe_env_dir(val: &std::ffi::OsStr) -> bool {
     if val.is_empty() {
         return false;
@@ -44,7 +63,11 @@ fn is_safe_env_dir(val: &std::ffi::OsStr) -> bool {
         return false;
     }
     let lossy = path.to_string_lossy();
-    if lossy.chars().any(char::is_control) {
+    if lossy != lossy.trim()
+        || lossy
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+    {
         return false;
     }
     !path.components().any(|c| matches!(c, Component::ParentDir))
@@ -57,9 +80,14 @@ fn validate_socket_path(path: &Path) -> Result<(), AgentError> {
         });
     }
     let lossy = path.to_string_lossy();
-    if lossy.chars().any(char::is_control) {
+    if lossy != lossy.trim()
+        || lossy
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+    {
         return Err(AgentError::TransportFailed {
-            detail: "worker socket path contains control characters".to_owned(),
+            detail: "worker socket path contains control, invisible, or padded whitespace"
+                .to_owned(),
         });
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -70,15 +98,57 @@ fn validate_socket_path(path: &Path) -> Result<(), AgentError> {
     Ok(())
 }
 
+fn sanitize_error_detail(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_ERROR_DETAIL_BYTES));
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if ch.is_control() || is_invisible_format(ch) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn truncate_detail(s: String) -> String {
-    if s.len() <= MAX_ERROR_DETAIL_BYTES {
-        return s;
+    let clean = sanitize_error_detail(&s);
+    if clean.len() <= MAX_ERROR_DETAIL_BYTES {
+        return clean;
     }
     let mut end = MAX_ERROR_DETAIL_BYTES;
-    while end > 0 && !s.is_char_boundary(end) {
+    while end > 0 && !clean.is_char_boundary(end) {
         end -= 1;
     }
-    let mut out = s[..end].to_owned();
+    let mut out = clean[..end].to_owned();
     out.push_str("...");
     out
 }
@@ -125,6 +195,29 @@ impl AgentIpcClient {
     /// Connects to `sock_path`, completes the 3-step `SocketPlane::Worker` handshake, and starts I/O tasks.
     pub async fn connect(sock_path: PathBuf) -> Result<Self, AgentError> {
         validate_socket_path(&sock_path)?;
+        if let Some(parent) = sock_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let parent_meta =
+                std::fs::symlink_metadata(parent).map_err(|e| AgentError::TransportFailed {
+                    detail: truncate_detail(format!("stat {}: {e}", parent.display())),
+                })?;
+            if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+                return Err(AgentError::TransportFailed {
+                    detail: "worker socket parent directory must be a non-symlink directory"
+                        .to_owned(),
+                });
+            }
+        }
+        let sock_meta =
+            std::fs::symlink_metadata(&sock_path).map_err(|e| AgentError::TransportFailed {
+                detail: truncate_detail(format!("stat {}: {e}", sock_path.display())),
+            })?;
+        if sock_meta.file_type().is_symlink() || !sock_meta.file_type().is_socket() {
+            return Err(AgentError::TransportFailed {
+                detail: "worker socket path must be a non-symlink unix socket".to_owned(),
+            });
+        }
         let stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, UnixStream::connect(&sock_path))
             .await
             .map_err(|_| AgentError::TransportFailed {
@@ -165,9 +258,9 @@ impl AgentIpcClient {
                         ),
                     });
                 }
-                if sh.daemon_nonce == [0u8; 32] {
+                if sh.daemon_nonce == [0u8; 32] || sh.daemon_nonce == hello.client_nonce {
                     return Err(AgentError::TransportFailed {
-                        detail: "handshake rejected: zero daemon_nonce".to_owned(),
+                        detail: "handshake rejected: zero or reflected daemon_nonce".to_owned(),
                     });
                 }
                 sh.negotiated
@@ -660,4 +753,52 @@ fn fresh_nonce() -> [u8; 32] {
         out[0] = 1;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn env_dir_and_socket_path_reject_invisibles_and_padding() {
+        assert!(is_safe_env_dir(OsStr::new("/tmp/srx-state")));
+        assert!(!is_safe_env_dir(OsStr::new(" /tmp/srx-state")));
+        assert!(!is_safe_env_dir(OsStr::new("/tmp/srx\u{202E}state")));
+        assert!(!is_safe_env_dir(OsStr::new("/tmp/srx\u{E0001}state")));
+        assert!(validate_socket_path(Path::new("/tmp/worker.sock")).is_ok());
+        assert!(validate_socket_path(Path::new(" /tmp/worker.sock")).is_err());
+        assert!(validate_socket_path(Path::new("/tmp/worker\u{200B}.sock")).is_err());
+        assert!(validate_socket_path(Path::new("/tmp/worker\u{E0020}.sock")).is_err());
+    }
+
+    #[test]
+    fn truncate_detail_strips_ansi_controls_and_invisibles() {
+        let dirty = "\x1b[31merr\x1b[0m \x1b]0;title\x07ok\u{202E}\u{E0041}\x00!".to_owned();
+        assert_eq!(truncate_detail(dirty), "err ok!");
+    }
+
+    #[tokio::test]
+    async fn connect_rejects_regular_file_and_symlink_socket() -> Result<(), String> {
+        let base = std::env::temp_dir().join(format!(
+            "srx-agent-ipc-guard-{}-{}",
+            std::process::id(),
+            fresh_nonce()[0]
+        ));
+        std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+        let reg = base.join("not-a-sock");
+        std::fs::write(&reg, b"x").map_err(|e| e.to_string())?;
+        let link = base.join("link.sock");
+        std::os::unix::fs::symlink(&reg, &link).map_err(|e| e.to_string())?;
+
+        let reg_res = AgentIpcClient::connect(reg.clone()).await;
+        let link_res = AgentIpcClient::connect(link.clone()).await;
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_file(&reg);
+        let _ = std::fs::remove_dir(&base);
+
+        assert!(reg_res.is_err());
+        assert!(link_res.is_err());
+        Ok(())
+    }
 }
