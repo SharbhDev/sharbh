@@ -763,7 +763,7 @@ fn split_edge_segments(line: &str) -> Vec<(&'static str, &str)> {
                 }
                 _ => {}
             }
-            if bracket_depth == 0 {
+            if bracket_depth == 0 && matches!(b, b'-' | b'=') {
                 let tail = &line[i..];
                 let mut matched = false;
                 for sep in ["-.->", "==>", "-->", "---"] {
@@ -1011,7 +1011,10 @@ pub fn render_cas_dag_svg() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{compile_mermaid_layout, rects_overlap, render_ipc_topology_svg};
+    use super::{
+        MAX_MERMAID_EDGES, compile_mermaid_layout, rects_overlap, render_ipc_topology_svg,
+        sanitize_mermaid_block,
+    };
 
     #[test]
     fn mermaid_multiline_wrapping_avoids_truncation_and_overlap() {
@@ -1062,6 +1065,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mermaid_handles_multibyte_utf8_without_panicking_and_blocks_invisibles() {
+        let src = "flowchart LR\n  α_node[α — β] --> γ_node[γ → δ]\n  cl\u{200B}ick α_node \"javascript:alert(1)\"\n  A --> B\u{E0041}";
+        let cleaned = sanitize_mermaid_block(src).unwrap_or_default();
+        assert!(!cleaned.contains("javascript:"));
+        assert!(!cleaned.contains('\u{200B}'));
+        assert!(!cleaned.contains('\u{E0041}'));
+        let layout = compile_mermaid_layout(src);
+        assert!(layout.is_some());
+        if let Some((rects, svg)) = layout {
+            assert_eq!(rects.len(), 2);
+            assert!(svg.contains("α — β"));
+        }
+    }
+
+    #[test]
+    fn mermaid_rejects_quadratic_fanout_exceeding_edge_cap() {
+        let lhs = (0..60)
+            .map(|i| format!("L{i}"))
+            .collect::<Vec<_>>()
+            .join(" & ");
+        let rhs = (0..60)
+            .map(|i| format!("R{i}"))
+            .collect::<Vec<_>>()
+            .join(" & ");
+        const { assert!(60 * 60 > MAX_MERMAID_EDGES) };
+        let src = format!("flowchart LR\n  {lhs} --> {rhs}\n");
+        assert!(compile_mermaid_layout(&src).is_none());
     }
 
     #[test]
