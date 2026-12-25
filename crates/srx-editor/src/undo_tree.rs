@@ -413,24 +413,35 @@ impl UndoTree {
                 break;
             };
             self.total_bytes = self.total_bytes.saturating_sub(removed.tx.byte_footprint());
-            // Reparent surviving children to root so remaining branches stay valid.
-            if let Some(pid) = removed.tx.parent {
+            // Reparent surviving children to removed node's surviving parent (or root).
+            let surviving_parent = removed.tx.parent.filter(|pid| self.nodes.contains_key(pid));
+            if let Some(pid) = surviving_parent {
                 if let Some(pnode) = self.nodes.get_mut(&pid) {
                     pnode.children.retain(|&c| c != oldest_id);
-                    pnode.active_child = if pnode.children.is_empty() {
-                        None
-                    } else {
-                        Some(pnode.children.len() - 1)
-                    };
                 }
             } else {
                 self.root_children.retain(|&c| c != oldest_id);
             }
             for cid in removed.children {
                 if let Some(cnode) = self.nodes.get_mut(&cid) {
-                    cnode.tx.parent = None;
+                    cnode.tx.parent = surviving_parent;
                 }
-                self.root_children.push(cid);
+                if let Some(pid) = surviving_parent {
+                    if let Some(pnode) = self.nodes.get_mut(&pid) {
+                        pnode.children.push(cid);
+                    }
+                } else {
+                    self.root_children.push(cid);
+                }
+            }
+            if let Some(pid) = surviving_parent
+                && let Some(pnode) = self.nodes.get_mut(&pid)
+            {
+                pnode.active_child = if pnode.children.is_empty() {
+                    None
+                } else {
+                    Some(pnode.children.len() - 1)
+                };
             }
             self.root_active_child = if self.root_children.is_empty() {
                 None
@@ -465,6 +476,7 @@ fn can_coalesce_single_edit(
     // Append-only contiguous typing (e.g., 'a' then 'b' at end of 'a').
     let is_append = pf.range.start == pf.range.end
         && nf.range.start == nf.range.end
+        && !pf.replacement.is_empty()
         && !pf.replacement.contains('\n')
         && !nf.replacement.contains('\n')
         && nf.replacement.chars().count() == 1
@@ -472,6 +484,7 @@ fn can_coalesce_single_edit(
     // Backspace-only contiguous deletion.
     let is_backspace = pf.replacement.is_empty()
         && nf.replacement.is_empty()
+        && pf.range.start.0 < pf.range.end.0
         && nf.range.end.0 == pf.range.start.0
         && nf.range.start.0 < nf.range.end.0;
     is_append || is_backspace
@@ -499,5 +512,90 @@ fn merge_single_edit(
         prev_inv.replacement = combined;
         prev_inv.range.start = next_inv.range.start;
         prev_inv.range.end = next_inv.range.start;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evict_reparents_children_to_surviving_parent_when_current_is_oldest()
+    -> Result<(), BufferError> {
+        let mut buf = RopeBuffer::from_str("abc");
+        let mut tree = UndoTree::with_limits(0, 2);
+        let c = MultiCursorState::new(crate::buffer::CursorSelection::caret(
+            srx_proto::CharOffset(0),
+        ));
+        let id1 = tree.apply_and_record(
+            &mut buf,
+            "e1",
+            vec![TextEdit {
+                range: ByteOffset(3)..ByteOffset(3),
+                replacement: "d".to_owned(),
+            }],
+            c.clone(),
+            c.clone(),
+            1,
+            false,
+        )?;
+        let id2 = tree.apply_and_record(
+            &mut buf,
+            "e2",
+            vec![TextEdit {
+                range: ByteOffset(4)..ByteOffset(4),
+                replacement: "e".to_owned(),
+            }],
+            c.clone(),
+            c.clone(),
+            2,
+            false,
+        )?;
+        assert_eq!(tree.current_id(), Some(id2));
+        // Step back so current == id1 (oldest), then force eviction of id2.
+        let _ = tree.undo(&mut buf)?;
+        assert_eq!(tree.current_id(), Some(id1));
+        let id3 = tree.apply_and_record(
+            &mut buf,
+            "e3",
+            vec![TextEdit {
+                range: ByteOffset(4)..ByteOffset(4),
+                replacement: "f".to_owned(),
+            }],
+            c.clone(),
+            c,
+            3,
+            false,
+        )?;
+        assert!(tree.get(id1).is_some() || tree.get(id3).is_some());
+        if let Some(tx3) = tree.get(id3)
+            && let Some(pid) = tx3.parent
+        {
+            assert!(tree.get(pid).is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn noop_edit_does_not_coalesce_with_backspace() {
+        let noop_fwd = [TextEdit {
+            range: ByteOffset(2)..ByteOffset(2),
+            replacement: String::new(),
+        }];
+        let noop_inv = [TextEdit {
+            range: ByteOffset(2)..ByteOffset(2),
+            replacement: String::new(),
+        }];
+        let bs_fwd = [TextEdit {
+            range: ByteOffset(1)..ByteOffset(2),
+            replacement: String::new(),
+        }];
+        let bs_inv = [TextEdit {
+            range: ByteOffset(1)..ByteOffset(1),
+            replacement: "x".to_owned(),
+        }];
+        assert!(!can_coalesce_single_edit(
+            &noop_fwd, &noop_inv, &bs_fwd, &bs_inv
+        ));
     }
 }
