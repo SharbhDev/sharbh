@@ -113,8 +113,40 @@ impl CasStore for MemoryCasStore {
     }
 }
 
+const MAX_CHECKPOINT_PATH_BYTES: usize = 4_096;
+
+fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn is_valid_checkpoint_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_CHECKPOINT_PATH_BYTES
+        && path.trim() == path
+        && !path
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+        && !path.split(['/', '\\']).any(|seg| seg == "..")
+}
+
 /// Pre-image snapshot saved before a file edit turn (`/undo [turn_id]`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileTurnCheckpoint {
     pub turn_id: u64,
     pub path: String,
@@ -142,9 +174,10 @@ impl CheckpointLedger {
         pre_image_bytes: &[u8],
     ) -> Result<FileTurnCheckpoint, AgentError> {
         let path_str = path.into();
-        if path_str.trim().is_empty() || path_str.chars().any(char::is_control) {
+        if !is_valid_checkpoint_path(&path_str) {
             return Err(AgentError::PolicyDenied {
-                reason: "checkpoint path must be non-empty without control characters".to_owned(),
+                reason: "checkpoint path is invalid, traverses parent, or contains control/invisible characters"
+                    .to_owned(),
             });
         }
         let total: usize = self.entries.values().map(Vec::len).sum();
@@ -196,11 +229,19 @@ impl CheckpointLedger {
             .collect()
     }
 
-    /// Replaces ledger entries from a persisted checkpoint list.
+    /// Replaces ledger entries from a persisted checkpoint list, filtering invalid/excess entries.
     pub fn restore_checkpoints(&mut self, items: Vec<FileTurnCheckpoint>) {
         self.entries.clear();
+        let mut count = 0usize;
         for cp in items {
+            if count >= MAX_CHECKPOINT_ENTRIES {
+                break;
+            }
+            if !is_valid_checkpoint_path(&cp.path) || cp.pre_image_digest.0.0 == [0u8; 32] {
+                continue;
+            }
             self.entries.entry(cp.turn_id).or_default().push(cp);
+            count += 1;
         }
     }
 }
@@ -211,4 +252,49 @@ pub fn sha256_blob(bytes: &[u8]) -> BlobDigest {
     let mut out = [0u8; 32];
     out.copy_from_slice(&digest);
     BlobDigest(ContentDigest(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_ledger_rejects_traversal_invisibles_and_bounds_restore() {
+        let cas = MemoryCasStore::new();
+        let mut ledger = CheckpointLedger::new();
+        for bad in [
+            "../secret.rs",
+            "src\\..\\secret.rs",
+            " src/lib.rs",
+            "src/\u{202E}lib.rs",
+            "src/\u{E0041}lib.rs",
+        ] {
+            assert!(ledger.record(&cas, 1, bad, b"x").is_err());
+        }
+
+        let valid_digest = sha256_blob(b"ok");
+        let mut items = vec![
+            FileTurnCheckpoint {
+                turn_id: 1,
+                path: "../escape.rs".to_owned(),
+                pre_image_digest: valid_digest,
+            },
+            FileTurnCheckpoint {
+                turn_id: 1,
+                path: "src/zero.rs".to_owned(),
+                pre_image_digest: BlobDigest(ContentDigest([0u8; 32])),
+            },
+        ];
+        for i in 0..(MAX_CHECKPOINT_ENTRIES + 5) {
+            items.push(FileTurnCheckpoint {
+                turn_id: 2,
+                path: format!("src/f_{i}.rs"),
+                pre_image_digest: valid_digest,
+            });
+        }
+        ledger.restore_checkpoints(items);
+        let all = ledger.all_checkpoints();
+        assert_eq!(all.len(), MAX_CHECKPOINT_ENTRIES);
+        assert!(all.iter().all(|cp| cp.turn_id == 2));
+    }
 }
