@@ -86,6 +86,7 @@ pub fn compute_prompt_digest(raw_prompt: &str) -> Sha256Digest {
 /// Verifies a candidate proposal contains zero raw prompt keys, secrets, or invalid bounds.
 pub fn sanitize_proposal_for_admission(proposal: &CandidateProposal) -> Result<(), DreamError> {
     if proposal.candidate_id.trim().is_empty()
+        || proposal.candidate_id.trim() != proposal.candidate_id
         || proposal.candidate_id.len() > MAX_CANDIDATE_ID_BYTES
         || proposal
             .candidate_id
@@ -135,6 +136,7 @@ pub fn sanitize_proposal_for_admission(proposal: &CandidateProposal) -> Result<(
 
     for (key, value) in &proposal.metadata {
         if key.trim().is_empty()
+            || key.trim() != key
             || key.len() > MAX_METADATA_KEY_BYTES
             || key
                 .chars()
@@ -200,4 +202,38 @@ fn check_no_secret(
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_proposal() -> CandidateProposal {
+        CandidateProposal {
+            candidate_id: "cand-1".to_owned(),
+            round: 1,
+            tree_sha384: Sha384Digest([0x11; 48]),
+            diff_summary: "tighten bounds".to_owned(),
+            prompt_sha256: Sha256Digest([0x22; 32]),
+            tokens_consumed: 100,
+            wall_ms: 50,
+            score_milli: 750,
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn rejects_untrimmed_candidate_id_and_metadata_keys() {
+        let mut bad_id = valid_proposal();
+        bad_id.candidate_id = " cand-1".to_owned();
+        assert!(sanitize_proposal_for_admission(&bad_id).is_err());
+
+        let mut bad_key = valid_proposal();
+        bad_key
+            .metadata
+            .insert(" note ".to_owned(), "clean".to_owned());
+        assert!(sanitize_proposal_for_admission(&bad_key).is_err());
+
+        assert!(sanitize_proposal_for_admission(&valid_proposal()).is_ok());
+    }
 }
