@@ -473,8 +473,8 @@ impl DepotSigSigner for PqcCompsigSigner {
         let mut rand64 = [0u8; PQC_COMPSIG_SIGN_RAND_BYTES];
         let digest = blake3::hash(manifest_bytes);
         rand64[..32].copy_from_slice(digest.as_bytes());
-        let nonce = Uuid::now_v7();
-        rand64[32..48].copy_from_slice(nonce.as_bytes());
+        getrandom::fill(&mut rand64[32..])
+            .map_err(|e| SysError::Io(format!("OS CSPRNG failed for PQC signing nonce: {e}")))?;
         match self.sk.as_ref() {
             Some(sk) => compsig_sign(sk, manifest_bytes, PQC_BUNDLE_DOMAIN, &rand64)
                 .map_err(|e| SysError::Unsupported(e.to_string())),
@@ -806,9 +806,11 @@ fn is_invisible_or_control(c: char) -> bool {
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
                 | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FEFF}'
                 | '\u{FFA0}'
                 | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -896,7 +898,16 @@ fn ensure_regular_dir(path: &Path, mode_0700: bool, label: &str) -> Result<bool,
             false
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            fs::create_dir_all(path).map_err(|err| format!("create {label}: {err}"))?;
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            if mode_0700 {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder
+                .create(path)
+                .map_err(|err| format!("create {label}: {err}"))?;
             let meta = fs::symlink_metadata(path).map_err(|err| format!("stat {label}: {err}"))?;
             if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
                 return Err(format!(
@@ -3092,6 +3103,29 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unicode_tags_variation_selectors_and_creates_0700_dir() -> Result<(), String> {
+        assert!(!is_safe_id("bundle\u{E0001}"));
+        assert!(!is_safe_dest_filename("file\u{FE0F}.txt"));
+        assert!(validate_clean_path(Path::new("dir\u{E0020}/x"), "test").is_err());
+
+        let base = std::env::temp_dir().join(format!("srx-airgap-0700-{}", Uuid::now_v7()));
+        let sub = base.join("private");
+        assert!(ensure_regular_dir(&sub, true, "private")?);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&sub)
+                .map_err(|e| e.to_string())?
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        let _ = fs::remove_dir_all(&base);
         Ok(())
     }
 }
