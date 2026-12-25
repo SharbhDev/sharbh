@@ -93,9 +93,62 @@ pub enum SyncQueueEnqueueOutcome {
     IdempotentReplay,
 }
 
+fn strip_ansi_and_invisibles(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            }
+        }
+        if !crate::is_invisible_format(ch) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Validates boundedness, JSON syntax, secret hygiene, and state consistency for `entry`.
 pub fn validate_sync_queue_entry(entry: &SyncQueueEntry) -> Result<(), KernelError> {
+    if entry.queue_id == Uuid::nil()
+        || entry.idempotency_key.0 == [0u8; 16]
+        || entry.payload_digest.0 == [0u8; 32]
+    {
+        return Err(KernelError::Storage(
+            "sync_queue queue_id, idempotency_key, and payload_digest must not be all-zero"
+                .to_owned(),
+        ));
+    }
+    if entry.created_ns < 0 {
+        return Err(KernelError::Storage(
+            "sync_queue created_ns must be non-negative".to_owned(),
+        ));
+    }
     if entry.target_kind.trim().is_empty()
+        || entry.target_kind.trim() != entry.target_kind
         || entry.target_kind.len() > MAX_SYNC_QUEUE_TARGET_KIND_BYTES
         || entry
             .target_kind
@@ -103,7 +156,7 @@ pub fn validate_sync_queue_entry(entry: &SyncQueueEntry) -> Result<(), KernelErr
             .any(|c| c.is_control() || crate::is_invisible_format(c))
     {
         return Err(KernelError::Storage(
-            "sync_queue target_kind must be non-empty, <= 64 bytes, and free of control or invisible chars"
+            "sync_queue target_kind must be trimmed, non-empty, <= 64 bytes, and free of control or invisible chars"
                 .to_owned(),
         ));
     }
@@ -121,6 +174,29 @@ pub fn validate_sync_queue_entry(entry: &SyncQueueEntry) -> Result<(), KernelErr
         KernelError::Storage(format!("sync_queue payload_json is invalid JSON: {e}"))
     })?;
     let _ = crate::to_jcs(&parsed_val)?;
+    fn collect_json_strings(val: &serde_json::Value, out: &mut String) {
+        match val {
+            serde_json::Value::String(s) => {
+                out.push_str(s);
+                out.push(' ');
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    collect_json_strings(item, out);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (k, v) in map {
+                    out.push_str(k);
+                    out.push(' ');
+                    collect_json_strings(v, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut decoded_strings = String::new();
+    collect_json_strings(&parsed_val, &mut decoded_strings);
 
     let matcher = LinearSecretMatcher::new();
     let kind_clean: String = entry
@@ -135,19 +211,24 @@ pub fn validate_sync_queue_entry(entry: &SyncQueueEntry) -> Result<(), KernelErr
             "sync_queue target_kind rejected by secret matcher".to_owned(),
         ));
     }
-    let payload_clean: String = entry
-        .payload_json
-        .chars()
-        .filter(|c| !crate::is_invisible_format(*c))
-        .collect();
+    let payload_clean = strip_ansi_and_invisibles(&entry.payload_json);
+    let decoded_clean = strip_ansi_and_invisibles(&decoded_strings);
     let (_, payload_hits) = matcher.redact(&entry.payload_json);
     let (_, payload_clean_hits) = matcher.redact(&payload_clean);
-    if payload_hits > 0 || payload_clean_hits > 0 {
+    let (_, decoded_hits) = matcher.redact(&decoded_clean);
+    if payload_hits > 0 || payload_clean_hits > 0 || decoded_hits > 0 {
         return Err(KernelError::Storage(
             "sync_queue payload_json rejected by secret matcher".to_owned(),
         ));
     }
 
+    if let Some(synced) = entry.synced_ns
+        && synced < entry.created_ns
+    {
+        return Err(KernelError::Storage(
+            "sync_queue synced_ns must not precede created_ns".to_owned(),
+        ));
+    }
     match (entry.state, entry.synced_ns) {
         (SyncQueueState::Synced, None) => {
             return Err(KernelError::Storage(
@@ -293,5 +374,35 @@ mod tests {
         pending_with_ts.state = SyncQueueState::Pending;
         pending_with_ts.synced_ns = Some(2_000);
         assert!(validate_sync_queue_entry(&pending_with_ts).is_err());
+
+        let mut nil_id = valid_entry();
+        nil_id.queue_id = Uuid::nil();
+        assert!(validate_sync_queue_entry(&nil_id).is_err());
+
+        let mut zero_idem = valid_entry();
+        zero_idem.idempotency_key = IdempotencyKey([0u8; 16]);
+        assert!(validate_sync_queue_entry(&zero_idem).is_err());
+
+        let mut zero_digest = valid_entry();
+        zero_digest.payload_digest = ContentDigest([0u8; 32]);
+        assert!(validate_sync_queue_entry(&zero_digest).is_err());
+
+        let mut padded_kind = valid_entry();
+        padded_kind.target_kind = " IssueComment ".to_owned();
+        assert!(validate_sync_queue_entry(&padded_kind).is_err());
+
+        let mut neg_created = valid_entry();
+        neg_created.created_ns = -1;
+        assert!(validate_sync_queue_entry(&neg_created).is_err());
+
+        let mut inverted_ts = valid_entry();
+        inverted_ts.state = SyncQueueState::Synced;
+        inverted_ts.synced_ns = Some(999);
+        assert!(validate_sync_queue_entry(&inverted_ts).is_err());
+
+        let mut ansi_secret = valid_entry();
+        ansi_secret.payload_json =
+            r#"{"tok":"ghp_123456\u001b[31m7890abcdefghijklmnop"}"#.to_owned();
+        assert!(validate_sync_queue_entry(&ansi_secret).is_err());
     }
 }
