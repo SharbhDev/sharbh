@@ -1186,14 +1186,50 @@ fn has_unsafe_push_chars(text: &str) -> bool {
         c.is_control()
             || matches!(
                 c,
-                '\u{061C}'
-                    | '\u{200E}'
-                    | '\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{115F}'..='\u{1160}'
+                    | '\u{17B4}'..='\u{17B5}'
+                    | '\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{3164}'
                     | '\u{FEFF}'
+                    | '\u{FFA0}'
+                    | '\u{E0000}'..='\u{E007F}'
             )
     })
+}
+
+fn is_valid_push_plugin_id(id: &str) -> bool {
+    if id.is_empty()
+        || id.len() > 128
+        || id.contains("..")
+        || id.contains('\\')
+        || id.chars().any(char::is_whitespace)
+        || has_unsafe_push_chars(id)
+    {
+        return false;
+    }
+    let Some((org, name)) = id.split_once('/') else {
+        return false;
+    };
+    !org.is_empty() && !name.is_empty() && !name.contains('/')
+}
+
+fn is_valid_push_cas_digest(digest: &str) -> bool {
+    if digest.len() > 256 || has_unsafe_push_chars(digest) {
+        return false;
+    }
+    let Some(hex) = digest
+        .strip_prefix("blake3:")
+        .or_else(|| digest.strip_prefix("sha256:"))
+    else {
+        return false;
+    };
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn validate_plugin_push_card(card: &PluginPushApprovalCard) -> Result<(), ProtoError> {
@@ -1203,21 +1239,12 @@ fn validate_plugin_push_card(card: &PluginPushApprovalCard) -> Result<(), ProtoE
             "plugin push card requires non-zero request_id and positive expires_ns".to_string(),
         ));
     }
-    if card.plugin_id.is_empty()
-        || card.plugin_id.len() > 128
-        || !card.plugin_id.contains('/')
-        || card.plugin_id.contains("..")
-        || has_unsafe_push_chars(&card.plugin_id)
-    {
+    if !is_valid_push_plugin_id(&card.plugin_id) {
         return Err(ProtoError::Codec(
             "invalid plugin_id in push card".to_string(),
         ));
     }
-    if card.bundle_cas_digest.len() > 256
-        || (!card.bundle_cas_digest.starts_with("blake3:")
-            && !card.bundle_cas_digest.starts_with("sha256:"))
-        || has_unsafe_push_chars(&card.bundle_cas_digest)
-    {
+    if !is_valid_push_cas_digest(&card.bundle_cas_digest) {
         return Err(ProtoError::Codec(
             "invalid bundle_cas_digest in push card".to_string(),
         ));
@@ -1271,8 +1298,13 @@ pub fn decode_plugin_push_payload(bytes: &[u8]) -> Result<PluginPushApprovalCard
             cap: MAX_PLUGIN_PUSH_PAYLOAD_BYTES,
         });
     }
-    let card: PluginPushApprovalCard =
-        postcard::from_bytes(bytes).map_err(|e| ProtoError::Codec(e.to_string()))?;
+    let (card, trailing): (PluginPushApprovalCard, &[u8]) =
+        postcard::take_from_bytes(bytes).map_err(|e| ProtoError::Codec(e.to_string()))?;
+    if !trailing.is_empty() {
+        return Err(ProtoError::Codec(
+            "plugin push payload has trailing bytes".to_string(),
+        ));
+    }
     validate_plugin_push_card(&card)?;
     Ok(card)
 }
@@ -1430,5 +1462,56 @@ mod plugin_tests {
             let back: Result<UiEffectsYieldAck, _> = serde_json::from_str(&raw);
             assert_eq!(back.ok().as_ref(), Some(&ack));
         }
+    }
+
+    #[test]
+    fn plugin_push_card_rejects_malformed_id_digest_invisibles_and_trailing_bytes() {
+        let valid = PluginPushApprovalCard {
+            request_id: [1u8; 16],
+            plugin_id: "acme/lint".to_string(),
+            bundle_cas_digest: alloc::format!("blake3:{}", "ab".repeat(32)),
+            license_spdx: "Apache-2.0".to_string(),
+            trust_rank: TrustRank::VerifiedArtifact,
+            crl_state: PluginCrlState::Fresh,
+            bucket_summary: vec!["Files: read-only".to_string()],
+            expires_ns: 1_900_000_000_000_000_000,
+        };
+        let encoded = match encode_plugin_push_payload(&valid) {
+            Ok(b) => b,
+            Err(e) => panic!("valid card must encode: {e}"),
+        };
+        assert_eq!(
+            decode_plugin_push_payload(&encoded).ok(),
+            Some(valid.clone())
+        );
+
+        let mut with_trailing = encoded;
+        with_trailing.push(0xFF);
+        assert!(decode_plugin_push_payload(&with_trailing).is_err());
+
+        for bad_id in [
+            "/",
+            "/lint",
+            "acme/",
+            "a/b/c",
+            "acme\\lint",
+            "acme/l\u{E0061}int",
+        ] {
+            let mut bad = valid.clone();
+            bad.plugin_id = bad_id.to_string();
+            assert!(encode_plugin_push_payload(&bad).is_err());
+        }
+        for bad_digest in [
+            "blake3:",
+            "sha256:short",
+            &alloc::format!("blake3:{}", "zz".repeat(32)),
+        ] {
+            let mut bad = valid.clone();
+            bad.bundle_cas_digest = bad_digest.to_string();
+            assert!(encode_plugin_push_payload(&bad).is_err());
+        }
+        let mut with_filler = valid;
+        with_filler.bucket_summary = vec!["Files\u{034F}: ok".to_string()];
+        assert!(encode_plugin_push_payload(&with_filler).is_err());
     }
 }
