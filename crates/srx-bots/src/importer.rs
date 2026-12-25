@@ -58,6 +58,13 @@ pub struct ImportReport {
     pub secrets_scrubbed: u32,
 }
 
+fn is_forbidden_dir_segment(seg: &str) -> bool {
+    matches!(
+        seg.to_ascii_lowercase().as_str(),
+        ".git" | ".srx" | ".ssh" | ".aws" | ".gnupg" | ".gemini" | ".kube" | ".docker" | ".azure"
+    )
+}
+
 /// Validates a single import candidate path and contents against DB, key, and cookie rules.
 pub fn validate_import_file(path: &Path, bytes: &[u8]) -> Result<(), BotError> {
     let display = path.to_string_lossy().into_owned();
@@ -79,18 +86,7 @@ pub fn validate_import_file(path: &Path, bytes: &[u8]) -> Result<(), BotError> {
     }
     for comp in path.components() {
         let seg = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
-        if matches!(
-            seg.as_str(),
-            ".git"
-                | ".srx"
-                | ".ssh"
-                | ".aws"
-                | ".gnupg"
-                | ".gemini"
-                | ".kube"
-                | ".docker"
-                | ".azure"
-        ) {
+        if is_forbidden_dir_segment(&seg) {
             return Err(BotError::ForbiddenImportArtifact {
                 path: display,
                 reason: format!("forbidden sensitive directory segment '{seg}'"),
@@ -296,14 +292,26 @@ fn redact_bearer_tokens(input: &str) -> (String, u32) {
         let rest = &input[cursor..];
         let found = rest
             .as_bytes()
-            .windows(7)
-            .position(|w| w.eq_ignore_ascii_case(b"bearer "));
+            .windows(6)
+            .position(|w| w.eq_ignore_ascii_case(b"bearer"));
         let Some(rel) = found else {
             out.push_str(rest);
             break;
         };
         let abs = cursor + rel;
-        let tok_start = abs + 7;
+        let prev_ok =
+            abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+        let mut tok_start = abs + 6;
+        let mut saw_ws = false;
+        while tok_start < bytes.len() && matches!(bytes[tok_start], b' ' | b'\t') {
+            saw_ws = true;
+            tok_start += 1;
+        }
+        if !prev_ok || !saw_ws {
+            out.push_str(&input[cursor..abs + 6]);
+            cursor = abs + 6;
+            continue;
+        }
         let mut tok_end = tok_start;
         while tok_end < bytes.len()
             && (bytes[tok_end].is_ascii_alphanumeric()
@@ -323,7 +331,7 @@ fn redact_bearer_tokens(input: &str) -> (String, u32) {
     (out, count)
 }
 
-fn redact_secret_assignments(input: &str) -> (String, u32) {
+fn is_secret_assignment_key(norm_key: &str) -> bool {
     const KEYS: &[&str] = &[
         "api_key",
         "apikey",
@@ -346,6 +354,28 @@ fn redact_secret_assignments(input: &str) -> (String, u32) {
         "secret",
         "token",
     ];
+    const SUFFIXES: &[&str] = &[
+        "_api_key",
+        "_apikey",
+        "_bot_token",
+        "_auth_token",
+        "_session_token",
+        "_access_token",
+        "_refresh_token",
+        "_webhook_secret",
+        "_signing_secret",
+        "_client_secret",
+        "_private_key",
+        "_signing_key",
+        "_password",
+        "_passwd",
+        "_bearer_token",
+        "_secret_access_key",
+    ];
+    KEYS.contains(&norm_key) || SUFFIXES.iter().any(|s| norm_key.ends_with(s))
+}
+
+fn redact_secret_assignments(input: &str) -> (String, u32) {
     let mut out = String::with_capacity(input.len());
     let mut count = 0u32;
 
@@ -357,9 +387,16 @@ fn redact_secret_assignments(input: &str) -> (String, u32) {
         } else {
             line
         };
-        if let Some((lhs, rhs)) = body.split_once('=').or_else(|| body.split_once(':')) {
-            let sep_idx = lhs.len();
+        let first_sep = match (body.find('='), body.find(':')) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        if let Some(sep_idx) = first_sep {
+            let lhs = &body[..sep_idx];
             let sep = &body[sep_idx..sep_idx + 1];
+            let rhs = &body[sep_idx + 1..];
             let trimmed_lhs = lhs.trim();
             let without_export = if trimmed_lhs
                 .as_bytes()
@@ -376,7 +413,7 @@ fn redact_secret_assignments(input: &str) -> (String, u32) {
                 .replace('-', "_");
             let trimmed_rhs = rhs.trim();
             let clean_val = trimmed_rhs.trim_matches(|c| c == '"' || c == '\'' || c == ',');
-            if KEYS.contains(&norm_key.as_str())
+            if is_secret_assignment_key(&norm_key)
                 && !clean_val.is_empty()
                 && !clean_val.contains("[REDACTED:SRX]")
                 && !clean_val.starts_with('$')
@@ -586,6 +623,15 @@ fn walk_import_dir(
             continue;
         }
         if meta.file_type().is_dir() {
+            let dir_name = name.to_string_lossy();
+            if is_forbidden_dir_segment(&dir_name) {
+                push_refused(
+                    report,
+                    rel_str,
+                    format!("forbidden sensitive directory '{dir_name}'"),
+                )?;
+                continue;
+            }
             walk_import_dir(
                 src_root,
                 &next_rel,
@@ -648,5 +694,52 @@ mod utf8_scrub_tests {
         assert_eq!(count, 1);
         assert!(scrubbed.contains("éééé=supersecretvalue\n"));
         assert!(scrubbed.contains("EXPORT api_key= \"[REDACTED:SRX]\"\n"));
+    }
+
+    #[test]
+    fn scrub_bot_secrets_redacts_json_base64_values_tab_bearer_and_prefixed_keys() {
+        let matcher = LinearSecretMatcher::new();
+        let input = concat!(
+            "\"token\": \"dG9rZW4tc2VjcmV0LXZhbHVl==\",\n",
+            "api_key: foo=barbaz12345\n",
+            "OPENAI_API_KEY=\"sk-live-1234567890abcdef\"\n",
+            "auth = \"Bearer\t  eyJhbGciOiJIUzI1NiJ9.abcdef\"\n",
+        );
+        let (scrubbed, count) = scrub_bot_secrets(input, &matcher);
+        assert!(count >= 4, "expected >= 4 redactions, got {count}");
+        assert!(!scrubbed.contains("dG9rZW4tc2VjcmV0LXZhbHVl=="));
+        assert!(!scrubbed.contains("foo=barbaz12345"));
+        assert!(!scrubbed.contains("sk-live-1234567890abcdef"));
+        assert!(!scrubbed.contains("eyJhbGciOiJIUzI1NiJ9"));
+    }
+
+    #[test]
+    fn import_bot_dir_prunes_sensitive_directories_without_exhausting_file_budget() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id();
+        let root = std::env::temp_dir().join(format!("srx-bots-prune-{pid}-{nanos}"));
+        let src = root.join("src");
+        let dst = root.join("dst");
+        let git_objs = src.join(".git").join("objects");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&git_objs).unwrap_or_else(|e| panic!("mkdir .git: {e}"));
+        for i in 0..(MAX_IMPORT_FILES + 5) {
+            fs::write(git_objs.join(format!("obj-{i}")), b"blob")
+                .unwrap_or_else(|e| panic!("write obj: {e}"));
+        }
+        fs::write(src.join("SOUL.md"), "# Safe bot\n")
+            .unwrap_or_else(|e| panic!("write soul: {e}"));
+
+        let matcher = LinearSecretMatcher::new();
+        let report = import_bot_dir(ImportFormat::OpenClaw, &src, &dst, &matcher)
+            .unwrap_or_else(|e| panic!("import failed: {e}"));
+        assert_eq!(report.imported_files, vec!["SOUL.md".to_owned()]);
+        assert_eq!(report.refused_files.len(), 1);
+        assert_eq!(report.refused_files[0].rel_path, ".git");
+        assert!(!dst.join(".git").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }
