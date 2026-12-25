@@ -11,8 +11,13 @@ const SLIDE_H: i64 = 6_858_000; // 7.5 in * 914400 EMU
 const FIXED_TIMESTAMP: &str = "2026-12-23T00:00:00Z";
 
 pub fn build_pptx(loaded: &LoadedPitch) -> Result<Vec<u8>, PitchError> {
-    let mut zip = DeterministicZip::new();
     let count = loaded.deck.slides.len();
+    if count == 0 {
+        return Err(PitchError::InvalidSpec(
+            "cannot build PPTX from empty slide deck".to_owned(),
+        ));
+    }
+    let mut zip = DeterministicZip::new();
 
     zip.add_deflated("[Content_Types].xml", content_types_xml(count).into_bytes());
     zip.add_deflated("_rels/.rels", root_rels_xml().into_bytes());
@@ -347,7 +352,9 @@ fn render_slide_xml(loaded: &LoadedPitch, slide: &PitchSlide, num: usize, total:
 fn render_notes_xml(slide: &PitchSlide, narration: &str, num: usize) -> String {
     let mut refs = String::new();
     for r in &slide.diligence_refs {
-        let _ = writeln!(refs, "- {}: https://sharbh.dev{}", r.label, r.href);
+        if let Some(safe_href) = sanitize_diligence_href(&r.href) {
+            let _ = writeln!(refs, "- {}: https://sharbh.dev{safe_href}", r.label);
+        }
     }
     let body = format!("{narration}\n\nDiligence references:\n{refs}");
     format!(
@@ -375,12 +382,64 @@ fn render_notes_xml(slide: &PitchSlide, narration: &str, num: usize) -> String {
     )
 }
 
+fn sanitize_diligence_href(href: &str) -> Option<&str> {
+    let trimmed = href.trim();
+    if !trimmed.starts_with('/')
+        || trimmed.starts_with("//")
+        || trimmed.contains("..")
+        || trimmed.contains('\\')
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || is_xml_forbidden_or_invisible(c))
+    {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn is_xml_forbidden_or_invisible(ch: char) -> bool {
+    let code = ch as u32;
+    let xml10_illegal = (code <= 0x08)
+        || matches!(code, 0x0B | 0x0C | 0x7F | 0xFFFE | 0xFFFF)
+        || (0x0E..=0x1F).contains(&code)
+        || (0x80..=0x9F).contains(&code);
+    let invisible = matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    );
+    xml10_illegal || invisible
+}
+
 fn xml_escape(raw: &str) -> String {
-    raw.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if is_xml_forbidden_or_invisible(ch) {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 const SLIDE_MASTER_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -453,3 +512,23 @@ const THEME_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"
   </a:themeElements>
 </a:theme>
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xml_escape_strips_xml10_illegal_controls_and_invisibles() {
+        let raw = "A<B>&\"'\0\x07\x0B\x1F\u{202E}\u{E0001}\n\tC";
+        assert_eq!(xml_escape(raw), "A&lt;B&gt;&amp;&quot;&apos;\n\tC");
+    }
+
+    #[test]
+    fn sanitize_diligence_href_blocks_userinfo_and_scheme_relative_hijacks() {
+        assert_eq!(sanitize_diligence_href("/investors/"), Some("/investors/"));
+        assert_eq!(sanitize_diligence_href("@evil.com/x"), None);
+        assert_eq!(sanitize_diligence_href("//evil.com/x"), None);
+        assert_eq!(sanitize_diligence_href("/../etc/passwd"), None);
+        assert_eq!(sanitize_diligence_href("/ok\u{202E}bad"), None);
+    }
+}
