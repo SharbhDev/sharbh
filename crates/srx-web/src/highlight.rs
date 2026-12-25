@@ -37,8 +37,43 @@ enum Lang {
     Plain,
 }
 
+fn is_trojan_or_hidden_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    ) || (ch.is_control() && ch != '\t')
+}
+
+fn safe_html_escape(input: &str) -> String {
+    if !input.chars().any(is_trojan_or_hidden_char) {
+        return html_escape(input);
+    }
+    let mut scrubbed = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if is_trojan_or_hidden_char(ch) {
+            let code = ch as u32;
+            scrubbed.push_str(&format!("\\u{{{code:04X}}}"));
+        } else {
+            scrubbed.push(ch);
+        }
+    }
+    html_escape(&scrubbed)
+}
+
 fn detect_lang(rel_path: &str) -> Lang {
-    let lower = rel_path.to_ascii_lowercase();
+    let lower = rel_path.trim().to_ascii_lowercase();
     if lower.ends_with(".rs") {
         Lang::Rust
     } else if lower.ends_with(".sn") {
@@ -62,7 +97,7 @@ fn push_span(out: &mut String, cls: &str, text: &str) {
     out.push_str("<span class=\"");
     out.push_str(cls);
     out.push_str("\">");
-    out.push_str(&html_escape(text));
+    out.push_str(&safe_html_escape(text));
     out.push_str("</span>");
 }
 
@@ -184,6 +219,20 @@ fn consume_quoted(line: &str, mut i: usize, quote: u8) -> usize {
     i
 }
 
+fn consume_single_quoted_literal(line: &str, mut i: usize) -> usize {
+    let bytes = line.as_bytes();
+    i += 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+        i += ch_len;
+        if b == b'\'' {
+            break;
+        }
+    }
+    i
+}
+
 fn consume_number(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len() {
         let b = bytes[i];
@@ -202,7 +251,7 @@ fn highlight_rust_or_cedar(line: &str, is_cedar: bool) -> String {
     if !is_cedar && (trimmed.starts_with("#[") || trimmed.starts_with("#![")) {
         let mut out = String::with_capacity(line.len() + 32);
         let indent = line.len() - trimmed.len();
-        out.push_str(&html_escape(&line[..indent]));
+        out.push_str(&safe_html_escape(&line[..indent]));
         push_span(&mut out, "tok-prop", trimmed);
         return out;
     }
@@ -222,14 +271,18 @@ fn highlight_rust_or_cedar(line: &str, is_cedar: bool) -> String {
             continue;
         }
         if b == b'\'' && !is_cedar {
-            // Distinguish char literal `'a'` / `'\n'` from lifetime `'a`.
-            let rest = &bytes[i + 1..];
-            let char_len = if rest.first() == Some(&b'\\') && rest.get(2) == Some(&b'\'') {
-                Some(4)
-            } else if rest.get(1) == Some(&b'\'') {
-                Some(3)
+            // Distinguish char literal `'a'` / `'\n'` / `'é'` from lifetime `'a`.
+            let rest = &line[i + 1..];
+            let char_len = if let Some(after_esc) = rest.strip_prefix('\\') {
+                after_esc.chars().next().and_then(|c| {
+                    let next_idx = 1 + c.len_utf8();
+                    (rest.as_bytes().get(next_idx) == Some(&b'\'')).then_some(next_idx + 2)
+                })
             } else {
-                None
+                rest.chars().next().and_then(|c| {
+                    let next_idx = c.len_utf8();
+                    (rest.as_bytes().get(next_idx) == Some(&b'\'')).then_some(next_idx + 2)
+                })
             };
             if let Some(len) = char_len {
                 push_span(&mut out, "tok-str", &line[i..i + len]);
@@ -267,7 +320,7 @@ fn highlight_rust_or_cedar(line: &str, is_cedar: bool) -> String {
             } else if word.as_bytes().first().is_some_and(u8::is_ascii_uppercase) {
                 push_span(&mut out, "tok-ty", word);
             } else {
-                out.push_str(&html_escape(word));
+                out.push_str(&safe_html_escape(word));
             }
             continue;
         }
@@ -281,7 +334,7 @@ fn highlight_rust_or_cedar(line: &str, is_cedar: bool) -> String {
             continue;
         }
         let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
-        out.push_str(&html_escape(&line[i..i + ch_len]));
+        out.push_str(&safe_html_escape(&line[i..i + ch_len]));
         i += ch_len;
     }
     out
@@ -322,12 +375,12 @@ fn highlight_inline_values(line: &str, start_offset: usize, allow_single_quote: 
             if matches!(word, "true" | "false" | "null") {
                 push_span(&mut out, "tok-kw", word);
             } else {
-                out.push_str(&html_escape(word));
+                out.push_str(&safe_html_escape(word));
             }
             continue;
         }
         let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
-        out.push_str(&html_escape(&line[i..i + ch_len]));
+        out.push_str(&safe_html_escape(&line[i..i + ch_len]));
         i += ch_len;
     }
     out
@@ -336,7 +389,7 @@ fn highlight_inline_values(line: &str, start_offset: usize, allow_single_quote: 
 fn highlight_toml_yaml(line: &str) -> String {
     let trimmed = line.trim_start();
     let indent_len = line.len() - trimmed.len();
-    let indent = html_escape(&line[..indent_len]);
+    let indent = safe_html_escape(&line[..indent_len]);
     if trimmed.starts_with('#') {
         let mut out = indent;
         push_span(&mut out, "tok-cmt", trimmed);
@@ -364,9 +417,14 @@ fn highlight_toml_yaml(line: &str) -> String {
 fn find_unquoted_kv_sep(s: &str) -> Option<usize> {
     let bytes = s.as_bytes();
     let mut in_quote: Option<u8> = None;
+    let mut escaped = false;
     for (idx, &b) in bytes.iter().enumerate() {
         if let Some(q) = in_quote {
-            if b == q {
+            if escaped {
+                escaped = false;
+            } else if q == b'"' && b == b'\\' {
+                escaped = true;
+            } else if b == q {
                 in_quote = None;
             }
             continue;
@@ -431,7 +489,7 @@ fn highlight_json(line: &str) -> String {
             if matches!(word, "true" | "false" | "null") {
                 push_span(&mut out, "tok-kw", word);
             } else {
-                out.push_str(&html_escape(word));
+                out.push_str(&safe_html_escape(word));
             }
             continue;
         }
@@ -441,7 +499,7 @@ fn highlight_json(line: &str) -> String {
             continue;
         }
         let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
-        out.push_str(&html_escape(&line[i..i + ch_len]));
+        out.push_str(&safe_html_escape(&line[i..i + ch_len]));
         i += ch_len;
     }
     out
@@ -451,16 +509,16 @@ fn highlight_markdown(line: &str) -> String {
     let trimmed = line.trim_start();
     let indent_len = line.len() - trimmed.len();
     if trimmed.starts_with('#') {
-        let mut out = html_escape(&line[..indent_len]);
+        let mut out = safe_html_escape(&line[..indent_len]);
         push_span(&mut out, "tok-kw", trimmed);
         return out;
     }
     if trimmed.starts_with("```") {
-        let mut out = html_escape(&line[..indent_len]);
+        let mut out = safe_html_escape(&line[..indent_len]);
         push_span(&mut out, "tok-cmt", trimmed);
         return out;
     }
-    let mut out = html_escape(&line[..indent_len]);
+    let mut out = safe_html_escape(&line[..indent_len]);
     let mut rest = trimmed;
     if let Some(after) = rest
         .strip_prefix("- ")
@@ -497,11 +555,11 @@ fn highlight_markdown(line: &str) -> String {
                 push_span(&mut out, "tok-ty", &rest[start..i]);
                 continue;
             }
-            out.push_str(&html_escape(&rest[start..]));
+            out.push_str(&safe_html_escape(&rest[start..]));
             break;
         }
         let ch_len = rest[i..].chars().next().map_or(1, char::len_utf8);
-        out.push_str(&html_escape(&rest[i..i + ch_len]));
+        out.push_str(&safe_html_escape(&rest[i..i + ch_len]));
         i += ch_len;
     }
     out
@@ -518,7 +576,11 @@ fn highlight_shell(line: &str) -> String {
             break;
         }
         if b == b'"' || b == b'\'' {
-            let end = consume_quoted(line, i, b);
+            let end = if b == b'\'' {
+                consume_single_quoted_literal(line, i)
+            } else {
+                consume_quoted(line, i, b)
+            };
             push_span(&mut out, "tok-str", &line[i..end]);
             i = end;
             continue;
@@ -544,12 +606,12 @@ fn highlight_shell(line: &str) -> String {
             if is_shell_keyword(word) {
                 push_span(&mut out, "tok-kw", word);
             } else {
-                out.push_str(&html_escape(word));
+                out.push_str(&safe_html_escape(word));
             }
             continue;
         }
         let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
-        out.push_str(&html_escape(&line[i..i + ch_len]));
+        out.push_str(&safe_html_escape(&line[i..i + ch_len]));
         i += ch_len;
     }
     out
@@ -673,7 +735,7 @@ fn highlight_shulni(line: &str) -> String {
             {
                 push_span(&mut out, "tok-ty", word);
             } else {
-                out.push_str(&html_escape(word));
+                out.push_str(&safe_html_escape(word));
             }
             continue;
         }
@@ -687,7 +749,7 @@ fn highlight_shulni(line: &str) -> String {
             continue;
         }
         let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
-        out.push_str(&html_escape(&line[i..i + ch_len]));
+        out.push_str(&safe_html_escape(&line[i..i + ch_len]));
         i += ch_len;
     }
     out
@@ -696,7 +758,7 @@ fn highlight_shulni(line: &str) -> String {
 /// Highlights one source line as safe HTML-escaped `<span class="tok-*">` markup.
 pub fn highlight_line(rel_path: &str, line: &str) -> String {
     if line.len() > MAX_HIGHLIGHT_LINE_BYTES {
-        return html_escape(line);
+        return safe_html_escape(line);
     }
     match detect_lang(rel_path) {
         Lang::Rust => highlight_rust_or_cedar(line, false),
@@ -706,7 +768,7 @@ pub fn highlight_line(rel_path: &str, line: &str) -> String {
         Lang::Json => highlight_json(line),
         Lang::Markdown => highlight_markdown(line),
         Lang::Shell => highlight_shell(line),
-        Lang::Plain => html_escape(line),
+        Lang::Plain => safe_html_escape(line),
     }
 }
 
@@ -785,5 +847,24 @@ mod tests {
                 "missing escaped '>' for {path}: {out}"
             );
         }
+    }
+
+    #[test]
+    fn neutralizes_trojan_source_bidi_handles_escaped_kv_utf8_chars_and_shell_quotes() {
+        let bidi = highlight_line("src/lib.rs", "let x = \"\u{202E}ok\u{E0001}\";");
+        assert!(!bidi.contains('\u{202E}'));
+        assert!(!bidi.contains('\u{E0001}'));
+        assert!(bidi.contains("\\u{202E}"));
+
+        let kv = highlight_line("Cargo.toml", r#""a\"=b" = 42"#);
+        assert!(kv.contains(r#"<span class="tok-prop">&quot;a\&quot;=b&quot; </span>"#));
+        assert!(kv.contains("<span class=\"tok-num\">42</span>"));
+
+        let utf8_char = highlight_line("src/lib.rs", "let c = 'é';");
+        assert!(utf8_char.contains("<span class=\"tok-str\">&#39;é&#39;</span>"));
+
+        let sh = highlight_line("run.sh", r#"echo 'foo\' && export X=1"#);
+        assert!(sh.contains(r#"<span class="tok-str">&#39;foo\&#39;</span>"#));
+        assert!(sh.contains("<span class=\"tok-kw\">export</span>"));
     }
 }
