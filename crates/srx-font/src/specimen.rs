@@ -6,6 +6,40 @@ use std::fmt::Write as _;
 
 /// Generates an interactive, offline HTML specimen showcasing Normal, Mono, Strict Mono,
 /// Italic/BoldItalic, kerning, GSUB ligatures, Box Drawing, Powerline, and all 55 Sharbh PUA glyphs.
+fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn escape_css_single_quoted(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\5C "),
+            '\'' => out.push_str("\\27 "),
+            '"' => out.push_str("\\22 "),
+            '<' => out.push_str("\\3C "),
+            '>' => out.push_str("\\3E "),
+            '(' => out.push_str("\\28 "),
+            ')' => out.push_str("\\29 "),
+            '\n' | '\r' | '\0' => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 #[must_use]
 pub fn render_specimen_html(variants: &[BuiltVariant]) -> String {
     let mut out = String::from(
@@ -24,10 +58,11 @@ pub fn render_specimen_html(variants: &[BuiltVariant]) -> String {
         } else {
             "normal"
         };
+        let css_family = escape_css_single_quoted(v.spec.family);
+        let css_filename = escape_css_single_quoted(v.spec.filename);
         let _ = writeln!(
             out,
-            "@font-face {{ font-family: '{}'; src: url('./{}') format('truetype'); font-weight: {weight}; font-style: {style}; }}",
-            v.spec.family, v.spec.filename
+            "@font-face {{ font-family: '{css_family}'; src: url('./{css_filename}') format('truetype'); font-weight: {weight}; font-style: {style}; }}",
         );
     }
     out.push_str(
@@ -128,10 +163,10 @@ th, td { border-bottom: 1px solid #30363D; padding: 6px 8px; text-align: left; }
 "#,
     );
     for v in variants {
+        let html_filename = escape_html(v.spec.filename);
         let _ = writeln!(
             out,
-            "<tr><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            v.spec.filename,
+            "<tr><td class=\"mono\">{html_filename}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             v.audit.weight_class,
             v.audit.is_italic,
             v.audit.is_fixed_pitch,
@@ -149,4 +184,24 @@ th, td { border-bottom: 1px solid #30363D; padding: 6px 8px; text-align: left; }
     }
     out.push_str("</tbody></table>\n</section>\n</body>\n</html>\n");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::variants::{FONT_VARIANTS, build_variant};
+
+    #[test]
+    fn specimen_html_escapes_css_and_html_in_variant_metadata() -> Result<(), String> {
+        let mut variant = build_variant(FONT_VARIANTS[0])?;
+        variant.spec.family = "Bad'</style><script>alert(1)</script>";
+        variant.spec.filename = r#"evil')"><img src=x>.ttf"#;
+
+        let html = render_specimen_html(&[variant]);
+        assert!(!html.contains("<script>alert(1)</script>"));
+        assert!(!html.contains("<img src=x>"));
+        assert!(html.contains("&lt;img src=x&gt;.ttf"));
+        assert!(html.contains(r"Bad\27 \3C /style\3E "));
+        Ok(())
+    }
 }
