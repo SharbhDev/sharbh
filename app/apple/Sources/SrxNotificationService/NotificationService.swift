@@ -38,6 +38,11 @@ public enum SrxPushNotificationProcessor {
             return "Sharbh update available"
         }
         var frame = Data([5]) // MobileRequest::DecryptPushBox variant index
+        defer {
+            if !frame.isEmpty {
+                frame.resetBytes(in: 0..<frame.count)
+            }
+        }
         appendVarint(UInt64(sealedPayload.count), to: &frame)
         frame.append(sealedPayload)
         frame.append(recipientSecretKey)
@@ -48,18 +53,21 @@ public enum SrxPushNotificationProcessor {
 
         let bridge = SrxMobileBridge()
         defer { bridge.close() }
-        guard let resp = try? bridge.sendFrame(frame), resp.count >= 3, resp[0] == 5 else {
+        guard let resp = try? bridge.sendFrame(frame), resp.count >= 3, resp[resp.startIndex] == 5 else {
             return "Protected Sharbh action awaiting review"
         }
         // Skip variant byte (1) + kind byte (1), decode length-prefixed UTF-8 safe_preview after bytes varint.
         var cursor = 2
-        _ = readVarint(from: resp, cursor: &cursor)
-        guard let previewLen = readVarint(from: resp, cursor: &cursor),
-              cursor + Int(previewLen) <= resp.count
+        guard readVarint(from: resp, cursor: &cursor) != nil,
+              let previewLen = readVarint(from: resp, cursor: &cursor),
+              let previewCount = Int(exactly: previewLen),
+              previewCount >= 0,
+              previewCount <= resp.count - cursor
         else {
             return "Protected Sharbh action awaiting review"
         }
-        let slice = resp[cursor..<(cursor + Int(previewLen))]
+        let start = resp.startIndex + cursor
+        let slice = resp[start..<(start + previewCount)]
         let text = String(decoding: slice, as: UTF8.self)
         return text.isEmpty ? "Protected Sharbh action awaiting review" : text
     }
@@ -79,6 +87,9 @@ public enum SrxPushNotificationProcessor {
         while cursor < data.count && shift < 64 {
             let byte = data[data.startIndex + cursor]
             cursor += 1
+            if shift == 63 && (byte & 0x7F) > 1 {
+                return nil
+            }
             result |= UInt64(byte & 0x7F) << shift
             if (byte & 0x80) == 0 {
                 return result
