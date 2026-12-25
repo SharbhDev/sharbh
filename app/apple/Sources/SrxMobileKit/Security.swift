@@ -38,24 +38,45 @@ public final class SrxKeychainStore: Sendable {
 
     /// Stores a gateway token strictly in Keychain (`WhenUnlockedThisDeviceOnly`).
     public func storeToken(account: String, token: String) throws {
-        let encoded = Data(token.utf8)
+        guard !account.isEmpty else {
+            throw SrxSecurityError.keychainStatus(errSecParam)
+        }
+        var encoded = Data(token.utf8)
+        defer {
+            if !encoded.isEmpty {
+                encoded.resetBytes(in: 0..<encoded.count)
+            }
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        SecItemDelete(query as CFDictionary)
+        let updateAttrs: [String: Any] = [
+            kSecValueData as String: encoded,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, updateAttrs as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return
+        }
+        guard updateStatus == errSecItemNotFound else {
+            throw SrxSecurityError.keychainStatus(updateStatus)
+        }
         var attributes = query
         attributes[kSecValueData as String] = encoded
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let status = SecItemAdd(attributes as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw SrxSecurityError.keychainStatus(status)
+        let addStatus = SecItemAdd(attributes as CFDictionary, nil)
+        guard addStatus == errSecSuccess else {
+            throw SrxSecurityError.keychainStatus(addStatus)
         }
     }
 
     /// Reads a gateway token from Keychain, or returns `nil` when missing.
     public func readToken(account: String) throws -> String? {
+        guard !account.isEmpty else {
+            throw SrxSecurityError.keychainStatus(errSecParam)
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -68,14 +89,22 @@ public final class SrxKeychainStore: Sendable {
         if status == errSecItemNotFound {
             return nil
         }
-        guard status == errSecSuccess, let data = result as? Data else {
+        guard status == errSecSuccess, var data = result as? Data else {
             throw SrxSecurityError.keychainStatus(status)
+        }
+        defer {
+            if !data.isEmpty {
+                data.resetBytes(in: 0..<data.count)
+            }
         }
         return String(data: data, encoding: .utf8)
     }
 
     /// Removes a stored gateway token from Keychain.
     public func deleteToken(account: String) throws {
+        guard !account.isEmpty else {
+            throw SrxSecurityError.keychainStatus(errSecParam)
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -144,7 +173,10 @@ public final class SrxKeychainStore: Sendable {
             kSecReturnRef as String: true,
         ]
         var existing: AnyObject?
-        if SecItemCopyMatching(query as CFDictionary, &existing) == errSecSuccess, let key = existing {
+        if SecItemCopyMatching(query as CFDictionary, &existing) == errSecSuccess,
+           let key = existing,
+           CFGetTypeID(key) == SecKeyGetTypeID()
+        {
             return key as! SecKey
         }
 
@@ -169,6 +201,7 @@ public final class SrxKeychainStore: Sendable {
         ]
         var cfError: Unmanaged<CFError>?
         guard let created = SecKeyCreateRandomKey(attrs as CFDictionary, &cfError) else {
+            _ = cfError?.takeRetainedValue()
             throw SrxSecurityError.secureEnclaveUnsupported
         }
         return created
