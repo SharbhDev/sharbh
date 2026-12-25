@@ -63,6 +63,7 @@ fn is_unsafe_char(c: char) -> bool {
                 | '\u{202A}'..='\u{202E}'
                 | '\u{2060}'..='\u{2069}'
                 | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -145,7 +146,8 @@ pub fn reject_precompiled_lockfile_artifact(
     path_or_name: &str,
     bytes: &[u8],
 ) -> Result<(), WasmError> {
-    if path_or_name.is_empty()
+    if path_or_name.trim().is_empty()
+        || path_or_name != path_or_name.trim()
         || path_or_name.len() > MAX_LOCKFILE_NAME_BYTES
         || path_or_name.chars().any(is_unsafe_char)
         || Path::new(path_or_name)
@@ -183,11 +185,14 @@ pub fn write_ephemeral_cwasm_cache(
             "cwasm entry size {entry_len} outside 1..={MAX_CWASM_ENTRY_BYTES}"
         )));
     }
+    let cache_dir_str = cache_dir.to_string_lossy();
     if cache_dir.as_os_str().is_empty()
+        || cache_dir_str.trim().is_empty()
+        || cache_dir_str != cache_dir_str.trim()
         || cache_dir
             .components()
             .any(|c| matches!(c, Component::ParentDir))
-        || cache_dir.to_string_lossy().chars().any(is_unsafe_char)
+        || cache_dir_str.chars().any(is_unsafe_char)
     {
         return Err(WasmError::InvalidModule(
             "cwasm cache dir is empty, traverses '..', or contains unsafe chars".to_owned(),
@@ -629,6 +634,13 @@ mod tests {
             write_ephemeral_cwasm_cache(Path::new("/tmp/bad\u{200b}dir"), &base_key, &cwasm)
                 .is_err()
         );
+        assert!(
+            write_ephemeral_cwasm_cache(Path::new("/tmp/bad\u{E0041}dir"), &base_key, &cwasm)
+                .is_err()
+        );
+        assert!(write_ephemeral_cwasm_cache(Path::new(" /tmp/padded"), &base_key, &cwasm).is_err());
+        assert!(reject_precompiled_lockfile_artifact(" plugin.wasm", &wasm).is_err());
+        assert!(reject_precompiled_lockfile_artifact("plugin\u{E0041}.wasm", &wasm).is_err());
 
         let base = std::env::temp_dir().join(format!("srx-cwasm-hardening-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
