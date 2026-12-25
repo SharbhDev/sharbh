@@ -23,7 +23,7 @@ use srx_proto::{
     WorktreePrDraftReq, WorktreePrDraftResp, WorktreePushReq, WorktreePushResp, WorktreeRecord,
     WorktreeRemoveReq, WorktreeStatusReq, WorktreeStatusResp,
 };
-use std::path::PathBuf;
+use std::path::{Component, PathBuf};
 
 #[derive(Debug, Subcommand)]
 pub enum WorktreeAction {
@@ -453,7 +453,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let rec: WorktreeRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -475,7 +475,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             )
         }
         WorktreeAction::List { state_dir, json } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let items: Vec<WorktreeRecord> =
                 rpc_call_empty(&dir, SocketPlane::Client, CMD_WORKTREE_LIST)?;
             let human = items
@@ -506,7 +506,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let st: WorktreeStatusResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -532,7 +532,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             json,
         } => {
             let card_state = parse_card_state(&state)?;
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let rec: WorktreeRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -551,7 +551,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let val: serde_json::Value = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -569,7 +569,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let resp: WorktreeDiffResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -593,7 +593,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let resp: WorktreeCommitResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -621,7 +621,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let resp: WorktreePushResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -646,7 +646,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let resp: WorktreePrDraftResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -675,7 +675,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let rec: RunRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -693,7 +693,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             )
         }
         RunAction::List { state_dir, json } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let items: Vec<RunRecord> = rpc_call_empty(&dir, SocketPlane::Client, CMD_RUN_LIST)?;
             let human = items
                 .iter()
@@ -721,7 +721,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let rec: RunRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -735,7 +735,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let rec: RunRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -764,7 +764,7 @@ pub fn cmd_task(action: TaskAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let rec: TaskRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -789,7 +789,7 @@ pub fn cmd_task(action: TaskAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let rec: TaskRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -811,7 +811,7 @@ pub fn cmd_task(action: TaskAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let items: Vec<TaskRecord> = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -848,7 +848,7 @@ pub fn cmd_worker(action: WorkerAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let rec: DispatchRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -879,7 +879,7 @@ pub fn cmd_worker(action: WorkerAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let rec: DispatchRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -910,7 +910,7 @@ pub fn cmd_inbox(action: InboxAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let msg: MailboxMessage = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -935,7 +935,7 @@ pub fn cmd_inbox(action: InboxAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let msgs: Vec<MailboxMessage> = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -974,7 +974,7 @@ pub fn cmd_gate(action: GateAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let rec: GateRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -996,7 +996,7 @@ pub fn cmd_gate(action: GateAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let resp: GateResolveResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1024,7 +1024,7 @@ pub fn cmd_gate(action: GateAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let items: Vec<GateRecord> = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1059,7 +1059,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let info: LiveSessionInfo = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1080,7 +1080,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             )
         }
         SessionAction::List { state_dir, json } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let items: Vec<LiveSessionInfo> =
                 rpc_call_empty(&dir, SocketPlane::Client, CMD_SESSION_LIST)?;
             let human = items
@@ -1109,7 +1109,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let val: serde_json::Value = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1127,7 +1127,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let resp: SessionReadResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1145,7 +1145,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let val: serde_json::Value = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1162,7 +1162,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
 pub fn cmd_approval(action: ApprovalAction) -> Result<(), String> {
     match action {
         ApprovalAction::List { state_dir, json } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let items: Vec<PendingApprovalRecord> =
                 rpc_call_empty(&dir, SocketPlane::Client, CMD_APPROVAL_LIST)?;
             let human = items
@@ -1192,7 +1192,7 @@ pub fn cmd_approval(action: ApprovalAction) -> Result<(), String> {
             if allow == deny {
                 return Err("pass exactly one of --allow or --deny".to_owned());
             }
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let rec: PendingApprovalRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1225,7 +1225,7 @@ pub fn cmd_pair(action: PairAction) -> Result<(), String> {
         } => {
             let mesh_flags =
                 crate::mesh::parse_pair_mesh_flags(trust.as_deref(), capabilities.as_deref())?;
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let rec: PairedDeviceRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1233,9 +1233,7 @@ pub fn cmd_pair(action: PairAction) -> Result<(), String> {
                 &PairCreateReq { surface, ttl_secs },
             )?;
             if let Some((trust_tier, allow_compute, allow_infer)) = mesh_flags {
-                let device_id = uuid::Uuid::parse_str(&rec.id)
-                    .map(|u| *u.as_bytes())
-                    .unwrap_or([0u8; 16]);
+                let device_id = parse_pair_device_id(&rec.id)?;
                 let _resp: serde_json::Value = rpc_call(
                     &dir,
                     SocketPlane::Client,
@@ -1259,7 +1257,7 @@ pub fn cmd_pair(action: PairAction) -> Result<(), String> {
             )
         }
         PairAction::List { state_dir, json } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let items: Vec<PairedDeviceRecord> =
                 rpc_call_empty(&dir, SocketPlane::Client, CMD_PAIR_LIST)?;
             let human = items
@@ -1287,7 +1285,7 @@ pub fn cmd_pair(action: PairAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let val: serde_json::Value = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1305,7 +1303,7 @@ pub fn cmd_pair(action: PairAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let dir = resolve_state_dir(state_dir)?;
             let rec: PairedDeviceRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1354,5 +1352,57 @@ fn parse_task_status(raw: &str) -> Result<OrchTaskStatus, String> {
         "failed" => Ok(OrchTaskStatus::Failed),
         "blocked" => Ok(OrchTaskStatus::Blocked),
         other => Err(format!("invalid task status '{other}'")),
+    }
+}
+
+fn is_unsafe_cli_char(ch: char) -> bool {
+    crate::audit::is_unsafe_path_char(ch) || matches!(ch, '\u{E0000}'..='\u{E007F}')
+}
+
+fn resolve_state_dir(state_dir: Option<PathBuf>) -> Result<PathBuf, String> {
+    let Some(dir) = state_dir else {
+        return Ok(default_state_dir());
+    };
+    if dir.as_os_str().is_empty()
+        || dir.components().any(|c| matches!(c, Component::ParentDir))
+        || dir.to_string_lossy().chars().any(is_unsafe_cli_char)
+    {
+        return Err(
+            "state_dir must be non-empty without '..' traversal or control/BiDi characters"
+                .to_owned(),
+        );
+    }
+    Ok(dir)
+}
+
+fn parse_pair_device_id(raw: &str) -> Result<[u8; 16], String> {
+    let parsed = uuid::Uuid::parse_str(raw.trim())
+        .map_err(|e| format!("daemon returned invalid paired device UUID '{raw}': {e}"))?;
+    let bytes = *parsed.as_bytes();
+    if bytes == [0u8; 16] {
+        return Err("daemon returned nil paired device UUID".to_owned());
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod orca_cli_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn parse_pair_device_id_rejects_malformed_and_nil_uuids() {
+        assert!(parse_pair_device_id("not-a-uuid").is_err());
+        assert!(parse_pair_device_id("00000000-0000-0000-0000-000000000000").is_err());
+        let ok = parse_pair_device_id("12345678-1234-5678-1234-567812345678");
+        assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn resolve_state_dir_rejects_empty_traversal_and_unsafe_chars() {
+        assert!(resolve_state_dir(Some(PathBuf::from(""))).is_err());
+        assert!(resolve_state_dir(Some(PathBuf::from("/tmp/../escape"))).is_err());
+        assert!(resolve_state_dir(Some(PathBuf::from("/tmp/bad\u{202E}dir"))).is_err());
+        assert!(resolve_state_dir(Some(PathBuf::from("/tmp/bad\u{E0001}dir"))).is_err());
+        assert!(resolve_state_dir(Some(PathBuf::from("/tmp/srx-state"))).is_ok());
     }
 }
