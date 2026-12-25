@@ -64,6 +64,36 @@ impl From<OnnxError> for VoiceError {
 
 const MAX_ATTRIBUTION_BYTES: usize = 1_024;
 
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn normalize_manifest_rel_path(raw: &str) -> Result<String, VoiceError> {
     if raw.is_empty()
         || raw.len() > 256
@@ -92,6 +122,11 @@ fn normalize_manifest_rel_path(raw: &str) -> Result<String, VoiceError> {
         if seg.ends_with('.') || seg.ends_with(' ') {
             return Err(VoiceError::InvalidInput {
                 detail: format!("trailing dot or space rejected in artifact rel_path '{raw}'"),
+            });
+        }
+        if is_windows_reserved_device_name(seg) {
+            return Err(VoiceError::InvalidInput {
+                detail: format!("Windows reserved device name rejected in rel_path '{raw}'"),
             });
         }
         parts.push(seg);
@@ -184,7 +219,8 @@ pub fn verify_voice_manifest(
                 detail: format!("artifact '{norm_path}' has all-zero SHA-256 digest"),
             });
         }
-        if !seen.insert(norm_path.clone()) {
+        let norm_key = norm_path.to_ascii_lowercase();
+        if !seen.insert(norm_key) {
             return Err(VoiceError::InvalidInput {
                 detail: format!("duplicate normalized artifact rel_path '{norm_path}'"),
             });
@@ -212,4 +248,26 @@ pub fn ensure_offline_audio_boundary(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_manifest_rel_path_rejects_windows_reserved_device_names() {
+        for bad in ["CON", "con.onnx", "models/NUL.json", "sub/COM1.bin", "lpt9"] {
+            assert!(
+                matches!(
+                    normalize_manifest_rel_path(bad),
+                    Err(VoiceError::InvalidInput { .. })
+                ),
+                "expected reserved device path {bad:?} to be rejected"
+            );
+        }
+        assert_eq!(
+            normalize_manifest_rel_path("models/console.onnx"),
+            Ok("models/console.onnx".to_owned())
+        );
+    }
 }
