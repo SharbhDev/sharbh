@@ -76,8 +76,93 @@ fn print_usage() {
     println!("  install-tools          Build and install srx tool binaries into ~/.local/bin");
 }
 
+const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
+
+fn sanitize_terminal_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_STDERR_SANITIZE_BYTES));
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    for next in chars.by_ref() {
+                        if !('\x20'..='\x2F').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}' => {}
+            _ => {
+                if c.is_control() && !matches!(c, '\n' | '\t') {
+                    continue;
+                }
+                if out.len().saturating_add(c.len_utf8()) > MAX_STDERR_SANITIZE_BYTES {
+                    break;
+                }
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|arg| arg.contains('\0')) {
+        return Err("CLI arguments must not contain NUL bytes.".to_owned());
+    }
     let Some(cmd) = args.first().map(String::as_str) else {
         print_usage();
         return Err("Missing command.".to_owned());
@@ -507,7 +592,10 @@ fn run_mesh(repo_root: &std::path::Path, args: &[String]) -> Result<(), String> 
                 ],
                 "build srx-llm",
             )?;
-            let mesh_bin = repo_root.join("target/debug/srx-mesh");
+            let mesh_bin = repo_root
+                .join("target")
+                .join("debug")
+                .join(format!("srx-mesh{}", env::consts::EXE_SUFFIX));
             let status = std::process::Command::new("cargo")
                 .current_dir(repo_root)
                 .env("SRX_MESH_BIN", mesh_bin)
@@ -644,10 +732,11 @@ fn capture_cargo_stdout(repo_root: &std::path::Path, args: &[&str]) -> Result<St
 }
 
 fn tree_contains_crate(tree: &str, name: &str) -> bool {
+    let target = name.replace('_', "-");
     tree.lines().any(|line| {
         let trimmed = line.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
         let pkg = trimmed.split_whitespace().next().unwrap_or("");
-        pkg == name
+        pkg.replace('_', "-") == target
     })
 }
 
@@ -655,7 +744,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("ERROR: {msg}");
+            eprintln!("ERROR: {}", sanitize_terminal_text(&msg));
             ExitCode::FAILURE
         }
     }
@@ -663,7 +752,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::drain_bounded_stream;
+    use super::{drain_bounded_stream, sanitize_terminal_text, tree_contains_crate};
 
     #[test]
     fn drain_bounded_stream_caps_output_and_flags_truncation() {
@@ -674,5 +763,16 @@ mod tests {
         let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"tree-overflow"), 4);
         assert_eq!(capped, b"tree");
         assert!(trunc_over);
+    }
+
+    #[test]
+    fn tree_contains_crate_normalizes_separators_and_sanitizer_strips_ansi_and_invisibles() {
+        let sample = "├── openssl_sys v0.9.104\n└── native-tls v0.2.12\n";
+        assert!(tree_contains_crate(sample, "openssl-sys"));
+        assert!(tree_contains_crate(sample, "native_tls"));
+        assert!(!tree_contains_crate(sample, "tokio"));
+
+        let dirty = "fail\x1b[31m\x1b]0;title\x07\u{202E}\u{2028}\u{E0001}ok";
+        assert_eq!(sanitize_terminal_text(dirty), "failok");
     }
 }
