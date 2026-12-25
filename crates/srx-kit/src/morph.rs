@@ -42,6 +42,8 @@ pub const CRITICAL_PSI_BPS: u16 = 2_500;
 pub const ELEVATED_PSI_BPS: u16 = 500;
 /// Maximum retained `MorphTransitionRecord` entries drained into `SrxCapRing`.
 pub const MAX_MORPH_TRANSITION_RECORDS: usize = 10;
+/// Maximum retained active frame-time samples inside the sliding hysteresis window.
+pub const MAX_FRAME_SAMPLES: usize = 512;
 
 /// Immutable `{ min, max }` [`FidelityProfile`] span declared by a host binary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -442,18 +444,25 @@ impl MorphPolicyEngine {
 
     /// Records one active rendered frame duration in microseconds (ignore idle gaps).
     pub fn record_frame_time_us(&mut self, frame_us: u64, now_ms: u64) {
+        if self.samples.back().is_some_and(|(t, _)| now_ms < *t) {
+            self.samples.clear();
+        }
+        if self.samples.len() >= MAX_FRAME_SAMPLES {
+            self.samples.pop_front();
+        }
         self.samples.push_back((now_ms, frame_us));
         let cutoff = now_ms.saturating_sub(WINDOW_MS);
         while self.samples.front().is_some_and(|(t, _)| *t < cutoff) {
             self.samples.pop_front();
         }
-        let p95 = self.compute_percentile(95);
-        if self.ewma_p95_us == 0 {
-            self.ewma_p95_us = (EWMA_WEIGHT_BPS * p95) / 10_000;
+        let p95 = u128::from(self.compute_percentile(95));
+        let w = u128::from(EWMA_WEIGHT_BPS);
+        let next = if self.ewma_p95_us == 0 {
+            (w * p95) / 10_000
         } else {
-            self.ewma_p95_us =
-                (EWMA_WEIGHT_BPS * p95 + (10_000 - EWMA_WEIGHT_BPS) * self.ewma_p95_us) / 10_000;
-        }
+            (w * p95 + (10_000 - w) * u128::from(self.ewma_p95_us)) / 10_000
+        };
+        self.ewma_p95_us = u64::try_from(next).unwrap_or(u64::MAX);
     }
 
     fn compute_percentile(&self, pct: usize) -> u64 {
@@ -522,7 +531,7 @@ impl MorphPolicyEngine {
         pressure: &[ExternalPressureEvent],
         now_ms: u64,
     ) -> EffectIntent {
-        let latest_pressure = pressure.last().copied();
+        let latest_pressure = pressure.iter().copied().max_by_key(|p| p.seq);
         let avail_bytes = latest_pressure
             .map(|p| p.available_bytes)
             .or(snapshot.available_ram_bytes);
@@ -985,8 +994,8 @@ fn has_control_or_bidi(s: &str) -> bool {
                 '\u{00AD}'
                     | '\u{061C}'
                     | '\u{200B}'..='\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}'
                     | '\u{FEFF}'
                     | '\u{E0000}'..='\u{E007F}'
             )
@@ -1537,5 +1546,57 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod morph_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn frame_samples_stay_bounded_and_ewma_never_overflows() {
+        let mut engine =
+            MorphPolicyEngine::new(TierRange::new(FidelityProfile::Flat, FidelityProfile::Full));
+        for _ in 0..(MAX_FRAME_SAMPLES + 128) {
+            engine.record_frame_time_us(u64::MAX / 2, 1_000);
+        }
+        assert!(engine.samples.len() <= MAX_FRAME_SAMPLES);
+        assert!(engine.ewma_p95_us() > 0);
+
+        // Backward clock jump clears stale future samples instead of retaining unbounded entries.
+        engine.record_frame_time_us(4_000, 500);
+        assert_eq!(engine.samples.len(), 1);
+    }
+
+    #[test]
+    fn evaluate_selects_highest_seq_pressure_and_blocks_invisible_chars() {
+        let mut engine =
+            MorphPolicyEngine::new(TierRange::new(FidelityProfile::Flat, FidelityProfile::Full));
+        let snap = HostCapabilitySnapshot {
+            gpu_kind: GpuAdapterKind::Discrete,
+            power_source: PowerSource::Ac,
+            thermal_state: ThermalLevel::Nominal,
+            health: ProbeHealthMap::all_live(),
+            ..HostCapabilitySnapshot::default()
+        };
+        let slider = MorphSliderState::default();
+        let events = [
+            ExternalPressureEvent {
+                seq: 10,
+                psi_some_avg10_bps: CRITICAL_PSI_BPS,
+                available_bytes: 512 * 1024 * 1024,
+                llm_active: false,
+            },
+            ExternalPressureEvent {
+                seq: 2,
+                psi_some_avg10_bps: 0,
+                available_bytes: 32 * 1024 * 1024 * 1024,
+                llm_active: false,
+            },
+        ];
+        let intent = engine.evaluate(&snap, &slider, &events, 1_000);
+        assert_eq!(intent.profile, FidelityProfile::Flat);
+        assert!(SurfaceProfilePref::parse_loose("full\u{2060}").is_none());
+        assert!(SurfaceProfilePref::parse_loose("full\u{2028}").is_none());
     }
 }
