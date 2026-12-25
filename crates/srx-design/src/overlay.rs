@@ -14,6 +14,34 @@ pub const MAX_ALIGNMENT_SIBLINGS: usize = 4_096;
 /// Maximum column count permitted in a layout grid overlay.
 pub const MAX_GRID_COLUMNS: u16 = 64;
 
+const MAX_ELEMENT_ROLE_BYTES: usize = 64;
+const MAX_ELEMENT_NAME_BYTES: usize = 512;
+
+fn has_unsafe_overlay_chars(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{115F}'
+                    | '\u{1160}'
+                    | '\u{17B4}'
+                    | '\u{17B5}'
+                    | '\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{3164}'
+                    | '\u{FEFF}'
+                    | '\u{FFA0}'
+                    | '\u{FFF9}'..='\u{FFFB}'
+                    | '\u{E0000}'..='\u{E007F}'
+            )
+    })
+}
+
 /// Keyboard-accessible Design Mode overlay layers (`specs/surfaces.md` Section 6.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum OverlayMode {
@@ -280,6 +308,18 @@ impl DesignOverlayState {
     ) -> Result<(), DesignError> {
         let _ = parse_element_handle_index(&elem.handle)
             .map_err(|e| DesignError::InvalidElementHandle(e.to_string()))?;
+        if elem.role.is_empty()
+            || elem.role.len() > MAX_ELEMENT_ROLE_BYTES
+            || elem.role.trim() != elem.role
+            || has_unsafe_overlay_chars(&elem.role)
+            || elem.accessible_name.len() > MAX_ELEMENT_NAME_BYTES
+            || has_unsafe_overlay_chars(&elem.accessible_name)
+        {
+            return Err(DesignError::InvalidOverlayConfig(
+                "element role or accessible_name contains invalid characters or exceeds limit"
+                    .to_owned(),
+            ));
+        }
         if elem.frame_epoch != live_frame_epoch {
             return Err(DesignError::StaleElementEpoch {
                 expected: live_frame_epoch,
@@ -327,6 +367,9 @@ impl DesignOverlayState {
             )));
         }
         target.validate()?;
+        for sib in siblings {
+            sib.validate()?;
+        }
         if !self.is_mode_active(OverlayMode::Alignment) {
             return Ok(Vec::new());
         }
@@ -344,7 +387,6 @@ impl DesignOverlayState {
 
         let mut guides = Vec::new();
         for (idx, sib) in siblings.iter().enumerate() {
-            sib.validate()?;
             let sib_x = [sib.x, sib.center_x(), sib.right()];
             let sib_y = [sib.y, sib.middle_y(), sib.bottom()];
 
@@ -395,6 +437,11 @@ impl DesignOverlayState {
     ) -> Result<Option<DimensionReadout>, DesignError> {
         rect.validate()?;
         padding.validate()?;
+        if padding.top < 0.0 || padding.right < 0.0 || padding.bottom < 0.0 || padding.left < 0.0 {
+            return Err(DesignError::InvalidOverlayConfig(
+                "padding spacing values must be non-negative".to_owned(),
+            ));
+        }
         margin.validate()?;
         if !self.is_mode_active(OverlayMode::Dimensions) {
             return Ok(None);
@@ -527,5 +574,62 @@ mod tests {
         assert!((readout.outer_width - 108.0).abs() < f64::EPSILON);
         assert!((readout.outer_height - 44.0).abs() < f64::EPSILON);
         Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_element_metadata_negative_padding_and_bad_siblings() {
+        let mut state = DesignOverlayState::new();
+        let bad_role = ElementRef {
+            handle: "@e1".to_owned(),
+            frame_epoch: 1,
+            role: "button\x1b[31m".to_owned(),
+            accessible_name: "Save".to_owned(),
+        };
+        assert!(state.select_element(bad_role, 1).is_err());
+
+        let bad_name = ElementRef {
+            handle: "@e1".to_owned(),
+            frame_epoch: 1,
+            role: "button".to_owned(),
+            accessible_name: "Save\u{E0001}".to_owned(),
+        };
+        assert!(state.select_element(bad_name, 1).is_err());
+
+        let rect = BoxRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        let neg_pad = BoxSpacing {
+            top: -1.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        };
+        let zero = BoxSpacing {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        };
+        let _ = state.toggle_mode(OverlayMode::Dimensions);
+        assert!(
+            state
+                .compute_dimension_readout(&rect, &neg_pad, &zero)
+                .is_err()
+        );
+
+        let bad_sib = BoxRect {
+            x: 0.0,
+            y: 0.0,
+            width: f64::NAN,
+            height: 1.0,
+        };
+        assert!(
+            state
+                .compute_alignment_guides(&rect, &[bad_sib], 1.0)
+                .is_err()
+        );
     }
 }
