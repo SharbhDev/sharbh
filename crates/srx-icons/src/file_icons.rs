@@ -2859,6 +2859,22 @@ pub fn total_file_vector_bytes() -> usize {
     FILE_ICON_SPECS.iter().map(|spec| spec.vector.len()).sum()
 }
 
+const fn is_invisible_format_spoof(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200D}'
+            | '\u{2028}'..='\u{2029}'
+            | '\u{2060}'..='\u{2065}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
     let hb = haystack.as_bytes();
     let nb = needle.as_bytes();
@@ -3055,7 +3071,10 @@ pub fn resolve_file_icon(path: &str, is_dir: bool) -> ResolvedFileIcon {
             suspicious_name: false,
         };
     }
-    if path.chars().any(|c| c.is_control() || is_bidi_control(c)) {
+    if path
+        .chars()
+        .any(|c| c.is_control() || is_bidi_control(c) || is_invisible_format_spoof(c))
+    {
         return ResolvedFileIcon {
             icon: fallback,
             suspicious_name: true,
@@ -3185,5 +3204,45 @@ pub fn resolve_file_icon(path: &str, is_dir: bool) -> ResolvedFileIcon {
     ResolvedFileIcon {
         icon,
         suspicious_name: false,
+    }
+}
+
+#[cfg(test)]
+mod file_icon_spoof_tests {
+    use super::{FileIcon, resolve_file_icon};
+
+    #[test]
+    fn demotes_invisible_format_and_tag_characters_as_suspicious() {
+        let spoofed_files = [
+            ".env\u{200B}",
+            "id_rsa\u{FEFF}",
+            "cert.pem\u{00AD}",
+            "main\u{2028}.rs",
+            "main\u{2029}.rs",
+            "lib\u{2060}.rs",
+            "lib\u{206A}.rs",
+            "app\u{3164}.rs",
+            "deploy\u{E0001}.yml",
+        ];
+        for path in spoofed_files {
+            let resolved = resolve_file_icon(path, false);
+            assert_eq!(resolved.icon, FileIcon::Generic, "path={path:?}");
+            assert!(resolved.suspicious_name, "path={path:?}");
+        }
+
+        let dir = resolve_file_icon(".ssh\u{200B}", true);
+        assert_eq!(dir.icon, FileIcon::Folder);
+        assert!(dir.suspicious_name);
+    }
+
+    #[test]
+    fn preserves_clean_secret_and_source_icon_resolution() {
+        let env_file = resolve_file_icon(".env", false);
+        assert_eq!(env_file.icon, FileIcon::Env);
+        assert!(!env_file.suspicious_name);
+
+        let rs_file = resolve_file_icon("src/main.rs", false);
+        assert_eq!(rs_file.icon, FileIcon::Rust);
+        assert!(!rs_file.suspicious_name);
     }
 }
