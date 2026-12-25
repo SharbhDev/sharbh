@@ -16,6 +16,25 @@ use gpui::{
 use std::ops::Range;
 use std::path::Path;
 
+#[must_use]
+fn terminal_grid_for_bounds(width_px: f32, height_px: f32) -> (u16, u16) {
+    let cols = if width_px.is_finite() {
+        ((width_px - 20.0) / TERM_CELL_W_APPROX)
+            .floor()
+            .clamp(MIN_TERM_COLS as f32, MAX_TERM_COLS as f32) as u16
+    } else {
+        MIN_TERM_COLS as u16
+    };
+    let rows = if height_px.is_finite() {
+        ((height_px - 16.0) / TERM_LINE_H)
+            .floor()
+            .clamp(MIN_TERM_ROWS as f32, MAX_TERM_ROWS as f32) as u16
+    } else {
+        MIN_TERM_ROWS as u16
+    };
+    (cols, rows)
+}
+
 /// Renders the live interactive terminal pane with `StyledText` rows, selection, and resize.
 pub fn render_terminal_pane(
     view: &SharbhDesktopView,
@@ -343,14 +362,7 @@ pub fn render_terminal_pane(
         move |bounds, _, cx| {
             let w: f32 = bounds.size.width.into();
             let h: f32 = bounds.size.height.into();
-            let target_cols = ((w - 20.0) / TERM_CELL_W_APPROX)
-                .floor()
-                .clamp(MIN_TERM_COLS as f32, MAX_TERM_COLS as f32)
-                as u16;
-            let target_rows = ((h - 16.0) / TERM_LINE_H)
-                .floor()
-                .clamp(MIN_TERM_ROWS as f32, MAX_TERM_ROWS as f32)
-                as u16;
+            let (target_cols, target_rows) = terminal_grid_for_bounds(w, h);
             entity.update(cx, |this, _| {
                 this.last_term_bounds = Some(bounds);
                 if this.selected_session.is_some()
@@ -846,4 +858,34 @@ pub fn render_terminal_pane(
         .child(drawer_bar)
         .child(header)
         .child(viewport)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminal_grid_for_bounds;
+    use crate::terminal::{MAX_TERM_COLS, MAX_TERM_ROWS, MIN_TERM_COLS, MIN_TERM_ROWS};
+
+    #[test]
+    fn terminal_grid_for_bounds_guards_non_finite_and_clamps_range() {
+        let min_cols = MIN_TERM_COLS as u16;
+        let max_cols = MAX_TERM_COLS as u16;
+        let min_rows = MIN_TERM_ROWS as u16;
+        let max_rows = MAX_TERM_ROWS as u16;
+        assert_eq!(
+            terminal_grid_for_bounds(f32::NAN, f32::NAN),
+            (min_cols, min_rows)
+        );
+        assert_eq!(
+            terminal_grid_for_bounds(f32::INFINITY, f32::NEG_INFINITY),
+            (min_cols, min_rows)
+        );
+        assert_eq!(terminal_grid_for_bounds(-50.0, 0.0), (min_cols, min_rows));
+        assert_eq!(
+            terminal_grid_for_bounds(100_000.0, 100_000.0),
+            (max_cols, max_rows)
+        );
+        let (cols, rows) = terminal_grid_for_bounds(800.0, 556.0);
+        assert!((min_cols..=max_cols).contains(&cols));
+        assert!((min_rows..=max_rows).contains(&rows));
+    }
 }
