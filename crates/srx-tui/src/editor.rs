@@ -28,6 +28,102 @@ pub const TUI_SPLIT_MIN_COLS: u16 = 100;
 /// Maximum editable buffer size in `srx-tui` before entering read-only `LargeFileMode` (`4 MiB`).
 pub const TUI_MAX_EDITABLE_BYTES: u64 = 4 * 1024 * 1024;
 
+const MAX_HOT_EXIT_REL_PATH_BYTES: usize = 512;
+
+const fn is_invisible_or_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn is_safe_hot_exit_rel_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let has_drive_prefix = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    !path.is_empty()
+        && path.len() <= MAX_HOT_EXIT_REL_PATH_BYTES
+        && path.trim() == path
+        && !path.starts_with('/')
+        && !path.starts_with('\\')
+        && !has_drive_prefix
+        && !Path::new(path).is_absolute()
+        && !path.split(['/', '\\']).any(|seg| seg == "..")
+        && !path
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_bidi(c))
+}
+
+fn strip_ansi_and_invisibles(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for ch in chars.by_ref() {
+                        if ('@'..='~').contains(&ch) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') | Some('P') | Some('_') | Some('^') | Some('X') => {
+                    let is_osc = chars.peek() == Some(&']');
+                    let _ = chars.next();
+                    while let Some(ch) = chars.next() {
+                        if is_osc && ch == '\x07' {
+                            break;
+                        }
+                        if ch == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if is_invisible_or_bidi(c) {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn contains_secret_bytes(bytes: &[u8]) -> bool {
+    let matcher = LinearSecretMatcher::default();
+    if let ScrubStatus::SecretFound { .. } = matcher.scan(bytes) {
+        return true;
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        let normalized = strip_ansi_and_invisibles(text);
+        if let ScrubStatus::SecretFound { .. } = matcher.scan(normalized.as_bytes()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Headless-testable editor pane state embedded inside [`crate::TuiApp`].
 #[derive(Debug, Clone)]
 pub struct TuiEditorState {
@@ -307,9 +403,13 @@ impl TuiEditorState {
         if !self.dirty {
             return Ok(false);
         }
+        if !is_safe_hot_exit_rel_path(&self.rel_path) {
+            return Err(TuiError::EditorError {
+                detail: "unsafe hot-exit relative path".to_owned(),
+            });
+        }
         let bytes = self.session.buffer.to_bytes();
-        let matcher = LinearSecretMatcher::default();
-        if let ScrubStatus::SecretFound { .. } = matcher.scan(&bytes) {
+        if contains_secret_bytes(&bytes) {
             return Ok(false);
         }
         let mut base_blake3_hex = String::with_capacity(64);
@@ -354,11 +454,22 @@ impl TuiEditorState {
         let Some(entry) = manifest.entries.into_iter().next() else {
             return Ok(false);
         };
+        let restored_path = entry.path.unwrap_or(entry.doc_id);
+        if !is_safe_hot_exit_rel_path(&restored_path) {
+            return Err(TuiError::EditorError {
+                detail: "unsafe hot-exit relative path".to_owned(),
+            });
+        }
+        if contains_secret_bytes(&entry.delta_bytes) {
+            return Err(TuiError::EditorError {
+                detail: "hot-exit entry contains secret material".to_owned(),
+            });
+        }
         let buffer =
             RopeBuffer::from_bytes(&entry.delta_bytes).map_err(|e| TuiError::EditorError {
                 detail: format!("hot-exit UTF-8 failed: {e}"),
             })?;
-        self.rel_path = entry.path.unwrap_or(entry.doc_id);
+        self.rel_path = restored_path;
         self.session = EditorSession::new(
             buffer,
             TUI_MAX_EDITABLE_BYTES,
@@ -474,6 +585,45 @@ mod tests {
         };
         assert_eq!(rep.imported_count, 1);
         assert_eq!(rep.blocked_safety_chords.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_exit_blocks_ansi_and_invisible_split_secrets_and_unsafe_paths() {
+        let dir =
+            std::env::temp_dir().join(format!("srx-tui-hotexit-hardening-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut ansi_secret =
+            TuiEditorState::open_text("sec.txt", "ghp_\x1b[31m1234567890abcdefghijklmnop");
+        ansi_secret.dirty = true;
+        assert!(
+            !ansi_secret
+                .save_hot_exit(&dir, "/profile/tui", 1_700_000_000_010)
+                .unwrap_or(true)
+        );
+
+        let mut zwsp_secret =
+            TuiEditorState::open_text("sec.txt", "ghp_\u{200B}1234567890abcdefghijklmnop");
+        zwsp_secret.dirty = true;
+        assert!(
+            !zwsp_secret
+                .save_hot_exit(&dir, "/profile/tui", 1_700_000_000_011)
+                .unwrap_or(true)
+        );
+
+        let mut bad_path = TuiEditorState::open_text("../escape.txt", "hello");
+        bad_path.dirty = true;
+        assert!(
+            bad_path
+                .save_hot_exit(&dir, "/profile/tui", 1_700_000_000_012)
+                .is_err()
+        );
+
+        assert!(!is_safe_hot_exit_rel_path("/etc/passwd"));
+        assert!(!is_safe_hot_exit_rel_path("C:\\Windows\\win.ini"));
+        assert!(!is_safe_hot_exit_rel_path("a\u{202E}b.txt"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
