@@ -63,7 +63,12 @@ impl InlineImageStore {
         if len > self.config.image_storage_limit_bytes {
             return Err("image_exceeds_group_limit");
         }
-        while self.total_bytes.saturating_add(len) > self.config.image_storage_limit_bytes
+        let id = self.next_id;
+        let next_id = self.next_id.checked_add(1).ok_or("image_id_exhausted")?;
+        while self
+            .total_bytes
+            .checked_add(len)
+            .is_none_or(|total| total > self.config.image_storage_limit_bytes)
             || self.entries.len() >= MAX_STORED_IMAGES
         {
             if !self.config.evict_lru {
@@ -76,9 +81,11 @@ impl InlineImageStore {
                 break;
             }
         }
-        let id = self.next_id;
-        self.next_id = self.next_id.checked_add(1).ok_or("image_id_exhausted")?;
-        self.total_bytes = self.total_bytes.saturating_add(len);
+        self.next_id = next_id;
+        self.total_bytes = self
+            .total_bytes
+            .checked_add(len)
+            .ok_or("image_exceeds_group_limit")?;
         self.entries.push_back(StoredImage {
             id,
             protocol,
@@ -100,5 +107,30 @@ impl InlineImageStore {
     /// Returns `true` when the store holds no images.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn id_exhaustion_fails_without_evicting_existing_images() -> Result<(), &'static str> {
+        let mut store = InlineImageStore::new(ImageStorageConfig {
+            image_storage_limit_bytes: 16,
+            allow_osc1337_fallback: false,
+            evict_lru: true,
+        });
+        let _ = store.insert(InlineImageProtocol::KittyGraphics, vec![1u8; 10])?;
+        store.next_id = u64::MAX;
+
+        assert_eq!(
+            store.insert(InlineImageProtocol::KittyGraphics, vec![2u8; 10]),
+            Err("image_id_exhausted")
+        );
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.total_bytes(), 10);
+        assert_eq!(store.evicted_count, 0);
+        Ok(())
     }
 }
