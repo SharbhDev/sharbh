@@ -30,12 +30,42 @@ fn has_bad_text(s: &str, allow_newlines: bool) -> bool {
 }
 
 fn validate_label(field: &str, s: &str, max_len: usize) -> Result<(), CollabError> {
-    if s.trim().is_empty() || s.len() > max_len || has_bad_text(s, false) {
+    if s.is_empty() || s != s.trim() || s.len() > max_len || has_bad_text(s, false) {
         return Err(CollabError::Transport(format!(
-            "invalid {field} (length 1..={max_len}, no control/BiDi)"
+            "invalid {field} (length 1..={max_len}, no leading/trailing whitespace or control/BiDi)"
         )));
     }
     Ok(())
+}
+
+fn is_valid_port(port: &str) -> bool {
+    !port.is_empty()
+        && port.len() <= 5
+        && !port.starts_with('0')
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|p| p > 0)
+}
+
+fn is_valid_dns_or_ipv4_host(host_raw: &str) -> bool {
+    if host_raw.is_empty() || host_raw.ends_with("..") {
+        return false;
+    }
+    let host = host_raw.strip_suffix('.').unwrap_or(host_raw);
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
 }
 
 /// Rejects external Zed Cloud relay URLs (`zed.dev` / `zed.industries`) under clean-room rules.
@@ -85,7 +115,7 @@ pub fn reject_zed_cloud_endpoint(url: &str) -> Result<(), CollabError> {
                     "malformed IPv6 collaboration endpoint authority".to_owned(),
                 ));
             };
-            if port.is_empty() || !port.parse::<u16>().is_ok_and(|p| p > 0) {
+            if !is_valid_port(port) {
                 return Err(CollabError::Transport(
                     "invalid collaboration endpoint port".to_owned(),
                 ));
@@ -93,13 +123,14 @@ pub fn reject_zed_cloud_endpoint(url: &str) -> Result<(), CollabError> {
         }
         v6
     } else {
-        match authority.split_once(':') {
+        if authority.contains('[') || authority.contains(']') {
+            return Err(CollabError::Transport(
+                "malformed bracket in collaboration endpoint authority".to_owned(),
+            ));
+        }
+        let h = match authority.split_once(':') {
             Some((h, port)) => {
-                if h.is_empty()
-                    || port.contains(':')
-                    || port.is_empty()
-                    || !port.parse::<u16>().is_ok_and(|p| p > 0)
-                {
+                if h.is_empty() || !is_valid_port(port) {
                     return Err(CollabError::Transport(
                         "invalid collaboration endpoint host or port".to_owned(),
                     ));
@@ -107,9 +138,18 @@ pub fn reject_zed_cloud_endpoint(url: &str) -> Result<(), CollabError> {
                 h
             }
             None => authority,
+        };
+        if !is_valid_dns_or_ipv4_host(h) {
+            return Err(CollabError::Transport(
+                "invalid collaboration endpoint host".to_owned(),
+            ));
         }
+        h
     };
-    let host = host_raw.trim_end_matches('.').to_ascii_lowercase();
+    let host = host_raw
+        .strip_suffix('.')
+        .unwrap_or(host_raw)
+        .to_ascii_lowercase();
     if host.is_empty() {
         return Err(CollabError::Transport(
             "empty collaboration endpoint host".to_owned(),
@@ -540,5 +580,49 @@ impl AudioCallRoom {
 
     pub fn participants(&self) -> &BTreeMap<[u8; 32], AudioCallParticipant> {
         &self.participants
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_label_rejects_padded_whitespace_and_unicode_tags() {
+        let mut tree = CollabChannelTree::new();
+        assert!(tree.create_channel(" general", "General", None).is_err());
+        assert!(tree.create_channel("general", "General ", None).is_err());
+        assert!(
+            tree.create_channel("gen\u{E0001}eral", "General", None)
+                .is_err()
+        );
+        assert!(AudioCallRoom::new(" room-1").is_err());
+        assert!(AudioCallRoom::new("room-1").is_ok());
+    }
+
+    #[test]
+    fn reject_zed_cloud_endpoint_enforces_strict_host_and_port() {
+        assert!(reject_zed_cloud_endpoint("https://relay.example.org:8443/p2p").is_ok());
+        assert!(reject_zed_cloud_endpoint("wss://relay.example.org./ws").is_ok());
+        assert!(reject_zed_cloud_endpoint("https://[::1]:8443/p2p").is_ok());
+        assert!(reject_zed_cloud_endpoint("https://127.0.0.1:8443/p2p").is_ok());
+
+        for bad in [
+            "https://relay.example.org:+443/p2p",
+            "https://relay.example.org:00443/p2p",
+            "https://[::1]:+443/p2p",
+            "https://[::1]:0443/p2p",
+            "https://relay.example.org../p2p",
+            "https://a..b.example.org/p2p",
+            "https://-bad.example.org/p2p",
+            "https://bad-.example.org/p2p",
+            "https://relay.example.org]/p2p",
+            "https://relay_bad!.example.org/p2p",
+        ] {
+            assert!(
+                reject_zed_cloud_endpoint(bad).is_err(),
+                "expected reject for {bad}"
+            );
+        }
     }
 }
