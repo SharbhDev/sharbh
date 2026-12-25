@@ -19,30 +19,79 @@ pub struct CatalogEntry {
     pub supports_reasoning: bool,
 }
 
+/// Maximum number of favorited model identifiers retained in [`ModelPreferences`].
+pub const MAX_FAVORITE_MODELS: usize = 128;
+/// Maximum number of recent model identifiers retained in [`ModelPreferences`].
+pub const MAX_RECENT_MODELS: usize = 20;
+/// Maximum UTF-8 byte length for one model identifier stored in [`ModelPreferences`].
+pub const MAX_PREF_MODEL_ID_BYTES: usize = 256;
+
+const fn is_invisible_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn sanitize_pref_model_id(model_id: &str) -> Option<&str> {
+    if model_id
+        .chars()
+        .any(|c| c.is_control() || is_invisible_format_char(c))
+    {
+        return None;
+    }
+    let trimmed = model_id.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_PREF_MODEL_ID_BYTES {
+        return None;
+    }
+    Some(trimmed)
+}
+
 /// Persistent user model picker preferences (`favorites` and `recents`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModelPreferences {
     pub favorites: Vec<String>,
     pub recents: Vec<String>,
 }
 
 impl ModelPreferences {
-    /// Toggles a model in `favorites` and returns whether it is now favorited.
+    /// Toggles a model in `favorites` (bounded by [`MAX_FAVORITE_MODELS`]) and returns whether it is now favorited.
     pub fn toggle_favorite(&mut self, model_id: &str) -> bool {
-        if let Some(idx) = self.favorites.iter().position(|m| m == model_id) {
+        let Some(clean) = sanitize_pref_model_id(model_id) else {
+            return false;
+        };
+        if let Some(idx) = self.favorites.iter().position(|m| m == clean) {
             self.favorites.remove(idx);
             false
+        } else if self.favorites.len() >= MAX_FAVORITE_MODELS {
+            false
         } else {
-            self.favorites.push(model_id.to_owned());
+            self.favorites.push(clean.to_owned());
             true
         }
     }
 
-    /// Moves `model_id` to the front of `recents` (capped at 20).
+    /// Moves a validated `model_id` to the front of `recents` (capped at [`MAX_RECENT_MODELS`]).
     pub fn record_recent(&mut self, model_id: &str) {
-        self.recents.retain(|m| m != model_id);
-        self.recents.insert(0, model_id.to_owned());
-        self.recents.truncate(20);
+        let Some(clean) = sanitize_pref_model_id(model_id) else {
+            return;
+        };
+        self.recents.retain(|m| m != clean);
+        self.recents.insert(0, clean.to_owned());
+        self.recents.truncate(MAX_RECENT_MODELS);
     }
 }
 
@@ -572,9 +621,14 @@ const STATIC_MODELS: &[CatalogEntry] = &[
 
 /// Returns `true` when `model_id` contains a dynamic aggregator suffix (`:fastest`, `:cheapest`, `:auto`).
 pub fn has_dynamic_aggregator_suffix(model_id: &str) -> bool {
-    let Some((_, suffix)) = model_id.rsplit_once(':') else {
+    let Some((_, raw_suffix)) = model_id.rsplit_once(':') else {
         return false;
     };
+    let cleaned: String = raw_suffix
+        .chars()
+        .filter(|c| !c.is_control() && !is_invisible_format_char(*c))
+        .collect();
+    let suffix = cleaned.trim();
     suffix.eq_ignore_ascii_case("fastest")
         || suffix.eq_ignore_ascii_case("cheapest")
         || suffix.eq_ignore_ascii_case("auto")
@@ -670,7 +724,14 @@ impl StaticModelCatalog {
     ///
     /// Strips any leading `<org>/` namespace segment and trailing `:<tag_or_provider>` suffix.
     pub fn family_for_model(&self, model_id: &str) -> Option<&'static str> {
-        let trimmed = model_id.trim();
+        if model_id.chars().any(char::is_control) {
+            return None;
+        }
+        let cleaned: String = model_id
+            .chars()
+            .filter(|c| !is_invisible_format_char(*c))
+            .collect();
+        let trimmed = cleaned.trim();
         let after_org = trimmed
             .rsplit_once('/')
             .map(|(_, name)| name)
@@ -712,6 +773,14 @@ impl StaticModelCatalog {
             Some("llama")
         } else if base == "local-mlx" {
             Some("mlx")
+        } else if base.starts_with("command") {
+            Some("cohere")
+        } else if base.starts_with("sonar") {
+            Some("perplexity")
+        } else if base == "yi" || base.starts_with("yi-") {
+            Some("yi")
+        } else if base.starts_with("nemotron") {
+            Some("nemotron")
         } else {
             None
         }
@@ -756,5 +825,58 @@ impl ModelCatalog for StaticModelCatalog {
         let mut out = [0u8; 32];
         out.copy_from_slice(&digest);
         BlobDigest(ContentDigest(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_suffix_and_family_resist_whitespace_and_invisible_spoofing() {
+        assert!(has_dynamic_aggregator_suffix("openai/gpt-5:auto "));
+        assert!(has_dynamic_aggregator_suffix(
+            "openai/gpt-5:cheapest\u{200B}"
+        ));
+        assert!(has_dynamic_aggregator_suffix(
+            "openai/gpt-5:fastest\u{E0001}"
+        ));
+        assert!(!has_dynamic_aggregator_suffix("openrouter/auto"));
+
+        let cat = StaticModelCatalog::new();
+        assert_eq!(
+            cat.family_for_model("\u{200B}claude-sonnet-4"),
+            Some("claude")
+        );
+        assert_eq!(cat.family_for_model("openai/\u{202E}gpt-5"), Some("gpt"));
+        assert_eq!(cat.family_for_model("gpt-5\n"), None);
+        assert_eq!(cat.family_for_model("command-a-03-2025"), Some("cohere"));
+        assert_eq!(cat.family_for_model("sonar-pro"), Some("perplexity"));
+        assert_eq!(cat.family_for_model("yi-lightning"), Some("yi"));
+        assert_eq!(cat.family_for_model("nim/nemotron-ultra"), Some("nemotron"));
+    }
+
+    #[test]
+    fn model_preferences_reject_invalid_ids_and_enforce_favorite_cap() {
+        let mut prefs = ModelPreferences::default();
+        assert!(!prefs.toggle_favorite("   "));
+        assert!(!prefs.toggle_favorite("gpt-5\u{202E}"));
+        assert!(!prefs.toggle_favorite("gpt-5\n"));
+        prefs.record_recent("  ");
+        prefs.record_recent("gpt-5\x1b[31m");
+        assert!(prefs.favorites.is_empty());
+        assert!(prefs.recents.is_empty());
+
+        for i in 0..(MAX_FAVORITE_MODELS + 5) {
+            let added = prefs.toggle_favorite(&format!("model-{i}"));
+            assert_eq!(added, i < MAX_FAVORITE_MODELS);
+        }
+        assert_eq!(prefs.favorites.len(), MAX_FAVORITE_MODELS);
+        assert!(!prefs.toggle_favorite("model-0"));
+        assert_eq!(prefs.favorites.len(), MAX_FAVORITE_MODELS - 1);
+
+        prefs.record_recent(" gpt-5 ");
+        prefs.record_recent("gpt-5");
+        assert_eq!(prefs.recents, vec!["gpt-5".to_owned()]);
     }
 }
