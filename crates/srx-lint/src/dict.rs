@@ -91,20 +91,51 @@ pub struct DictPolicyResolution {
     pub audit_events: Vec<DictAuditEvent>,
 }
 
+fn is_forbidden_dict_char(c: char) -> bool {
+    c.is_control() || crate::is_invisible_format(c) || matches!(c, '\u{2028}'..='\u{2029}')
+}
+
 fn has_forbidden_path_chars(path: &Path) -> bool {
     let raw = path.to_string_lossy();
-    raw.contains('\0')
-        || raw
-            .chars()
-            .any(|c| c.is_control() || crate::is_invisible_format(c))
+    raw.contains('\0') || raw.chars().any(is_forbidden_dict_char)
 }
 
 fn sanitize_audit_path(path: &Path) -> String {
     const MAX_AUDIT_PATH_BYTES: usize = 256;
     let raw = path.to_string_lossy();
     let mut out = String::with_capacity(raw.len().min(MAX_AUDIT_PATH_BYTES));
-    for ch in raw.chars() {
-        if ch.is_control() || crate::is_invisible_format(ch) {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if is_forbidden_dict_char(ch) {
             continue;
         }
         if out.len().saturating_add(ch.len_utf8()) > MAX_AUDIT_PATH_BYTES {
@@ -225,11 +256,10 @@ fn walk_markdown_dir(
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if name
-                .chars()
-                .any(|c| c.is_control() || crate::is_invisible_format(c))
+            let normalized = name.trim().trim_end_matches('.').to_ascii_lowercase();
+            if name.chars().any(is_forbidden_dict_char)
                 || matches!(
-                    name,
+                    normalized.as_str(),
                     ".git"
                         | "target"
                         | "node_modules"
@@ -248,10 +278,7 @@ fn walk_markdown_dir(
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if name
-                .chars()
-                .any(|c| c.is_control() || crate::is_invisible_format(c))
-            {
+            if name.chars().any(is_forbidden_dict_char) {
                 continue;
             }
             let is_md = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -323,10 +350,7 @@ fn validate_term_text(term: &str, label: &str) -> Result<(), LintError> {
             "{label} must be non-empty and within byte limit"
         )));
     }
-    if term
-        .chars()
-        .any(|c| c.is_control() || crate::is_invisible_format(c))
-    {
+    if term.chars().any(is_forbidden_dict_char) {
         return Err(LintError::GlossaryParseError(format!(
             "{label} must not contain control or invisible format characters"
         )));
@@ -362,6 +386,15 @@ pub fn load_external_dict(
     if policy.source_origin == DictSourceOrigin::None {
         return Err(LintError::UntrustedDictPath(
             "dictionary path requires UserGlobalConfig or CliFlag origin".to_owned(),
+        ));
+    }
+    let raw_path = path.to_string_lossy();
+    if raw_path.trim().is_empty()
+        || raw_path.len() > MAX_DICT_PATH_BYTES
+        || raw_path.trim() != raw_path
+    {
+        return Err(LintError::UntrustedDictPath(
+            "dictionary path must be non-empty, unpadded, and within byte limit".to_owned(),
         ));
     }
     if has_forbidden_path_chars(path) {
@@ -578,9 +611,10 @@ pub fn parse_lint_dict_config_toml(
             let s = v.as_str().ok_or_else(|| {
                 LintError::GlossaryParseError("lint.asd_dict_path must be a string".to_owned())
             })?;
-            if s.trim().is_empty() || s.len() > MAX_DICT_PATH_BYTES {
+            if s.trim().is_empty() || s.len() > MAX_DICT_PATH_BYTES || s.trim() != s {
                 return Err(LintError::GlossaryParseError(
-                    "lint.asd_dict_path must be non-empty and within byte limit".to_owned(),
+                    "lint.asd_dict_path must be non-empty, unpadded, and within byte limit"
+                        .to_owned(),
                 ));
             }
             let p = PathBuf::from(s);
@@ -739,4 +773,62 @@ fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
         diff |= core::hint::black_box(*x ^ *y);
     }
     core::hint::black_box(diff) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "srx-lint-dict-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn discover_skips_uppercase_sensitive_dirs_and_audit_strips_ansi()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_dir("case-skip")?;
+        std::fs::create_dir_all(root.join(".SSH"))?;
+        std::fs::create_dir_all(root.join("TARGET"))?;
+        std::fs::create_dir_all(root.join("docs"))?;
+        std::fs::write(root.join(".SSH").join("secret.md"), "# secret\n")?;
+        std::fs::write(root.join("TARGET").join("gen.md"), "# gen\n")?;
+        std::fs::write(root.join("docs").join("guide.md"), "# guide\n")?;
+
+        let files = discover_markdown_files(&root)?;
+        assert_eq!(files.len(), 1);
+        assert!(files[0].ends_with("guide.md"));
+
+        let cleaned = sanitize_audit_path(Path::new("/tmp/\x1b[31mevil\u{2028}dict.toml"));
+        assert_eq!(cleaned, "/tmp/evildict.toml");
+
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn external_dict_and_config_reject_padded_and_line_sep_paths() {
+        let padded_cfg = "[lint]\nasd_dict_path = \" /tmp/dict.toml \"\n";
+        assert!(parse_lint_dict_config_toml(padded_cfg).is_err());
+
+        let policy = ExternalDictPolicy {
+            dict_path: Some(PathBuf::from(" /tmp/dict.toml ")),
+            expected_sha256: None,
+            source_origin: DictSourceOrigin::CliFlag,
+        };
+        assert!(load_external_dict(&policy).is_err());
+
+        let sep_policy = ExternalDictPolicy {
+            dict_path: Some(PathBuf::from("/tmp/\u{2028}dict.toml")),
+            expected_sha256: None,
+            source_origin: DictSourceOrigin::CliFlag,
+        };
+        assert!(load_external_dict(&sep_policy).is_err());
+    }
 }
