@@ -125,7 +125,7 @@ pub fn create_nested_kill_on_close_job() -> Result<HANDLE, PtySysError> {
             CreateJobObjectW(std::ptr::null(), std::ptr::null())
         }
     };
-    if job.is_null() {
+    if job.is_null() || job == INVALID_HANDLE_VALUE {
         return Err(PtySysError::Io("CreateJobObjectW failed".to_owned()));
     }
     let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = {
@@ -178,6 +178,13 @@ pub unsafe fn create_conpty_handle(
             "PTY dimensions must be non-zero".to_owned(),
         ));
     }
+    if input_read.is_null()
+        || input_read == INVALID_HANDLE_VALUE
+        || output_write.is_null()
+        || output_write == INVALID_HANDLE_VALUE
+    {
+        return Err(PtySysError::Io("invalid ConPTY pipe handle".to_owned()));
+    }
     let size = COORD {
         X: i16::try_from(cols).unwrap_or(i16::MAX),
         Y: i16::try_from(rows).unwrap_or(i16::MAX),
@@ -193,8 +200,29 @@ pub unsafe fn create_conpty_handle(
     Ok(hpc)
 }
 
-/// Validates batch arguments and returns a placeholder error until full Win32 launch wiring lands.
+/// Validates spawn request and batch arguments before Win32 ConPTY launch setup.
 pub fn spawn_pty(req: &SpawnPtyRequest) -> Result<SpawnedPty, PtySysError> {
+    if req.cols == 0 || req.rows == 0 {
+        return Err(PtySysError::Io(
+            "PTY dimensions must be non-zero".to_owned(),
+        ));
+    }
+    if req.program.is_empty() || req.program.contains('\0') {
+        return Err(PtySysError::Io("invalid PTY program name".to_owned()));
+    }
+    if req.args.iter().any(|a| a.contains('\0')) {
+        return Err(PtySysError::Io("PTY argument contains NUL byte".to_owned()));
+    }
+    if req.cwd.is_empty() || req.cwd.contains('\0') {
+        return Err(PtySysError::Io("invalid PTY cwd".to_owned()));
+    }
+    if req
+        .env
+        .iter()
+        .any(|(k, v)| k.is_empty() || k.contains(['=', '\0']) || v.contains('\0'))
+    {
+        return Err(PtySysError::Io("invalid PTY environment entry".to_owned()));
+    }
     validate_windows_batch_args(&req.program, &req.args)?;
     let job = create_nested_kill_on_close_job()?;
     #[allow(unsafe_code)]
@@ -215,4 +243,47 @@ pub fn format_socket_path(group_hex_16: &str) -> Result<PathBuf, PtySysError> {
         ));
     }
     Ok(PathBuf::from(format!(r"\\.\pipe\srx-pty-{group_hex_16}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn spawn_pty_validates_request_fields_and_conpty_rejects_invalid_handles() {
+        let mut bad_env = BTreeMap::new();
+        bad_env.insert("BAD=KEY".to_owned(), "val".to_owned());
+        let req = SpawnPtyRequest {
+            program: String::new(),
+            args: Vec::new(),
+            cwd: "C:\\".to_owned(),
+            env: BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+            cell_width_px: 8,
+            cell_height_px: 16,
+        };
+        assert!(spawn_pty(&req).is_err());
+
+        let zero_dim = SpawnPtyRequest {
+            program: "cmd.exe".to_owned(),
+            cols: 0,
+            ..req.clone()
+        };
+        assert!(spawn_pty(&zero_dim).is_err());
+
+        let env_req = SpawnPtyRequest {
+            program: "powershell.exe".to_owned(),
+            env: bad_env,
+            ..req
+        };
+        assert!(spawn_pty(&env_req).is_err());
+
+        #[allow(unsafe_code)]
+        // SAFETY: Passing null/INVALID_HANDLE_VALUE is rejected before any Win32 FFI call.
+        let handle_err =
+            unsafe { create_conpty_handle(80, 24, std::ptr::null_mut(), INVALID_HANDLE_VALUE) };
+        assert!(handle_err.is_err());
+    }
 }
