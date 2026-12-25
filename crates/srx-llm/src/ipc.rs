@@ -88,15 +88,27 @@ const MAX_WORKER_ERROR_MESSAGE_BYTES: usize = 4_096;
 fn is_bidi_override(c: char) -> bool {
     matches!(
         c,
-        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
 /// Validates a worker `model_path` against empty, oversized, traversal, control, and BiDi inputs.
 pub fn validate_worker_model_path(model_path: &str) -> Result<(), LlmError> {
-    if model_path.is_empty() {
+    if model_path.trim().is_empty() || model_path != model_path.trim() {
         return Err(LlmError::TransportFailed {
-            detail: "worker model_path must not be empty".to_owned(),
+            detail: "worker model_path must not be empty or have surrounding whitespace".to_owned(),
         });
     }
     if model_path.len() > MAX_WORKER_MODEL_PATH_BYTES {
@@ -128,7 +140,37 @@ pub fn validate_worker_model_path(model_path: &str) -> Result<(), LlmError> {
 
 fn sanitize_error_field(raw: &str, max_bytes: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(max_bytes));
-    for c in raw.chars() {
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
         if c.is_control() || is_bidi_override(c) {
             continue;
         }
@@ -747,5 +789,21 @@ fn map_worker_error(code: &str, message: &str) -> LlmError {
         _ => LlmError::TransportFailed {
             detail: format!("{code}: {message}"),
         },
+    }
+}
+
+#[cfg(test)]
+mod ipc_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn model_path_and_error_sanitizer_block_whitespace_tags_and_ansi() {
+        assert!(validate_worker_model_path("   ").is_err());
+        assert!(validate_worker_model_path(" /models/a.gguf").is_err());
+        assert!(validate_worker_model_path("/models/a\u{E0061}.gguf").is_err());
+        assert!(validate_worker_model_path("/models/a.gguf").is_ok());
+
+        let clean = sanitize_error_field("\x1b[31merr\x1b[0m \x1b]0;t\x07msg\u{E0061}", 64);
+        assert_eq!(clean, "err msg");
     }
 }
