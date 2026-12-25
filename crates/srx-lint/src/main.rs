@@ -43,7 +43,7 @@ fn is_invisible_format(c: char) -> bool {
             | '\u{17B4}'..='\u{17B5}'
             | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
+            | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
             | '\u{FEFF}'
             | '\u{FFA0}'
@@ -51,10 +51,27 @@ fn is_invisible_format(c: char) -> bool {
     )
 }
 
-fn validate_stdin_name(val: &str) -> Result<(), String> {
-    if val.is_empty() || val.len() > MAX_STDIN_NAME_BYTES {
+fn validate_cli_path(val: &str, flag: &str) -> Result<(), String> {
+    if val.is_empty() || val != val.trim() {
         return Err(format!(
-            "--stdin-name must be 1..={MAX_STDIN_NAME_BYTES} bytes"
+            "{flag} must be non-empty without leading or trailing whitespace"
+        ));
+    }
+    if val
+        .chars()
+        .any(|c| c == '\0' || c.is_control() || is_invisible_format(c))
+    {
+        return Err(format!(
+            "{flag} must not contain control or invisible characters"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_stdin_name(val: &str) -> Result<(), String> {
+    if val.is_empty() || val.len() > MAX_STDIN_NAME_BYTES || val != val.trim() {
+        return Err(format!(
+            "--stdin-name must be 1..={MAX_STDIN_NAME_BYTES} trimmed bytes"
         ));
     }
     if val
@@ -63,8 +80,14 @@ fn validate_stdin_name(val: &str) -> Result<(), String> {
     {
         return Err("--stdin-name must not contain control or invisible characters".to_owned());
     }
-    if val.split(['/', '\\']).any(|seg| seg == "..") {
-        return Err("--stdin-name must not contain parent traversal segments".to_owned());
+    if val.starts_with('/')
+        || val.starts_with('\\')
+        || val.contains(':')
+        || val.split(['/', '\\']).any(|seg| seg == "..")
+    {
+        return Err(
+            "--stdin-name must be relative without drive prefixes or '..' segments".to_owned(),
+        );
     }
     Ok(())
 }
@@ -155,6 +178,7 @@ fn parse_args(raw: &[String]) -> Result<ParsedArgs, String> {
     while i < raw.len() {
         let arg = &raw[i];
         if end_of_flags {
+            validate_cli_path(arg, "input file")?;
             parsed.files.push(arg.clone());
             i += 1;
             continue;
@@ -178,6 +202,7 @@ fn parse_args(raw: &[String]) -> Result<ParsedArgs, String> {
             }
             "--dir" => {
                 let val = take_next_value(raw, &mut i, "--dir")?;
+                validate_cli_path(val, "--dir")?;
                 parsed.dirs.push(PathBuf::from(val));
             }
             "--glossary" => {
@@ -185,6 +210,7 @@ fn parse_args(raw: &[String]) -> Result<ParsedArgs, String> {
                     return Err("duplicate flag: --glossary".to_owned());
                 }
                 let val = take_next_value(raw, &mut i, "--glossary")?;
+                validate_cli_path(val, "--glossary")?;
                 parsed.glossary = Some(PathBuf::from(val));
             }
             "--asd-dict-path" => {
@@ -192,6 +218,7 @@ fn parse_args(raw: &[String]) -> Result<ParsedArgs, String> {
                     return Err("duplicate flag: --asd-dict-path".to_owned());
                 }
                 let val = take_next_value(raw, &mut i, "--asd-dict-path")?;
+                validate_cli_path(val, "--asd-dict-path")?;
                 parsed.dict_path = Some(PathBuf::from(val));
             }
             "--asd-dict-sha256" => {
@@ -211,6 +238,7 @@ fn parse_args(raw: &[String]) -> Result<ParsedArgs, String> {
                     if val.is_empty() {
                         return Err("missing value for --dir".to_owned());
                     }
+                    validate_cli_path(val, "--dir")?;
                     parsed.dirs.push(PathBuf::from(val));
                 } else if let Some(val) = other.strip_prefix("--stdin-name=") {
                     if parsed.stdin_name.is_some() {
@@ -225,6 +253,7 @@ fn parse_args(raw: &[String]) -> Result<ParsedArgs, String> {
                     if val.is_empty() {
                         return Err("missing value for --glossary".to_owned());
                     }
+                    validate_cli_path(val, "--glossary")?;
                     parsed.glossary = Some(PathBuf::from(val));
                 } else if let Some(val) = other.strip_prefix("--asd-dict-path=") {
                     if parsed.dict_path.is_some() {
@@ -233,6 +262,7 @@ fn parse_args(raw: &[String]) -> Result<ParsedArgs, String> {
                     if val.is_empty() {
                         return Err("missing value for --asd-dict-path".to_owned());
                     }
+                    validate_cli_path(val, "--asd-dict-path")?;
                     parsed.dict_path = Some(PathBuf::from(val));
                 } else if let Some(val) = other.strip_prefix("--asd-dict-sha256=") {
                     if parsed.dict_sha256.is_some() {
@@ -250,6 +280,7 @@ fn parse_args(raw: &[String]) -> Result<ParsedArgs, String> {
                 } else if other.starts_with('-') {
                     return Err(format!("unknown flag: {other}"));
                 } else {
+                    validate_cli_path(other, "input file")?;
                     parsed.files.push(other.to_owned());
                 }
             }
@@ -465,6 +496,10 @@ fn main() -> ExitCode {
                 }
             };
             for path in found {
+                if target_files.len() >= MAX_LINT_DIR_FILES {
+                    eprintln!("ERROR: input file count exceeds {MAX_LINT_DIR_FILES}");
+                    return ExitCode::from(2);
+                }
                 let Some(s) = path.to_str() else {
                     eprintln!("ERROR: discovered path is not valid UTF-8");
                     return ExitCode::from(2);
@@ -569,5 +604,35 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_path_and_stdin_name_reject_padding_invisibles_and_line_seps() {
+        assert!(validate_stdin_name("docs/guide.md").is_ok());
+        for bad in [
+            " docs/guide.md",
+            "/etc/passwd",
+            "C:guide.md",
+            "docs/bad\u{2028}.md",
+            "docs/bad\u{E0001}.md",
+        ] {
+            assert!(validate_stdin_name(bad).is_err());
+        }
+
+        assert!(validate_cli_path("../../.srx/ste-glossary.toml", "--glossary").is_ok());
+        for bad in [
+            " docs",
+            "docs\u{202E}",
+            "docs\u{2029}",
+            "docs\u{E0020}",
+            "docs\n",
+        ] {
+            assert!(validate_cli_path(bad, "--dir").is_err());
+        }
     }
 }
