@@ -1,6 +1,6 @@
 use crate::extract::linkify_bare_arxiv;
 use crate::model::{ItemKind, ItemOrigin, ItemStatus, Ledger, PollTier, SourceEntry, TrackedItem};
-use crate::safety::strip_unsafe_controls;
+use crate::safety::{is_valid_owner_repo, is_valid_slug, strip_unsafe_controls};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
@@ -341,7 +341,12 @@ fn render_features_by_domain(
                 .cmp(&b.source_slug)
                 .then_with(|| a.id.cmp(&b.id))
         });
-        let _ = writeln!(out, "### 3.{sec_idx} {dom} ({} features)", items.len());
+        let _ = writeln!(
+            out,
+            "### 3.{sec_idx} {} ({} features)",
+            safe_md(dom),
+            items.len()
+        );
         let _ = writeln!(out);
         let _ = writeln!(
             out,
@@ -538,15 +543,20 @@ fn render_source_coverage(out: &mut String, ledger: &Ledger) {
     );
     for s in &ledger.sources {
         let c = map.get(s.slug.as_str()).copied().unwrap_or_default();
+        let slug_cell = if is_valid_slug(&s.slug) {
+            format!("[{}](../dossiers/{}/README.md)", s.slug, s.slug)
+        } else {
+            format!("`{}`", safe_inline_code(&s.slug))
+        };
         let repo_cell = match &s.upstream_repo {
-            Some(r) => format!("[{r}](https://github.com/{r})"),
+            Some(r) if is_valid_owner_repo(r) => format!("[{r}](https://github.com/{r})"),
+            Some(r) => format!("`{}`", safe_inline_code(r)),
             None => "—".to_owned(),
         };
         let _ = writeln!(
             out,
-            "| [{}](../dossiers/{}/README.md) | `{}` | {} | `{}` | {} | {} | {} | {} | {} |",
-            s.slug,
-            s.slug,
+            "| {} | `{}` | {} | `{}` | {} | {} | {} | {} | {} |",
+            slug_cell,
             safe_inline_code(&s.verdict),
             repo_cell,
             s.poll_tier.as_str(),
@@ -564,7 +574,7 @@ fn format_source_link(it: &TrackedItem, source_map: &HashMap<&str, &SourceEntry>
     if it.source_slug == "wishlist" {
         return "[wishlist](./wishlist.md)".to_owned();
     }
-    if source_map.contains_key(it.source_slug.as_str()) {
+    if source_map.contains_key(it.source_slug.as_str()) && is_valid_slug(&it.source_slug) {
         format!(
             "[{}](../dossiers/{}/README.md)",
             it.source_slug, it.source_slug
@@ -583,4 +593,55 @@ fn safe_inline_code(raw: &str) -> String {
     strip_unsafe_controls(raw)
         .replace('`', "'")
         .replace('|', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_unified_sanitizes_malformed_domain_slug_and_upstream_repo() {
+        let mut ledger = Ledger::new();
+        ledger.sources.push(SourceEntry {
+            slug: "../escape".to_owned(),
+            name: "Bad".to_owned(),
+            track: "1".to_owned(),
+            verdict: "Supersede".to_owned(),
+            license: "MIT".to_owned(),
+            dossier_path: "dossiers/bad/README.md".to_owned(),
+            local_checkout: None,
+            upstream_repo: Some("org/repo)evil|col".to_owned()),
+            poll_tier: PollTier::Tier2Supersede,
+            last_checked_ref: None,
+            last_release_tag: None,
+            last_polled_at: None,
+        });
+        ledger.items.push(TrackedItem {
+            id: "FEAT-001".to_owned(),
+            kind: ItemKind::Feature,
+            source_slug: "../escape".to_owned(),
+            source_name: "Bad".to_owned(),
+            verdict: "Supersede".to_owned(),
+            domain: "Custom\nDomain\x1b[31m|Pipe".to_owned(),
+            title: "Safe Feature".to_owned(),
+            summary: "Summary".to_owned(),
+            origin: ItemOrigin::Dossier,
+            origin_ref: "dossiers/bad/README.md".to_owned(),
+            sharbh_owner: "srx-track".to_owned(),
+            sharbh_spec: "specs/srx-track.md".to_owned(),
+            status: ItemStatus::Approved,
+            priority: "P1".to_owned(),
+            first_seen: "2026-01-01".to_owned(),
+            last_seen: "2026-01-01".to_owned(),
+            approved_by: None,
+            approved_at: None,
+            decision_note: None,
+            fingerprint: "fp1".to_owned(),
+        });
+        let md = render_unified_markdown(&ledger, "0.1.0");
+        assert!(!md.contains("../dossiers/../escape/README.md"));
+        assert!(!md.contains("https://github.com/org/repo)evil"));
+        assert!(!md.contains("\x1b"));
+        assert!(md.contains("### 3.1 Custom Domain/Pipe (1 features)"));
+    }
 }
