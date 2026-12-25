@@ -51,6 +51,7 @@ const WASM_SECRET_PREFIXES: &[&[u8]] = &[
     b"rk_live_",
     b"SRX-PQC-SK1:",
     b"SRX-PQC-WRAP1:",
+    b"SRX-RK1-",
     b"-----BEGIN ",
 ];
 
@@ -170,20 +171,23 @@ impl SecretMatcher for LinearSecretMatcher {
     }
 }
 
-pub(crate) fn is_bidi_or_invisible_control(ch: char) -> bool {
+pub(crate) const fn is_bidi_or_invisible_control(ch: char) -> bool {
     matches!(
         ch,
         '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
-            | '\u{200B}'
-            | '\u{200C}'
-            | '\u{200D}'
-            | '\u{200E}'
-            | '\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -262,4 +266,19 @@ pub(crate) fn strip_unsafe_before_redact(input: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+#[cfg(test)]
+mod secret_compat_tests {
+    use super::*;
+
+    #[test]
+    fn strips_unicode_tags_hangul_fillers_and_ansi_before_redact() {
+        let raw = "ghp_\x1b[31m\u{E0001}\u{3164}1234567890abcdefghij1234567890123456\x1b[0m";
+        let clean = strip_unsafe_before_redact(raw);
+        assert_eq!(clean, "ghp_1234567890abcdefghij1234567890123456");
+        let (redacted, count) = LinearSecretMatcher::new().redact(&clean);
+        assert_eq!(count, 1);
+        assert!(!redacted.contains("ghp_1234567890"));
+    }
 }
