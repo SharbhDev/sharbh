@@ -378,7 +378,7 @@ pub fn validate_torrent_rel_path(rel_path: &str) -> Result<String, CollabError> 
     if rel_path.is_empty()
         || rel_path.len() > MAX_REL_PATH_BYTES
         || rel_path.starts_with('/')
-        || rel_path.contains(['\\', '\0', ':'])
+        || rel_path.contains(['\\', '\0', ':', '<', '>', '"', '|', '?', '*'])
         || rel_path
             .chars()
             .any(|c| c.is_control() || crate::is_invisible_format(c))
@@ -437,7 +437,7 @@ pub fn validate_file_list_collisions(files: &[Bep52FileEntry]) -> Result<(), Col
     let mut seen_dirs: BTreeSet<String> = BTreeSet::new();
     for entry in files {
         let clean = validate_torrent_rel_path(&entry.rel_path)?;
-        let folded = clean.to_ascii_lowercase();
+        let folded = clean.to_lowercase();
         if !seen_files.insert(folded.clone()) || seen_dirs.contains(&folded) {
             return Err(CollabError::Transport(format!(
                 "torrent path collision on '{clean}'"
@@ -710,8 +710,21 @@ pub fn parse_bep52_torrent(raw: &[u8]) -> Result<ParsedBep52Torrent, CollabError
     };
     let mut parsed = parse_bep52_info_value(info_val)?;
 
-    let expected_roots: BTreeSet<[u8; 32]> =
-        parsed.files.iter().filter_map(|f| f.pieces_root).collect();
+    let mut expected_root_counts: BTreeMap<[u8; 32], usize> = BTreeMap::new();
+    for f in &parsed.files {
+        if let Some(root_hash) = f.pieces_root {
+            let count = usize::try_from(f.byte_len.div_ceil(u64::from(parsed.piece_length)))
+                .map_err(|_| CollabError::Transport("file piece count overflow".to_owned()))?;
+            if let Some(&prev) = expected_root_counts.get(&root_hash)
+                && prev != count
+            {
+                return Err(CollabError::Transport(
+                    "conflicting file lengths share the same BEP 52 pieces root".to_owned(),
+                ));
+            }
+            expected_root_counts.insert(root_hash, count);
+        }
+    }
     let mut piece_layers = BTreeMap::new();
     let mut total_layer_hashes = 0usize;
     if let Some(layers_val) = dict_get(&root, b"piece layers") {
@@ -738,12 +751,23 @@ pub fn parse_bep52_torrent(raw: &[u8]) -> Result<ParsedBep52Torrent, CollabError
             }
             let mut key = [0u8; 32];
             key.copy_from_slice(k);
-            if !expected_roots.contains(&key) {
+            let Some(&expected_count) = expected_root_counts.get(&key) else {
                 return Err(CollabError::Transport(
                     "piece layers key does not match any file pieces root".to_owned(),
                 ));
-            }
+            };
             let hashes = concat.as_chunks::<32>().0.to_vec();
+            if hashes.len() != expected_count {
+                return Err(CollabError::Transport(format!(
+                    "piece layers hash count {} does not match expected {expected_count}",
+                    hashes.len()
+                )));
+            }
+            if compute_bep52_merkle_root_from_pieces(&hashes) != key {
+                return Err(CollabError::Transport(
+                    "piece layers Merkle root does not match file pieces root".to_owned(),
+                ));
+            }
             total_layer_hashes = total_layer_hashes.saturating_add(hashes.len());
             if total_layer_hashes > MAX_BLOB_PIECE_COUNT as usize {
                 return Err(CollabError::Transport(format!(
@@ -935,8 +959,11 @@ fn accept_hint_url(bytes: &[u8], https_only: bool) -> Option<String> {
     } else {
         return None;
     };
+    if lower.contains("%00") || lower.contains("%0a") || lower.contains("%0d") {
+        return None;
+    }
     let authority = rest.split(['/', '?']).next().unwrap_or(rest);
-    if authority.is_empty() || authority.contains('@') {
+    if authority.is_empty() || authority.contains('@') || authority.starts_with(':') {
         return None;
     }
     Some(s.to_owned())
@@ -1000,4 +1027,42 @@ pub fn extract_bep52_torrent_hints(raw: &[u8]) -> Result<Bep52TorrentHints, Coll
         _ => {}
     }
     Ok(Bep52TorrentHints { trackers, webseeds })
+}
+
+#[cfg(test)]
+mod bencode_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn parse_bep52_torrent_verifies_piece_layers_merkle_root_and_count() {
+        let data = vec![0x5Au8; 32_768];
+        let (root_opt, hashes) = compute_bep52_file_piece_hashes(&data, 16_384)
+            .unwrap_or_else(|e| panic!("compute hashes: {e}"));
+        let root = root_opt.unwrap_or_else(|| panic!("expected pieces root"));
+        let files = vec![Bep52FileEntry {
+            rel_path: "weights.bin".to_owned(),
+            byte_len: data.len() as u64,
+            pieces_root: Some(root),
+        }];
+
+        let mut valid_layers = BTreeMap::new();
+        valid_layers.insert(root, hashes.clone());
+        let good = encode_bep52_torrent_v2("ok", true, 16_384, &files, &valid_layers)
+            .unwrap_or_else(|e| panic!("encode good: {e}"));
+        assert!(parse_bep52_torrent(&good).is_ok());
+
+        let mut bad_layers = BTreeMap::new();
+        let mut tampered = hashes;
+        tampered[0][0] ^= 0xFF;
+        bad_layers.insert(root, tampered);
+        let bad = encode_bep52_torrent_v2("bad", true, 16_384, &files, &bad_layers)
+            .unwrap_or_else(|e| panic!("encode bad: {e}"));
+        assert!(parse_bep52_torrent(&bad).is_err());
+
+        for illegal in ["a<b.bin", "a>b.bin", "a|b.bin", "a?b.bin", "a*b.bin"] {
+            assert!(validate_torrent_rel_path(illegal).is_err());
+        }
+        assert!(accept_hint_url(b"https://:443/a", true).is_none());
+        assert!(accept_hint_url(b"https://cdn.example/%00x", true).is_none());
+    }
 }
