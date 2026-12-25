@@ -115,14 +115,24 @@ fn validate_mesh_pause_body(body: &[u8]) -> Result<u64, &'static str> {
     Ok(req.duration_secs)
 }
 
+fn is_valid_plugin_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && !seg.starts_with('.')
+        && !seg.starts_with('-')
+        && !seg.contains("..")
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 fn is_valid_plugin_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id.contains('/')
-        && !id.contains("..")
-        && !id
-            .chars()
-            .any(|c| c.is_control() || crate::is_invisible_format(c))
+    if id.is_empty() || id.len() > 128 {
+        return false;
+    }
+    let Some((ns, name)) = id.split_once('/') else {
+        return false;
+    };
+    !name.contains('/') && is_valid_plugin_segment(ns) && is_valid_plugin_segment(name)
 }
 
 fn validate_gateway_state_dir(dir: &Path) -> Result<(), RelayError> {
@@ -649,7 +659,14 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, HttpRe
         Some((p, q)) => (p.to_owned(), Some(q)),
         None => (raw_target.to_owned(), None),
     };
-    if path.contains("//") || path.split('/').any(|seg| seg == "..") {
+    let lower_path = path.to_ascii_lowercase();
+    if path.contains("//")
+        || path.split('/').any(|seg| seg == ".." || seg == ".")
+        || lower_path.contains("%2e")
+        || lower_path.contains("%2f")
+        || lower_path.contains("%5c")
+        || lower_path.contains("%00")
+    {
         return Err(HttpReadError::BadRequest(
             "invalid HTTP request path".to_owned(),
         ));
@@ -688,15 +705,12 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, HttpRe
             ));
         }
         let key = k.to_ascii_lowercase();
-        let val = v.trim();
-        if !val
-            .bytes()
-            .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
-        {
+        if !v.bytes().all(|b| b == b'\t' || (0x20..=0x7e).contains(&b)) {
             return Err(HttpReadError::BadRequest(
                 "invalid HTTP header value".to_owned(),
             ));
         }
+        let val = v.trim_matches([' ', '\t']);
         if key == "transfer-encoding" {
             return Err(HttpReadError::BadRequest(
                 "gateway does not support Transfer-Encoding".to_owned(),
@@ -2992,6 +3006,13 @@ fn is_valid_configured_origin(origin: &str) -> bool {
     if host.is_empty() || host.len() > 253 {
         return false;
     }
+    if !rest.starts_with('[')
+        && !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+    {
+        return false;
+    }
     if let Some(port_str) = port_opt
         && (port_str.is_empty()
             || !port_str.bytes().all(|b| b.is_ascii_digit())
@@ -4788,6 +4809,39 @@ mod opencode_tests {
                 !is_safe_svg(bad),
                 "expected SVG to be rejected: {}",
                 String::from_utf8_lossy(bad)
+            );
+        }
+    }
+
+    #[test]
+    fn plugin_id_and_configured_origin_reject_malformed_inputs() {
+        assert!(is_valid_plugin_id("sharbh/demo-plugin_1.0"));
+        for bad_id in [
+            "/",
+            "/etc/passwd",
+            "org/",
+            "a/b/c",
+            "org/bad name",
+            "org\\bad/name",
+            ".hidden/pkg",
+            "org/-flag",
+        ] {
+            assert!(
+                !is_valid_plugin_id(bad_id),
+                "expected rejection for plugin_id {bad_id:?}"
+            );
+        }
+
+        assert!(is_valid_configured_origin("https://app.sharbh.dev:8443"));
+        assert!(is_valid_configured_origin("http://[::1]:7840"));
+        for bad_origin in [
+            "https://evil.com,https://good.com",
+            "https://evil.com]",
+            "https://bad!host.example",
+        ] {
+            assert!(
+                !is_valid_configured_origin(bad_origin),
+                "expected rejection for origin {bad_origin:?}"
             );
         }
     }
