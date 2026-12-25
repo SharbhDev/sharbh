@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use srx_proto::OwnedIpcHandle;
 use srx_wit::{
     ExtensionLimits, MAX_PUT_BLOB_BYTES, PluginManifest, SigstorePin, WitCapabilitySet,
-    verify_plugin_manifest,
+    WitInterfaceId, verify_plugin_manifest,
 };
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -29,13 +29,48 @@ fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     core::hint::black_box(diff) == 0
 }
 
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn validate_plugin_id(id: &str) -> Result<(), WasmError> {
     if id.is_empty()
-        || id.len() > 128
+        || id.len() > 64
         || id.trim() != id
+        || id == "."
+        || id.starts_with('-')
+        || id.starts_with('.')
+        || id.ends_with('.')
+        || id.contains(':')
         || id.contains('/')
         || id.contains('\\')
         || id.contains("..")
+        || is_windows_reserved_name(id)
         || id
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || crate::is_invisible_format(c))
@@ -96,6 +131,25 @@ impl SandboxedWasmHost {
     /// Registers a signed [`PluginManifest`] keyed by `wasm_sha256` ahead of CAS FD loading.
     pub fn register_manifest(&self, manifest: PluginManifest) -> Result<(), WasmError> {
         validate_plugin_id(&manifest.plugin_id)?;
+        if manifest.version.is_empty()
+            || manifest.version.len() > 64
+            || manifest.version.starts_with('-')
+            || manifest.version.starts_with('.')
+            || manifest.version.ends_with('.')
+            || manifest.version.contains("..")
+            || manifest
+                .version
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || crate::is_invisible_format(c))
+        {
+            return Err(WasmError::InvalidModule(
+                "invalid plugin manifest version".to_owned(),
+            ));
+        }
+        let _ = WitInterfaceId::parse(&manifest.wit_world)
+            .map_err(|e| WasmError::InvalidModule(e.to_string()))?;
+        let _ = WitCapabilitySet::from_declared(manifest.declared_capabilities.clone())
+            .map_err(|e| WasmError::InvalidModule(e.to_string()))?;
         manifest
             .limits
             .validate()
@@ -226,6 +280,11 @@ impl ExtensionRuntime for SandboxedWasmHost {
                 "CAS handle must refer to a regular file".to_owned(),
             ));
         }
+        if meta.len() == 0 {
+            return Err(WasmError::InvalidModule(
+                "CAS handle refers to an empty file".to_owned(),
+            ));
+        }
         if meta.len() > MAX_PUT_BLOB_BYTES as u64 {
             return Err(WasmError::MemoryLimitExceeded);
         }
@@ -234,6 +293,11 @@ impl ExtensionRuntime for SandboxedWasmHost {
         limited
             .read_to_end(&mut bytes)
             .map_err(|e| WasmError::InvalidModule(format!("read CAS handle failed: {e}")))?;
+        if bytes.is_empty() {
+            return Err(WasmError::InvalidModule(
+                "CAS wasm payload is empty".to_owned(),
+            ));
+        }
         if bytes.len() > MAX_PUT_BLOB_BYTES {
             return Err(WasmError::MemoryLimitExceeded);
         }
@@ -323,6 +387,7 @@ impl ExtensionRuntime for SandboxedWasmHost {
     }
 
     fn unload(&self, extension_id: &str) -> Result<(), WasmError> {
+        validate_plugin_id(extension_id)?;
         let mut loaded = self
             .loaded
             .lock()
@@ -331,5 +396,70 @@ impl ExtensionRuntime for SandboxedWasmHost {
             .remove(extension_id)
             .map(|_| ())
             .ok_or_else(|| WasmError::PluginNotFound(extension_id.to_owned()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+    use srx_wit::sign_plugin_manifest;
+
+    fn sample_manifest(id: &str, sk: &SigningKey) -> PluginManifest {
+        let wasm = crate::asm_fixture::add_module();
+        let digest: [u8; 32] = Sha256::digest(&wasm).into();
+        let mut m = PluginManifest {
+            plugin_id: id.to_owned(),
+            version: "1.0.0".to_owned(),
+            wit_world: "sharbh:core/plugin@1.0.0".to_owned(),
+            wasm_sha256: digest,
+            declared_capabilities: Vec::new(),
+            limits: ExtensionLimits::default(),
+            sigstore_pin: SigstorePin {
+                oidc_issuer: "https://token.actions.githubusercontent.com".to_owned(),
+                subject: "repo:SharbhDev/plugins".to_owned(),
+                repo_uri: "https://github.com/SharbhDev/plugins".to_owned(),
+                expected_sha256: digest,
+            },
+            signer_public_key: [0u8; 32],
+            signature: Vec::new(),
+        };
+        sign_plugin_manifest(&mut m, sk).unwrap_or_else(|e| panic!("sign manifest: {e}"));
+        m
+    }
+
+    #[test]
+    fn register_and_unload_reject_reserved_leading_dash_ids_and_bad_world_or_version() {
+        let sk = SigningKey::from_bytes(&[0x44u8; 32]);
+        let pk = sk.verifying_key().to_bytes();
+        let host = SandboxedWasmHost::new(vec![pk]);
+
+        for bad_id in ["-flag", ".hidden", "plug.", "plug:ads", "CON", "nul.wasm"] {
+            let m = sample_manifest(bad_id, &sk);
+            assert!(matches!(
+                host.register_manifest(m),
+                Err(WasmError::InvalidModule(_))
+            ));
+            assert!(matches!(
+                host.unload(bad_id),
+                Err(WasmError::InvalidModule(_))
+            ));
+        }
+
+        let mut bad_world = sample_manifest("ok-plug", &sk);
+        bad_world.wit_world = "not-a-valid-world".to_owned();
+        sign_plugin_manifest(&mut bad_world, &sk).unwrap_or_else(|e| panic!("sign: {e}"));
+        assert!(matches!(
+            host.register_manifest(bad_world),
+            Err(WasmError::InvalidModule(_))
+        ));
+
+        let mut bad_ver = sample_manifest("ok-plug", &sk);
+        bad_ver.version = "-1.0.0".to_owned();
+        sign_plugin_manifest(&mut bad_ver, &sk).unwrap_or_else(|e| panic!("sign: {e}"));
+        assert!(matches!(
+            host.register_manifest(bad_ver),
+            Err(WasmError::InvalidModule(_))
+        ));
     }
 }
