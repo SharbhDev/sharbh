@@ -419,17 +419,17 @@ pub fn write_atomic_batch_under(
     let mut seen = std::collections::BTreeSet::new();
     for &(rel_path, _) in files {
         let parts = validate_rel_components(rel_path)?;
-        let normalized = parts.join("/");
-        if !seen.insert(normalized.clone()) {
+        let normalized_lower = parts.join("/").to_ascii_lowercase();
+        if !seen.insert(normalized_lower.clone()) {
             return Err(SysError::PathTraversal(format!(
                 "duplicate batch target: {rel_path}"
             )));
         }
-        let prefix = format!("{normalized}/");
+        let prefix = format!("{normalized_lower}/");
         if seen.iter().any(|existing| {
-            existing != &normalized
+            existing != &normalized_lower
                 && (existing.starts_with(&prefix)
-                    || normalized.starts_with(&format!("{existing}/")))
+                    || normalized_lower.starts_with(&format!("{existing}/")))
         }) {
             return Err(SysError::PathTraversal(format!(
                 "batch target conflicts with parent or child path: {rel_path}"
@@ -451,9 +451,9 @@ pub fn write_atomic_batch_under(
                             "parent component is not a directory: {rel_path}"
                         )));
                     }
-                    if idx == last_idx && meta.file_type().is_dir() {
+                    if idx == last_idx && !meta.file_type().is_file() {
                         return Err(SysError::Io(format!(
-                            "batch target is a directory: {rel_path}"
+                            "batch target is not a regular file: {rel_path}"
                         )));
                     }
                 }
@@ -502,6 +502,39 @@ mod fs_atomic_tests {
                 .write_atomic_under(&root, "sub_dir", b"bad")
                 .is_err()
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_batch_rejects_case_insensitive_duplicates_and_conflicts() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-sys-fs-batch-{}-{nanos}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let root = ConfinedDir::open(&dir).unwrap_or_else(|e| panic!("open root: {e}"));
+
+        assert!(
+            super::write_atomic_batch_under(
+                &NativeFs,
+                &root,
+                &[("Config.toml", b"a"), ("config.toml", b"b")],
+            )
+            .is_err()
+        );
+        assert!(
+            super::write_atomic_batch_under(
+                &NativeFs,
+                &root,
+                &[("SubDir", b"a"), ("subdir/child.txt", b"b")],
+            )
+            .is_err()
+        );
+        assert!(!dir.join("Config.toml").exists());
+        assert!(!dir.join("SubDir").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }
