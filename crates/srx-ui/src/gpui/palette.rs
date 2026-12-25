@@ -404,12 +404,14 @@ pub fn render_settings(
                             .border_1()
                             .border_color(rgba8(border))
                             .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let res = this.set_ide_setting_bool(&key_owned, !cur_bool);
-                                this.apply_action_status(res);
-                                cx.notify();
-                            }))
+                            .when(!kiosk, |el| {
+                                el.cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let res = this.set_ide_setting_bool(&key_owned, !cur_bool);
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                            })
                             .child(div().text_color(rgba8(chrome.fg_primary)).child(
                                 if view.settings_raw_view {
                                     item.key.clone()
@@ -610,13 +612,17 @@ pub fn render_settings(
                                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                     .text_xs()
                                     .text_color(rgba8(chrome.accent_primary))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let res = this
-                                            .execute_palette_action("zed: import workspace config");
-                                        this.apply_action_status(res);
-                                        cx.notify();
-                                    }))
+                                    .when(!kiosk, |el| {
+                                        el.cursor_pointer().on_click(cx.listener(
+                                            |this, _, _, cx| {
+                                                let res = this.execute_palette_action(
+                                                    "zed: import workspace config",
+                                                );
+                                                this.apply_action_status(res);
+                                                cx.notify();
+                                            },
+                                        ))
+                                    })
                                     .child("Import .zed/ Configs"),
                             )
                             .child(div().text_xs().text_color(rgba8(chrome.fg_muted)).child(
@@ -1565,6 +1571,7 @@ pub fn render_settings(
                     .into_any_element()
             }
             SettingsSection::Keybindings => {
+                let kiosk = view.shell.is_kiosk_tv();
                 let kb = &view.shell.ide().keybindings_editor;
                 let mut list = div().flex().flex_col().gap_2().child(
                     div()
@@ -1616,7 +1623,7 @@ pub fn render_settings(
                                             .text_color(rgba8(chrome.accent_primary))
                                             .child(row.key_chord.clone()),
                                     )
-                                    .when(is_user, |el| {
+                                    .when(is_user && !kiosk, |el| {
                                         el.child(
                                             div()
                                                 .id(SharedString::from(format!("kb-reset-{idx}")))
@@ -1625,12 +1632,14 @@ pub fn render_settings(
                                                 .text_color(rgba8(chrome.fg_muted))
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let _ = this
-                                                        .shell
-                                                        .ide_mut()
-                                                        .keybindings_editor
-                                                        .reset_override(&cmd_reset);
-                                                    cx.notify();
+                                                    if !this.shell.is_kiosk_tv() {
+                                                        let _ = this
+                                                            .shell
+                                                            .ide_mut()
+                                                            .keybindings_editor
+                                                            .reset_override(&cmd_reset);
+                                                        cx.notify();
+                                                    }
                                                 }))
                                                 .child("Reset"),
                                         )
@@ -1641,6 +1650,7 @@ pub fn render_settings(
                 list.into_any_element()
             }
             SettingsSection::ProfilesTrust => {
+                let kiosk = view.shell.is_kiosk_tv();
                 let trust = &view.shell.subsystems().workspace_trust;
                 let active_locale = view.shell.ide().i18n.active_locale().as_str().to_owned();
                 let mut locales = div().flex().flex_row().gap_2();
@@ -1722,12 +1732,14 @@ pub fn render_settings(
                             } else {
                                 chrome.status_warn
                             }))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let res = this.execute_palette_action("workspace: toggle trust");
-                                this.apply_action_status(res);
-                                cx.notify();
-                            }))
+                            .when(!kiosk, |el| {
+                                el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                    let res =
+                                        this.execute_palette_action("workspace: toggle trust");
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                            })
                             .child(if trust.trusted {
                                 "Workspace Trust: Trusted (click for Restricted)"
                             } else {
@@ -1744,6 +1756,7 @@ pub fn render_settings(
                     .into_any_element()
             }
             SettingsSection::ImportVsCode => {
+                let kiosk = view.shell.is_kiosk_tv();
                 let mut col = div()
                     .flex()
                     .flex_col()
@@ -1761,23 +1774,26 @@ pub fn render_settings(
                             .text_color(rgba8(chrome.fg_secondary))
                             .child("Reads .vscode/settings.json and keybindings.json passively. Blocks telemetry/security keys and denies task auto-run."),
                     )
-                    .child(
-                        div()
-                            .id("set-import-vscode-run")
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(rgba8(chrome.accent_primary))
-                            .text_xs()
-                            .text_color(rgba8(chrome.accent_on_primary))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let res = this.execute_palette_action("settings: import vscode");
-                                this.apply_action_status(res);
-                                cx.notify();
-                            }))
-                            .child("Scan & Import .vscode/"),
-                    );
+                    .when(!kiosk, |el| {
+                        el.child(
+                            div()
+                                .id("set-import-vscode-run")
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .bg(rgba8(chrome.accent_primary))
+                                .text_xs()
+                                .text_color(rgba8(chrome.accent_on_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res =
+                                        this.execute_palette_action("settings: import vscode");
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("Scan & Import .vscode/"),
+                        )
+                    });
                 if let Some(sum) = &view.vscode_import_summary {
                     col = col.child(
                         div()
@@ -1802,6 +1818,7 @@ pub fn render_settings(
                 col.into_any_element()
             }
             SettingsSection::Diagnostics => {
+                let kiosk = view.shell.is_kiosk_tv();
                 let mesh = &view.shell.mesh_banner;
                 let mesh_summary = if let Some(reason) = mesh.hold_reason {
                     format!("Hold ({reason:?})  ·  Peers: {}", mesh.peers.len())
@@ -1877,86 +1894,88 @@ pub fn render_settings(
                             .child(mesh_summary),
                     )
                     .child(peer_list)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("set-mesh-enable")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(rgba8(chrome.bg_elevated))
-                                    .text_xs()
-                                    .text_color(rgba8(chrome.fg_primary))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let res = this
-                                            .shell
-                                            .dispatch_live_action(
-                                                crate::daemon::DesktopLiveAction::MeshIntent(
-                                                    srx_kit::MeshUiIntent::EnableMesh,
-                                                ),
-                                            )
-                                            .map(|_| ());
-                                        this.apply_action_status(res);
-                                        cx.notify();
-                                    }))
-                                    .child("Enable Mesh"),
-                            )
-                            .child(
-                                div()
-                                    .id("set-mesh-pause")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(rgba8(chrome.bg_elevated))
-                                    .text_xs()
-                                    .text_color(rgba8(chrome.fg_primary))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let res = this
-                                            .shell
-                                            .dispatch_live_action(
-                                                crate::daemon::DesktopLiveAction::MeshIntent(
-                                                    srx_kit::MeshUiIntent::PauseDonor {
-                                                        duration_secs: 1_800,
-                                                    },
-                                                ),
-                                            )
-                                            .map(|_| ());
-                                        this.apply_action_status(res);
-                                        cx.notify();
-                                    }))
-                                    .child("Pause 30m"),
-                            )
-                            .child(
-                                div()
-                                    .id("set-mesh-evict")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(rgba8(chrome.bg_elevated))
-                                    .text_xs()
-                                    .text_color(rgba8(chrome.fg_primary))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let res = this
-                                            .shell
-                                            .dispatch_live_action(
-                                                crate::daemon::DesktopLiveAction::MeshIntent(
-                                                    srx_kit::MeshUiIntent::CancelHold,
-                                                ),
-                                            )
-                                            .map(|_| ());
-                                        this.apply_action_status(res);
-                                        cx.notify();
-                                    }))
-                                    .child("Evict & Cooldown"),
-                            ),
-                    )
+                    .when(!kiosk, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("set-mesh-enable")
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(rgba8(chrome.bg_elevated))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.fg_primary))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let res = this
+                                                .shell
+                                                .dispatch_live_action(
+                                                    crate::daemon::DesktopLiveAction::MeshIntent(
+                                                        srx_kit::MeshUiIntent::EnableMesh,
+                                                    ),
+                                                )
+                                                .map(|_| ());
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child("Enable Mesh"),
+                                )
+                                .child(
+                                    div()
+                                        .id("set-mesh-pause")
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(rgba8(chrome.bg_elevated))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.fg_primary))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let res = this
+                                                .shell
+                                                .dispatch_live_action(
+                                                    crate::daemon::DesktopLiveAction::MeshIntent(
+                                                        srx_kit::MeshUiIntent::PauseDonor {
+                                                            duration_secs: 1_800,
+                                                        },
+                                                    ),
+                                                )
+                                                .map(|_| ());
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child("Pause 30m"),
+                                )
+                                .child(
+                                    div()
+                                        .id("set-mesh-evict")
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(rgba8(chrome.bg_elevated))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.fg_primary))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let res = this
+                                                .shell
+                                                .dispatch_live_action(
+                                                    crate::daemon::DesktopLiveAction::MeshIntent(
+                                                        srx_kit::MeshUiIntent::CancelHold,
+                                                    ),
+                                                )
+                                                .map(|_| ());
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child("Evict & Cooldown"),
+                                ),
+                        )
+                    })
                     .into_any_element()
             }
             SettingsSection::Report => div()
