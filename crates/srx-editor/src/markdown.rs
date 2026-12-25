@@ -434,34 +434,59 @@ fn strip_raw_html_stateful(
     (out, stripped, active_tag)
 }
 
-fn decode_numeric_entity(bytes: &[u8]) -> Option<(char, usize)> {
-    if bytes.len() < 4 || bytes[0] != b'&' || bytes[1] != b'#' {
+fn decode_html_entity(bytes: &[u8]) -> Option<(char, usize)> {
+    if bytes.starts_with(b"&colon;") {
+        return Some((':', 7));
+    }
+    if bytes.starts_with(b"&tab;") {
+        return Some(('\t', 5));
+    }
+    if bytes.starts_with(b"&newline;") {
+        return Some(('\n', 9));
+    }
+    if bytes.len() < 3 || bytes[0] != b'&' || bytes[1] != b'#' {
         return None;
     }
-    let (is_hex, start) = if bytes[2] == b'x' || bytes[2] == b'X' {
+    let (is_hex, mut idx) = if bytes[2] == b'x' || bytes[2] == b'X' {
         (true, 3)
     } else {
         (false, 2)
     };
-    let mut end = start;
-    while end < bytes.len() && end - start < 8 && bytes[end] != b';' {
-        end += 1;
+    let radix = if is_hex { 16u32 } else { 10u32 };
+    let mut val: u32 = 0;
+    let mut saw_digit = false;
+    let mut overflowed = false;
+    while idx < bytes.len() {
+        let digit = match bytes[idx] {
+            b'0'..=b'9' => u32::from(bytes[idx] - b'0'),
+            b'a'..=b'f' if is_hex => u32::from(bytes[idx] - b'a' + 10),
+            b'A'..=b'F' if is_hex => u32::from(bytes[idx] - b'A' + 10),
+            _ => break,
+        };
+        saw_digit = true;
+        if !overflowed {
+            match val.checked_mul(radix).and_then(|v| v.checked_add(digit)) {
+                Some(next) if next <= 0x10_FFFF => val = next,
+                _ => overflowed = true,
+            }
+        }
+        idx += 1;
     }
-    if end == start || end >= bytes.len() || bytes[end] != b';' {
+    if !saw_digit || overflowed {
         return None;
     }
-    let digits = std::str::from_utf8(&bytes[start..end]).ok()?;
-    let radix = if is_hex { 16 } else { 10 };
-    let val = u32::from_str_radix(digits, radix).ok()?;
+    if idx < bytes.len() && bytes[idx] == b';' {
+        idx += 1;
+    }
     let ch = char::from_u32(val)?;
-    Some((ch.to_ascii_lowercase(), end + 1))
+    Some((ch.to_ascii_lowercase(), idx))
 }
 
 fn match_obfuscated_scheme(rest_lower: &str) -> Option<usize> {
     let bytes = rest_lower.as_bytes();
     for scheme in BLOCKED_SCHEMES {
         let sbytes = scheme.as_bytes();
-        let (first_ch, mut bi) = if let Some((decoded, consumed)) = decode_numeric_entity(bytes) {
+        let (first_ch, mut bi) = if let Some((decoded, consumed)) = decode_html_entity(bytes) {
             (decoded, consumed)
         } else {
             let ch = rest_lower.chars().next()?;
@@ -472,8 +497,7 @@ fn match_obfuscated_scheme(rest_lower: &str) -> Option<usize> {
         }
         let mut si = 1usize;
         while bi < bytes.len() {
-            let (ch, step) = if let Some((decoded, consumed)) = decode_numeric_entity(&bytes[bi..])
-            {
+            let (ch, step) = if let Some((decoded, consumed)) = decode_html_entity(&bytes[bi..]) {
                 (decoded, consumed)
             } else {
                 let Some(c) = rest_lower[bi..].chars().next() else {
@@ -588,4 +612,38 @@ fn sanitize_inline_math(input: &str) -> (String, usize) {
         }
     }
     (out, count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neutralize_blocks_zero_padded_semicolonless_and_named_html_entities() {
+        let cases = [
+            "[z](&#0000000106;avascript:alert(1))",
+            "[x](&#x00000006a;avascript:alert(2))",
+            "[s](&#106&#97&#118&#97&#115&#99&#114&#105&#112&#116&#58alert(3))",
+            "[c](javascript&colon;alert(4))",
+            "[t](java&tab;script&colon;alert(5))",
+            "[n](java&newline;script&colon;alert(6))",
+        ];
+        for input in cases {
+            let doc = parse_safe_markdown(input);
+            let rendered = format!("{:?}", doc.blocks);
+            assert!(
+                rendered.contains("[blocked-scheme]"),
+                "expected scheme neutralization for: {input}, got: {rendered}"
+            );
+            assert!(
+                !rendered.contains("alert("),
+                "payload leaked for: {input}, got: {rendered}"
+            );
+        }
+
+        let safe = parse_safe_markdown("metadata:value and a &amp; b");
+        let safe_rendered = format!("{:?}", safe.blocks);
+        assert!(safe_rendered.contains("metadata:value"));
+        assert!(!safe_rendered.contains("[blocked-scheme]"));
+    }
 }
