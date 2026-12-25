@@ -34,7 +34,8 @@ pub(crate) const fn is_invisible_format(ch: char) -> bool {
                 | '\u{2028}'..='\u{2029}'
                 | '\u{2060}'..='\u{2065}'
                 | '\u{206A}'..='\u{206F}'
-                | '\u{FEFF}'
+                | '\u{3164}'
+            | '\u{FEFF}'
                 | '\u{FFA0}'
                 | '\u{E0000}'..='\u{E007F}'
         )
@@ -119,3 +120,20 @@ pub use vault::{
     MAX_CONSUMED_GESTURES, MAX_GESTURE_TTL_MS, MAX_VAULT_CREDENTIAL_BYTES, MAX_VAULT_ENTRIES,
     MAX_VAULT_ORIGIN_BYTES, TrustedChromeVault, VaultOrigin, is_vault_domain_blocked,
 };
+
+#[cfg(test)]
+mod invisible_format_tests {
+    use super::is_invisible_format;
+
+    #[test]
+    fn blocks_hangul_filler_and_invisible_format_chars() {
+        assert!(is_invisible_format('\u{3164}'));
+        assert!(is_invisible_format('\u{115F}'));
+        assert!(is_invisible_format('\u{1160}'));
+        assert!(is_invisible_format('\u{FFA0}'));
+        assert!(is_invisible_format('\u{200B}'));
+        assert!(is_invisible_format('\u{202E}'));
+        assert!(!is_invisible_format('a'));
+        assert!(!is_invisible_format(' '));
+    }
+}
