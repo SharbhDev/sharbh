@@ -282,6 +282,9 @@ impl HostOsSlab {
         if meta.generation != handle.generation() || handle.generation() == 0 {
             return Err(HostSlabError::StaleOrRevokedHandle);
         }
+        if len == 0 || len > HOST_SLAB_SLOT_BYTES {
+            return Err(HostSlabError::InvalidSecretLength);
+        }
         // SAFETY: `idx < self.slots.len()` and `len <= HOST_SLAB_SLOT_BYTES`.
         let slice = unsafe { core::slice::from_raw_parts(self.slot_ptr(idx), len) };
         Ok(f(slice))
@@ -311,6 +314,9 @@ impl HostOsSlab {
 
     /// Consumes an affine `SecretHandle` and moves its slot to `Revoked` quarantine.
     pub fn revoke(&mut self, handle: SecretHandle) -> Result<u64, HostSlabError> {
+        if self.base.is_null() {
+            return Err(HostSlabError::StaleOrRevokedHandle);
+        }
         let idx = handle.index() as usize;
         let raw = handle.to_raw();
         let meta = self
@@ -371,6 +377,9 @@ impl HostOsSlab {
 
     /// Task-scoped trap/OOM reaper: wipes and frees every slot owned by `task_id`.
     pub fn reap_task(&mut self, task_id: u32) -> Result<usize, HostSlabError> {
+        if self.base.is_null() {
+            return Err(HostSlabError::StaleOrRevokedHandle);
+        }
         let mut reaped = 0usize;
         let mut first_err: Option<HostSlabError> = None;
         for idx in 0..self.slots.len() {
@@ -399,7 +408,7 @@ impl HostOsSlab {
     /// Reads every byte of slot `idx` via `read_volatile` and confirms zero residual bytes.
     #[allow(unsafe_code)]
     pub fn assert_slot_zeroed_volatile(&self, idx: usize) -> Result<(), HostSlabError> {
-        if idx >= self.slots.len() {
+        if self.base.is_null() || idx >= self.slots.len() {
             return Err(HostSlabError::StaleOrRevokedHandle);
         }
         let slot_ptr = self.slot_ptr(idx);
@@ -434,6 +443,9 @@ impl HostOsSlab {
 
     #[allow(unsafe_code)]
     fn wipe_and_free_slot(&mut self, idx: usize) -> Result<(), HostSlabError> {
+        if let SlotState::Live { task_id, len } = self.slots[idx].state {
+            self.slots[idx].state = SlotState::Revoked { task_id, len };
+        }
         let slot_ptr = self.slot_ptr_mut(idx);
         // SAFETY: `idx < self.slots.len()` and slot size is `HOST_SLAB_SLOT_BYTES`.
         unsafe {
@@ -504,3 +516,46 @@ fn harden_core_dumps(_mapped: *mut libc::c_void, _total_bytes: usize) {
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn harden_core_dumps(_mapped: *mut libc::c_void, _total_bytes: usize) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_base_slab_fails_closed_for_revoke_reap_and_zero_check() {
+        let mut slab = HostOsSlab {
+            base: ptr::null_mut(),
+            total_bytes: 0,
+            slots: vec![SlotMeta {
+                generation: 1,
+                state: SlotState::Live { task_id: 7, len: 4 },
+            }],
+            locked: false,
+            next_generation: 2,
+        };
+        assert_eq!(
+            slab.assert_slot_zeroed_volatile(0),
+            Err(HostSlabError::StaleOrRevokedHandle)
+        );
+        assert_eq!(slab.reap_task(7), Err(HostSlabError::StaleOrRevokedHandle));
+        assert_eq!(
+            slab.revoke(SecretHandle::from_parts(0, 1)),
+            Err(HostSlabError::StaleOrRevokedHandle)
+        );
+    }
+
+    #[test]
+    fn with_secret_rejects_out_of_range_slot_len() -> Result<(), HostSlabError> {
+        let mut slab = HostOsSlab::new(1)?;
+        let handle = slab.alloc_secret(1, b"abcd")?;
+        slab.slots[0].state = SlotState::Live {
+            task_id: 1,
+            len: HOST_SLAB_SLOT_BYTES + 1,
+        };
+        assert_eq!(
+            slab.with_secret(&handle, |_| ()),
+            Err(HostSlabError::InvalidSecretLength)
+        );
+        Ok(())
+    }
+}
