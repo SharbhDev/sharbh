@@ -100,16 +100,29 @@ pub struct MarketCatalogPage {
     pub source: String,
 }
 
-/// Strips ANSI escapes, control characters, and BiDi override runes from catalog strings.
+const fn is_forbidden_market_invisible(c: char) -> bool {
+    is_bidi_override(c)
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+/// Strips ANSI escapes, control characters, and BiDi/invisible runes from catalog strings.
 pub fn sanitize_catalog_text(raw: &str) -> String {
     sanitize_terminal_output(raw)
         .chars()
-        .filter(|&c| !c.is_control() && !is_bidi_override(c))
+        .filter(|&c| !c.is_control() && !is_forbidden_market_invisible(c))
         .collect()
 }
 
 fn has_control_or_bidi(raw: &str) -> bool {
-    raw.chars().any(|c| c.is_control() || is_bidi_override(c))
+    raw.chars()
+        .any(|c| c.is_control() || is_forbidden_market_invisible(c))
 }
 
 fn is_valid_tap_id(raw: &str) -> bool {
@@ -176,6 +189,7 @@ pub fn validate_shard_id(raw: &str) -> Result<(), WebError> {
     if bytes.is_empty()
         || bytes.len() > 128
         || bytes[0] == b'.'
+        || raw.ends_with('.')
         || raw.contains("..")
         || raw.contains('/')
         || raw.contains('\\')
@@ -619,5 +633,22 @@ pub fn catalog_page_from_rpc(resp: MarketSearchResp) -> MarketCatalogPage {
             })
             .collect(),
         source: sanitize_catalog_text(&resp.source),
+    }
+}
+
+#[cfg(test)]
+mod web_market_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_text_query_and_shard_id_block_unicode_tags_and_trailing_dots() {
+        assert_eq!(sanitize_catalog_text("plug\u{200B}\u{E0041}-v1"), "plug-v1");
+        let q = MarketQuery {
+            query: "foo\u{E0041}".to_owned(),
+            ..MarketQuery::default()
+        };
+        assert!(validate_market_query(&q).is_err());
+        assert!(validate_shard_id("shard-1.").is_err());
+        assert!(validate_shard_id("shard-1").is_ok());
     }
 }
