@@ -37,6 +37,8 @@ pub const MAX_LSP_OVERLAY_ITEMS: usize = 2_048;
 pub const MAX_SCM_GRAPH_COMMITS: usize = 1_024;
 /// Maximum timeline entries retained in [`FileTimelineModel`].
 pub const MAX_TIMELINE_ENTRIES: usize = 256;
+/// Maximum simultaneously open buffers retained inside [`IdeWorkbenchController`].
+pub const MAX_OPEN_BUFFERS: usize = 256;
 
 /// Single diagnostic rendered inside [`LspOverlayState`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,7 +156,10 @@ impl LspOverlayState {
         if self.completions.is_empty() {
             return None;
         }
-        let chosen = self.completions.get(self.completion_cursor)?.clone();
+        let idx = self
+            .completion_cursor
+            .min(self.completions.len().saturating_sub(1));
+        let chosen = self.completions.get(idx)?.clone();
         self.completions.clear();
         self.completion_cursor = 0;
         Some(chosen)
@@ -517,8 +522,11 @@ impl IdeBufferSession {
         Ok(rev)
     }
 
-    /// Undoes the last edit transaction.
+    /// Undoes the last edit transaction, honoring `ReadOnlyGuard`.
     pub fn undo(&mut self) -> Result<bool, SurfaceError> {
+        if self.read_only.locked {
+            return Err(SurfaceError::Platform("buffer is read-only".to_owned()));
+        }
         let changed = self
             .session
             .undo()
@@ -531,8 +539,11 @@ impl IdeBufferSession {
         Ok(changed)
     }
 
-    /// Redoes the next undone edit transaction.
+    /// Redoes the next undone edit transaction, honoring `ReadOnlyGuard`.
     pub fn redo(&mut self) -> Result<bool, SurfaceError> {
+        if self.read_only.locked {
+            return Err(SurfaceError::Platform("buffer is read-only".to_owned()));
+        }
         let changed = self
             .session
             .redo()
@@ -1023,6 +1034,11 @@ impl IdeWorkbenchController {
                 content,
                 preview,
             } => {
+                if !self.buffers.contains_key(&path) && self.buffers.len() >= MAX_OPEN_BUFFERS {
+                    return Err(SurfaceError::PlanCapExceeded {
+                        detail: format!("open buffer cap reached ({MAX_OPEN_BUFFERS})"),
+                    });
+                }
                 self.grid.open_tab(group_id, path.clone(), title, preview)?;
                 self.buffers
                     .entry(path.clone())
@@ -1235,5 +1251,47 @@ mod sublime_ide_tests {
 
         assert!(s.soft_undo());
         assert!(s.soft_redo());
+    }
+}
+
+#[cfg(test)]
+mod ide_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn readonly_lock_blocks_undo_and_redo() {
+        let mut s = IdeBufferSession::new("locked.rs", "hello");
+        assert!(
+            s.apply_edit(ByteOffset(0), ByteOffset(5), "world", None)
+                .is_ok()
+        );
+        assert_eq!(buffer_text(&s.buffer), "world");
+
+        s.read_only.locked = true;
+        assert!(s.undo().is_err());
+        assert!(s.redo().is_err());
+        assert_eq!(buffer_text(&s.buffer), "world");
+
+        s.read_only.locked = false;
+        assert!(s.undo().unwrap_or(false));
+        assert_eq!(buffer_text(&s.buffer), "hello");
+
+        s.read_only.locked = true;
+        assert!(s.redo().is_err());
+        assert_eq!(buffer_text(&s.buffer), "hello");
+    }
+
+    #[test]
+    fn lsp_overlay_accept_completion_clamps_out_of_bounds_cursor() {
+        let mut overlay = LspOverlayState::default();
+        overlay.set_completions(vec![LspOverlayCompletion {
+            label: "alpha".to_owned(),
+            insert_text: "alpha".to_owned(),
+            detail: None,
+        }]);
+        overlay.completion_cursor = 99;
+        let accepted = overlay.accept_completion();
+        assert_eq!(accepted.map(|c| c.label), Some("alpha".to_owned()));
+        assert!(overlay.completions.is_empty());
     }
 }
