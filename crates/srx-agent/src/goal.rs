@@ -30,6 +30,10 @@ pub const MAX_TRACKED_HISTORY_FILES: usize = 256;
 pub const MAX_TOOL_CALLS_PER_TURN: usize = 16;
 /// Maximum serialized byte size for `/btw` side-query context.
 pub const MAX_BTW_CONTEXT_BYTES: usize = 512 * 1024;
+/// Maximum queued messages retained inside [`SteerHandle`].
+pub const MAX_PENDING_INBOX_MESSAGES: usize = 1_024;
+/// Maximum JSON nesting depth traversed by `redact_json_value`.
+const MAX_REDACT_JSON_DEPTH: usize = 64;
 /// Read-only tool allowlist enforced alongside Cedar Invariant 9 in `Plan` and `Explore`.
 pub const READ_ONLY_TOOLS: &[&str] = &["read_file", "list_dir", "grep_files", "read_cas_span"];
 
@@ -79,6 +83,9 @@ impl SteerHandle {
     /// Queues one high-priority `Steer` interrupt for the next safe tool boundary.
     pub fn push_steer(&self, text: impl Into<String>) {
         if let Ok(mut guard) = self.pending.lock() {
+            if guard.len() >= MAX_PENDING_INBOX_MESSAGES {
+                let _ = guard.pop_back();
+            }
             guard.push_front(InboxMessage {
                 mode: crate::InboxMode::Steer,
                 text: text.into(),
@@ -88,7 +95,9 @@ impl SteerHandle {
 
     /// Queues one normal-priority `Queue` message.
     pub fn push_queue(&self, text: impl Into<String>) {
-        if let Ok(mut guard) = self.pending.lock() {
+        if let Ok(mut guard) = self.pending.lock()
+            && guard.len() < MAX_PENDING_INBOX_MESSAGES
+        {
             guard.push_back(InboxMessage {
                 mode: crate::InboxMode::Queue,
                 text: text.into(),
@@ -232,11 +241,21 @@ pub fn is_context_overflow_error(err: &LlmError) -> bool {
         return true;
     }
     let is_http_400 = msg.contains("http status 400") || msg.contains("http 400");
+    let is_auth_or_header_400 = msg.contains("invalid token")
+        || msg.contains("auth token")
+        || msg.contains("bearer token")
+        || msg.contains("api token")
+        || msg.contains("content-length");
     is_http_400
+        && !is_auth_or_header_400
         && (msg.contains("context")
-            || msg.contains("token")
+            || msg.contains("token limit")
+            || msg.contains("max_tokens")
+            || msg.contains("input tokens")
+            || msg.contains("tokens exceed")
             || msg.contains("too long")
-            || msg.contains("length"))
+            || msg.contains("maximum length")
+            || msg.contains("context length"))
 }
 
 /// Formats bytes as lowercase hexadecimal text.
@@ -303,24 +322,109 @@ pub(crate) fn generate_session_id() -> SessionId {
     SessionId(id)
 }
 
-/// Recursively redacts all string keys and values inside a JSON value (`K-INV-12`).
-pub(crate) fn redact_json_value(val: &serde_json::Value) -> serde_json::Value {
+fn is_invisible_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn strip_ansi_and_invisibles(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for nc in chars.by_ref() {
+                        if ('@'..='~').contains(&nc) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    let _ = chars.next();
+                    let mut prev_esc = false;
+                    for nc in chars.by_ref() {
+                        if nc == '\x07' || nc == '\u{009C}' || (prev_esc && nc == '\\') {
+                            break;
+                        }
+                        prev_esc = nc == '\x1b';
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if c == '\u{009B}' {
+            for nc in chars.by_ref() {
+                if ('@'..='~').contains(&nc) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if is_invisible_format_char(c) {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn redact_string_defeating_obfuscation(matcher: &dyn SecretMatcher, s: &str) -> String {
+    let stripped = strip_ansi_and_invisibles(s);
+    let (redacted_stripped, stripped_hits) = matcher.redact(&stripped);
+    if stripped_hits > 0 && stripped != s {
+        redacted_stripped
+    } else {
+        matcher.redact(s).0
+    }
+}
+
+fn redact_json_value_bounded(val: &serde_json::Value, depth: usize) -> serde_json::Value {
+    if depth >= MAX_REDACT_JSON_DEPTH {
+        return serde_json::Value::String("[REDACTED:DEPTH]".to_owned());
+    }
     let matcher = cached_secret_matcher();
     match val {
-        serde_json::Value::String(s) => serde_json::Value::String(matcher.redact(s).0),
-        serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.iter().map(redact_json_value).collect())
+        serde_json::Value::String(s) => {
+            serde_json::Value::String(redact_string_defeating_obfuscation(matcher, s))
         }
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(|item| redact_json_value_bounded(item, depth + 1))
+                .collect(),
+        ),
         serde_json::Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
-                let (rk, _) = matcher.redact(k);
-                out.insert(rk, redact_json_value(v));
+                let rk = redact_string_defeating_obfuscation(matcher, k);
+                out.insert(rk, redact_json_value_bounded(v, depth + 1));
             }
             serde_json::Value::Object(out)
         }
         other => other.clone(),
     }
+}
+
+/// Recursively redacts all string keys and values inside a JSON value (`K-INV-12`).
+pub(crate) fn redact_json_value(val: &serde_json::Value) -> serde_json::Value {
+    redact_json_value_bounded(val, 0)
 }
 
 /// Builds a deterministic RFC 4122-shaped UUID string from the first 16 bytes of a digest without extra crates.
@@ -370,7 +474,17 @@ pub(crate) fn atomic_write_file(
     owner_only_0600: bool,
 ) -> Result<(), String> {
     use std::io::Write;
+    use std::path::Component;
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    if path.as_os_str().is_empty()
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+        || path
+            .to_string_lossy()
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format_char(c))
+    {
+        return Err("write target path contains traversal, control, or invisible chars".to_owned());
+    }
     let parent = path
         .parent()
         .ok_or_else(|| "write target has no parent directory".to_owned())?;
@@ -518,5 +632,40 @@ mod batch_ag_tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn steer_handle_is_bounded_redact_handles_depth_and_ansi_and_overflow_avoids_auth_400() {
+        let handle = SteerHandle::default();
+        for i in 0..(MAX_PENDING_INBOX_MESSAGES + 32) {
+            handle.push_queue(format!("q-{i}"));
+        }
+        handle.push_steer("urgent");
+        let drained = handle.drain_steer();
+        assert_eq!(drained, vec!["urgent".to_owned()]);
+
+        let mut deep = serde_json::json!("leaf");
+        for _ in 0..(MAX_REDACT_JSON_DEPTH + 8) {
+            deep = serde_json::json!([deep]);
+        }
+        let redacted_deep = redact_json_value(&deep);
+        assert!(redacted_deep.to_string().contains("[REDACTED:DEPTH]"));
+
+        let obf = serde_json::json!({
+            "tok": "ghp_\u{001B}[31m1234567890abcdef\u{200B}1234"
+        });
+        let redacted_obf = redact_json_value(&obf);
+        assert!(!redacted_obf.to_string().contains("1234567890abcdef"));
+
+        assert!(!is_context_overflow_error(&LlmError::TransportFailed {
+            detail: "HTTP 400: invalid auth token".to_owned(),
+        }));
+        assert!(!is_context_overflow_error(&LlmError::TransportFailed {
+            detail: "HTTP status 400: missing Content-Length header".to_owned(),
+        }));
+        assert!(is_context_overflow_error(&LlmError::TransportFailed {
+            detail: "HTTP status 400: input tokens exceed model limit".to_owned(),
+        }));
+        assert!(atomic_write_file(Path::new("../escape.json"), b"{}", true).is_err());
     }
 }
