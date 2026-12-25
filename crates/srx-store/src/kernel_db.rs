@@ -2735,6 +2735,8 @@ impl CheckpointCoordinator for KernelStore {
     }
 }
 
+const MAX_STAGING_SWEEP_ENTRIES: usize = 4_096;
+
 fn sweep_stale_staging_dirs(db_path: Option<&Path>, now_ns: i64) -> (u64, u64) {
     let Some(parent) = db_path.and_then(Path::parent) else {
         return (0, 0);
@@ -2751,7 +2753,7 @@ fn sweep_stale_staging_dirs(db_path: Option<&Path>, now_ns: i64) -> (u64, u64) {
     };
     let mut removed_dirs = 0u64;
     let mut skipped_locked = 0u64;
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(MAX_STAGING_SWEEP_ENTRIES) {
         let child = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&child) else {
             continue;
@@ -6191,148 +6193,6 @@ impl KernelStore {
     }
 }
 
-#[cfg(test)]
-mod local_automation_tests {
-    use super::*;
-
-    #[test]
-    fn opencode_v010_store_crud_and_secret_rejection() -> Result<(), KernelError> {
-        let tmp = std::env::temp_dir().join(format!("srx-store-oc-test-{}.db", Uuid::now_v7()));
-        let store = KernelStore::open(&tmp)?;
-        let sid = *Uuid::now_v7().as_bytes();
-        let sess = store.create_chat_session(
-            sid,
-            None,
-            "repo-a",
-            "Initial Title",
-            "Build",
-            "PairXp",
-            "Tier2OsSandbox",
-            "AirgapLocal",
-            100,
-        )?;
-        assert_eq!(sess.agent_mode, "Build");
-        assert_eq!(sess.title, "Initial Title");
-        assert_eq!(store.list_chat_sessions(10)?.len(), 1);
-        let updated = store
-            .update_chat_session(sid, Some("Renamed Title"), None, Some("Plan"), 150)?
-            .unwrap_or_else(|| panic!("expected updated session row"));
-        assert_eq!(updated.title, "Renamed Title");
-        assert_eq!(updated.agent_mode, "Plan");
-        assert!(store.move_chat_session(sid, "repo-b", 200)?);
-        assert_eq!(
-            store.get_chat_session(sid)?.map(|s| s.repo_id),
-            Some("repo-b".to_owned())
-        );
-
-        let nid = *Uuid::now_v7().as_bytes();
-        store.append_session_node(nid, sid, None, 0, 3, false, [0xAA; 32], 210)?;
-        assert_eq!(store.list_session_nodes(sid)?.len(), 1);
-
-        let inbox_id = store.enqueue_session_inbox(sid, "steer", "{\"text\":\"hi\"}", 3, 220)?;
-        assert_eq!(store.list_session_inbox(sid, false)?.len(), 1);
-        assert!(store.mark_session_inbox_delivered(sid, inbox_id)?);
-        assert!(store.list_session_inbox(sid, false)?.is_empty());
-
-        let wid = [0x11; 16];
-        let rev = store.replace_thread_pins(wid, &[sid], 230)?;
-        assert_eq!(rev, 1);
-        assert_eq!(store.list_thread_pins(wid)?.len(), 1);
-
-        let ann = DiffAnnotationRow {
-            annotation_id: *Uuid::now_v7().as_bytes(),
-            file_path: "src/lib.rs".to_owned(),
-            base_oid: [0x22; 32],
-            line_start: 5,
-            line_end: 8,
-            line_blake3_prefix: [0x33; 8],
-            trust_rank: 3,
-            body: "Check bounds here.".to_owned(),
-            resolved: false,
-            created_ns: 240,
-        };
-        store.insert_diff_annotation(&ann)?;
-        assert_eq!(store.list_diff_annotations(Some("src/lib.rs"))?.len(), 1);
-        assert!(store.set_diff_annotation_resolved(ann.annotation_id, true)?);
-        assert!(store.list_diff_annotations(Some("src/lib.rs"))?[0].resolved);
-        assert!(store.set_diff_annotation_resolved(ann.annotation_id, false)?);
-        assert!(!store.list_diff_annotations(Some("src/lib.rs"))?[0].resolved);
-
-        // Reject plaintext secret in diff annotation body or account label.
-        let mut bad_ann = ann.clone();
-        bad_ann.annotation_id = *Uuid::now_v7().as_bytes();
-        bad_ann.body = "leaked sk-ant-api03-1234567890abcdefghijklmnop".to_owned();
-        assert!(store.insert_diff_annotation(&bad_ann).is_err());
-
-        let aid = *Uuid::now_v7().as_bytes();
-        store.upsert_llm_account_ref(aid, "openai", "work", "keychain:openai/work", 250)?;
-        assert_eq!(store.list_llm_account_refs()?.len(), 1);
-        assert!(store.set_active_llm_account("openai", "work", 260)?);
-        assert!(store.remove_llm_account_ref("openai", "work")?);
-
-        let did = *Uuid::now_v7().as_bytes();
-        store.upsert_paired_device_key(did, [0x44; 32], Some(&[0x04; 65]), 1, 2, 270)?;
-        assert!(store.get_paired_device_key(did)?.is_some());
-        assert!(store.revoke_paired_device_key(did, 280)?);
-        assert_eq!(
-            store.get_paired_device_key(did)?.map(|d| d.revoked),
-            Some(true)
-        );
-
-        let nonce = [0x55; 32];
-        assert!(store.consume_approval_nonce(nonce, did, sid, 290)?);
-        assert!(!store.consume_approval_nonce(nonce, did, sid, 291)?);
-
-        assert!(store.archive_chat_session(sid, 300)?);
-        assert!(store.list_chat_sessions(10)?.is_empty());
-        let with_arch = store.list_chat_sessions_with_archived(10, true)?;
-        assert_eq!(with_arch.len(), 1);
-        assert!(with_arch[0].archived_ns.is_some());
-        let restored = store
-            .update_chat_session(sid, None, Some(false), None, 310)?
-            .unwrap_or_else(|| panic!("expected restored session row"));
-        assert!(restored.archived_ns.is_none());
-        assert_eq!(store.list_chat_sessions(10)?.len(), 1);
-
-        let _ = std::fs::remove_file(&tmp);
-        Ok(())
-    }
-
-    #[test]
-    fn local_automation_get_toggle_delete_roundtrip() -> Result<(), KernelError> {
-        let tmp = std::env::temp_dir().join(format!("srx-store-auto-test-{}.db", Uuid::now_v7()));
-        let store = KernelStore::open(&tmp)?;
-        let aid = *Uuid::now_v7().as_bytes();
-        let rec = LocalAutomationRecord {
-            automation_id: aid,
-            repo_root: "/tmp/repo".to_owned(),
-            cron_expr: "*/5 * * * *".to_owned(),
-            prompt_text: "Run checks".to_owned(),
-            autonomy_mode: 0,
-            egress_tier: 0,
-            enabled: true,
-            last_run_ns: None,
-            created_ns: 1_000,
-        };
-        store.upsert_local_automation(&rec)?;
-        let loaded = store.get_local_automation(aid)?;
-        assert_eq!(loaded, Some(rec));
-
-        assert!(store.set_local_automation_enabled(aid, false)?);
-        assert_eq!(
-            store.get_local_automation(aid)?.map(|r| r.enabled),
-            Some(false)
-        );
-
-        assert!(store.delete_local_automation(aid)?);
-        assert_eq!(store.get_local_automation(aid)?, None);
-        assert!(!store.delete_local_automation(aid)?);
-
-        let _ = std::fs::remove_file(&tmp);
-        Ok(())
-    }
-}
-
 /// Persisted installed plugin record (`plugins_installed`, `KERNEL_SCHEMA_VERSION = 5`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginInstalledRecord {
@@ -8066,5 +7926,147 @@ impl KernelStore {
             freeze_epoch: freeze_epoch.max(0) as u64,
             updated_ns,
         }))
+    }
+}
+
+#[cfg(test)]
+mod local_automation_tests {
+    use super::*;
+
+    #[test]
+    fn opencode_v010_store_crud_and_secret_rejection() -> Result<(), KernelError> {
+        let tmp = std::env::temp_dir().join(format!("srx-store-oc-test-{}.db", Uuid::now_v7()));
+        let store = KernelStore::open(&tmp)?;
+        let sid = *Uuid::now_v7().as_bytes();
+        let sess = store.create_chat_session(
+            sid,
+            None,
+            "repo-a",
+            "Initial Title",
+            "Build",
+            "PairXp",
+            "Tier2OsSandbox",
+            "AirgapLocal",
+            100,
+        )?;
+        assert_eq!(sess.agent_mode, "Build");
+        assert_eq!(sess.title, "Initial Title");
+        assert_eq!(store.list_chat_sessions(10)?.len(), 1);
+        let updated = store
+            .update_chat_session(sid, Some("Renamed Title"), None, Some("Plan"), 150)?
+            .unwrap_or_else(|| panic!("expected updated session row"));
+        assert_eq!(updated.title, "Renamed Title");
+        assert_eq!(updated.agent_mode, "Plan");
+        assert!(store.move_chat_session(sid, "repo-b", 200)?);
+        assert_eq!(
+            store.get_chat_session(sid)?.map(|s| s.repo_id),
+            Some("repo-b".to_owned())
+        );
+
+        let nid = *Uuid::now_v7().as_bytes();
+        store.append_session_node(nid, sid, None, 0, 3, false, [0xAA; 32], 210)?;
+        assert_eq!(store.list_session_nodes(sid)?.len(), 1);
+
+        let inbox_id = store.enqueue_session_inbox(sid, "steer", "{\"text\":\"hi\"}", 3, 220)?;
+        assert_eq!(store.list_session_inbox(sid, false)?.len(), 1);
+        assert!(store.mark_session_inbox_delivered(sid, inbox_id)?);
+        assert!(store.list_session_inbox(sid, false)?.is_empty());
+
+        let wid = [0x11; 16];
+        let rev = store.replace_thread_pins(wid, &[sid], 230)?;
+        assert_eq!(rev, 1);
+        assert_eq!(store.list_thread_pins(wid)?.len(), 1);
+
+        let ann = DiffAnnotationRow {
+            annotation_id: *Uuid::now_v7().as_bytes(),
+            file_path: "src/lib.rs".to_owned(),
+            base_oid: [0x22; 32],
+            line_start: 5,
+            line_end: 8,
+            line_blake3_prefix: [0x33; 8],
+            trust_rank: 3,
+            body: "Check bounds here.".to_owned(),
+            resolved: false,
+            created_ns: 240,
+        };
+        store.insert_diff_annotation(&ann)?;
+        assert_eq!(store.list_diff_annotations(Some("src/lib.rs"))?.len(), 1);
+        assert!(store.set_diff_annotation_resolved(ann.annotation_id, true)?);
+        assert!(store.list_diff_annotations(Some("src/lib.rs"))?[0].resolved);
+        assert!(store.set_diff_annotation_resolved(ann.annotation_id, false)?);
+        assert!(!store.list_diff_annotations(Some("src/lib.rs"))?[0].resolved);
+
+        // Reject plaintext secret in diff annotation body or account label.
+        let mut bad_ann = ann.clone();
+        bad_ann.annotation_id = *Uuid::now_v7().as_bytes();
+        bad_ann.body = "leaked sk-ant-api03-1234567890abcdefghijklmnop".to_owned();
+        assert!(store.insert_diff_annotation(&bad_ann).is_err());
+
+        let aid = *Uuid::now_v7().as_bytes();
+        store.upsert_llm_account_ref(aid, "openai", "work", "keychain:openai/work", 250)?;
+        assert_eq!(store.list_llm_account_refs()?.len(), 1);
+        assert!(store.set_active_llm_account("openai", "work", 260)?);
+        assert!(store.remove_llm_account_ref("openai", "work")?);
+
+        let did = *Uuid::now_v7().as_bytes();
+        store.upsert_paired_device_key(did, [0x44; 32], Some(&[0x04; 65]), 1, 2, 270)?;
+        assert!(store.get_paired_device_key(did)?.is_some());
+        assert!(store.revoke_paired_device_key(did, 280)?);
+        assert_eq!(
+            store.get_paired_device_key(did)?.map(|d| d.revoked),
+            Some(true)
+        );
+
+        let nonce = [0x55; 32];
+        assert!(store.consume_approval_nonce(nonce, did, sid, 290)?);
+        assert!(!store.consume_approval_nonce(nonce, did, sid, 291)?);
+
+        assert!(store.archive_chat_session(sid, 300)?);
+        assert!(store.list_chat_sessions(10)?.is_empty());
+        let with_arch = store.list_chat_sessions_with_archived(10, true)?;
+        assert_eq!(with_arch.len(), 1);
+        assert!(with_arch[0].archived_ns.is_some());
+        let restored = store
+            .update_chat_session(sid, None, Some(false), None, 310)?
+            .unwrap_or_else(|| panic!("expected restored session row"));
+        assert!(restored.archived_ns.is_none());
+        assert_eq!(store.list_chat_sessions(10)?.len(), 1);
+
+        let _ = std::fs::remove_file(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn local_automation_get_toggle_delete_roundtrip() -> Result<(), KernelError> {
+        let tmp = std::env::temp_dir().join(format!("srx-store-auto-test-{}.db", Uuid::now_v7()));
+        let store = KernelStore::open(&tmp)?;
+        let aid = *Uuid::now_v7().as_bytes();
+        let rec = LocalAutomationRecord {
+            automation_id: aid,
+            repo_root: "/tmp/repo".to_owned(),
+            cron_expr: "*/5 * * * *".to_owned(),
+            prompt_text: "Run checks".to_owned(),
+            autonomy_mode: 0,
+            egress_tier: 0,
+            enabled: true,
+            last_run_ns: None,
+            created_ns: 1_000,
+        };
+        store.upsert_local_automation(&rec)?;
+        let loaded = store.get_local_automation(aid)?;
+        assert_eq!(loaded, Some(rec));
+
+        assert!(store.set_local_automation_enabled(aid, false)?);
+        assert_eq!(
+            store.get_local_automation(aid)?.map(|r| r.enabled),
+            Some(false)
+        );
+
+        assert!(store.delete_local_automation(aid)?);
+        assert_eq!(store.get_local_automation(aid)?, None);
+        assert!(!store.delete_local_automation(aid)?);
+
+        let _ = std::fs::remove_file(&tmp);
+        Ok(())
     }
 }
