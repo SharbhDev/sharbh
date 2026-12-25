@@ -107,10 +107,18 @@ fn is_valid_css_prop_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn is_hidden_or_line_sep(c: char) -> bool {
+    crate::is_invisible_format(c)
+        || matches!(
+            c,
+            '\u{2028}'..='\u{2029}' | '\u{2065}' | '\u{206A}'..='\u{206F}'
+        )
+}
+
 fn is_sensitive_attr_key(key: &str) -> bool {
     let cleaned: String = key
         .chars()
-        .filter(|c| !crate::is_invisible_format(*c))
+        .filter(|c| !c.is_control() && !is_hidden_or_line_sep(*c))
         .collect();
     let lower = cleaned.trim().to_ascii_lowercase();
     lower.starts_with("on")
@@ -142,7 +150,7 @@ fn is_sensitive_input_type(input_type: Option<&str>) -> bool {
     };
     let cleaned: String = raw
         .chars()
-        .filter(|c| !crate::is_invisible_format(*c))
+        .filter(|c| !c.is_control() && !is_hidden_or_line_sep(*c))
         .collect();
     matches!(
         cleaned.trim().to_ascii_lowercase().as_str(),
@@ -204,7 +212,7 @@ fn strip_ansi_and_bidi_keep_newlines(input: &str) -> String {
             consume_until_st(&mut chars);
             continue;
         }
-        if crate::is_invisible_format(c) {
+        if is_hidden_or_line_sep(c) {
             continue;
         }
         if c.is_control() && !matches!(c, '\r' | '\n' | '\t') {
@@ -360,6 +368,7 @@ fn redact_bearer_and_headers(input: &str, redactions: &mut usize) -> String {
         "x-csrf-token:",
         "x-xsrf-token:",
         "x-session-token:",
+        "x-access-token:",
     ] {
         out = redact_header_lines(&out, prefix, redactions);
     }
@@ -377,6 +386,8 @@ fn redact_bearer_and_headers(input: &str, redactions: &mut usize) -> String {
         "api_key=",
         "apikey=",
         "password=",
+        "passwd=",
+        "pass=",
         "secret=",
         "auth=",
     ] {
@@ -414,6 +425,37 @@ fn redact_jwts(input: &str, redactions: &mut usize) -> String {
     out
 }
 
+fn redact_url_userinfo(input: &str, redactions: &mut usize) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    while let Some(rel) = input[pos..].find("://") {
+        let auth_start = pos + rel + 3;
+        out.push_str(&input[pos..auth_start]);
+        let rest = &input[auth_start..];
+        let auth_end_rel = rest
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | '>' | ';')
+            })
+            .unwrap_or(rest.len());
+        let authority = &rest[..auth_end_rel];
+        if let Some((userinfo, host_port)) = authority.rsplit_once('@') {
+            if !userinfo.is_empty() && !host_port.is_empty() && userinfo != REDACTED_MARKER {
+                out.push_str(REDACTED_MARKER);
+                out.push('@');
+                out.push_str(host_port);
+                *redactions += 1;
+            } else {
+                out.push_str(authority);
+            }
+        } else {
+            out.push_str(authority);
+        }
+        pos = auth_start + auth_end_rel;
+    }
+    out.push_str(&input[pos..]);
+    out
+}
+
 fn scrub_text(
     matcher: &LinearSecretMatcher,
     raw: &str,
@@ -424,7 +466,8 @@ fn scrub_text(
     let (stage1, hits) = matcher.redact(&pre_clean);
     *redactions += hits as usize;
     let stage2 = redact_bearer_and_headers(&stage1, redactions);
-    let stage3 = redact_jwts(&stage2, redactions);
+    let stage2b = redact_url_userinfo(&stage2, redactions);
+    let stage3 = redact_jwts(&stage2b, redactions);
     let stage4 = strip_control_and_bidi(&stage3);
     truncate_utf8(&stage4, max_bytes)
 }
@@ -688,6 +731,49 @@ mod tests {
         for secret in [tok1, tok2, basic, qp1, qp2, ak, at] {
             assert!(!json.contains(secret), "leaked multi-occurrence: {secret}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn redacts_url_userinfo_strips_line_separators_and_catches_control_split_keys()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut attrs = BTreeMap::new();
+        attrs.insert("pa\x07\u{206A}ssword".to_owned(), "hunter2".to_owned());
+        let mut computed = BTreeMap::new();
+        computed.insert("--bg".to_owned(), "none".to_owned());
+        let mut proposed = BTreeMap::new();
+        proposed.insert(
+            "--bg".to_owned(),
+            "url(https://alice:top_secret_pw@cdn.example.com/a.png)\u{2028}ok".to_owned(),
+        );
+
+        let raw = RawDomInspection {
+            element_ref: ElementRef {
+                handle: "@e1".to_owned(),
+                frame_epoch: 1,
+                role: "textbox".to_owned(),
+                accessible_name: "ok".to_owned(),
+            },
+            tag_name: "input".to_owned(),
+            input_type: Some("pass\u{206A}word".to_owned()),
+            css_selector: "input\u{2029}.auth".to_owned(),
+            attributes: attrs,
+            computed_styles: computed,
+            proposed_styles: proposed,
+            text_excerpt: Some("secret-val".to_owned()),
+            raw_html: None,
+            cookies: None,
+            auth_headers: None,
+            source_hint: None,
+        };
+
+        let payload = scrub_dom_inspection(&raw, None);
+        assert!(payload.redaction_count >= 3);
+        assert!(!payload.css_selector.contains('\u{2029}'));
+        let json = serde_json::to_string(&payload)?;
+        assert!(!json.contains("top_secret_pw"));
+        assert!(!json.contains('\u{2028}'));
+        assert!(json.contains("[REDACTED:SRX]@cdn.example.com"));
         Ok(())
     }
 }
