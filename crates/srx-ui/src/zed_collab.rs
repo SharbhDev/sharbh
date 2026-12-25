@@ -6,19 +6,126 @@ use serde::{Deserialize, Serialize};
 use srx_kit::SurfaceError;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn is_bidi(c: char) -> bool {
+const MAX_RELAY_URL_BYTES: usize = 512;
+const MAX_ID_BYTES: usize = 128;
+const MAX_DISPLAY_NAME_BYTES: usize = 128;
+const MAX_DOC_PATH_BYTES: usize = 512;
+const MAX_PEERS: usize = 256;
+const MAX_CHANNELS: usize = 256;
+
+fn is_invisible_or_bidi(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
+fn has_unsafe_text_char(s: &str) -> bool {
+    s.chars().any(|c| c.is_control() || is_invisible_or_bidi(c))
+}
+
 fn validate_endpoint_no_zed_cloud(url: &str) -> Result<(), SurfaceError> {
-    let lower = url.to_ascii_lowercase();
-    if lower.contains("zed.dev") || lower.contains("zed.industries") {
+    let normalized: String = url
+        .chars()
+        .filter(|c| !c.is_control() && !is_invisible_or_bidi(*c) && !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if normalized.contains("zed.dev") || normalized.contains("zed.industries") {
         return Err(SurfaceError::Platform(
             "external Zed Cloud endpoints are refused".to_owned(),
         ));
+    }
+    Ok(())
+}
+
+fn validate_relay_url(url: &str) -> Result<(), SurfaceError> {
+    if url.is_empty()
+        || url.len() > MAX_RELAY_URL_BYTES
+        || url.trim() != url
+        || has_unsafe_text_char(url)
+        || url.chars().any(char::is_whitespace)
+    {
+        return Err(SurfaceError::Platform("invalid relay URL".to_owned()));
+    }
+    validate_endpoint_no_zed_cloud(url)?;
+    let lower = url.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("wss://"))
+        .ok_or_else(|| {
+            SurfaceError::Platform("relay URL must use https:// or wss://".to_owned())
+        })?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.starts_with(':') {
+        return Err(SurfaceError::Platform(
+            "relay URL missing valid host authority".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_peer_id(id: &str) -> Result<(), SurfaceError> {
+    if id.is_empty()
+        || id.len() > MAX_ID_BYTES
+        || id.trim() != id
+        || has_unsafe_text_char(id)
+        || id.chars().any(char::is_whitespace)
+    {
+        return Err(SurfaceError::Platform("invalid peer ID".to_owned()));
+    }
+    Ok(())
+}
+
+fn validate_display_text(text: &str) -> Result<(), SurfaceError> {
+    if text.is_empty()
+        || text.len() > MAX_DISPLAY_NAME_BYTES
+        || text.trim() != text
+        || has_unsafe_text_char(text)
+    {
+        return Err(SurfaceError::Platform("invalid display text".to_owned()));
+    }
+    Ok(())
+}
+
+fn validate_doc_path(path: &str) -> Result<(), SurfaceError> {
+    if path.is_empty()
+        || path.len() > MAX_DOC_PATH_BYTES
+        || path.trim() != path
+        || has_unsafe_text_char(path)
+        || path.starts_with('/')
+        || path.starts_with('\\')
+        || path.contains('\\')
+        || path
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(SurfaceError::Platform("invalid document path".to_owned()));
+    }
+    Ok(())
+}
+
+fn validate_channel_id(id: &str) -> Result<(), SurfaceError> {
+    if id.is_empty()
+        || id.len() > MAX_ID_BYTES
+        || id.trim() != id
+        || has_unsafe_text_char(id)
+        || id.contains("..")
+        || id
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, ':' | '/' | '\\'))
+    {
+        return Err(SurfaceError::Platform("invalid channel ID".to_owned()));
     }
     Ok(())
 }
@@ -85,18 +192,20 @@ impl CollabWorkbenchModel {
             return Err(SurfaceError::TvKioskReadOnly);
         }
         let url = url.into();
-        if url.chars().any(is_bidi) || url.trim().is_empty() {
-            return Err(SurfaceError::Platform("invalid relay URL".to_owned()));
-        }
-        validate_endpoint_no_zed_cloud(&url)?;
+        validate_relay_url(&url)?;
         self.relay_url = Some(url);
         Ok(())
     }
 
     /// Updates incoming remote peer presence (allowed on TV kiosks for read-only viewing).
     pub fn upsert_peer_presence(&mut self, presence: UiPeerPresence) -> Result<(), SurfaceError> {
-        if presence.peer_id.trim().is_empty() || presence.display_name.chars().any(is_bidi) {
-            return Err(SurfaceError::Platform("invalid peer presence".to_owned()));
+        validate_peer_id(&presence.peer_id)?;
+        validate_display_text(&presence.display_name)?;
+        validate_doc_path(&presence.doc_path)?;
+        if !self.peers.contains_key(&presence.peer_id) && self.peers.len() >= MAX_PEERS {
+            return Err(SurfaceError::Platform(
+                "collab peer capacity exceeded".to_owned(),
+            ));
         }
         self.peers.insert(presence.peer_id.clone(), presence);
         Ok(())
@@ -104,8 +213,17 @@ impl CollabWorkbenchModel {
 
     pub fn set_peer_follow(&mut self, follower: impl Into<String>, target: Option<String>) {
         let f = follower.into();
+        if validate_peer_id(&f).is_err() {
+            return;
+        }
         match target {
             Some(t) if t != f => {
+                if validate_peer_id(&t).is_err() {
+                    return;
+                }
+                if !self.peer_follows.contains_key(&f) && self.peer_follows.len() >= MAX_PEERS {
+                    return;
+                }
                 self.peer_follows.insert(f, t);
             }
             _ => {
@@ -116,6 +234,7 @@ impl CollabWorkbenchModel {
 
     /// Starts following a remote peer unless doing so creates a follow cycle.
     pub fn follow_peer(&mut self, target_id: &str) -> Result<(), SurfaceError> {
+        validate_peer_id(target_id)?;
         if target_id == self.local_peer_id {
             return Err(SurfaceError::Platform("cannot follow self".to_owned()));
         }
@@ -169,8 +288,12 @@ impl CollabWorkbenchModel {
         }
         let id = id.into();
         let name = name.into();
-        if id.trim().is_empty() || name.trim().is_empty() || name.chars().any(is_bidi) {
-            return Err(SurfaceError::Platform("invalid channel".to_owned()));
+        validate_channel_id(&id)?;
+        validate_display_text(&name)?;
+        if !self.channels.contains_key(&id) && self.channels.len() >= MAX_CHANNELS {
+            return Err(SurfaceError::Platform(
+                "collab channel capacity exceeded".to_owned(),
+            ));
         }
         let notes_doc_id = format!("srx:channel:{id}:notes");
         let mut members = BTreeSet::new();
@@ -222,5 +345,84 @@ impl CollabWorkbenchModel {
             self.local_muted = true;
         }
         Ok(self.local_deafened)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_peer(id: &str) -> UiPeerPresence {
+        UiPeerPresence {
+            peer_id: id.to_owned(),
+            display_name: "Peer".to_owned(),
+            doc_path: "src/lib.rs".to_owned(),
+            line: 1,
+            col: 1,
+            muted: false,
+            deafened: false,
+        }
+    }
+
+    #[test]
+    fn relay_url_blocks_invisible_zed_bypass_and_unsafe_schemes() {
+        let mut model = CollabWorkbenchModel::new("alice");
+        for bad in [
+            "https://z\u{200B}ed.dev/relay",
+            "wss://collab.zed\u{E0041}.industries",
+            "http://relay.sharbh.local",
+            "javascript:alert(1)",
+            "https://",
+            "https://user@relay.sharbh.local",
+            " https://relay.sharbh.local",
+            "https://relay.sharbh.local\nX-Inject: 1",
+        ] {
+            assert!(
+                model.set_relay_url(bad, false).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+        assert!(
+            model
+                .set_relay_url("wss://relay.sharbh.local", false)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn presence_and_channel_validate_hygiene_and_enforce_caps() -> Result<(), SurfaceError> {
+        let mut model = CollabWorkbenchModel::new("alice");
+
+        let mut bad_doc = sample_peer("bob");
+        bad_doc.doc_path = "../secret.rs".to_owned();
+        assert!(model.upsert_peer_presence(bad_doc).is_err());
+
+        let mut bad_name = sample_peer("bob");
+        bad_name.display_name = "Bob\u{200B}".to_owned();
+        assert!(model.upsert_peer_presence(bad_name).is_err());
+
+        assert!(model.create_channel("eng:notes", "Eng", false).is_err());
+        assert!(model.create_channel("eng", "Eng\u{E0020}", false).is_err());
+
+        for i in 0..MAX_PEERS {
+            model.upsert_peer_presence(sample_peer(&format!("peer-{i}")))?;
+        }
+        assert!(
+            model
+                .upsert_peer_presence(sample_peer("peer-overflow"))
+                .is_err()
+        );
+        // Updating an existing peer still succeeds at capacity.
+        model.upsert_peer_presence(sample_peer("peer-0"))?;
+
+        for i in 0..MAX_CHANNELS {
+            model.create_channel(format!("chan-{i}"), format!("Channel {i}"), false)?;
+        }
+        assert!(
+            model
+                .create_channel("chan-overflow", "Overflow", false)
+                .is_err()
+        );
+        Ok(())
     }
 }
