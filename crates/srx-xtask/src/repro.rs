@@ -379,7 +379,10 @@ fn normalize_macho64_le(
     let new_vmsize = if new_filesize == 0 {
         0
     } else {
-        new_filesize.div_ceil(page_size) * page_size
+        new_filesize
+            .div_ceil(page_size)
+            .checked_mul(page_size)
+            .ok_or_else(|| "Mach-O updated __LINKEDIT vmsize overflow".to_owned())?
     };
     write_u64_le(&mut normalized, adjusted_linkedit_off + 32, new_vmsize)?;
     write_u64_le(&mut normalized, adjusted_linkedit_off + 48, new_filesize)?;
@@ -418,12 +421,29 @@ fn normalize_pe32_plus(bytes: &[u8], pre_strip_sha256: String) -> Result<Normali
             "unsupported PE optional header magic {opt_magic:#06x} (expected PE32+ 0x020b)"
         ));
     }
+    let size_of_opt = usize::from(read_u16_le(bytes, pe_off + 20)?);
+    if size_of_opt != 0 && size_of_opt < 112 {
+        return Err(format!(
+            "PE SizeOfOptionalHeader ({size_of_opt}) is smaller than PE32+ base header (112)"
+        ));
+    }
     let num_rva_and_sizes = read_u32_le(bytes, opt_off + 108)?;
-    let sec_dir_off = opt_off + 144;
+    let sec_dir_off = opt_off
+        .checked_add(144)
+        .ok_or_else(|| "PE security directory offset overflow".to_owned())?;
 
-    let (mut normalized, stripped_range) = if num_rva_and_sizes > 4
-        && sec_dir_off.checked_add(8).is_some_and(|e| e <= bytes.len())
-    {
+    let (mut normalized, stripped_range) = if num_rva_and_sizes > 4 {
+        if size_of_opt != 0 && size_of_opt < 152 {
+            return Err(format!(
+                "PE SizeOfOptionalHeader ({size_of_opt}) cannot cover IMAGE_DIRECTORY_ENTRY_SECURITY"
+            ));
+        }
+        if sec_dir_off
+            .checked_add(8)
+            .is_none_or(|end| end > bytes.len())
+        {
+            return Err("PE IMAGE_DIRECTORY_ENTRY_SECURITY extends past end of file".to_owned());
+        }
         let cert_off = usize::try_from(read_u32_le(bytes, sec_dir_off)?)
             .map_err(|_| "PE security directory offset exceeds usize".to_owned())?;
         let cert_size = usize::try_from(read_u32_le(bytes, sec_dir_off + 4)?)
@@ -441,7 +461,10 @@ fn normalize_pe32_plus(bytes: &[u8], pre_strip_sha256: String) -> Result<Normali
                     bytes.len()
                 ));
             }
-            if cert_off < sec_dir_off + 8 {
+            let min_cert_off = opt_off
+                .checked_add(size_of_opt.max(152))
+                .ok_or_else(|| "PE optional header end overflow".to_owned())?;
+            if cert_off < min_cert_off {
                 return Err("PE certificate table overlaps headers".to_owned());
             }
             let mut out = bytes[..cert_off].to_vec();
@@ -811,5 +834,23 @@ mod tests {
         assert!(read_regular_binary_capped_with_limit(&dir, 64).is_err());
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn pe32plus_rejects_truncated_optional_header_and_security_directory() {
+        let pe_off: usize = 0x80;
+        let opt_off = pe_off + 24;
+
+        let mut short_opt = build_pe32_plus_fixture(b"payload", None);
+        short_opt[pe_off + 20..pe_off + 22].copy_from_slice(&120u16.to_le_bytes());
+        assert!(normalize_binary_bytes(&short_opt).is_err());
+
+        let mut trunc_sec = vec![0u8; opt_off + 148];
+        trunc_sec[..2].copy_from_slice(b"MZ");
+        trunc_sec[0x3C..0x40].copy_from_slice(&(pe_off as u32).to_le_bytes());
+        trunc_sec[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
+        trunc_sec[opt_off..opt_off + 2].copy_from_slice(&PE32_PLUS_MAGIC.to_le_bytes());
+        trunc_sec[opt_off + 108..opt_off + 112].copy_from_slice(&16u32.to_le_bytes());
+        assert!(normalize_binary_bytes(&trunc_sec).is_err());
     }
 }
