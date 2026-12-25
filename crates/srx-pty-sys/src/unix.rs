@@ -414,16 +414,31 @@ fn verify_regular_owned_0600(file: &File, path: &Path, label: &str) -> Result<()
     Ok(())
 }
 
+fn reject_traversal_or_nul(path: &Path, label: &str) -> Result<(), PtySysError> {
+    use std::os::unix::ffi::OsStrExt;
+    let raw = path.as_os_str().as_bytes();
+    if raw.is_empty() || raw.ends_with(b"/") || raw.contains(&0) {
+        return Err(PtySysError::Io(format!(
+            "{label} path is empty, contains NUL, or ends with separator"
+        )));
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(PtySysError::Io(format!(
+            "{label} path must not contain parent traversal"
+        )));
+    }
+    Ok(())
+}
+
 /// Acquires an exclusive non-blocking `flock` on `<sock_path>.claim.lock`.
 pub fn claim_socket_lock(sock_path: &Path) -> Result<SocketClaimGuard, PtySysError> {
-    use std::os::unix::ffi::OsStrExt;
-    let raw_bytes = sock_path.as_os_str().as_bytes();
-    if raw_bytes.is_empty() || raw_bytes.ends_with(b"/") {
-        return Err(PtySysError::Io(
-            "socket path is empty or ends with separator".to_owned(),
-        ));
-    }
-    let lock_path = PathBuf::from(format!("{}.claim.lock", sock_path.to_string_lossy()));
+    reject_traversal_or_nul(sock_path, "socket")?;
+    let mut lock_os = sock_path.as_os_str().to_os_string();
+    lock_os.push(".claim.lock");
+    let lock_path = PathBuf::from(lock_os);
     if let Some(parent) = lock_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -481,9 +496,9 @@ pub fn format_socket_path(group_hex_16: &str) -> Result<PathBuf, PtySysError> {
     }
     let uid = {
         #[allow(unsafe_code)]
-        // SAFETY: `getuid()` cannot fail and takes no pointers.
+        // SAFETY: `geteuid()` cannot fail and takes no pointers.
         unsafe {
-            libc::getuid()
+            libc::geteuid()
         }
     };
     let path = PathBuf::from(format!("/tmp/srx-{uid}/{group_hex_16}.sock"));
@@ -497,8 +512,17 @@ pub fn format_socket_path(group_hex_16: &str) -> Result<PathBuf, PtySysError> {
 
 /// Opens a pipe-mode log file with `O_NOFOLLOW`, verifies `S_ISREG` and owner UID, and enforces `0600`.
 pub fn open_pipe_log_nofollow(path: &Path) -> Result<File, PtySysError> {
-    if path.as_os_str().is_empty() {
-        return Err(PtySysError::Io("pipe log path is empty".to_owned()));
+    reject_traversal_or_nul(path, "pipe log")?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let meta = std::fs::symlink_metadata(parent)
+            .map_err(|e| PtySysError::Io(format!("stat pipe log parent failed: {e}")))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(PtySysError::SymlinkRejected(
+                parent.to_string_lossy().into_owned(),
+            ));
+        }
     }
     let file = OpenOptions::new()
         .write(true)
@@ -510,4 +534,30 @@ pub fn open_pipe_log_nofollow(path: &Path) -> Result<File, PtySysError> {
         .map_err(|e| PtySysError::SymlinkRejected(format!("{}: {e}", path.display())))?;
     verify_regular_owned_0600(&file, path, "pipe log")?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claim_socket_lock_and_pipe_log_reject_traversal_nul_and_symlink_parent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert!(claim_socket_lock(Path::new("/tmp/../evil.sock")).is_err());
+        assert!(claim_socket_lock(Path::new("bad .sock")).is_err());
+        assert!(open_pipe_log_nofollow(Path::new("/tmp/../evil.log")).is_err());
+        assert!(open_pipe_log_nofollow(Path::new("/tmp/dir/")).is_err());
+
+        let base = std::env::temp_dir().join(format!("srx-pty-unix-unit-{}", std::process::id()));
+        let real = base.join("real");
+        let link = base.join("link");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&real)?;
+        std::os::unix::fs::symlink(&real, &link)?;
+
+        let res = open_pipe_log_nofollow(&link.join("out.log"));
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(matches!(res, Err(PtySysError::SymlinkRejected(_))));
+        Ok(())
+    }
 }
