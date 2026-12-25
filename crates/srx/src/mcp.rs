@@ -18,6 +18,7 @@ use std::process::ExitCode;
 
 const MCP_CONFIG_FILENAME: &str = "mcp-servers.json";
 const MAX_MCP_CONFIG_BYTES: usize = 64 * 1024;
+const MAX_MCP_BINARY_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_MCP_SERVERS: usize = 16;
 const HASH_CHUNK_BYTES: usize = 8 * 1024;
 
@@ -156,6 +157,9 @@ fn emit_json_or_text<T: Serialize>(resp: &T, json: bool, human: &str) -> Result<
 fn is_valid_server_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
+        && id != "."
+        && id != ".."
+        && !id.contains("..")
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
@@ -166,7 +170,7 @@ fn is_valid_tool_name(name: &str) -> bool {
         && name.len() <= 128
         && !name
             .chars()
-            .any(|c| c == '\0' || c.is_control() || c.is_whitespace())
+            .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_invisible_or_bidi(c))
 }
 
 fn is_valid_sha256_hex(hex: &str) -> bool {
@@ -197,6 +201,15 @@ fn parse_action_risk(raw: &str) -> Result<ActionRisk, String> {
     target_os = "dragonfly"
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
 #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
 const UNIX_O_NOFOLLOW: i32 = 0o100000;
 #[cfg(all(
@@ -204,6 +217,8 @@ const UNIX_O_NOFOLLOW: i32 = 0o100000;
     not(any(target_arch = "aarch64", target_arch = "arm"))
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x0800;
 #[cfg(all(
     unix,
     not(any(
@@ -217,11 +232,33 @@ const UNIX_O_NOFOLLOW: i32 = 0x20000;
     ))
 ))]
 const UNIX_O_NOFOLLOW: i32 = 0;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
 
-fn is_bidi_override(c: char) -> bool {
+fn is_invisible_or_bidi(c: char) -> bool {
     matches!(
         c,
-        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -230,7 +267,7 @@ fn validate_mcp_state_dir(state_dir: &Path) -> Result<(), String> {
         || state_dir
             .to_string_lossy()
             .chars()
-            .any(|c| c == '\0' || c.is_control() || is_bidi_override(c))
+            .any(|c| c == '\0' || c.is_control() || is_invisible_or_bidi(c))
         || state_dir
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
@@ -270,8 +307,12 @@ fn is_blocked_env_key(key: &str) -> bool {
                 | "PYTHONSTARTUP"
                 | "PYTHONPATH"
                 | "NODE_OPTIONS"
+                | "NODE_EXTRA_CA_CERTS"
                 | "RUBYOPT"
+                | "RUBYLIB"
                 | "PERL5OPT"
+                | "PERL5LIB"
+                | "GODEBUG"
                 | "GIT_SSH_COMMAND"
                 | "GIT_EXTERNAL_DIFF"
                 | "GIT_EXEC_PATH"
@@ -279,6 +320,13 @@ fn is_blocked_env_key(key: &str) -> bool {
                 | "PROMPT_COMMAND"
                 | "ZDOTDIR"
                 | "RUSTC_WRAPPER"
+                | "HTTP_PROXY"
+                | "HTTPS_PROXY"
+                | "ALL_PROXY"
+                | "SSL_CERT_FILE"
+                | "SSL_CERT_DIR"
+                | "REQUESTS_CA_BUNDLE"
+                | "CURL_CA_BUNDLE"
         )
 }
 
@@ -287,7 +335,7 @@ fn validate_env_key(key: &str) -> Result<(), String> {
         || key.contains('=')
         || key
             .chars()
-            .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_bidi_override(c))
+            .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_invisible_or_bidi(c))
     {
         return Err(format!("invalid environment key '{key}'"));
     }
@@ -314,7 +362,7 @@ fn hash_pinned_binary(path: &Path) -> Result<(String, String), String> {
         .ok_or_else(|| "MCP binary path must be valid UTF-8".to_owned())?;
     if path_str
         .chars()
-        .any(|c| c == '\0' || c.is_control() || is_bidi_override(c))
+        .any(|c| c == '\0' || c.is_control() || is_invisible_or_bidi(c))
     {
         return Err("MCP binary path contains invalid control or BiDi characters".to_owned());
     }
@@ -326,26 +374,12 @@ fn hash_pinned_binary(path: &Path) -> Result<(String, String), String> {
             path.display()
         ));
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = meta.permissions().mode();
-        if mode & 0o002 != 0 {
-            return Err(format!(
-                "binary '{}' must not be world-writable",
-                path.display()
-            ));
-        }
-        if mode & 0o111 == 0 {
-            return Err(format!("binary '{}' must be executable", path.display()));
-        }
-    }
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
     }
     let mut file = opts
         .open(path)
@@ -359,24 +393,48 @@ fn hash_pinned_binary(path: &Path) -> Result<(String, String), String> {
             path.display()
         ));
     }
+    if file_meta.len() > MAX_MCP_BINARY_BYTES {
+        return Err(format!(
+            "binary '{}' exceeds {MAX_MCP_BINARY_BYTES} byte cap",
+            path.display()
+        ));
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         if (file_meta.dev(), file_meta.ino()) != (meta.dev(), meta.ino()) {
             return Err(format!(
                 "binary '{}' changed between stat and open",
                 path.display()
             ));
         }
+        let mode = file_meta.permissions().mode();
+        if mode & 0o002 != 0 {
+            return Err(format!(
+                "binary '{}' must not be world-writable",
+                path.display()
+            ));
+        }
+        if mode & 0o111 == 0 {
+            return Err(format!("binary '{}' must be executable", path.display()));
+        }
     }
     let mut hasher = Sha256::new();
     let mut buf = [0u8; HASH_CHUNK_BYTES];
+    let mut total_read = 0u64;
     loop {
         let n = file
             .read(&mut buf)
             .map_err(|e| format!("cannot read binary '{}': {e}", path.display()))?;
         if n == 0 {
             break;
+        }
+        total_read = total_read.saturating_add(n as u64);
+        if total_read > MAX_MCP_BINARY_BYTES {
+            return Err(format!(
+                "binary '{}' exceeds {MAX_MCP_BINARY_BYTES} byte cap",
+                path.display()
+            ));
         }
         hasher.update(&buf[..n]);
     }
@@ -401,7 +459,15 @@ fn ensure_private_state_dir(state_dir: &Path) -> Result<(), String> {
         }
         return Ok(());
     }
-    fs::create_dir_all(state_dir)
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(state_dir)
         .map_err(|e| format!("cannot create state_dir '{}': {e}", state_dir.display()))?;
     #[cfg(unix)]
     {
@@ -431,7 +497,7 @@ fn load_entries(state_dir: &Path) -> Result<Vec<McpServerConfigEntry>, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
     }
     let mut file = opts
         .open(&path)
@@ -833,6 +899,46 @@ pub fn cmd_mcp(action: McpAction) -> Result<ExitCode, String> {
             } else {
                 ExitCode::FAILURE
             })
+        }
+    }
+}
+
+#[cfg(test)]
+mod mcp_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn server_id_and_tool_name_reject_traversal_and_invisible_chars() {
+        assert!(is_valid_server_id("srv-1.local"));
+        assert!(!is_valid_server_id("."));
+        assert!(!is_valid_server_id(".."));
+        assert!(!is_valid_server_id("srv..1"));
+
+        assert!(is_valid_tool_name("read_file"));
+        assert!(!is_valid_tool_name("read\u{200B}file"));
+        assert!(!is_valid_tool_name("read\u{202E}file"));
+    }
+
+    #[test]
+    fn env_key_blocks_proxy_ca_interpreter_and_invisible_keys() {
+        assert!(validate_env_key("CUSTOM_LOG_LEVEL").is_ok());
+        for blocked in [
+            "HTTPS_PROXY",
+            "HTTP_PROXY",
+            "ALL_PROXY",
+            "SSL_CERT_FILE",
+            "NODE_EXTRA_CA_CERTS",
+            "REQUESTS_CA_BUNDLE",
+            "CURL_CA_BUNDLE",
+            "GODEBUG",
+            "PERL5LIB",
+            "RUBYLIB",
+            "BAD\u{200B}KEY",
+        ] {
+            assert!(
+                validate_env_key(blocked).is_err(),
+                "expected blocked env key: {blocked}"
+            );
         }
     }
 }
