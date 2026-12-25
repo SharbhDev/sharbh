@@ -1,6 +1,7 @@
 //! macOS Seatbelt (SBPL) profile generator with read-only `plan/**` and config protection.
 
 const PROTECTED_SUBDIRS: &[&str] = &["plan", ".git", ".githooks", ".srx", ".agents"];
+const MAX_SBPL_PATH_BYTES: usize = 4_096;
 
 /// Input parameters for macOS Seatbelt profile generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,13 +20,31 @@ pub struct SbplConfig {
     pub metal_cache_dir: Option<String>,
 }
 
+fn is_invisible_or_bidi(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 fn escape_sbpl_string(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
-            c if c.is_ascii_control() => {}
+            c if c.is_control() || is_invisible_or_bidi(c) => {}
             other => out.push(other),
         }
     }
@@ -33,13 +52,19 @@ fn escape_sbpl_string(raw: &str) -> String {
 }
 
 fn is_safe_abs_subpath(raw: &str, allow_root: bool) -> bool {
-    if raw.is_empty() || raw.chars().any(|c| c.is_ascii_control()) {
+    if raw.is_empty()
+        || raw.len() > MAX_SBPL_PATH_BYTES
+        || raw.trim() != raw
+        || raw
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_bidi(c))
+    {
         return false;
     }
     if !raw.starts_with('/') || raw.contains('\\') {
         return false;
     }
-    if raw.split('/').any(|seg| seg == "..") {
+    if raw.split('/').any(|seg| seg == "." || seg == "..") {
         return false;
     }
     if !allow_root && raw.bytes().all(|b| b == b'/') {
@@ -55,7 +80,10 @@ fn expand_canonical_variants(raw: &str, allow_root: bool) -> Vec<String> {
     let mut variants = vec![raw.to_owned()];
     if let Ok(canonical) = std::fs::canonicalize(raw) {
         let canon_str = canonical.to_string_lossy().into_owned();
-        if canon_str != raw && is_safe_abs_subpath(&canon_str, allow_root) {
+        if !is_safe_abs_subpath(&canon_str, allow_root) {
+            return Vec::new();
+        }
+        if canon_str != raw {
             variants.push(canon_str);
         }
     }
@@ -221,4 +249,71 @@ pub fn generate_sbpl_profile(cfg: &SbplConfig) -> String {
     }
 
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_cfg(worktree_root: &str) -> SbplConfig {
+        SbplConfig {
+            worktree_root: worktree_root.to_owned(),
+            read_only_mounts: Vec::new(),
+            writable_dirs: Vec::new(),
+            deny_network: true,
+            allow_loopback_port: None,
+            allow_loopback_bind: false,
+            allow_network_bind: false,
+            allow_network_inbound: false,
+            allow_udp: false,
+            allow_unix_socket_dir: None,
+            allow_metal: false,
+            metal_cache_dir: None,
+        }
+    }
+
+    #[test]
+    fn rejects_dot_root_escape_non_ascii_controls_invisibles_and_oversized_paths() {
+        let huge = format!("/tmp/{}", "a".repeat(MAX_SBPL_PATH_BYTES + 1));
+        for bad in [
+            "/.",
+            "/./",
+            "/tmp/./wt",
+            " /tmp/wt",
+            "/tmp/wt\u{0085}",
+            "/tmp/wt\u{202E}",
+            "/tmp/wt\u{200B}",
+            "/tmp/wt\u{E0041}",
+            huge.as_str(),
+        ] {
+            let profile = generate_sbpl_profile(&base_cfg(bad));
+            assert!(
+                !profile.contains("(allow file-write* (subpath"),
+                "expected no write allow for {bad:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fails_closed_when_worktree_symlink_resolves_to_root() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-sbpl-root-link-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let link = dir.join("root-link");
+        if std::os::unix::fs::symlink("/", &link).is_ok() {
+            let link_str = link.to_string_lossy().into_owned();
+            let profile = generate_sbpl_profile(&base_cfg(&link_str));
+            assert!(!profile.contains(&link_str));
+            assert!(!profile.contains("(allow file-write* (subpath"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
