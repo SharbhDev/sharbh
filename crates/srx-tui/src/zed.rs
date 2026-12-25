@@ -97,11 +97,19 @@ const UNIX_O_NONBLOCK: i32 = {
 fn is_bidi_or_invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -166,7 +174,37 @@ fn is_bearer_label(raw_tok: &str) -> bool {
 
 fn scrub_text(raw: &str, max_bytes: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(max_bytes));
-    for c in raw.chars() {
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
         if is_bidi_or_invisible(c) || c.is_control() {
             continue;
         }
@@ -301,10 +339,22 @@ fn validate_self_hosted_relay_url(relay_url: &str) -> Result<String, String> {
     } else {
         return Err("relay URL must use https:// or loopback http://".to_owned());
     };
-    let authority = rest.split('/').next().unwrap_or("");
+    let (authority, path_rest) = match rest.split_once('/') {
+        Some((a, p)) => (a, p),
+        None => (rest, ""),
+    };
+    if path_rest.split('/').any(|seg| seg == "..") {
+        return Err("invalid relay URL".to_owned());
+    }
     let host = parse_relay_host(authority)?;
     let host_norm = host.trim_end_matches('.');
     if host_norm.is_empty() {
+        return Err("invalid relay URL".to_owned());
+    }
+    if host_norm
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_unspecified())
+    {
         return Err("invalid relay URL".to_owned());
     }
     if FORBIDDEN_CLOUD_HOSTS
@@ -902,5 +952,29 @@ impl TuiZedDeltaState {
                 scrub_text(other, 64)
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod zed_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn scrub_text_strips_ansi_and_unicode_tags_before_secret_redaction() {
+        let obfuscated = "token sk-\u{E0061}1234567890123456789012345";
+        let scrubbed = scrub_text(obfuscated, 256);
+        assert_eq!(scrubbed, "token [REDACTED]");
+
+        let ansi = "\x1b[31mhello\x1b[0m \x1b]0;title\x07world";
+        assert_eq!(scrub_text(ansi, 256), "hello world");
+    }
+
+    #[test]
+    fn relay_url_rejects_unspecified_ips_parent_traversal_and_tags() {
+        assert!(validate_self_hosted_relay_url("https://0.0.0.0/relay").is_err());
+        assert!(validate_self_hosted_relay_url("https://[::]/relay").is_err());
+        assert!(validate_self_hosted_relay_url("https://relay.example.com/../secret").is_err());
+        assert!(validate_self_hosted_relay_url("https://relay.example.com/ok\u{E0061}").is_err());
+        assert!(validate_self_hosted_relay_url("https://relay.example.com/ws").is_ok());
     }
 }
