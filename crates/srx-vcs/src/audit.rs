@@ -10,11 +10,13 @@ const MAX_VALUE_PREVIEW: usize = 80;
 pub(crate) const fn is_bidi_override(ch: char) -> bool {
     matches!(
         ch,
-        '\u{061C}'
+        '\u{00AD}'
+            | '\u{061C}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{2069}'
             | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -335,6 +337,9 @@ pub(crate) fn is_blocked_config_entry(
     {
         return !has_equals || !v.is_empty();
     }
+    if sec_main == "http" && matches!(k.as_str(), "proxy" | "cookiefile" | "extraheader") {
+        return !has_equals || !v.is_empty();
+    }
     if sec_main == "url" && matches!(k.as_str(), "insteadof" | "pushinsteadof") {
         return !has_equals || !v.is_empty();
     }
@@ -420,16 +425,51 @@ fn strip_inline_comment(val: &str) -> &str {
 }
 
 fn truncate_preview(raw: &str) -> String {
-    raw.chars()
-        .map(|c| {
-            if c.is_control() || is_bidi_override(c) {
-                ' '
-            } else {
-                c
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    let mut count = 0usize;
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') | Some('P') | Some('_') | Some('^') | Some('X') => {
+                    let is_osc = chars.next() == Some(']');
+                    while let Some(next) = chars.next() {
+                        if is_osc && next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
             }
-        })
-        .take(MAX_VALUE_PREVIEW)
-        .collect()
+            continue;
+        }
+        let mapped = if ch.is_control() || is_bidi_override(ch) {
+            ' '
+        } else {
+            ch
+        };
+        out.push(mapped);
+        count += 1;
+        if count >= MAX_VALUE_PREVIEW {
+            break;
+        }
+    }
+    out
 }
 
 pub(crate) fn read_file_nofollow_capped(
@@ -607,5 +647,19 @@ mod batch_ag_tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audit_blocks_http_proxy_extraheader_and_strips_ansi_and_unicode_tags() {
+        let cfg = "[http]\n\tproxy = http://127.0.0.1:8888\n[http \"https://example.com\"]\n\textraHeader = \x1b[31mAuth: bad\u{E0041}\x1b[0m\n";
+        let rep = ConfigAudit::audit_bytes(cfg.as_bytes());
+        assert_eq!(rep.findings.len(), 2);
+        assert_eq!(rep.findings[0].key, "http.proxy");
+        assert!(rep.findings[1].key.ends_with(".extraheader"));
+        assert!(!rep.findings[1].value_preview.contains('\x1b'));
+        assert!(!rep.findings[1].value_preview.contains("[31m"));
+        assert!(!rep.findings[1].value_preview.contains('\u{E0041}'));
+        assert!(is_bidi_override('\u{E0001}'));
+        assert!(is_bidi_override('\u{E007F}'));
     }
 }
