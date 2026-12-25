@@ -21,6 +21,51 @@ pub const MAX_SOURCE_MAP_LINES: usize = 500_000;
 pub const MAX_SOURCE_PATH_DEPTH: usize = 64;
 /// Hard cap on entries in `names`.
 pub const MAX_SOURCE_MAP_NAMES: usize = 65_536;
+/// Hard cap on JSON nesting depth before deserializing Source Map v3 payloads.
+pub const MAX_SOURCE_MAP_JSON_DEPTH: usize = 32;
+
+fn is_forbidden_source_char(c: char) -> bool {
+    c.is_control()
+        || crate::is_invisible_format(c)
+        || matches!(
+            c,
+            '\u{2028}'..='\u{2029}' | '\u{2065}' | '\u{206A}'..='\u{206F}'
+        )
+}
+
+fn precheck_json_depth(raw: &[u8], max_depth: usize) -> Result<(), DesignError> {
+    let mut depth: usize = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for &b in raw {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > max_depth {
+                    return Err(DesignError::InvalidSourceMap(format!(
+                        "JSON nesting depth exceeds limit {max_depth}"
+                    )));
+                }
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Deserialize)]
 struct RawSourceMapV3 {
@@ -126,6 +171,7 @@ impl SourceMapV3 {
                 limit: MAX_SOURCE_MAP_BYTES,
             });
         }
+        precheck_json_depth(raw, MAX_SOURCE_MAP_JSON_DEPTH)?;
         let parsed: RawSourceMapV3 = serde_json::from_slice(raw)
             .map_err(|e| DesignError::InvalidSourceMap(format!("JSON parse failed: {e}")))?;
         if parsed.version != 3 {
@@ -169,6 +215,15 @@ impl SourceMapV3 {
                 "name entry exceeds limit {MAX_SOURCE_PATH_BYTES} bytes"
             )));
         }
+        if parsed
+            .names
+            .iter()
+            .any(|s| s.chars().any(is_forbidden_source_char))
+        {
+            return Err(DesignError::InvalidSourceMap(
+                "name entry contains control, bidirectional, or invisible characters".to_owned(),
+            ));
+        }
         if parsed.mappings.len() > MAX_SOURCE_MAP_MAPPINGS_BYTES {
             return Err(DesignError::InvalidSourceMap(format!(
                 "mappings length {} exceeds limit {MAX_SOURCE_MAP_MAPPINGS_BYTES}",
@@ -193,14 +248,14 @@ impl SourceMapV3 {
             let mut line_segments: Vec<MappingSegment> = Vec::new();
             if !line_str.is_empty() {
                 for seg_str in line_str.split(',') {
-                    if seg_str.is_empty() {
-                        continue;
-                    }
                     total_segments += 1;
                     if total_segments > MAX_SOURCE_MAP_SEGMENTS {
                         return Err(DesignError::InvalidSourceMap(format!(
                             "segment count exceeds limit {MAX_SOURCE_MAP_SEGMENTS}"
                         )));
+                    }
+                    if seg_str.is_empty() {
+                        continue;
                     }
                     let bytes = seg_str.as_bytes();
                     let mut cursor = 0usize;
@@ -410,10 +465,7 @@ fn validate_raw_path_fragment(raw: &str, label: &str) -> Result<PathBuf, DesignE
             "{label} exceeds {MAX_SOURCE_PATH_BYTES} bytes"
         )));
     }
-    if raw
-        .chars()
-        .any(|c| c.is_control() || crate::is_invisible_format(c))
-    {
+    if raw.chars().any(is_forbidden_source_char) {
         return Err(DesignError::WorkspaceEscape(format!(
             "{label} contains control, bidirectional, or invisible format characters"
         )));
@@ -451,9 +503,17 @@ fn validate_raw_path_fragment(raw: &str, label: &str) -> Result<PathBuf, DesignE
                 "{label} contains traversal segment '..': {raw}"
             )));
         }
-        if segment.ends_with('.') || segment.ends_with(' ') || segment.starts_with(' ') {
+        if segment.ends_with('.') || segment.trim() != segment {
             return Err(DesignError::WorkspaceEscape(format!(
                 "{label} contains trailing dot or surrounding whitespace in segment '{segment}': {raw}"
+            )));
+        }
+        if segment
+            .chars()
+            .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+        {
+            return Err(DesignError::WorkspaceEscape(format!(
+                "{label} contains forbidden filename character in segment '{segment}': {raw}"
             )));
         }
         if is_windows_reserved_name(segment.trim()) {
@@ -775,6 +835,71 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_deep_json_poisoned_names_comma_flood_and_line_separators()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let deep_json = format!(
+            r#"{{"version":3,"sources":[],"names":[],"mappings":"","x":{}{}}}"#,
+            "[".repeat(MAX_SOURCE_MAP_JSON_DEPTH + 2),
+            "]".repeat(MAX_SOURCE_MAP_JSON_DEPTH + 2)
+        );
+        assert!(matches!(
+            SourceMapV3::parse_bytes(deep_json.as_bytes()),
+            Err(DesignError::InvalidSourceMap(_))
+        ));
+
+        for bad_name in [
+            "Button\u{001B}[31m",
+            "Button\u{202E}",
+            "Button\u{2028}",
+            "Button\u{E0001}",
+        ] {
+            let map_json = serde_json::json!({
+                "version": 3,
+                "sources": ["src/Button.tsx"],
+                "names": [bad_name],
+                "mappings": ""
+            });
+            assert!(
+                matches!(
+                    SourceMapV3::parse_bytes(&serde_json::to_vec(&map_json)?),
+                    Err(DesignError::InvalidSourceMap(_))
+                ),
+                "expected InvalidSourceMap for {bad_name:?}"
+            );
+        }
+
+        let comma_flood = format!(
+            r#"{{"version":3,"sources":[],"names":[],"mappings":"{}"}}"#,
+            ",".repeat(MAX_SOURCE_MAP_SEGMENTS)
+        );
+        assert!(matches!(
+            SourceMapV3::parse_bytes(comma_flood.as_bytes()),
+            Err(DesignError::InvalidSourceMap(_))
+        ));
+
+        let ws = temp_workspace("line-sep")?;
+        let resolver = WorkspaceSourceResolver::new(&ws)?;
+        for bad_path in [
+            "src/\u{2028}a.ts",
+            "src/\u{2029}a.ts",
+            "src/\u{206A}a.ts",
+            "src/\u{00A0}a.ts",
+            "src/bad|name.ts",
+            "src/bad?name.ts",
+        ] {
+            assert!(
+                matches!(
+                    resolver.resolve_source_path(None, bad_path),
+                    Err(DesignError::WorkspaceEscape(_))
+                ),
+                "expected WorkspaceEscape for {bad_path:?}"
+            );
+        }
+        let _ = fs::remove_dir_all(&ws);
         Ok(())
     }
 }
