@@ -92,9 +92,14 @@ impl SwarmOrConfig {
                 "quorum_threshold_bps must be in 5000..=10000".to_owned(),
             ));
         }
-        if self.quorum_min_voters == 0 {
+        if self.quorum_min_voters == 0 || self.quorum_min_voters > MAX_QUORUM_SIGNALS {
+            return Err(KernelError::PlanInvalid(format!(
+                "quorum_min_voters must be in 1..={MAX_QUORUM_SIGNALS}"
+            )));
+        }
+        if !(1..=10_000).contains(&self.ucb1_exploration_milli) {
             return Err(KernelError::PlanInvalid(
-                "quorum_min_voters must be at least 1".to_owned(),
+                "ucb1_exploration_milli must be in 1..=10000".to_owned(),
             ));
         }
         if self.abc_abandonment_limit == 0 {
@@ -494,7 +499,11 @@ impl RcpspScheduler {
                 if conflicts_glob {
                     continue;
                 }
-                let finish_tick = tick.saturating_add(task.duration_ticks);
+                let Some(finish_tick) = tick.checked_add(task.duration_ticks) else {
+                    return Err(KernelError::PlanInvalid(format!(
+                        "RCPSP schedule tick overflow for task `{key}`"
+                    )));
+                };
                 active.push((key, finish_tick));
                 used_units = used_units.saturating_add(task.resource_units);
                 scheduled.push(RcpspScheduledTask {
@@ -567,10 +576,10 @@ impl QuorumSensor {
                 "quorum threshold_bps must be in 5000..=10000".to_owned(),
             ));
         }
-        if min_voters == 0 {
-            return Err(KernelError::PlanInvalid(
-                "quorum min_voters must be at least 1".to_owned(),
-            ));
+        if min_voters == 0 || min_voters > MAX_QUORUM_SIGNALS {
+            return Err(KernelError::PlanInvalid(format!(
+                "quorum min_voters must be in 1..={MAX_QUORUM_SIGNALS}"
+            )));
         }
         if signals.len() > MAX_QUORUM_SIGNALS {
             return Err(KernelError::PlanInvalid(format!(
@@ -786,12 +795,17 @@ impl Ucb1Router {
                 "bandit arm count exceeds {MAX_SWARM_BOUNDED_ENTRIES}"
             )));
         }
-        self.arms.entry(arm_id.clone()).or_insert(BanditArmStats {
-            arm_id,
-            pulls: 0,
-            reward_sum_milli: 0,
-            local_airgap_ok,
-        });
+        self.arms
+            .entry(arm_id.clone())
+            .and_modify(|existing| {
+                existing.local_airgap_ok &= local_airgap_ok;
+            })
+            .or_insert(BanditArmStats {
+                arm_id,
+                pulls: 0,
+                reward_sum_milli: 0,
+                local_airgap_ok,
+            });
         Ok(())
     }
 
@@ -997,5 +1011,57 @@ impl AbcBudgetAllocator {
             abandoned_keys,
             unallocated_micro_usd,
         })
+    }
+}
+
+#[cfg(test)]
+mod swarm_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn swarm_config_validates_ucb1_and_quorum_voter_cap() {
+        let mut cfg = SwarmOrConfig {
+            ucb1_exploration_milli: 0,
+            ..Default::default()
+        };
+        assert!(cfg.validate().is_err());
+        cfg.ucb1_exploration_milli = 10_001;
+        assert!(cfg.validate().is_err());
+
+        let cfg2 = SwarmOrConfig {
+            quorum_min_voters: MAX_QUORUM_SIGNALS + 1,
+            ..Default::default()
+        };
+        assert!(cfg2.validate().is_err());
+    }
+
+    #[test]
+    fn rcpsp_rejects_u32_tick_overflow_and_ucb1_tightens_airgap_on_reregister() {
+        let tasks = vec![
+            RcpspTask {
+                key: "t1".to_owned(),
+                priority: PlanPriority::P0,
+                duration_ticks: u32::MAX,
+                resource_units: 1,
+                depends_on: Vec::new(),
+                owned_globs: Vec::new(),
+            },
+            RcpspTask {
+                key: "t2".to_owned(),
+                priority: PlanPriority::P0,
+                duration_ticks: 1,
+                resource_units: 1,
+                depends_on: vec!["t1".to_owned()],
+                owned_globs: Vec::new(),
+            },
+        ];
+        assert!(RcpspScheduler::schedule(&tasks, 2, 2).is_err());
+
+        let mut router = Ucb1Router::new(1_000).unwrap_or_else(|e| panic!("router: {e}"));
+        assert!(router.register_arm("remote-arm", true).is_ok());
+        assert!(router.select_arm(EgressTier::AirgapLocal, None).is_ok());
+        // Tightening policy via re-registration must disable AirgapLocal access.
+        assert!(router.register_arm("remote-arm", false).is_ok());
+        assert!(router.select_arm(EgressTier::AirgapLocal, None).is_err());
     }
 }
