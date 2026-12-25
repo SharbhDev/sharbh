@@ -3,7 +3,7 @@
 
 use crate::capability::{WitCapability, WitCapabilitySet, WitInterfaceId};
 use crate::error::WitError;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use srx_proto::{
     HUB_WASI_HARD_MAX_FUEL_BUDGET, HUB_WASI_HARD_MAX_LINEAR_MEMORY_BYTES,
     HUB_WASI_HARD_MAX_TABLE_ELEMENTS, HUB_WASI_HARD_MAX_WALL_TIMEOUT_MS, HUB_WASI_MAX_CAPABILITIES,
@@ -17,13 +17,28 @@ pub const MAX_CAS_HANDLE_BYTES: u64 = 16 * 1024 * 1024;
 /// Opaque content-addressed store handle exposed to `sharbh:core@2.0.0` plugins.
 ///
 /// Plugins never receive raw host filesystem paths.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OpaqueCasHandle {
     pub handle_id: u64,
     pub digest: [u8; 32],
     pub byte_len: u64,
     pub read_only: bool,
+}
+
+impl<'de> Deserialize<'de> for OpaqueCasHandle {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RawOpaqueCasHandle {
+            handle_id: u64,
+            digest: [u8; 32],
+            byte_len: u64,
+            read_only: bool,
+        }
+        let raw = RawOpaqueCasHandle::deserialize(deserializer)?;
+        Self::new(raw.handle_id, raw.digest, raw.byte_len, raw.read_only)
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 impl OpaqueCasHandle {
@@ -37,6 +52,11 @@ impl OpaqueCasHandle {
         if handle_id == 0 {
             return Err(WitError::InvalidManifest(
                 "opaque cas-handle id must be non-zero".to_owned(),
+            ));
+        }
+        if digest == [0u8; 32] {
+            return Err(WitError::InvalidManifest(
+                "opaque cas-handle digest must be non-zero".to_owned(),
             ));
         }
         if byte_len > MAX_CAS_HANDLE_BYTES {
@@ -159,6 +179,11 @@ pub fn validate_wasi_capability_proof(
     if !is_lower_sha256_hex(&proof.cedar_policy_sha256) {
         return Err(WitError::InvalidManifest(
             "cedar_policy_sha256 must be 64 lowercase hexadecimal characters".to_owned(),
+        ));
+    }
+    if proof.cedar_policy_sha256.bytes().all(|b| b == b'0') {
+        return Err(WitError::InvalidManifest(
+            "cedar_policy_sha256 must not be all-zero".to_owned(),
         ));
     }
 
@@ -386,6 +411,47 @@ mod tests {
         assert!(!WitPolicyGateVerdict::RequireApproval.is_permitted());
         assert!(!WitPolicyGateVerdict::RequireDeclassification.is_permitted());
         assert!(!WitPolicyGateVerdict::Forbid.is_permitted());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_zero_digests_and_validates_opaque_cas_handle_serde()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut zero_policy = sample_proof("sharbh:core/hook-observer@2.0.0", vec![]);
+        zero_policy.cedar_policy_sha256 = "0".repeat(64);
+        assert!(matches!(
+            validate_wasi_capability_proof(&zero_policy),
+            Err(WitError::InvalidManifest(_))
+        ));
+
+        assert!(matches!(
+            OpaqueCasHandle::new(1, [0u8; 32], 16, true),
+            Err(WitError::InvalidManifest(_))
+        ));
+
+        let valid = OpaqueCasHandle::new(7, [0xAB; 32], 128, true)?;
+        let json = serde_json::to_string(&valid)?;
+        let decoded: OpaqueCasHandle = serde_json::from_str(&json)?;
+        assert_eq!(decoded, valid);
+
+        let bad_zero_id = format!(
+            r#"{{"handle_id":0,"digest":{},"byte_len":16,"read_only":true}}"#,
+            serde_json::to_string(&[0xABu8; 32])?
+        );
+        assert!(serde_json::from_str::<OpaqueCasHandle>(&bad_zero_id).is_err());
+
+        let bad_zero_digest = format!(
+            r#"{{"handle_id":1,"digest":{},"byte_len":16,"read_only":true}}"#,
+            serde_json::to_string(&[0u8; 32])?
+        );
+        assert!(serde_json::from_str::<OpaqueCasHandle>(&bad_zero_digest).is_err());
+
+        let bad_oversize = format!(
+            r#"{{"handle_id":1,"digest":{},"byte_len":{},"read_only":true}}"#,
+            serde_json::to_string(&[0xABu8; 32])?,
+            MAX_CAS_HANDLE_BYTES + 1
+        );
+        assert!(serde_json::from_str::<OpaqueCasHandle>(&bad_oversize).is_err());
         Ok(())
     }
 }
