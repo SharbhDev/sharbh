@@ -219,7 +219,18 @@ pub(crate) const fn is_invisible_format(ch: char) -> bool {
     is_bidi_override(ch)
         || matches!(
             ch,
-            '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{00AD}'
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{2028}'..='\u{2029}'
+                | '\u{2060}'..='\u{2065}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -457,15 +468,21 @@ pub fn scrub_debug_secrets(matcher: &LinearSecretMatcher, input: &str) -> (Strin
     // 2. Case-insensitive key=value and header:value credential fragments.
     for key in [
         "password=",
+        "passwd=",
         "cookie=",
         "token=",
         "secret=",
         "api_key=",
+        "apikey=",
         "authorization=",
         "session=",
         "jwt=",
         "x-api-key:",
+        "x-auth-token:",
         "authorization:",
+        "proxy-authorization:",
+        "cookie:",
+        "set-cookie:",
     ] {
         let lower = text.to_ascii_lowercase();
         let is_header = key.ends_with(':');
@@ -519,4 +536,25 @@ pub fn scrub_debug_secrets(matcher: &LinearSecretMatcher, input: &str) -> (Strin
     }
 
     (text, count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrub_blocks_unicode_tag_split_secrets_and_extra_auth_headers() {
+        let matcher = LinearSecretMatcher::new();
+        let tag_split = "ghp_123456\u{E0001}7890abcdefghijklmnop";
+        let (clean, count) = scrub_debug_secrets(&matcher, tag_split);
+        assert!(count >= 1);
+        assert!(!clean.contains("ghp_123456"));
+
+        let hdrs = "Proxy-Authorization: secret_proxy_tok Cookie: sid=abc123 apikey=raw999";
+        let (clean_hdrs, hdr_count) = scrub_debug_secrets(&matcher, hdrs);
+        assert!(hdr_count >= 3);
+        assert!(!clean_hdrs.contains("secret_proxy_tok"));
+        assert!(!clean_hdrs.contains("sid=abc123"));
+        assert!(!clean_hdrs.contains("raw999"));
+    }
 }
