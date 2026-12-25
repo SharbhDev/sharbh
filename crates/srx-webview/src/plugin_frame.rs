@@ -48,6 +48,35 @@ pub struct PluginUiFrameGrant {
     pub max_payload_bytes: usize,
 }
 
+fn is_windows_reserved_device_segment(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    matches!(
+        stem,
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
 fn validate_plugin_id_segment(seg: &str) -> bool {
     !seg.is_empty()
         && seg
@@ -131,8 +160,10 @@ fn validate_plugin_ui_uri(plugin_id: &str, uri: &str) -> Result<(), WebviewError
         if seg.is_empty()
             || seg == "."
             || seg == ".."
+            || seg.contains("..")
             || seg.starts_with('.')
             || seg.ends_with('.')
+            || is_windows_reserved_device_segment(seg)
             || !seg.bytes().all(|b| {
                 b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
             })
@@ -245,6 +276,10 @@ mod tests {
             "ui://acme/%2e%2e/secret",
             "ui://acme//double",
             "ui://acme/widget?q=1",
+            "ui://acme/widget/a..b",
+            "ui://acme/widget/con",
+            "ui://acme/widget/nul.html",
+            "ui://acme/widget/com1",
         ] {
             let mut s = valid_spec();
             s.widget_uri = bad_uri.to_owned();
