@@ -959,13 +959,14 @@ impl MorphPolicyEngine {
         self.last_sample_ms = Some(now_ms);
         self.histogram.record(frame_us, safe_budget);
         self.sample_count = self.sample_count.saturating_add(1);
-        let p95 = self.histogram.p95_upper_us(safe_budget).unwrap_or(0);
-        if self.ewma_p95_us == 0 {
-            self.ewma_p95_us = p95;
+        let p95 = u128::from(self.histogram.p95_upper_us(safe_budget).unwrap_or(0));
+        let w = u128::from(EWMA_WEIGHT_BPS);
+        let next = if self.ewma_p95_us == 0 {
+            p95
         } else {
-            self.ewma_p95_us =
-                (EWMA_WEIGHT_BPS * p95 + (10_000 - EWMA_WEIGHT_BPS) * self.ewma_p95_us) / 10_000;
-        }
+            (w * p95 + (10_000 - w) * u128::from(self.ewma_p95_us)) / 10_000
+        };
+        self.ewma_p95_us = u64::try_from(next).unwrap_or(u64::MAX);
     }
 
     const fn cooldown_for_step(step: u8) -> (u64, bool) {
@@ -1059,7 +1060,7 @@ impl MorphPolicyEngine {
         pressure: &[ExternalPressureEvent],
         now_ms: u64,
     ) -> EffectIntent {
-        let latest_pressure = pressure.last().copied();
+        let latest_pressure = pressure.iter().copied().max_by_key(|p| p.seq);
         let avail_bytes = latest_pressure
             .map(|p| p.available_bytes)
             .or(snapshot.available_ram_bytes);
@@ -1652,8 +1653,8 @@ fn has_control_or_bidi(s: &str) -> bool {
                 '\u{00AD}'
                     | '\u{061C}'
                     | '\u{200B}'..='\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}'
                     | '\u{FEFF}'
                     | '\u{E0000}'..='\u{E007F}'
             )
@@ -3726,5 +3727,60 @@ mod fidelity_kernel_tests {
         assert_eq!(theme_scrim_min_bps(20), Bps::OPAQUE);
         assert_eq!(theme_scrim_min_bps(21), Bps::OPAQUE);
         assert_eq!(theme_scrim_min_bps(99), Bps::OPAQUE);
+    }
+}
+
+#[cfg(test)]
+mod morph_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn frame_samples_stay_bounded_and_ewma_never_overflows() {
+        let mut engine = MorphPolicyEngine::new(TierRange::new(
+            FidelityProfile::Flat,
+            FidelityProfile::Optical,
+        ));
+        for _ in 0..640 {
+            engine.record_frame_time_with_budget_us(u64::MAX / 2, u64::MAX / 2, 1_000);
+        }
+        assert!(engine.ewma_p95_us() > 0);
+
+        // Backward clock jump clears stale future samples instead of retaining stale histogram state.
+        engine.record_frame_time_us(4_000, 500);
+        assert_eq!(engine.sample_count, 0);
+    }
+
+    #[test]
+    fn evaluate_selects_highest_seq_pressure_and_blocks_invisible_chars() {
+        let mut engine = MorphPolicyEngine::new(TierRange::new(
+            FidelityProfile::Flat,
+            FidelityProfile::Optical,
+        ));
+        let snap = HostCapabilitySnapshot {
+            gpu_kind: GpuAdapterKind::Discrete,
+            power_source: PowerSource::Ac,
+            thermal_state: ThermalLevel::Nominal,
+            health: ProbeHealthMap::all_live(),
+            ..HostCapabilitySnapshot::default()
+        };
+        let slider = MorphSliderState::default();
+        let events = [
+            ExternalPressureEvent {
+                seq: 10,
+                psi_some_avg10_bps: CRITICAL_PSI_BPS,
+                available_bytes: 512 * 1024 * 1024,
+                llm_active: false,
+            },
+            ExternalPressureEvent {
+                seq: 2,
+                psi_some_avg10_bps: 0,
+                available_bytes: 32 * 1024 * 1024 * 1024,
+                llm_active: false,
+            },
+        ];
+        let intent = engine.evaluate(&snap, &slider, &events, 1_000);
+        assert_eq!(intent.profile, FidelityProfile::Flat);
+        assert!(SurfaceProfilePref::parse_loose("full\u{2060}").is_none());
+        assert!(SurfaceProfilePref::parse_loose("full\u{2028}").is_none());
     }
 }
