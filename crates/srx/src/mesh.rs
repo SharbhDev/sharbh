@@ -14,10 +14,172 @@ use srx_proto::rpc_kind::{
     CMD_MESH_LIST_PEERS, CMD_MESH_PAUSE, CMD_MESH_STATUS,
 };
 use srx_proto::{DonorProfile, HoldReason, MeshHopTrailer, MeshTrustTier, SocketPlane};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 /// Maximum pause duration accepted by `srx mesh pause --for` (`24 h`).
 pub const MAX_PAUSE_DURATION_SECS: u64 = 86_400;
+
+const MAX_MESH_IDENT_BYTES: usize = 256;
+const MAX_DIAG_JSON_DEPTH: usize = 64;
+
+const fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn strip_ansi_and_invisibles(raw: &str, strip_controls: bool) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    for next in chars.by_ref() {
+                        if !('\x20'..='\x2F').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => {
+                if is_invisible_format(ch) {
+                    continue;
+                }
+                if strip_controls && ch.is_control() {
+                    continue;
+                }
+                if !strip_controls && ch.is_control() && !matches!(ch, '\n' | '\r' | '\t') {
+                    continue;
+                }
+                out.push(ch);
+            }
+        }
+    }
+    out
+}
+
+fn validate_mesh_ident<'a>(label: &str, raw: &'a str) -> Result<&'a str, String> {
+    if raw.is_empty()
+        || raw.len() > MAX_MESH_IDENT_BYTES
+        || raw.trim() != raw
+        || raw
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+    {
+        return Err(format!(
+            "invalid {label}: must be 1..={MAX_MESH_IDENT_BYTES} trimmed bytes without control or invisible characters"
+        ));
+    }
+    Ok(raw)
+}
+
+fn validate_tensor_sock(path: &Path) -> Result<(), String> {
+    let raw = path.to_string_lossy();
+    if path.as_os_str().is_empty()
+        || raw.starts_with('-')
+        || raw
+            .chars()
+            .any(|c| c == '\0' || c.is_control() || is_invisible_format(c))
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(format!(
+            "invalid --tensor-sock '{}': empty, leading '-', control/invisible chars, or '..' traversal rejected",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn redact_json_value(
+    value: &serde_json::Value,
+    matcher: &LinearSecretMatcher,
+    depth: usize,
+) -> Result<serde_json::Value, String> {
+    if depth > MAX_DIAG_JSON_DEPTH {
+        return Err(format!(
+            "mesh diag JSON exceeds maximum nesting depth ({MAX_DIAG_JSON_DEPTH})"
+        ));
+    }
+    match value {
+        serde_json::Value::String(text) => {
+            let cleaned = strip_ansi_and_invisibles(text, false);
+            let (redacted, _) = matcher.redact(&cleaned);
+            Ok(serde_json::Value::String(redacted))
+        }
+        serde_json::Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(redact_json_value(item, matcher, depth + 1)?);
+            }
+            Ok(serde_json::Value::Array(out))
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                let clean_key = strip_ansi_and_invisibles(k, true);
+                let (redacted_key, _) = matcher.redact(&clean_key);
+                let redacted_val = redact_json_value(v, matcher, depth + 1)?;
+                out.insert(redacted_key, redacted_val);
+            }
+            Ok(serde_json::Value::Object(out))
+        }
+        other => Ok(other.clone()),
+    }
+}
 
 /// Subcommands under `srx mesh` (`design/mesh.md`).
 #[derive(Debug, Subcommand)]
@@ -135,6 +297,9 @@ pub fn parse_pause_duration_secs(raw: &str) -> Result<u64, String> {
     } else {
         (trimmed, 1u64)
     };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("invalid pause duration '{trimmed}'"));
+    }
     let n: u64 = digits
         .parse()
         .map_err(|_| format!("invalid pause duration '{trimmed}'"))?;
@@ -235,6 +400,9 @@ pub fn cmd_mesh(cmd: MeshCommand) -> Result<(), String> {
             if tensor_sock.is_some() && !enable_tensor {
                 return Err("--tensor-sock requires --enable-tensor".to_owned());
             }
+            if let Some(sock) = tensor_sock.as_deref() {
+                validate_tensor_sock(sock)?;
+            }
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let resp: serde_json::Value = if enable_tensor {
                 let payload = serde_json::json!({
@@ -264,10 +432,12 @@ pub fn cmd_mesh(cmd: MeshCommand) -> Result<(), String> {
             let mut lines = vec![format!("mesh peers={count}")];
             if let Some(peers) = resp.get("peers").and_then(|v| v.as_array()) {
                 for peer in peers {
-                    let short = peer
-                        .get("peer_short_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("unknown");
+                    let short = strip_ansi_and_invisibles(
+                        peer.get("peer_short_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("unknown"),
+                        true,
+                    );
                     let tier = peer.get("trust_tier").and_then(|v| v.as_u64()).unwrap_or(0);
                     let online = peer
                         .get("online")
@@ -314,6 +484,9 @@ pub fn cmd_mesh(cmd: MeshCommand) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            if let Some(p) = peer.as_deref() {
+                validate_mesh_ident("peer", p)?;
+            }
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let resp: serde_json::Value = rpc_call(
                 &dir,
@@ -328,6 +501,7 @@ pub fn cmd_mesh(cmd: MeshCommand) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            validate_mesh_ident("job_id", &job_id)?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let view: MeshExplainView = rpc_call(
                 &dir,
@@ -352,6 +526,7 @@ pub fn cmd_mesh(cmd: MeshCommand) -> Result<(), String> {
             state_dir,
             json,
         } => {
+            validate_mesh_ident("trace_id", &trace_id)?;
             let dir = state_dir.unwrap_or_else(default_state_dir);
             let raw: serde_json::Value = rpc_call(
                 &dir,
@@ -359,15 +534,54 @@ pub fn cmd_mesh(cmd: MeshCommand) -> Result<(), String> {
                 CMD_MESH_DIAG,
                 &serde_json::json!({ "trace_id": trace_id, "allow_relay_bulk": allow_relay_bulk }),
             )?;
-            let serialized =
-                serde_json::to_string(&raw).map_err(|e| format!("encode mesh diag: {e}"))?;
-            let (redacted_str, _) = LinearSecretMatcher::new().redact(&serialized);
-            let redacted: serde_json::Value = serde_json::from_str(&redacted_str).unwrap_or(raw);
+            let matcher = LinearSecretMatcher::new();
+            let redacted = redact_json_value(&raw, &matcher, 0)?;
             emit_json_or_text(
                 &redacted,
                 json,
                 &format!("mesh diag trace={trace_id} (redacted)"),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_json_value_scrubs_ansi_and_nested_secrets_without_raw_fallback() -> Result<(), String>
+    {
+        let matcher = LinearSecretMatcher::new();
+        let raw = serde_json::json!({
+            "msg": "quote \" and token ghp_\x1b[31m1234567890abcdefghij1234567890123456\x1b[0m",
+            "nested": [
+                { "ghp_1234567890abcdefghij1234567890123456": "ok\u{202E}" }
+            ]
+        });
+        let redacted = redact_json_value(&raw, &matcher, 0)?;
+        let out = serde_json::to_string(&redacted).map_err(|e| e.to_string())?;
+        assert!(!out.contains("ghp_1234567890"));
+        assert!(!out.contains("\x1b[31m"));
+        assert!(!out.contains('\u{202E}'));
+        Ok(())
+    }
+
+    #[test]
+    fn pause_duration_and_mesh_inputs_reject_malformed_values() {
+        assert!(parse_pause_duration_secs("+10s").is_err());
+        assert!(parse_pause_duration_secs("0s").is_err());
+        assert_eq!(parse_pause_duration_secs("30m"), Ok(1_800));
+
+        assert!(validate_mesh_ident("trace_id", "").is_err());
+        assert!(validate_mesh_ident("trace_id", " trace-1 ").is_err());
+        assert!(validate_mesh_ident("trace_id", "trace\x1b[31m").is_err());
+        assert!(validate_mesh_ident("trace_id", "trace\u{202E}").is_err());
+        assert!(validate_mesh_ident("trace_id", "trace-123").is_ok());
+
+        assert!(validate_tensor_sock(Path::new("")).is_err());
+        assert!(validate_tensor_sock(Path::new("../evil.sock")).is_err());
+        assert!(validate_tensor_sock(Path::new("-evil.sock")).is_err());
+        assert!(validate_tensor_sock(Path::new("/tmp/tensor.sock")).is_ok());
     }
 }
