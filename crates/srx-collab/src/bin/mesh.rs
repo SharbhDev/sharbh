@@ -18,8 +18,8 @@ use srx_collab::compute::{
 use srx_collab::iroh::{IrohBlobNode, relay_mode_for_egress};
 use srx_proto::{EgressTier, MESH_ALPN, TENSOR_ALPN};
 use std::collections::BTreeSet;
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -30,6 +30,115 @@ const MAX_IDLE_TIMEOUT_SECS: u64 = 86_400;
 const MAX_CLI_ARGS: usize = 1_024;
 const MAX_RELAY_URL_BYTES: usize = 512;
 const MAX_TENSOR_PROXIES: usize = 16;
+
+#[cfg(unix)]
+const UNIX_O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+#[cfg(unix)]
+const UNIX_O_NONBLOCK: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+fn read_regular_bytes_nofollow_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let pre = fs::symlink_metadata(path).map_err(|e| format!("stat: {e}"))?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err("must be a regular non-symlink file".to_owned());
+    }
+    if pre.len() > max_bytes {
+        return Err(format!("exceeds {max_bytes} bytes"));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| format!("open: {e}"))?;
+    let post = file.metadata().map_err(|e| format!("fstat: {e}"))?;
+    if !post.file_type().is_file() {
+        return Err("opened file is not a regular file".to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (pre.dev(), pre.ino()) != (post.dev(), post.ino()) {
+            return Err("file changed between stat and open".to_owned());
+        }
+    }
+    if post.len() > max_bytes {
+        return Err(format!("exceeds {max_bytes} bytes"));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read: {e}"))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!("exceeds {max_bytes} bytes"));
+    }
+    Ok(buf)
+}
 
 struct MeshCli {
     store_dir: PathBuf,
@@ -473,25 +582,10 @@ async fn main() -> ExitCode {
             eprintln!("ERROR: --tensor-proxy socket must not be a symlink");
             return ExitCode::from(2);
         }
-        let meta = match fs::symlink_metadata(&addr_path) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("ERROR: stat --tensor-proxy peer addr file: {e}");
-                return ExitCode::from(2);
-            }
-        };
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            eprintln!("ERROR: --tensor-proxy peer addr file must be a regular non-symlink file");
-            return ExitCode::from(2);
-        }
-        if meta.len() > MAX_PEER_ADDR_BYTES {
-            eprintln!("ERROR: --tensor-proxy peer addr file exceeds {MAX_PEER_ADDR_BYTES} bytes");
-            return ExitCode::from(2);
-        }
-        let raw = match fs::read(&addr_path) {
+        let raw = match read_regular_bytes_nofollow_capped(&addr_path, MAX_PEER_ADDR_BYTES) {
             Ok(b) => b,
             Err(e) => {
-                eprintln!("ERROR: read --tensor-proxy peer addr file: {e}");
+                eprintln!("ERROR: --tensor-proxy peer addr file {e}");
                 return ExitCode::from(2);
             }
         };
@@ -691,4 +785,45 @@ async fn main() -> ExitCode {
         let _ = owned.shutdown().await;
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_regular_bytes_nofollow_capped_enforces_limit() {
+        let dir = std::env::temp_dir().join(format!("srx-mesh-bin-cap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let file = dir.join("peer.json");
+        fs::write(&file, b"{\"id\":1}").unwrap_or_else(|e| panic!("write: {e}"));
+        let ok = read_regular_bytes_nofollow_capped(&file, 8)
+            .unwrap_or_else(|e| panic!("read failed: {e}"));
+        assert_eq!(ok, b"{\"id\":1}");
+        let err = read_regular_bytes_nofollow_capped(&file, 4)
+            .err()
+            .unwrap_or_else(|| panic!("expected cap error"));
+        assert!(err.contains("exceeds 4 bytes"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_regular_bytes_nofollow_capped_rejects_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!("srx-mesh-bin-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let real = dir.join("real.json");
+        let link = dir.join("link.json");
+        fs::write(&real, b"{}").unwrap_or_else(|e| panic!("write: {e}"));
+        symlink(&real, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+        let err = read_regular_bytes_nofollow_capped(&link, 1024)
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink rejection"));
+        assert!(err.contains("non-symlink"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
