@@ -12,17 +12,60 @@ pub struct ScaffoldOptions {
     pub offline: bool,
 }
 
+fn is_windows_reserved_name(slug: &str) -> bool {
+    matches!(
+        slug,
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
 fn validate_scaffold_text(label: &str, value: &str) -> Result<(), String> {
-    if value.trim().is_empty()
+    if value.is_empty()
+        || value.trim() != value
         || value.len() > 160
         || value.chars().any(|c| {
             c.is_control()
                 || crate::refresh::is_bidi_or_invisible(c)
-                || matches!(c, '\r' | '\n' | '<' | '>' | '"')
+                || matches!(
+                    c,
+                    '\r' | '\n'
+                        | '\u{0085}'
+                        | '\u{2028}'
+                        | '\u{2029}'
+                        | '<'
+                        | '>'
+                        | '"'
+                        | '|'
+                        | '['
+                        | ']'
+                        | '`'
+                        | '\\'
+                )
         })
     {
         return Err(format!(
-            "invalid {label}: must be 1..=160 bytes without control, BiDi, or markup characters"
+            "invalid {label}: must be 1..=160 trimmed bytes without control, BiDi, or markup characters"
         ));
     }
     Ok(())
@@ -35,13 +78,15 @@ pub fn scaffold_dossier(root: &Path, opts: &ScaffoldOptions) -> Result<PathBuf, 
         || (!slug_bytes[0].is_ascii_lowercase() && !slug_bytes[0].is_ascii_digit())
         || (!slug_bytes[slug_bytes.len() - 1].is_ascii_lowercase()
             && !slug_bytes[slug_bytes.len() - 1].is_ascii_digit())
+        || opts.slug.contains("--")
+        || is_windows_reserved_name(&opts.slug)
         || !opts
             .slug
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
     {
         return Err(format!(
-            "invalid slug `{}`: use 1..=64 lowercase ASCII letters, digits, and internal hyphens",
+            "invalid slug `{}`: use 1..=64 non-reserved lowercase ASCII letters, digits, and single internal hyphens",
             opts.slug
         ));
     }
@@ -81,7 +126,7 @@ pub fn scaffold_dossier(root: &Path, opts: &ScaffoldOptions) -> Result<PathBuf, 
         ));
     }
     let path = dir.join("README.md");
-    if path.exists() {
+    if fs::symlink_metadata(&path).is_ok() {
         return Err(format!("dossier already exists: {}", path.display()));
     }
     fs::create_dir_all(&dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
@@ -350,4 +395,69 @@ fn title_case_slug(slug: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_windows_reserved_slugs_and_markdown_table_or_mermaid_delimiters() {
+        let tmp =
+            std::env::temp_dir().join(format!("srx-dossier-scaf-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        for slug in ["con", "nul", "com1", "lpt9", "bad--slug"] {
+            let opts = ScaffoldOptions {
+                slug: slug.to_owned(),
+                verdict: "Supersede".to_owned(),
+                track: "Track 1".to_owned(),
+                repo: None,
+                title: None,
+                offline: true,
+            };
+            assert!(scaffold_dossier(&tmp, &opts).is_err(), "slug={slug}");
+        }
+        for bad_title in [
+            "Bad|Pipe",
+            "Bad[Link]",
+            "Bad`Fence",
+            "Bad\\Slash",
+            "Bad\u{2028}Sep",
+            " Padded ",
+        ] {
+            let opts = ScaffoldOptions {
+                slug: "valid-tool".to_owned(),
+                verdict: "Supersede".to_owned(),
+                track: "Track 1".to_owned(),
+                repo: None,
+                title: Some(bad_title.to_owned()),
+                offline: true,
+            };
+            assert!(scaffold_dossier(&tmp, &opts).is_err(), "title={bad_title}");
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_dangling_symlink_readme_target() {
+        let tmp =
+            std::env::temp_dir().join(format!("srx-dossier-scaf-dangling-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let dir = tmp.join("dossiers").join("valid-tool");
+        assert!(fs::create_dir_all(&dir).is_ok());
+        assert!(
+            std::os::unix::fs::symlink(tmp.join("nonexistent.md"), dir.join("README.md")).is_ok()
+        );
+        let opts = ScaffoldOptions {
+            slug: "valid-tool".to_owned(),
+            verdict: "Supersede".to_owned(),
+            track: "Track 1".to_owned(),
+            repo: None,
+            title: None,
+            offline: true,
+        };
+        assert!(scaffold_dossier(&tmp, &opts).is_err());
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }
