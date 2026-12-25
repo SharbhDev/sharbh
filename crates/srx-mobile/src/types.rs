@@ -194,7 +194,7 @@ pub struct MobilePluginSnapshot {
 }
 
 /// Coarse request envelope decoded by `srx_mobile_send_frame`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum MobileRequest {
     Ping,
@@ -354,4 +354,157 @@ pub enum MobileEvent {
     },
     NetworkResetRequired,
     SuspendedCleanly,
+}
+
+impl std::fmt::Debug for MobileRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ping => f.write_str("Ping"),
+            Self::NegotiateVersion { peer_min, peer_max } => f
+                .debug_struct("NegotiateVersion")
+                .field("peer_min", peer_min)
+                .field("peer_max", peer_max)
+                .finish(),
+            Self::PresentApprovalCard { card } => f
+                .debug_struct("PresentApprovalCard")
+                .field("card", card)
+                .finish(),
+            Self::QueueOfflineDraft {
+                idempotency_key,
+                body,
+                requires_approval,
+            } => f
+                .debug_struct("QueueOfflineDraft")
+                .field("idempotency_key", idempotency_key)
+                .field("body", body)
+                .field("requires_approval", requires_approval)
+                .finish(),
+            Self::SurfaceInfo { surface } => f
+                .debug_struct("SurfaceInfo")
+                .field("surface", surface)
+                .finish(),
+            Self::DecryptPushBox {
+                sealed_box,
+                recipient_secret_key: _,
+                expected_sender_node_id,
+                expected_device_id,
+                now_ns,
+            } => f
+                .debug_struct("DecryptPushBox")
+                .field("sealed_box_bytes", &sealed_box.len())
+                .field("recipient_secret_key", &"[REDACTED]")
+                .field("expected_sender_node_id", expected_sender_node_id)
+                .field("expected_device_id", expected_device_id)
+                .field("now_ns", now_ns)
+                .finish(),
+            Self::TerminalKeyInput {
+                utf8,
+                ctrl,
+                alt,
+                meta,
+            } => f
+                .debug_struct("TerminalKeyInput")
+                .field("utf8", utf8)
+                .field("ctrl", ctrl)
+                .field("alt", alt)
+                .field("meta", meta)
+                .finish(),
+            Self::TerminalDaemonSync { confirmed_utf8 } => f
+                .debug_struct("TerminalDaemonSync")
+                .field("confirmed_utf8", confirmed_utf8)
+                .finish(),
+            Self::ToggleModifier { modifier } => f
+                .debug_struct("ToggleModifier")
+                .field("modifier", modifier)
+                .finish(),
+            Self::ReplayOfflineDrafts => f.write_str("ReplayOfflineDrafts"),
+            Self::BuildApprovalPayload {
+                approval_id,
+                allow,
+                device_id,
+                nonce,
+            } => f
+                .debug_struct("BuildApprovalPayload")
+                .field("approval_id", approval_id)
+                .field("allow", allow)
+                .field("device_id", device_id)
+                .field("nonce", nonce)
+                .finish(),
+            Self::LoadVerifiedMarketplaceSnapshot {
+                snapshot_json,
+                root_json,
+                now_utc_secs,
+            } => f
+                .debug_struct("LoadVerifiedMarketplaceSnapshot")
+                .field("snapshot_json_bytes", &snapshot_json.len())
+                .field("root_json_bytes", &root_json.len())
+                .field("now_utc_secs", now_utc_secs)
+                .finish(),
+            Self::QueryMarketplace {
+                query,
+                class,
+                include_tombstone,
+                limit,
+            } => f
+                .debug_struct("QueryMarketplace")
+                .field("query", query)
+                .field("class", class)
+                .field("include_tombstone", include_tombstone)
+                .field("limit", limit)
+                .finish(),
+            Self::EditorFrame { frame } => {
+                f.debug_struct("EditorFrame").field("frame", frame).finish()
+            }
+            Self::SyncPluginState {
+                safe_mode,
+                plugins,
+                slots,
+            } => f
+                .debug_struct("SyncPluginState")
+                .field("safe_mode", safe_mode)
+                .field("plugins", plugins)
+                .field("slots", slots)
+                .finish(),
+            Self::GetPluginState => f.write_str("GetPluginState"),
+            Self::PlanPluginApproval {
+                prompt,
+                surface,
+                voice_origin,
+            } => f
+                .debug_struct("PlanPluginApproval")
+                .field("prompt", prompt)
+                .field("surface", surface)
+                .field("voice_origin", voice_origin)
+                .finish(),
+            Self::ApplyMeshBanner {
+                banner,
+                egress_tier,
+            } => f
+                .debug_struct("ApplyMeshBanner")
+                .field("banner", banner)
+                .field("egress_tier", egress_tier)
+                .finish(),
+            Self::GetMeshBanner => f.write_str("GetMeshBanner"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mobile_request_debug_redacts_recipient_secret_key() {
+        let req = MobileRequest::DecryptPushBox {
+            sealed_box: vec![0xAA, 0xBB, 0xCC],
+            recipient_secret_key: [0xEE; 32],
+            expected_sender_node_id: [1u8; 32],
+            expected_device_id: [2u8; 16],
+            now_ns: 42,
+        };
+        let rendered = format!("{req:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("238"));
+        assert!(!rendered.contains("170"));
+    }
 }
