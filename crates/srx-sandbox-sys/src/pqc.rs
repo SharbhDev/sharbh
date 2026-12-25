@@ -149,6 +149,11 @@ pub fn compsig_sign(
             ctx.len()
         )));
     }
+    if is_all_zero(sk) || is_all_zero(&rand64[..32]) || is_all_zero(&rand64[32..]) {
+        return Err(SandboxSysError::Unsupported(
+            "compsig signing key and randomness halves must not be all zeros".to_owned(),
+        ));
+    }
     #[cfg(srx_pqc_sys_linked)]
     {
         let mut sig = [0u8; PQC_COMPSIG_SIG_BYTES];
@@ -194,6 +199,11 @@ pub fn compsig_verify(
             "PQC context length {} exceeds {PQC_MAX_CTX_BYTES}",
             ctx.len()
         )));
+    }
+    if is_all_zero(vk) || is_all_zero(sig) {
+        return Err(SandboxSysError::Unsupported(
+            "compsig verifying key and signature must not be all zeros".to_owned(),
+        ));
     }
     #[cfg(srx_pqc_sys_linked)]
     {
@@ -311,6 +321,11 @@ pub fn mlkem768_decapsulate(
             "ML-KEM-768 dk or ct length mismatch".to_owned(),
         ));
     }
+    if is_all_zero(dk) || is_all_zero(ct) {
+        return Err(SandboxSysError::Unsupported(
+            "ML-KEM-768 decapsulation key and ciphertext must not be all zeros".to_owned(),
+        ));
+    }
     #[cfg(srx_pqc_sys_linked)]
     {
         let mut ss = [0u8; PQC_MLKEM768_SS_BYTES];
@@ -341,9 +356,9 @@ pub fn xwing_combine(
     ct_x: &[u8; 32],
     pk_x: &[u8; 32],
 ) -> Result<[u8; PQC_XWING_SS_BYTES], SandboxSysError> {
-    if is_all_zero(ss_m) || is_all_zero(ss_x) {
+    if is_all_zero(ss_m) || is_all_zero(ss_x) || is_all_zero(ct_x) || is_all_zero(pk_x) {
         return Err(SandboxSysError::Unsupported(
-            "X-Wing shared secret components must not be all zeros".to_owned(),
+            "X-Wing shared secrets, ciphertext, and public key must not be all zeros".to_owned(),
         ));
     }
     #[cfg(srx_pqc_sys_linked)]
@@ -459,6 +474,19 @@ mod tests {
         assert!(mlkem768_encapsulate(&[0x11u8; PQC_MLKEM768_EK_BYTES], &[0u8; 32]).is_err());
         assert!(xwing_combine(&[0u8; 32], &ss, &ss, &ss).is_err());
         assert!(xwing_combine(&ss, &[0u8; 32], &ss, &ss).is_err());
+        assert!(xwing_combine(&ss, &ss, &[0u8; 32], &ss).is_err());
+        assert!(xwing_combine(&ss, &ss, &ss, &[0u8; 32]).is_err());
+        let nonzero_sk = [0x42u8; PQC_COMPSIG_SK_BYTES];
+        let mut half_zero_rand = [0x11u8; PQC_COMPSIG_SIGN_RAND_BYTES];
+        half_zero_rand[32..].fill(0);
+        assert!(compsig_sign(&nonzero_sk, b"m", PQC_BUNDLE_DOMAIN, &half_zero_rand).is_err());
+        assert!(
+            mlkem768_decapsulate(
+                &[0x11u8; PQC_MLKEM768_DK_BYTES],
+                &[0u8; PQC_MLKEM768_CT_BYTES]
+            )
+            .is_err()
+        );
         if !is_pqc_archive_linked() {
             assert!(matches!(
                 mlkem768_keypair(&seed64),
