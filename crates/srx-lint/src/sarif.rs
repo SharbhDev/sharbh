@@ -30,19 +30,54 @@ fn strip_ansi_and_invisible(raw: &str, keep_ws_controls: bool, map_backslash: bo
                 }
                 Some(']' | 'P' | 'X' | '^' | '_') => {
                     let _ = chars.next();
-                    let mut prev_esc = false;
-                    for next in chars.by_ref() {
-                        if next == '\x07' || (prev_esc && next == '\\') {
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
                             break;
                         }
-                        prev_esc = next == '\x1b';
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
                     }
                 }
-                _ => {}
+                Some(_) => {
+                    for next in chars.by_ref() {
+                        if !('\x20'..='\x2F').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                None => {}
             }
             continue;
         }
-        if crate::is_invisible_format(c) || ('\u{0080}'..='\u{009F}').contains(&c) {
+        if c == '\u{009B}' {
+            for next in chars.by_ref() {
+                if ('\x40'..='\x7E').contains(&next) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if matches!(
+            c,
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}'
+        ) {
+            while let Some(next) = chars.next() {
+                if next == '\x07' || next == '\u{009C}' {
+                    break;
+                }
+                if next == '\x1b' && chars.peek() == Some(&'\\') {
+                    let _ = chars.next();
+                    break;
+                }
+            }
+            continue;
+        }
+        if crate::is_invisible_format(c)
+            || ('\u{0080}'..='\u{009F}').contains(&c)
+            || matches!(c, '\u{2028}' | '\u{2029}')
+        {
             continue;
         }
         if c.is_control() && !(keep_ws_controls && matches!(c, '\n' | '\r' | '\t')) {
@@ -197,7 +232,7 @@ fn resolve_all_line_cols(
                     if ch == '\n' {
                         line += 1;
                         col = 1;
-                    } else {
+                    } else if ch != '\r' {
                         col += 1;
                     }
                 }
@@ -245,4 +280,54 @@ fn compute_fingerprint(d: &SteDiagnostic) -> String {
         hex.push(HEX[(b & 0x0f) as usize] as char);
     }
     hex
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ByteOffset;
+
+    #[test]
+    fn sarif_strips_c1_csi_osc_st_and_unicode_line_separators() {
+        let diag = SteDiagnostic {
+            rule_id: "STE-01".to_owned(),
+            severity: LintSeverity::Error,
+            rel_path: "docs\\guide\u{2028}.md".to_owned(),
+            start: ByteOffset(0),
+            end: ByteOffset(4),
+            excerpt: "ok\u{009B}31m\u{009D}0;spoof\x07\x1b]2;hi\u{009C}\u{2029}end".to_owned(),
+            message: "msg\u{009B}2Jtail".to_owned(),
+            suggestion: None,
+        };
+        let Ok(json_text) = to_sarif_json(&[diag]) else {
+            panic!("to_sarif_json failed");
+        };
+        assert!(json_text.contains("docs/guide.md"));
+        assert!(json_text.contains("okend"));
+        assert!(json_text.contains("msgtail"));
+        assert!(!json_text.contains("31m"));
+        assert!(!json_text.contains("spoof"));
+        assert!(!json_text.contains("2J"));
+    }
+
+    #[test]
+    fn sarif_crlf_column_ignores_carriage_return() {
+        let src = "abc\r\ndef";
+        let diag = SteDiagnostic {
+            rule_id: "STE-01".to_owned(),
+            severity: LintSeverity::Warning,
+            rel_path: "doc.md".to_owned(),
+            start: ByteOffset(0),
+            end: ByteOffset(4),
+            excerpt: "abc".to_owned(),
+            message: "test".to_owned(),
+            suggestion: None,
+        };
+        let mut sources = BTreeMap::new();
+        sources.insert("doc.md".to_owned(), src);
+        let Ok(json_text) = to_sarif_json_with_sources(&[diag], &sources) else {
+            panic!("to_sarif_json_with_sources failed");
+        };
+        assert!(json_text.contains("\"endColumn\": 4"));
+    }
 }
