@@ -26,8 +26,10 @@ pub(crate) const fn is_invisible_format(ch: char) -> bool {
                 | '\u{17B4}'..='\u{17B5}'
                 | '\u{180E}'
                 | '\u{200B}'..='\u{200D}'
+                | '\u{2028}'..='\u{2029}'
                 | '\u{2060}'..='\u{2065}'
                 | '\u{206A}'..='\u{206F}'
+                | '\u{3164}'
                 | '\u{FEFF}'
                 | '\u{FFA0}'
                 | '\u{E0000}'..='\u{E007F}'
@@ -66,3 +68,21 @@ pub use types::{
     OracleBarrier, OracleError, OracleReceipt, ProbeLiveness, ProbeRunOutcome,
     decode_author_view_json,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oracle_sanitizer_strips_line_separators_and_hangul_filler() {
+        for ch in ['\u{2028}', '\u{2029}', '\u{3164}', '\u{E0001}'] {
+            assert!(
+                is_invisible_format(ch),
+                "expected blocked: U+{:04X}",
+                ch as u32
+            );
+        }
+        let cleaned = sanitize_oracle_text("ok\u{2028}\u{2029}\u{3164}done", 64);
+        assert_eq!(cleaned, "okdone");
+    }
+}
