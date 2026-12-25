@@ -300,7 +300,13 @@ fn cmd_status_change(
     while i < args.len() {
         match args[i].as_str() {
             "--repo" => repo = next_repo(args, &mut i)?,
-            "--status" => status = Some(ItemStatus::parse(next_val(args, &mut i, "--status")?)?),
+            "--status" => {
+                if fixed_status.is_some() {
+                    return Err("--status is only valid with `set-status`".to_owned());
+                }
+                let raw = validate_cli_val(next_val(args, &mut i, "--status")?, "--status")?;
+                status = Some(ItemStatus::parse(raw)?);
+            }
             "--owner" => {
                 owner = Some(
                     validate_cli_val(next_val(args, &mut i, "--owner")?, "--owner")?.to_owned(),
@@ -318,7 +324,13 @@ fn cmd_status_change(
                 by = Some(validate_cli_val(next_val(args, &mut i, "--by")?, "--by")?.to_owned())
             }
             other if other.starts_with('-') => return Err(format!("unknown argument: {other}")),
-            id => ids.push(validate_cli_val(id, "<id>")?.to_owned()),
+            id => {
+                let clean = validate_cli_val(id, "<id>")?.trim();
+                if clean.is_empty() {
+                    return Err("item id cannot be empty".to_owned());
+                }
+                ids.push(clean.to_owned());
+            }
         }
         i += 1;
     }
@@ -405,7 +417,10 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
         owner.as_deref(),
         origin_ref.as_deref(),
     )?;
-    println!("OK: added {id} (status=pending-approval)");
+    println!(
+        "OK: added {} (status=pending-approval)",
+        srx_track::sanitize_terminal_text(&id)
+    );
     Ok(())
 }
 
@@ -496,9 +511,29 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
     for v in &violations {
         eprintln!(
             "FAIL [{}]: {}",
-            v.code,
+            srx_track::sanitize_terminal_text(v.code),
             srx_track::sanitize_terminal_text(&v.message)
         );
     }
     Err(format!("{} validation error(s) found", violations.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_status_subcommands_reject_status_flag_override_and_empty_ids() {
+        let override_args = vec![
+            "FEAT-001".to_owned(),
+            "--status".to_owned(),
+            "approved".to_owned(),
+            "--note".to_owned(),
+            "bypass".to_owned(),
+        ];
+        assert!(cmd_status_change(&override_args, Some(ItemStatus::Rejected), true).is_err());
+
+        let blank_id_args = vec!["   ".to_owned(), "--note".to_owned(), "reason".to_owned()];
+        assert!(cmd_status_change(&blank_id_args, Some(ItemStatus::Rejected), true).is_err());
+    }
 }
