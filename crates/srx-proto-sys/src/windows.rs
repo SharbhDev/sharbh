@@ -53,12 +53,43 @@ pub fn adopt_inherited_worker_handle(raw_handle: u64) -> Result<OwnedHandle, Sys
     Ok(unsafe { OwnedHandle::from_raw_handle(handle as std::os::windows::io::RawHandle) })
 }
 
+fn validate_raw_handle(handle: BorrowedHandle<'_>) -> Result<HANDLE, SysIpcError> {
+    let raw = handle.as_raw_handle() as HANDLE;
+    if raw.is_null() || raw as isize == -1 {
+        return Err(SysIpcError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid Windows handle",
+        )));
+    }
+    Ok(raw)
+}
+
+fn validate_ace_sid_bounds(
+    ace_size: usize,
+    min_struct_size: usize,
+    sid_offset: usize,
+    sid_len: usize,
+) -> Result<(), SysIpcError> {
+    if ace_size < min_struct_size || sid_offset > ace_size {
+        return Err(SysIpcError::InsecureWindowsAcl(
+            "Windows ACE header size is truncated".to_owned(),
+        ));
+    }
+    if sid_len == 0 || sid_len > MAX_WINDOWS_SID_BYTES || sid_len > ace_size - sid_offset {
+        return Err(SysIpcError::InsecureWindowsAcl(
+            "Windows ACE SID length exceeds ACE bounds".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Queries the Windows Named Pipe client PID and token user SID bytes.
 pub fn query_windows_pipe_peer(handle: BorrowedHandle<'_>) -> Result<OsPeerCred, SysIpcError> {
+    let raw_handle = validate_raw_handle(handle)?;
     let mut pid: u32 = 0;
     #[allow(unsafe_code)]
-    // SAFETY: `handle` is a valid Named Pipe handle and `pid` is writable stack storage.
-    let ok = unsafe { GetNamedPipeClientProcessId(handle.as_raw_handle() as HANDLE, &mut pid) };
+    // SAFETY: `raw_handle` is a validated Named Pipe handle and `pid` is writable stack storage.
+    let ok = unsafe { GetNamedPipeClientProcessId(raw_handle, &mut pid) };
     if ok == 0 {
         return Err(SysIpcError::Io(io::Error::last_os_error()));
     }
@@ -158,7 +189,12 @@ pub fn query_windows_pipe_peer(handle: BorrowedHandle<'_>) -> Result<OsPeerCred,
         ))
     })?;
     let sid_addr = sid_ptr as usize;
-    if sid_len == 0 || sid_addr < buf_start || sid_addr > buf_end || sid_len > buf_end - sid_addr {
+    if sid_len == 0
+        || sid_len > MAX_WINDOWS_SID_BYTES
+        || sid_addr < buf_start
+        || sid_addr > buf_end
+        || sid_len > buf_end - sid_addr
+    {
         return Err(SysIpcError::Io(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid windows token user SID bounds",
@@ -195,7 +231,7 @@ impl Drop for LocalFreeGuard {
     }
 }
 
-fn copy_validated_sid(sid_ptr: PSID) -> Result<Vec<u8>, SysIpcError> {
+fn copy_validated_sid_bounded(sid_ptr: PSID, max_bytes: usize) -> Result<Vec<u8>, SysIpcError> {
     #[allow(unsafe_code)]
     // SAFETY: Checks non-null before passing `sid_ptr` to `IsValidSid`.
     let valid = !sid_ptr.is_null() && unsafe { IsValidSid(sid_ptr) } != 0;
@@ -207,7 +243,8 @@ fn copy_validated_sid(sid_ptr: PSID) -> Result<Vec<u8>, SysIpcError> {
     #[allow(unsafe_code)]
     // SAFETY: `sid_ptr` passed `IsValidSid`.
     let len = unsafe { GetLengthSid(sid_ptr) } as usize;
-    if len == 0 || len > MAX_WINDOWS_SID_BYTES {
+    let cap = max_bytes.min(MAX_WINDOWS_SID_BYTES);
+    if len == 0 || len > cap {
         return Err(SysIpcError::InsecureWindowsAcl(
             "Windows SID byte length out of range".to_owned(),
         ));
@@ -221,18 +258,23 @@ fn copy_validated_sid(sid_ptr: PSID) -> Result<Vec<u8>, SysIpcError> {
     Ok(out)
 }
 
+fn copy_validated_sid(sid_ptr: PSID) -> Result<Vec<u8>, SysIpcError> {
+    copy_validated_sid_bounded(sid_ptr, MAX_WINDOWS_SID_BYTES)
+}
+
 /// Verifies that an open file or directory handle is owned by `SYSTEM` or `BUILTIN\Administrators`
 /// and that its DACL grants no write, delete, or ACL-modification rights to non-admin principals.
 pub fn verify_windows_admin_owned_handle(handle: BorrowedHandle<'_>) -> Result<(), SysIpcError> {
+    let raw_handle = validate_raw_handle(handle)?;
     let mut owner_sid: PSID = std::ptr::null_mut();
     let mut dacl: *mut ACL = std::ptr::null_mut();
     let mut sd_ptr: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
 
     #[allow(unsafe_code)]
-    // SAFETY: `handle` is a valid borrowed OS handle and output pointers reference writable stack slots.
+    // SAFETY: `raw_handle` is a validated borrowed OS handle and output pointers reference writable stack slots.
     let status = unsafe {
         GetSecurityInfo(
-            handle.as_raw_handle() as HANDLE,
+            raw_handle,
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             &mut owner_sid,
@@ -292,12 +334,20 @@ pub fn verify_windows_admin_owned_handle(handle: BorrowedHandle<'_>) -> Result<(
         }
         #[allow(unsafe_code)]
         // SAFETY: Every Windows ACE begins with an `ACE_HEADER` within the `dacl` buffer.
-        let ace_type = unsafe { (*(ace_ptr.cast::<ACE_HEADER>())).AceType };
-        match ace_type {
+        let header = unsafe { *(ace_ptr.cast::<ACE_HEADER>()) };
+        let ace_size = usize::from(header.AceSize);
+        match header.AceType {
             0 => {
                 // ACCESS_ALLOWED_ACE_TYPE
+                let min_size = std::mem::size_of::<ACCESS_ALLOWED_ACE>();
+                let sid_offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+                if ace_size < min_size || sid_offset > ace_size {
+                    return Err(SysIpcError::InsecureWindowsAcl(
+                        "truncated ACCESS_ALLOWED_ACE entry".to_owned(),
+                    ));
+                }
                 #[allow(unsafe_code)]
-                // SAFETY: `ace_type == 0` identifies an `ACCESS_ALLOWED_ACE` structure.
+                // SAFETY: `header.AceType == 0` and `ace_size >= size_of::<ACCESS_ALLOWED_ACE>()`.
                 let (mask, sid_ptr) = unsafe {
                     let ace = ace_ptr.cast::<ACCESS_ALLOWED_ACE>();
                     (
@@ -305,16 +355,25 @@ pub fn verify_windows_admin_owned_handle(handle: BorrowedHandle<'_>) -> Result<(
                         std::ptr::addr_of!((*ace).SidStart).cast::<c_void>() as PSID,
                     )
                 };
+                let sid = copy_validated_sid_bounded(sid_ptr, ace_size - sid_offset)?;
+                validate_ace_sid_bounds(ace_size, min_size, sid_offset, sid.len())?;
                 aces.push(WindowsAceEntry {
                     is_allow: true,
                     access_mask: mask,
-                    sid: copy_validated_sid(sid_ptr)?,
+                    sid,
                 });
             }
             1 => {
                 // ACCESS_DENIED_ACE_TYPE
+                let min_size = std::mem::size_of::<ACCESS_DENIED_ACE>();
+                let sid_offset = std::mem::offset_of!(ACCESS_DENIED_ACE, SidStart);
+                if ace_size < min_size || sid_offset > ace_size {
+                    return Err(SysIpcError::InsecureWindowsAcl(
+                        "truncated ACCESS_DENIED_ACE entry".to_owned(),
+                    ));
+                }
                 #[allow(unsafe_code)]
-                // SAFETY: `ace_type == 1` identifies an `ACCESS_DENIED_ACE` structure.
+                // SAFETY: `header.AceType == 1` and `ace_size >= size_of::<ACCESS_DENIED_ACE>()`.
                 let (mask, sid_ptr) = unsafe {
                     let ace = ace_ptr.cast::<ACCESS_DENIED_ACE>();
                     (
@@ -322,10 +381,12 @@ pub fn verify_windows_admin_owned_handle(handle: BorrowedHandle<'_>) -> Result<(
                         std::ptr::addr_of!((*ace).SidStart).cast::<c_void>() as PSID,
                     )
                 };
+                let sid = copy_validated_sid_bounded(sid_ptr, ace_size - sid_offset)?;
+                validate_ace_sid_bounds(ace_size, min_size, sid_offset, sid.len())?;
                 aces.push(WindowsAceEntry {
                     is_allow: false,
                     access_mask: mask,
-                    sid: copy_validated_sid(sid_ptr)?,
+                    sid,
                 });
             }
             other => {
@@ -342,4 +403,28 @@ pub fn verify_windows_admin_owned_handle(handle: BorrowedHandle<'_>) -> Result<(
         dacl_is_null: false,
         aces,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ace_sid_bounds_rejects_truncated_and_oversized_entries() {
+        let min_size = std::mem::size_of::<ACCESS_ALLOWED_ACE>();
+        let sid_off = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+        assert!(validate_ace_sid_bounds(min_size - 1, min_size, sid_off, 8).is_err());
+        assert!(validate_ace_sid_bounds(sid_off + 12, min_size, sid_off, 16).is_err());
+        assert!(validate_ace_sid_bounds(sid_off + 12, min_size, sid_off, 0).is_err());
+        assert!(
+            validate_ace_sid_bounds(
+                sid_off + MAX_WINDOWS_SID_BYTES + 8,
+                min_size,
+                sid_off,
+                MAX_WINDOWS_SID_BYTES + 1,
+            )
+            .is_err()
+        );
+        assert!(validate_ace_sid_bounds(sid_off + 16, min_size, sid_off, 12).is_ok());
+    }
 }
