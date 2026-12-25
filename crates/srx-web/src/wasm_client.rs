@@ -298,6 +298,17 @@ fn extract_authority(url: &str) -> Option<&str> {
     Some(host_part)
 }
 
+fn has_unsafe_endpoint_path(path_and_query: &str) -> bool {
+    let path = path_and_query.split(['?', '#']).next().unwrap_or("");
+    if path.split('/').any(|seg| seg == "..") {
+        return true;
+    }
+    let lower = path_and_query.to_ascii_lowercase();
+    ["%2e", "%2f", "%5c", "%00", "%0d", "%0a"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
 fn parse_loopback_authority(authority: &str) -> bool {
     let is_valid_port = |port_str: &str| {
         (1..=5).contains(&port_str.len())
@@ -362,6 +373,17 @@ pub fn validate_web_endpoint(
             "Endpoint URL '{url}' has an unsupported scheme or authority."
         )));
     };
+    let raw_rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("wss://"))
+        .or_else(|| url.strip_prefix("ws://"))
+        .unwrap_or("");
+    let raw_path_and_query = raw_rest.get(authority.len()..).unwrap_or("");
+    if has_unsafe_endpoint_path(raw_path_and_query) {
+        return Err(WebError::RelayConnectBlocked(format!(
+            "Endpoint '{url}' contains forbidden path traversal or encoded control bytes."
+        )));
+    }
     let loopback = parse_loopback_authority(authority);
 
     match target.transport {
@@ -408,10 +430,9 @@ pub fn validate_web_endpoint(
             .or_else(|| normalized.strip_prefix("ws://"))
             .unwrap_or("");
         let path_and_query = rest.get(authority.len()..).unwrap_or("");
-        let path = path_and_query.split(['?', '#']).next().unwrap_or("");
-        if path.split('/').any(|seg| seg == "..") {
+        if has_unsafe_endpoint_path(path_and_query) {
             return Err(WebError::RelayConnectBlocked(format!(
-                "Endpoint '{normalized}' contains forbidden '..' path traversal."
+                "Endpoint '{normalized}' contains forbidden path traversal or encoded control bytes."
             )));
         }
         let allowed = allowed_relays.iter().any(|candidate| {
@@ -831,5 +852,56 @@ mod editor_island_tests {
             tv.set_morph_slider(false, 100, Some(FidelityProfile::Full), 100),
             Err(SurfaceError::TvKioskReadOnly)
         );
+    }
+
+    #[test]
+    fn validate_web_endpoint_blocks_encoded_traversal_and_loopback_traversal() {
+        let pinned = vec!["https://relay.example.com/v1".to_owned()];
+        for bad_url in [
+            "https://relay.example.com/v1/%2e%2e/admin",
+            "https://relay.example.com/v1/.%2E/admin",
+            "https://relay.example.com/v1/ok%2f..%2fadmin",
+            "https://relay.example.com/v1/ok?x=%0d%0aInjected:1",
+            "https://relay.example.com/v1/ok%00.js",
+        ] {
+            let target = WebEndpointTarget {
+                transport: WebTransportKind::WebTransport,
+                url: bad_url.to_owned(),
+                cert_validity_days: Some(7),
+                authenticated_session: true,
+                register_service_worker: false,
+            };
+            assert!(
+                validate_web_endpoint(&target, EgressTier::InternetRelay, &pinned).is_err(),
+                "expected rejection for {bad_url}"
+            );
+        }
+
+        for bad_loopback in [
+            "ws://127.0.0.1:8080/../../etc/passwd",
+            "ws://localhost:8080/%2e%2e/secret",
+            "ws://[::1]:8080/ws?q=%0aheader",
+        ] {
+            let target = WebEndpointTarget {
+                transport: WebTransportKind::WebSocket,
+                url: bad_loopback.to_owned(),
+                cert_validity_days: None,
+                authenticated_session: true,
+                register_service_worker: false,
+            };
+            assert!(
+                validate_web_endpoint(&target, EgressTier::AirgapLocal, &pinned).is_err(),
+                "expected loopback rejection for {bad_loopback}"
+            );
+        }
+
+        let valid_loopback = WebEndpointTarget {
+            transport: WebTransportKind::WebSocket,
+            url: "ws://127.0.0.1:8080/ws".to_owned(),
+            cert_validity_days: None,
+            authenticated_session: true,
+            register_service_worker: false,
+        };
+        assert!(validate_web_endpoint(&valid_loopback, EgressTier::AirgapLocal, &pinned).is_ok());
     }
 }
