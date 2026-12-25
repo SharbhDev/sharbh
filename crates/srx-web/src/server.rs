@@ -16,27 +16,31 @@ use crate::daemon::{
     get_daemon_settings, grant_daemon_mcp_tool, handoff_daemon_thread, import_daemon_chat,
     interrupt_daemon_chat, kill_daemon_session, kill_daemon_subagent,
     list_daemon_chat_sessions_with_archived, list_daemon_customizations, list_daemon_diff_comments,
-    list_daemon_gates, list_daemon_identity_devices, list_daemon_machines,
-    list_daemon_marketplace_shards, list_daemon_pairs, list_daemon_plan_items,
-    list_daemon_plugin_slots, list_daemon_plugins, list_daemon_schedules, list_daemon_subagents,
-    list_daemon_thread_checkpoints, list_daemon_thread_queue, list_daemon_threads,
-    manage_daemon_machine, message_daemon_subagent, move_daemon_chat, mutate_daemon_plan,
-    push_daemon_thread_queue, push_daemon_worktree, query_daemon_identity_status,
-    query_daemon_mcp_grants, query_daemon_mcp_status, query_daemon_mesh_banner,
-    query_daemon_snapshot, query_daemon_swarm_events, read_daemon_session, remove_daemon_plugin,
-    remove_daemon_worktree, resolve_daemon_diff_comment, resolve_daemon_gate, revert_daemon_chat,
-    revert_daemon_thread_checkpoint, revoke_daemon_mcp_tool, revoke_daemon_pair,
-    revoke_daemon_plugin, rewind_daemon_delta, run_daemon_mcp_probe, run_daemon_relay_probe,
-    run_daemon_schedule_now, run_daemon_verify_self_test, sanitize_terminal_output,
-    search_daemon_marketplace, send_daemon_chat_prompt, share_daemon_delta, spawn_daemon_session,
-    spawn_daemon_subagent, start_daemon_loop, stream_daemon_swarm_events,
-    switch_daemon_delta_worktree, switch_daemon_thread_model, sync_daemon_pins,
-    toggle_daemon_schedule, update_daemon_chat_session, update_daemon_run, update_daemon_settings,
-    update_daemon_worktree_card, validate_mesh_intent, voice_daemon_session, write_daemon_session,
+    list_daemon_gates, list_daemon_identity_devices, list_daemon_machines, list_daemon_pairs,
+    list_daemon_plan_items, list_daemon_plugin_slots, list_daemon_plugins, list_daemon_schedules,
+    list_daemon_subagents, list_daemon_thread_checkpoints, list_daemon_thread_queue,
+    list_daemon_threads, manage_daemon_machine, message_daemon_subagent, move_daemon_chat,
+    mutate_daemon_plan, push_daemon_thread_queue, push_daemon_worktree,
+    query_daemon_identity_status, query_daemon_mcp_grants, query_daemon_mcp_status,
+    query_daemon_mesh_banner, query_daemon_snapshot, query_daemon_swarm_events,
+    read_daemon_session, remove_daemon_plugin, remove_daemon_worktree, resolve_daemon_diff_comment,
+    resolve_daemon_gate, revert_daemon_chat, revert_daemon_thread_checkpoint,
+    revoke_daemon_mcp_tool, revoke_daemon_pair, revoke_daemon_plugin, rewind_daemon_delta,
+    run_daemon_mcp_probe, run_daemon_relay_probe, run_daemon_schedule_now,
+    run_daemon_verify_self_test, sanitize_terminal_output, send_daemon_chat_prompt,
+    share_daemon_delta, spawn_daemon_session, spawn_daemon_subagent, start_daemon_loop,
+    stream_daemon_swarm_events, switch_daemon_delta_worktree, switch_daemon_thread_model,
+    sync_daemon_pins, toggle_daemon_schedule, update_daemon_chat_session, update_daemon_run,
+    update_daemon_settings, update_daemon_worktree_card, validate_mesh_intent,
+    voice_daemon_session, write_daemon_session,
 };
+#[cfg(unix)]
+use crate::daemon::{list_daemon_marketplace_shards, search_daemon_marketplace};
 use crate::error::WebError;
+#[cfg(unix)]
+use crate::market::catalog_page_from_rpc;
 use crate::market::{
-    DEFAULT_MARKET_LIMIT, MarketQuery, browse_state_dir_marketplace, catalog_page_from_rpc,
+    DEFAULT_MARKET_LIMIT, MarketQuery, browse_state_dir_marketplace,
     load_verified_hub_snapshot_from_state_dir, sanitize_catalog_text, validate_market_query,
 };
 use crate::security::{

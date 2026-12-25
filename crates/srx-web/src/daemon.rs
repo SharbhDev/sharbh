@@ -4,9 +4,10 @@
 
 use crate::error::WebError;
 use serde::Serialize;
+#[cfg(unix)]
+use srx_kit::MeshPeerBadge;
 use srx_kit::{
-    AirgapSurfaceView, IdentityStatusView, MeshBannerState, MeshPeerBadge, MeshUiIntent,
-    ProximitySurfaceView,
+    AirgapSurfaceView, IdentityStatusView, MeshBannerState, MeshUiIntent, ProximitySurfaceView,
 };
 use srx_policy::{LinearSecretMatcher, SecretMatcher};
 use srx_proto::{
@@ -16,29 +17,31 @@ use srx_proto::{
     BrowserSnapshotPayload, BrowserSnapshotReq, ChatCompactReq, ChatCompactResp,
     ChatInboxCancelReq, ChatPromptReq, ChatPromptResp, ChatRevertReq, ChatRevertResp,
     ChatSessionCreateReq, ChatSessionDetailResp, ChatSessionExportResp, ChatSessionIdReq,
-    ChatSessionMoveReq, ChatSessionRecord, ChatSessionUpdateReq, CustomizationEntryDto,
-    CustomizationListResp, DiffCommentAddReq, DiffCommentListReq, DiffCommentRecord,
-    DiffCommentResolveReq, DiffCommentResolveResp, EgressTier, GateRecord, GateResolveReq,
-    GateResolveResp, HoldReason, IdDeviceListResp, IdStatusResp, IndexStatusResp, LearnApplyReq,
-    LearnApplyResp, LearnDraftReq, LearnDraftResp, LiveSessionInfo, LoopStartRequest,
-    LoopStartResponse, MachineManageReq, MachineRecord, McpCallReq, McpCallResp, McpGrantDto,
-    McpGrantReq, McpGrantsListReq, McpGrantsListResp, McpProbeReq, McpProbeResp, McpRevokeReq,
-    McpRevokeResp, McpStatusResp, MeshTrustTier, PairApproveReq, PairCreateReq, PairRevokeReq,
-    PairedDeviceRecord, PendingApprovalRecord, PinSyncReq, PinSyncResp, PlanGetResponse,
-    PlanListResponse, PlanMutationOp, PlanMutationResponse, RelayProbeResp, RelayStatusResp,
-    RunCreateReq, RunRecord, RunUpdateReq, ScheduleCreateReq, ScheduleIdReq, ScheduleRecord,
-    ScheduleToggleReq, SessionForkReq, SessionForkResp, SessionKillReq, SessionReadReq,
-    SessionReadResp, SessionSpawnReq, SessionWriteReq, SubagentDto, SubagentKillReq,
-    SubagentKillResp, SubagentMessageReq, SubagentMessageResp, SubagentSpawnReq,
-    SwarmEventSubscribeRequest, SwarmPushEvent, ThreadArchiveReq, ThreadCheckpointCreateReq,
-    ThreadCheckpointListReq, ThreadCheckpointRecord, ThreadCheckpointRevertReq,
-    ThreadCheckpointRevertResp, ThreadCreateReq, ThreadHandoffReq, ThreadHandoffResp,
-    ThreadQueueItem, ThreadQueueListReq, ThreadQueuePushReq, ThreadRecord, ThreadSwitchModelReq,
-    UsageSummaryResp, VerifySelfTestResp, VerifyStatusResp, VoiceSessionReq, VoiceSessionResp,
-    WorkDispatchRequest, WorkDispatchResponse, WorktreeCardUpdateReq, WorktreeCommitReq,
-    WorktreeCommitResp, WorktreeCreateReq, WorktreeDiffReq, WorktreeDiffResp, WorktreePrDraftReq,
-    WorktreePrDraftResp, WorktreePushReq, WorktreePushResp, WorktreeRecord, WorktreeRemoveReq,
+    ChatSessionMoveReq, ChatSessionRecord, ChatSessionUpdateReq, CustomizationListResp,
+    DiffCommentAddReq, DiffCommentListReq, DiffCommentRecord, DiffCommentResolveReq,
+    DiffCommentResolveResp, EgressTier, GateRecord, GateResolveReq, GateResolveResp,
+    IdDeviceListResp, IndexStatusResp, LearnApplyReq, LearnApplyResp, LearnDraftReq,
+    LearnDraftResp, LiveSessionInfo, LoopStartRequest, LoopStartResponse, MachineManageReq,
+    MachineRecord, McpCallReq, McpCallResp, McpGrantDto, McpGrantReq, McpGrantsListReq,
+    McpGrantsListResp, McpProbeReq, McpProbeResp, McpRevokeReq, McpRevokeResp, McpStatusResp,
+    PairApproveReq, PairCreateReq, PairRevokeReq, PairedDeviceRecord, PendingApprovalRecord,
+    PinSyncReq, PinSyncResp, PlanGetResponse, PlanListResponse, PlanMutationOp,
+    PlanMutationResponse, RelayProbeResp, RelayStatusResp, RunCreateReq, RunRecord, RunUpdateReq,
+    ScheduleCreateReq, ScheduleIdReq, ScheduleRecord, ScheduleToggleReq, SessionForkReq,
+    SessionForkResp, SessionKillReq, SessionReadReq, SessionReadResp, SessionSpawnReq,
+    SessionWriteReq, SubagentDto, SubagentKillReq, SubagentKillResp, SubagentMessageReq,
+    SubagentMessageResp, SubagentSpawnReq, SwarmEventSubscribeRequest, SwarmPushEvent,
+    ThreadArchiveReq, ThreadCheckpointCreateReq, ThreadCheckpointListReq, ThreadCheckpointRecord,
+    ThreadCheckpointRevertReq, ThreadCheckpointRevertResp, ThreadCreateReq, ThreadHandoffReq,
+    ThreadHandoffResp, ThreadQueueItem, ThreadQueueListReq, ThreadQueuePushReq, ThreadRecord,
+    ThreadSwitchModelReq, UsageSummaryResp, VerifySelfTestResp, VerifyStatusResp, VoiceSessionReq,
+    VoiceSessionResp, WorkDispatchRequest, WorkDispatchResponse, WorktreeCardUpdateReq,
+    WorktreeCommitReq, WorktreeCommitResp, WorktreeCreateReq, WorktreeDiffReq, WorktreeDiffResp,
+    WorktreePrDraftReq, WorktreePrDraftResp, WorktreePushReq, WorktreePushResp, WorktreeRecord,
+    WorktreeRemoveReq,
 };
+#[cfg(unix)]
+use srx_proto::{CustomizationEntryDto, HoldReason, IdStatusResp, MeshTrustTier};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
