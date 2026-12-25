@@ -24,6 +24,52 @@ pub const MAX_QUICK_PICK_ITEMS: usize = 5_000;
 /// Maximum segments retained inside [`BreadcrumbTrail`].
 pub const MAX_BREADCRUMBS: usize = 64;
 
+/// Maximum UTF-8 byte length for a tab path inside [`EditorGrid`].
+pub const MAX_TAB_PATH_BYTES: usize = 1_024;
+
+/// Maximum UTF-8 byte length for a tab title inside [`EditorGrid`].
+pub const MAX_TAB_TITLE_BYTES: usize = 256;
+
+/// Maximum UTF-8 byte length for a saved layout name inside [`NamedLayoutRegistry`].
+pub const MAX_LAYOUT_NAME_BYTES: usize = 128;
+
+fn is_forbidden_workbench_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn validate_workbench_field(
+    field: &str,
+    value: &str,
+    max_bytes: usize,
+) -> Result<(), SurfaceError> {
+    if value.trim().is_empty() || value != value.trim() {
+        return Err(SurfaceError::Platform(format!(
+            "{field} must be non-empty without leading or trailing whitespace"
+        )));
+    }
+    if value.len() > max_bytes {
+        return Err(SurfaceError::PlanCapExceeded {
+            detail: format!("{field} exceeds {max_bytes} bytes"),
+        });
+    }
+    if value.chars().any(is_forbidden_workbench_char) {
+        return Err(SurfaceError::Platform(format!(
+            "{field} contains forbidden control or invisible formatting characters"
+        )));
+    }
+    Ok(())
+}
+
 /// Split direction for creating a new editor group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SplitAxis {
@@ -141,6 +187,8 @@ impl EditorGrid {
     ) -> Result<EditorTabId, SurfaceError> {
         let path = path.into();
         let title = title.into();
+        validate_workbench_field("tab path", &path, MAX_TAB_PATH_BYTES)?;
+        validate_workbench_field("tab title", &title, MAX_TAB_TITLE_BYTES)?;
         let tick = self.tick_mru();
         let Some(g_idx) = self.groups.iter().position(|g| g.id == group_id) else {
             return Err(SurfaceError::Platform(format!(
@@ -498,11 +546,7 @@ pub struct NamedLayoutRegistry {
 impl NamedLayoutRegistry {
     /// Saves or replaces a layout preset, enforcing [`MAX_NAMED_LAYOUTS`].
     pub fn save(&mut self, layout: NamedLayout) -> Result<(), SurfaceError> {
-        if layout.name.trim().is_empty() {
-            return Err(SurfaceError::Platform(
-                "layout name must not be empty".to_owned(),
-            ));
-        }
+        validate_workbench_field("layout name", &layout.name, MAX_LAYOUT_NAME_BYTES)?;
         if !self.layouts.contains_key(&layout.name) && self.layouts.len() >= MAX_NAMED_LAYOUTS {
             return Err(SurfaceError::PlanCapExceeded {
                 detail: format!("named layout registry exceeds {MAX_NAMED_LAYOUTS} entries"),
@@ -713,5 +757,61 @@ impl QuickInputState {
         if self.cursor >= self.filtered_indices.len() {
             self.cursor = 0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_tab_and_named_layout_enforce_field_bounds_and_invisibles() {
+        let mut grid = EditorGrid::new();
+        let g1 = grid.active_group_id();
+
+        assert!(grid.open_tab(g1, "", "main.rs", false).is_err());
+        assert!(grid.open_tab(g1, " src/main.rs", "main.rs", false).is_err());
+        assert!(
+            grid.open_tab(g1, "src/main.rs", "main\u{202E}rs", false)
+                .is_err()
+        );
+        assert!(
+            grid.open_tab(g1, "src/main.rs", "main\u{E0041}.rs", false)
+                .is_err()
+        );
+        assert!(
+            grid.open_tab(g1, "a".repeat(MAX_TAB_PATH_BYTES + 1), "a.rs", false)
+                .is_err()
+        );
+        assert!(
+            grid.open_tab(g1, "src/a.rs", "t".repeat(MAX_TAB_TITLE_BYTES + 1), false)
+                .is_err()
+        );
+        assert!(grid.open_tab(g1, "src/lib.rs", "lib.rs", false).is_ok());
+
+        let mut layouts = NamedLayoutRegistry::default();
+        let mk_layout = |name: String| NamedLayout {
+            name,
+            primary_sidebar: true,
+            secondary_sidebar: false,
+            bottom_panel: true,
+            bottom_tab: BottomPanelTab::Terminal,
+            centered: false,
+            group_count: 1,
+        };
+        assert!(layouts.save(mk_layout("   ".to_owned())).is_err());
+        assert!(layouts.save(mk_layout(" padded ".to_owned())).is_err());
+        assert!(
+            layouts
+                .save(mk_layout("bad\u{200B}name".to_owned()))
+                .is_err()
+        );
+        assert!(layouts.save(mk_layout("bad\u{E0001}".to_owned())).is_err());
+        assert!(
+            layouts
+                .save(mk_layout("x".repeat(MAX_LAYOUT_NAME_BYTES + 1)))
+                .is_err()
+        );
+        assert!(layouts.save(mk_layout("coding".to_owned())).is_ok());
     }
 }
