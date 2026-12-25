@@ -224,6 +224,21 @@ pub fn build_webseed_proxy_jail_plan(
     }
 }
 
+fn is_valid_https_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || host.starts_with('.') || host.ends_with('.') {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
 fn extract_https_host_and_path(raw: &str) -> Result<(String, String), BlobError> {
     if raw.is_empty()
         || raw.len() > MAX_WEBSEED_URL_BYTES
@@ -294,9 +309,21 @@ fn extract_https_host_and_path(raw: &str) -> Result<(String, String), BlobError>
                 "webseed port must be non-zero".to_owned(),
             ));
         }
-        h.to_ascii_lowercase()
+        let lower = h.to_ascii_lowercase();
+        if !is_valid_https_hostname(&lower) {
+            return Err(BlobError::InvalidPath(
+                "invalid webseed hostname".to_owned(),
+            ));
+        }
+        lower
     } else {
-        authority.to_ascii_lowercase()
+        let lower = authority.to_ascii_lowercase();
+        if !is_valid_https_hostname(&lower) {
+            return Err(BlobError::InvalidPath(
+                "invalid webseed hostname".to_owned(),
+            ));
+        }
+        lower
     };
     let path_clean = tail.split(['?', '#']).next().unwrap_or("/");
     let path_prefix = if path_clean.is_empty() {
@@ -328,6 +355,12 @@ fn resolve_bep19_file_url(
     multi_file: bool,
 ) -> Result<String, BlobError> {
     let _ = extract_https_host_and_path(base_url)?;
+    if base_url.contains('#') || ((multi_file || base_url.ends_with('/')) && base_url.contains('?'))
+    {
+        return Err(BlobError::InvalidPath(
+            "webseed base URL must not contain fragment or query before appended path".to_owned(),
+        ));
+    }
     let clean_rel =
         validate_torrent_rel_path(rel_path).map_err(|e| BlobError::InvalidPath(e.to_string()))?;
     let encoded_rel = clean_rel
@@ -577,17 +610,21 @@ fn is_invisible_format(c: char) -> bool {
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
                 | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FEFF}'
                 | '\u{FFA0}'
                 | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
 fn validate_clean_path(path: &Path, label: &str) -> Result<(), BlobError> {
-    if path.as_os_str().is_empty() {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| BlobError::InvalidPath(format!("{label} must be valid UTF-8")))?;
+    if raw.is_empty() {
         return Err(BlobError::InvalidPath(format!("{label} must not be empty")));
     }
-    let raw = path.to_string_lossy();
     if raw.chars().any(is_invisible_format) {
         return Err(BlobError::InvalidPath(format!(
             "{label} contains control or invisible characters"
@@ -875,7 +912,8 @@ fn recv_worker_frame<R: Read>(
         .map_err(|e| format!("decode_worker_frame_header: {e}"))?;
     let total_len = FRAME_HEADER_LEN
         .checked_add(hdr.payload_len as usize)
-        .ok_or("WorkerPipe frame length overflow")?;
+        .filter(|&n| n <= srx_proto::MAX_FRAME_BYTES)
+        .ok_or("WorkerPipe frame length exceeds MAX_FRAME_BYTES")?;
     let mut frame_buf = vec![0u8; total_len];
     frame_buf[..FRAME_HEADER_LEN].copy_from_slice(&hdr_buf);
     if hdr.payload_len > 0 {
@@ -923,7 +961,10 @@ impl ActiveSeeder {
             );
             drop(stdin);
         }
-        let deadline = Instant::now() + Duration::from_millis(deadline_ms.max(100));
+        let bounded_ms = deadline_ms.clamp(100, 60_000);
+        let deadline = Instant::now()
+            .checked_add(Duration::from_millis(bounded_ms))
+            .unwrap_or_else(Instant::now);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = self.handle.try_wait() {
                 clean = true;
@@ -3362,5 +3403,21 @@ mod tests {
             ]
         );
         assert!(select_allowlisted_webseeds(&candidates, &[]).is_empty());
+    }
+
+    #[test]
+    fn webseed_and_path_hardening_rejects_malformed_hosts_queries_and_unicode_tags() {
+        assert!(extract_https_host_and_path("https://cdn..example/a").is_err());
+        assert!(extract_https_host_and_path("https://cdn.example./a").is_err());
+        assert!(extract_https_host_and_path("https://-cdn.example/a").is_err());
+        assert!(extract_https_host_and_path("https://cdn%20.example/a").is_err());
+        assert!(
+            resolve_bep19_file_url("https://cdn.example/bundle?token=1", "a.bin", true).is_err()
+        );
+        assert!(
+            resolve_bep19_file_url("https://cdn.example/weights/#frag", "a.bin", false).is_err()
+        );
+        assert!(validate_clean_path(Path::new("/tmp/a\u{E0001}b"), "test").is_err());
+        assert!(validate_clean_path(Path::new("/tmp/a\u{FE0F}b"), "test").is_err());
     }
 }
