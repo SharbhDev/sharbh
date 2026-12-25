@@ -17,6 +17,23 @@ pub const MAX_LOCAL_HISTORY_SNAPSHOTS: usize = 64;
 /// Maximum aggregate snapshot bytes retained inside [`LocalHistoryRing`] (`4 MiB`).
 pub const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 
+/// Maximum UTF-8 byte length permitted for a snapshot label or read-only reason.
+pub const MAX_SNAPSHOT_LABEL_BYTES: usize = 256;
+
+fn is_unsafe_label_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 /// Auto-save scheduling mode (`FF-145`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum AutoSavePolicy {
@@ -144,6 +161,13 @@ impl LocalHistoryRing {
         label: impl Into<String>,
         text: impl Into<String>,
     ) -> Option<u64> {
+        let label = label.into();
+        if label.len() > MAX_SNAPSHOT_LABEL_BYTES
+            || label.trim() != label
+            || label.chars().any(is_unsafe_label_char)
+        {
+            return None;
+        }
         let text = text.into();
         if text.len() > self.max_bytes {
             return None;
@@ -156,13 +180,13 @@ impl LocalHistoryRing {
         }
 
         let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+        self.next_id = self.next_id.checked_add(1)?;
         let len = text.len();
         self.snapshots.push_back(LocalHistorySnapshot {
             id,
             rev,
             content_blake3: digest,
-            label: label.into(),
+            label,
             text,
         });
         self.total_bytes = self.total_bytes.saturating_add(len);
@@ -206,5 +230,34 @@ impl LocalHistoryRing {
     /// Returns total text bytes currently retained.
     pub const fn total_bytes(&self) -> usize {
         self.total_bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_snapshot_rejects_oversized_untrimmed_and_unsafe_labels() {
+        let mut ring = LocalHistoryRing::new();
+        assert_eq!(
+            ring.record_snapshot(BufferRev(1), "x".repeat(MAX_SNAPSHOT_LABEL_BYTES + 1), "a"),
+            None
+        );
+        assert_eq!(ring.record_snapshot(BufferRev(1), " leading", "a"), None);
+        assert_eq!(ring.record_snapshot(BufferRev(1), "trailing ", "a"), None);
+        assert_eq!(
+            ring.record_snapshot(BufferRev(1), "bidi\u{202E}label", "a"),
+            None
+        );
+        assert_eq!(ring.record_snapshot(BufferRev(1), "ctrl\nlabel", "a"), None);
+        assert_eq!(
+            ring.record_snapshot(BufferRev(1), "tag\u{E0001}label", "a"),
+            None
+        );
+        assert!(ring.is_empty());
+
+        let ok = ring.record_snapshot(BufferRev(2), "clean-label", "a");
+        assert_eq!(ok, Some(1));
     }
 }
