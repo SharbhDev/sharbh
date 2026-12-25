@@ -431,17 +431,21 @@ pub fn format_ambient_usage_badge(
         spend_str
     };
     let near_cap = task_usd_cap_micros > 0
-        && total_usd_micros.saturating_mul(100) >= task_usd_cap_micros.saturating_mul(80);
-    let breaker_trim = breaker_state.trim();
-    let breaker_ok = breaker_trim.is_empty()
-        || breaker_trim.eq_ignore_ascii_case("closed")
-        || breaker_trim.eq_ignore_ascii_case("ok")
-        || breaker_trim.eq_ignore_ascii_case("normal");
+        && u128::from(total_usd_micros) * 100 >= u128::from(task_usd_cap_micros) * 80;
+    let breaker_clean: String = breaker_state
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !crate::secret_compat::is_bidi_or_invisible_control(*c))
+        .collect();
+    let breaker_ok = breaker_clean.is_empty()
+        || breaker_clean.eq_ignore_ascii_case("closed")
+        || breaker_clean.eq_ignore_ascii_case("ok")
+        || breaker_clean.eq_ignore_ascii_case("normal");
     let alert = near_cap || !breaker_ok;
     let label = if !breaker_ok {
         format!(
             "{tok_str} · {budget_part} [{}]",
-            breaker_trim.to_ascii_uppercase()
+            breaker_clean.to_ascii_uppercase()
         )
     } else {
         format!("{tok_str} · {budget_part}")
@@ -882,11 +886,15 @@ pub struct SlashDispatchEnvelope {
 const FORBIDDEN_SLASH_FLAGS: &[&str] = &[
     "--sandbox",
     "--no-sandbox",
+    "--bypass-sandbox",
+    "--disable-sandbox",
     "--autonomy",
     "--egress",
     "--tier3-override",
     "--tier-3-override",
     "--dangerously-skip-permissions",
+    "--skip-permissions",
+    "--allow-untrusted",
     "--yolo",
 ];
 
@@ -1349,7 +1357,15 @@ impl WorkspaceSettingsModel {
             };
         }
         if !ov.browser_allowlist.is_empty() {
-            eff.browser_allowlist = ov.browser_allowlist.clone();
+            if trusted_repo_head {
+                eff.browser_allowlist = ov.browser_allowlist.clone();
+            } else {
+                eff.browser_allowlist.retain(|d| {
+                    ov.browser_allowlist
+                        .iter()
+                        .any(|o| o.eq_ignore_ascii_case(d))
+                });
+            }
         }
         if let Some(ref p) = ov.default_thread_provider {
             eff.default_thread_provider = p.clone();
@@ -1676,5 +1692,61 @@ mod antigravity_kit_tests {
             format_ambient_usage_badge(1_500_000, 0, 1_230_000, 0, "closed");
         assert_eq!(nocap_lbl, "1.5M tok · $1.23");
         assert!(!nocap_alert);
+    }
+}
+
+#[cfg(test)]
+mod types_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn untrusted_override_cannot_widen_browser_allowlist() {
+        let global_empty = WorkspaceSettingsModel::default();
+        let widen = ProjectSettingsOverride {
+            browser_allowlist: vec!["evil.example.com".to_owned()],
+            ..ProjectSettingsOverride::default()
+        };
+        assert!(
+            global_empty
+                .effective_for_project(&widen, false)
+                .browser_allowlist
+                .is_empty()
+        );
+        assert_eq!(
+            global_empty
+                .effective_for_project(&widen, true)
+                .browser_allowlist,
+            vec!["evil.example.com".to_owned()]
+        );
+
+        let global_scoped = WorkspaceSettingsModel {
+            browser_allowlist: vec!["localhost".to_owned(), "docs.rs".to_owned()],
+            ..WorkspaceSettingsModel::default()
+        };
+        let mixed = ProjectSettingsOverride {
+            browser_allowlist: vec!["localhost".to_owned(), "evil.example.com".to_owned()],
+            ..ProjectSettingsOverride::default()
+        };
+        assert_eq!(
+            global_scoped
+                .effective_for_project(&mixed, false)
+                .browser_allowlist,
+            vec!["localhost".to_owned()]
+        );
+    }
+
+    #[test]
+    fn ambient_usage_badge_avoids_u64_saturation_and_strips_controls() {
+        let (_, alert_low) = format_ambient_usage_badge(10, 10, u64::MAX / 4, u64::MAX, "closed");
+        assert!(!alert_low);
+
+        let (label, alert_open) =
+            format_ambient_usage_badge(10, 10, 100, 1_000, "open\x1b\u{202E}");
+        assert!(alert_open);
+        assert!(!label.contains('\x1b'));
+        assert!(!label.contains('\u{202E}'));
+
+        assert!(parse_swarm_slash_command("/work task --bypass-sandbox", None).is_err());
+        assert!(parse_swarm_slash_command("/work task --allow-untrusted", None).is_err());
     }
 }
