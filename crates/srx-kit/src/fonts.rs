@@ -102,11 +102,18 @@ fn is_invisible_or_bidi(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -354,6 +361,9 @@ pub fn audit_ttf_cleanroom(bytes: &[u8]) -> Result<String, String> {
             .get(off..end)
             .ok_or_else(|| "SFNT table extends past EOF".to_owned())?;
         if tag == b"name" {
+            if name_slice.is_some() {
+                return Err("duplicate SFNT name table".to_owned());
+            }
             name_slice = Some(slice);
         }
     }
@@ -382,8 +392,12 @@ pub fn audit_ttf_cleanroom(bytes: &[u8]) -> Result<String, String> {
         }
         let len = usize::from(read_u16(name, rec + 8)?);
         let off = usize::from(read_u16(name, rec + 10)?);
-        let start = str_off.saturating_add(off);
-        let end = start.saturating_add(len);
+        let start = str_off
+            .checked_add(off)
+            .ok_or_else(|| "SFNT name string offset overflow".to_owned())?;
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| "SFNT name string end overflow".to_owned())?;
         let Some(raw) = name.get(start..end) else {
             return Err("SFNT name string extends past table".to_owned());
         };
@@ -680,23 +694,48 @@ pub(crate) fn user_global_config_path() -> Option<PathBuf> {
 
 /// Parses `file = "..."` and `sha256 = "..."` pairs from `[[fonts]]` entries in `MANIFEST.toml`.
 #[must_use]
+fn is_safe_manifest_filename(file: &str) -> bool {
+    !file.is_empty()
+        && file.len() <= 128
+        && !file.contains('/')
+        && !file.contains('\\')
+        && !file.contains("..")
+        && !file
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_bidi(c))
+}
+
 pub fn parse_manifest_hashes(text: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
+    let mut in_fonts = false;
     let mut cur_file: Option<String> = None;
     let mut cur_sha: Option<String> = None;
     let flush =
         |f: &mut Option<String>, s: &mut Option<String>, out: &mut BTreeMap<String, String>| {
-            if let (Some(file), Some(sha)) = (f.take(), s.take()) {
-                out.insert(file, sha);
+            if let (Some(file), Some(sha)) = (f.take(), s.take())
+                && is_safe_manifest_filename(&file)
+            {
+                // Preserve malformed/non-hex digests as-is (normalized lowercase) so callers
+                // fail closed with DigestMismatch rather than treating the entry as absent.
+                out.insert(file, sha.to_ascii_lowercase());
             }
         };
     for raw in text.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
-        if line == "[[fonts]]" {
-            flush(&mut cur_file, &mut cur_sha, &mut map);
+        if line.is_empty() {
             continue;
         }
-        if let Some((k, v)) = line.split_once('=') {
+        if line == "[[fonts]]" {
+            flush(&mut cur_file, &mut cur_sha, &mut map);
+            in_fonts = true;
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            flush(&mut cur_file, &mut cur_sha, &mut map);
+            in_fonts = false;
+            continue;
+        }
+        if in_fonts && let Some((k, v)) = line.split_once('=') {
             let key = k.trim();
             let val = v.trim().trim_matches('"');
             if key == "file" {
@@ -979,5 +1018,27 @@ mode = \"nerd-font\"
             expected.display()
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn audit_ttf_cleanroom_blocks_unicode_tag_ofl_obfuscation() {
+        let obfuscated = synthetic_ttf("SIL O\u{E0061}FL 1.1");
+        assert!(audit_ttf_cleanroom(&obfuscated).is_err());
+        let filler = synthetic_ttf("Open\u{3164} Font License");
+        assert!(audit_ttf_cleanroom(&filler).is_err());
+    }
+
+    #[test]
+    fn parse_manifest_hashes_scopes_to_fonts_and_rejects_traversal() {
+        let good_sha = "a".repeat(64);
+        let text = format!(
+            "[meta]\nfile = \"ignored.ttf\"\nsha256 = \"{good_sha}\"\n\
+             [[fonts]]\nfile = \"../evil.ttf\"\nsha256 = \"{good_sha}\"\n\
+             [[fonts]]\nfile = \"good.ttf\"\nsha256 = \"{good_sha}\"\n\
+             [other]\nfile = \"hijack.ttf\"\nsha256 = \"{good_sha}\"\n"
+        );
+        let parsed = parse_manifest_hashes(&text);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed.get("good.ttf"), Some(&good_sha));
     }
 }
