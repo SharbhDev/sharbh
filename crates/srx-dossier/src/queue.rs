@@ -22,7 +22,10 @@ impl TierFilter {
             "interop" => Ok(Self::Interop),
             "disqualified" => Ok(Self::Disqualified),
             "clusters" | "cluster" => Ok(Self::Clusters),
-            other => Err(format!("unknown tier filter: {other}")),
+            other => Err(format!(
+                "unknown tier filter: {}",
+                sanitize_err_token(other)
+            )),
         }
     }
 
@@ -37,6 +40,39 @@ impl TierFilter {
             Self::Clusters => a.is_cluster,
         }
     }
+}
+
+const fn is_invisible_or_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn sanitize_err_token(raw: &str) -> String {
+    const MAX_CHARS: usize = 64;
+    let mut out = String::new();
+    for (count, ch) in raw.chars().enumerate() {
+        if count >= MAX_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() || is_invisible_or_bidi(ch) {
+            out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn verdict_rank(verdict: &str) -> u8 {
@@ -162,4 +198,43 @@ pub fn queue_to_json(items: &[&DossierAudit]) -> String {
         })
         .collect();
     JsonValue::Array(arr).to_pretty_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TierFilter;
+
+    #[test]
+    fn tier_filter_parse_accepts_known_aliases_case_insensitively() {
+        assert_eq!(TierFilter::parse(""), Ok(TierFilter::All));
+        assert_eq!(TierFilter::parse("  ALL "), Ok(TierFilter::All));
+        assert_eq!(TierFilter::parse("t1"), Ok(TierFilter::Tier1));
+        assert_eq!(TierFilter::parse("Tier1"), Ok(TierFilter::Tier1));
+        assert_eq!(TierFilter::parse("supersede"), Ok(TierFilter::Supersede));
+        assert_eq!(TierFilter::parse("foundation"), Ok(TierFilter::Foundation));
+        assert_eq!(TierFilter::parse("interop"), Ok(TierFilter::Interop));
+        assert_eq!(
+            TierFilter::parse("disqualified"),
+            Ok(TierFilter::Disqualified)
+        );
+        assert_eq!(TierFilter::parse("cluster"), Ok(TierFilter::Clusters));
+        assert_eq!(TierFilter::parse("clusters"), Ok(TierFilter::Clusters));
+    }
+
+    #[test]
+    fn tier_filter_parse_sanitizes_and_bounds_unknown_error() {
+        let evil = format!("\x1b[31m\u{202E}bad\u{3164}{}", "x".repeat(300));
+        let err = match TierFilter::parse(&evil) {
+            Err(msg) => msg,
+            Ok(v) => panic!("expected error, got {v:?}"),
+        };
+        assert!(!err.contains('\x1b'));
+        assert!(!err.contains('\u{202E}'));
+        assert!(!err.contains('\u{3164}'));
+        assert!(err.contains("\\u{001B}"));
+        assert!(err.contains("\\u{202E}"));
+        assert!(err.contains("\\u{3164}"));
+        assert!(err.ends_with("..."));
+        assert!(err.len() < 160);
+    }
 }
