@@ -455,6 +455,26 @@ impl MappedWeightFile {
                 "weight path is empty or ends with separator".into(),
             ));
         }
+        if path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(SandboxSysError::SpawnFailed(
+                "weight path must not contain parent traversal".into(),
+            ));
+        }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let meta = std::fs::symlink_metadata(parent).map_err(|e| {
+                SandboxSysError::SpawnFailed(format!("stat weight parent failed: {e}"))
+            })?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(SandboxSysError::SpawnFailed(
+                    "weight path parent must be a real directory".into(),
+                ));
+            }
+        }
         let c_path = CString::new(raw_bytes)
             .map_err(|_| SandboxSysError::SpawnFailed("weight path contains NUL byte".into()))?;
         // SAFETY: `c_path` is a valid NUL-terminated path string; flags prevent symlink follow, FIFO hang, and exec leak.
@@ -660,6 +680,11 @@ pub fn flush_and_drop_page_cache(
     offset: u64,
     len: u64,
 ) -> Result<(), SandboxSysError> {
+    if offset.checked_add(len).is_none() {
+        return Err(SandboxSysError::JailFailed(
+            "page cache offset + len overflow".into(),
+        ));
+    }
     file.sync_data()
         .map_err(|e| SandboxSysError::JailFailed(format!("sync_data before drop: {e}")))?;
     #[cfg(target_os = "linux")]
@@ -683,4 +708,40 @@ pub fn flush_and_drop_page_cache(
     #[cfg(not(target_os = "linux"))]
     let _ = (offset, len);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flush_and_drop_page_cache_rejects_offset_len_overflow() -> Result<(), std::io::Error> {
+        let path =
+            std::env::temp_dir().join(format!("srx-mem-overflow-{}.tmp", std::process::id()));
+        let file = std::fs::File::create(&path)?;
+        let res = flush_and_drop_page_cache(&file, u64::MAX, 1);
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        assert!(res.is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mapped_weight_file_rejects_traversal_and_symlink_parent() -> Result<(), std::io::Error> {
+        assert!(MappedWeightFile::open_readonly(Path::new("/tmp/../weights.bin")).is_err());
+
+        let base = std::env::temp_dir().join(format!("srx-mmap-sym-{}", std::process::id()));
+        let real = base.join("real");
+        let link = base.join("link");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&real)?;
+        std::fs::write(real.join("w.bin"), b"weights")?;
+        std::os::unix::fs::symlink(&real, &link)?;
+
+        let res = MappedWeightFile::open_readonly(&link.join("w.bin"));
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(res.is_err());
+        Ok(())
+    }
 }
