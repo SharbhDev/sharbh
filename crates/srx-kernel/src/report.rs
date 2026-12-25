@@ -232,21 +232,110 @@ fn validate_audit_actor(actor: &str) -> Result<(), KernelError> {
     Ok(())
 }
 
+fn is_windows_reserved_stem(filename: &str) -> bool {
+    let stem = filename
+        .split('.')
+        .next()
+        .unwrap_or(filename)
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn validate_audit_bundle_filename(path: &str) -> Result<(), KernelError> {
     if path.is_empty()
         || path == "."
+        || path.starts_with('-')
         || path.len() > 128
         || path.contains("..")
+        || is_windows_reserved_stem(path)
         || path
             .bytes()
             .any(|b| !b.is_ascii_graphic() || b == b'/' || b == b'\\' || b == b':')
     {
         return Err(KernelError::PolicyDenied(
-            "offline_bundle_path must be 1-128 ASCII graphic characters without '.', '..', '/', '\\', or ':'"
+            "offline_bundle_path must be 1-128 safe ASCII filename characters without leading '-', reserved names, '.', '..', '/', '\\', or ':'"
                 .into(),
         ));
     }
     Ok(())
+}
+
+fn is_non_canonical_numeric_ipv4(host: &str) -> bool {
+    let trimmed = host.trim_end_matches('.');
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.split('.').all(|label| {
+        if label.is_empty() {
+            return false;
+        }
+        if let Some(hex) = label
+            .strip_prefix("0x")
+            .or_else(|| label.strip_prefix("0X"))
+        {
+            !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        } else {
+            label.bytes().all(|b| b.is_ascii_digit())
+        }
+    })
+}
+
+fn is_public_issue_hostname(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    let trimmed = lower.trim_end_matches('.');
+    if trimmed.is_empty()
+        || trimmed.len() > 253
+        || !trimmed.contains('.')
+        || trimmed == "localhost"
+        || trimmed.ends_with(".localhost")
+        || trimmed.ends_with(".localdomain")
+        || trimmed.ends_with(".local")
+        || trimmed.ends_with(".internal")
+        || trimmed.ends_with(".home.arpa")
+        || trimmed.ends_with(".lan")
+        || trimmed.parse::<std::net::IpAddr>().is_ok()
+        || is_non_canonical_numeric_ipv4(trimmed)
+    {
+        return false;
+    }
+    let valid_labels = trimmed.split('.').all(|lbl| {
+        !lbl.is_empty()
+            && lbl.len() <= 63
+            && !lbl.starts_with('-')
+            && !lbl.ends_with('-')
+            && lbl
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    });
+    let numeric_tld = trimmed
+        .rsplit('.')
+        .next()
+        .is_some_and(|tld| !tld.is_empty() && tld.bytes().all(|b| b.is_ascii_digit()));
+    valid_labels && !numeric_tld
 }
 
 fn validate_audit_issue_url(url: &str) -> Result<(), KernelError> {
@@ -257,35 +346,24 @@ fn validate_audit_issue_url(url: &str) -> Result<(), KernelError> {
     })?;
     let host_end = rest.find('/').unwrap_or(rest.len());
     let authority = &rest[..host_end];
-    let host_ok = if let Some(after_open) = authority.strip_prefix('[') {
-        if let Some((v6, tail)) = after_open.split_once(']') {
-            let v6_ok = !v6.contains('%') && v6.parse::<std::net::Ipv6Addr>().is_ok();
-            let port_ok = if tail.is_empty() {
-                true
-            } else if let Some(p) = tail.strip_prefix(':') {
-                !p.is_empty()
-                    && p.bytes().all(|b| b.is_ascii_digit())
-                    && matches!(p.parse::<u16>(), Ok(1..=u16::MAX))
-            } else {
-                false
-            };
-            v6_ok && port_ok
-        } else {
-            false
-        }
+    let path_part = &rest[host_end..];
+    let host_ok = if authority.starts_with('[') {
+        false
     } else if let Some((h, p)) = authority.split_once(':') {
-        !h.is_empty()
-            && h != "."
-            && h != ".."
+        is_public_issue_hostname(h)
             && !p.contains(':')
             && !p.is_empty()
             && p.bytes().all(|b| b.is_ascii_digit())
             && matches!(p.parse::<u16>(), Ok(1..=u16::MAX))
     } else {
-        !authority.is_empty() && authority != "." && authority != ".."
+        is_public_issue_hostname(authority)
     };
     let lower = url.to_ascii_lowercase();
+    let has_traversal = path_part.split('/').any(|seg| seg == "..")
+        || lower.contains("%2e%2e")
+        || lower.contains("%25");
     if !host_ok
+        || has_traversal
         || url.len() > 512
         || url
             .bytes()
@@ -294,12 +372,14 @@ fn validate_audit_issue_url(url: &str) -> Result<(), KernelError> {
         || lower.contains("%3f")
         || lower.contains("%23")
         || lower.contains("%00")
+        || lower.contains("%09")
         || lower.contains("%0a")
         || lower.contains("%0d")
         || lower.contains("%5c")
+        || lower.contains("%7f")
     {
         return Err(KernelError::PolicyDenied(
-            "issue_url must be https://<host>/... (<= 512 bytes) without userinfo, query, fragment, control, or backslash"
+            "issue_url must be https://<public-host>/... (<= 512 bytes) without IP/local hosts, traversal, userinfo, query, fragment, control, or backslash"
                 .into(),
         ));
     }
@@ -437,5 +517,44 @@ impl ReportEngine {
             payload_jcs,
             created_ns: now_ns,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_issue_url_rejects_local_ip_numeric_tld_and_traversal() {
+        assert!(validate_audit_issue_url("https://github.com/SharbhDev/sharbh/issues/42").is_ok());
+        for bad in [
+            "https://localhost/issues/1",
+            "https://foo.local/issues/1",
+            "https://foo.localdomain/issues/1",
+            "https://127.0.0.1/issues/1",
+            "https://[::1]/issues/1",
+            "https://2130706433/issues/1",
+            "https://evil.123/issues/1",
+            "https://github.com/org/repo/../../evil",
+            "https://github.com/org/%2e%2e/evil",
+            "https://github.com/org/%252e%252e/evil",
+            "https://github.com/org/repo/issues/1%09",
+        ] {
+            assert!(
+                validate_audit_issue_url(bad).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn audit_bundle_filename_rejects_leading_dash_and_windows_reserved_names() {
+        assert!(validate_audit_bundle_filename("report-deadbeefcafe.md").is_ok());
+        for bad in ["-rf.md", "CON.md", "nul.json", "COM1.md", "lpt9.json"] {
+            assert!(
+                validate_audit_bundle_filename(bad).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
     }
 }
