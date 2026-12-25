@@ -72,20 +72,56 @@ fn parse_hex_16(raw: &str) -> Result<[u8; 16], String> {
     Ok(out)
 }
 
+const fn is_forbidden_cli_invisible(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 fn sanitize_cli_err(raw: &str) -> String {
     const MAX_ERR_BYTES: usize = 512;
     let mut out = String::with_capacity(raw.len().min(MAX_ERR_BYTES));
-    for ch in raw.chars() {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') | Some('P') | Some('_') | Some('^') | Some('X') => {
+                    let is_osc = chars.next() == Some(']');
+                    while let Some(next) = chars.next() {
+                        if is_osc && next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
         let mapped = match ch {
             '\r' | '\n' | '\t' => ' ',
-            c if c.is_control()
-                || matches!(
-                    c,
-                    '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-                ) =>
-            {
-                continue;
-            }
+            c if c.is_control() || is_forbidden_cli_invisible(c) => continue,
             c => c,
         };
         if out.len().saturating_add(mapped.len_utf8()) > MAX_ERR_BYTES {
@@ -96,24 +132,28 @@ fn sanitize_cli_err(raw: &str) -> String {
     out
 }
 
-fn ensure_existing_regular_db(path: &Path) -> Result<(), String> {
+fn validate_db_path_syntax(path: &Path) -> Result<(), String> {
+    let raw = path.to_string_lossy();
     if path.as_os_str().is_empty()
+        || raw.trim().is_empty()
+        || raw != raw.trim()
         || path
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
-        || path.to_string_lossy().chars().any(|c| {
-            c.is_control()
-                || matches!(
-                    c,
-                    '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-                )
-        })
+        || raw
+            .chars()
+            .any(|c| c.is_control() || is_forbidden_cli_invisible(c))
     {
         return Err(
-            "srx-oracle.db path must be non-empty without parent traversal, control, or bidi chars"
+            "srx-oracle.db path must be non-empty, trimmed, and free of traversal or invisibles"
                 .to_owned(),
         );
     }
+    Ok(())
+}
+
+fn ensure_existing_regular_db(path: &Path) -> Result<(), String> {
+    validate_db_path_syntax(path)?;
     let meta = std::fs::symlink_metadata(path)
         .map_err(|e| format!("inspect srx-oracle.db '{}' failed: {e}", path.display()))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -121,6 +161,19 @@ fn ensure_existing_regular_db(path: &Path) -> Result<(), String> {
             "srx-oracle.db '{}' must be a regular file, not a symlink",
             path.display()
         ));
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(suffix);
+        let sidecar = PathBuf::from(os);
+        if let Ok(smeta) = std::fs::symlink_metadata(&sidecar)
+            && (smeta.file_type().is_symlink() || !smeta.file_type().is_file())
+        {
+            return Err(format!(
+                "srx-oracle.db sidecar '{}' must be a regular non-symlink file",
+                sidecar.display()
+            ));
+        }
     }
     Ok(())
 }
@@ -224,6 +277,7 @@ fn cmd_init_budget(args: &[String]) -> Result<ExitCode, String> {
         i += 1;
     }
     let db = db_path.ok_or_else(|| "missing required --db <path>".to_owned())?;
+    validate_db_path_syntax(&db)?;
     let suite_id = suite.ok_or_else(|| "missing required --suite <id>".to_owned())?;
     let cap = max_probes.ok_or_else(|| "missing required --max-probes <N>".to_owned())?;
     let (_, now_ns) = now_utc_and_ns();
@@ -716,5 +770,24 @@ fn main() -> ExitCode {
             );
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_cli_err_strips_ansi_and_unicode_tags_and_validates_db_paths() {
+        assert_eq!(
+            sanitize_cli_err("\x1b[31mbad\x1b]0;spoof\x07\u{202E}\u{E0041}\nerr"),
+            "bad err"
+        );
+        assert!(validate_db_path_syntax(Path::new("")).is_err());
+        assert!(validate_db_path_syntax(Path::new(" oracle.db")).is_err());
+        assert!(validate_db_path_syntax(Path::new("../oracle.db")).is_err());
+        assert!(validate_db_path_syntax(Path::new("oracle\u{E0041}.db")).is_err());
+        assert!(validate_db_path_syntax(Path::new("oracle\u{200B}.db")).is_err());
+        assert!(validate_db_path_syntax(Path::new("/tmp/srx-oracle.db")).is_ok());
     }
 }
