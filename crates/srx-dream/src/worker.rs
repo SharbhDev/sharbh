@@ -71,12 +71,13 @@ fn is_valid_rfc3339_utc(raw: &str) -> bool {
     ) else {
         return false;
     };
+    let second_ok = second <= 59 || (second == 60 && hour == 23 && minute == 59);
     (1970..=9999).contains(&year)
         && (1..=12).contains(&month)
         && (1..=days_in_month(year, month)).contains(&day)
         && hour <= 23
         && minute <= 59
-        && second <= 60
+        && second_ok
 }
 
 fn validate_config_field(
@@ -86,6 +87,7 @@ fn validate_config_field(
     max_bytes: usize,
 ) -> Result<(), DreamError> {
     if value.trim().is_empty()
+        || value.trim() != value
         || value.len() > max_bytes
         || value
             .chars()
@@ -336,11 +338,14 @@ where
             last_verdict = Some(auditor_view.envelope.verdict);
             let ro_ok = auditor_view.read_only_verified && auditor_view.envelope.read_only_verified;
             let admitted = auditor_view.receipt_id != [0u8; 16]
+                && auditor_view.envelope.envelope_id != [0u8; 16]
+                && auditor_view.envelope.evidence_digest.0 != [0u8; 32]
                 && auditor_view.bucket == Bucket::Deterministic
                 && auditor_view.envelope.bucket == Bucket::Deterministic
                 && ro_ok
                 && auditor_view.run_id == config.run_id
                 && auditor_view.suite_id == config.suite_id
+                && auditor_view.envelope.eval_utc == config.eval_utc.0
                 && auditor_view.pre_tree_sha384 == proposal.tree_sha384
                 && auditor_view.post_tree_sha384 == proposal.tree_sha384
                 && auditor_view.envelope.pre_tree_sha384 == proposal.tree_sha384
@@ -365,6 +370,11 @@ where
             let pending = self.oracle.pending_receipts(32)?;
             let mut to_ack = Vec::new();
             for receipt in pending {
+                if receipt.receipt_id == [0u8; 16] {
+                    return Err(DreamError::InvalidBudget(
+                        "oracle returned all-zero pending receipt_id".to_owned(),
+                    ));
+                }
                 if !mirrored_ids.contains(&receipt.receipt_id) {
                     if let Some(ledger) = &self.ledger {
                         let mirror_rec = if receipt.receipt_id == auditor_view.receipt_id {
@@ -492,5 +502,25 @@ where
             mirrored_receipts,
             history,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc3339_utc_restricts_leap_second_to_23_59() {
+        assert!(is_valid_rfc3339_utc("2026-12-31T23:59:60Z"));
+        assert!(!is_valid_rfc3339_utc("2026-12-31T12:30:60Z"));
+        assert!(!is_valid_rfc3339_utc("2026-12-31T23:58:60Z"));
+    }
+
+    #[test]
+    fn validate_config_field_rejects_untrimmed_values() {
+        let matcher = LinearSecretMatcher::new();
+        assert!(validate_config_field(&matcher, "task_id", "task-1", 128).is_ok());
+        assert!(validate_config_field(&matcher, "task_id", " task-1", 128).is_err());
+        assert!(validate_config_field(&matcher, "task_id", "task-1 ", 128).is_err());
     }
 }
