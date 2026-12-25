@@ -17,6 +17,46 @@ pub const MAX_MACRO_FUEL_MS: u64 = 50;
 /// Maximum selection snapshots retained inside [`SoftUndoStack`].
 pub const MAX_SOFT_UNDO_ENTRIES: usize = 256;
 
+/// Maximum UTF-8 JSON bytes accepted by [`DeclarativeMacro::from_json`].
+pub const MAX_MACRO_JSON_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum UTF-8 byte length for a macro name.
+pub const MAX_MACRO_NAME_BYTES: usize = 128;
+
+/// Maximum total UTF-8 bytes inserted across all `InsertText` steps in one macro.
+pub const MAX_MACRO_INSERT_TEXT_BYTES: usize = 64 * 1024;
+
+/// Maximum bookmark anchors retained inside one [`BookmarkSet`].
+pub const MAX_BOOKMARKS: usize = 4_096;
+
+fn is_valid_macro_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_MACRO_NAME_BYTES
+        && name.trim() == name
+        && !name.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{00AD}'
+                        | '\u{034F}'
+                        | '\u{061C}'
+                        | '\u{115F}'
+                        | '\u{1160}'
+                        | '\u{17B4}'
+                        | '\u{17B5}'
+                        | '\u{180E}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{3164}'
+                        | '\u{FEFF}'
+                        | '\u{FFA0}'
+                        | '\u{FFF9}'..='\u{FFFB}'
+                        | '\u{E0000}'..='\u{E007F}'
+                )
+        })
+}
+
 /// Caller-supplied monotonic clock for bounded macro execution on native and `wasm32`.
 pub trait MonotonicClock {
     fn elapsed_ms(&self) -> u64;
@@ -82,25 +122,45 @@ pub struct DeclarativeMacro {
 }
 
 impl DeclarativeMacro {
-    /// Serializes this macro to JSON.
-    pub fn to_json(&self) -> Result<String, MacroError> {
+    fn validate(&self) -> Result<(), MacroError> {
+        if !is_valid_macro_name(&self.name) {
+            return Err(MacroError::Codec("invalid macro name".to_owned()));
+        }
         if self.steps.len() > MAX_MACRO_STEPS {
             return Err(MacroError::StepLimitExceeded {
                 limit: MAX_MACRO_STEPS,
             });
         }
+        let mut insert_bytes = 0usize;
+        for step in &self.steps {
+            if let EditorMacroOp::InsertText { text } = step {
+                insert_bytes = insert_bytes.saturating_add(text.len());
+                if insert_bytes > MAX_MACRO_INSERT_TEXT_BYTES {
+                    return Err(MacroError::Codec(format!(
+                        "macro insert text exceeds {MAX_MACRO_INSERT_TEXT_BYTES} bytes"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Serializes this macro to JSON.
+    pub fn to_json(&self) -> Result<String, MacroError> {
+        self.validate()?;
         serde_json::to_string_pretty(self).map_err(|e| MacroError::Codec(e.to_string()))
     }
 
     /// Parses and validates a macro from JSON.
     pub fn from_json(raw: &str) -> Result<Self, MacroError> {
+        if raw.len() > MAX_MACRO_JSON_BYTES {
+            return Err(MacroError::Codec(format!(
+                "macro JSON exceeds {MAX_MACRO_JSON_BYTES} bytes"
+            )));
+        }
         let parsed: Self =
             serde_json::from_str(raw).map_err(|e| MacroError::Codec(e.to_string()))?;
-        if parsed.steps.len() > MAX_MACRO_STEPS {
-            return Err(MacroError::StepLimitExceeded {
-                limit: MAX_MACRO_STEPS,
-            });
-        }
+        parsed.validate()?;
         Ok(parsed)
     }
 
@@ -117,11 +177,7 @@ impl DeclarativeMacro {
         C: MonotonicClock,
         F: FnMut(&EditorMacroOp) -> Result<(), E>,
     {
-        if self.steps.len() > MAX_MACRO_STEPS {
-            return Err(MacroReplayError::Macro(MacroError::StepLimitExceeded {
-                limit: MAX_MACRO_STEPS,
-            }));
-        }
+        self.validate().map_err(MacroReplayError::Macro)?;
         let budget = max_fuel_ms.min(MAX_MACRO_FUEL_MS);
         let mut executed = 0usize;
         for step in &self.steps {
@@ -149,12 +205,14 @@ pub enum MacroReplayError<E> {
 pub struct MacroRecorder {
     recording: bool,
     steps: Vec<EditorMacroOp>,
+    insert_bytes: usize,
 }
 
 impl MacroRecorder {
     /// Starts a fresh recording buffer.
     pub fn start(&mut self) {
         self.steps.clear();
+        self.insert_bytes = 0;
         self.recording = true;
     }
 
@@ -173,6 +231,15 @@ impl MacroRecorder {
                 limit: MAX_MACRO_STEPS,
             });
         }
+        if let EditorMacroOp::InsertText { ref text } = op {
+            let next_bytes = self.insert_bytes.saturating_add(text.len());
+            if next_bytes > MAX_MACRO_INSERT_TEXT_BYTES {
+                return Err(MacroError::Codec(format!(
+                    "macro insert text exceeds {MAX_MACRO_INSERT_TEXT_BYTES} bytes"
+                )));
+            }
+            self.insert_bytes = next_bytes;
+        }
         self.steps.push(op);
         Ok(())
     }
@@ -180,6 +247,7 @@ impl MacroRecorder {
     /// Stops recording and returns the completed [`DeclarativeMacro`].
     pub fn stop(&mut self, name: impl Into<String>) -> DeclarativeMacro {
         self.recording = false;
+        self.insert_bytes = 0;
         DeclarativeMacro {
             name: name.into(),
             steps: std::mem::take(&mut self.steps),
@@ -278,9 +346,12 @@ impl BookmarkSet {
         Self::default()
     }
 
-    /// Toggles a bookmark at `offset`. Returns `true` if inserted, `false` if removed.
+    /// Toggles a bookmark at `offset`. Returns `true` if inserted, `false` if removed or at cap.
     pub fn toggle(&mut self, offset: ByteOffset) -> bool {
         if !self.anchors.remove(&offset.0) {
+            if self.anchors.len() >= MAX_BOOKMARKS {
+                return false;
+            }
             self.anchors.insert(offset.0);
             true
         } else {
@@ -308,7 +379,10 @@ impl BookmarkSet {
     pub fn next_after(&self, offset: ByteOffset) -> Option<BookmarkAnchor> {
         let next = self
             .anchors
-            .range(offset.0.saturating_add(1)..)
+            .range((
+                std::ops::Bound::Excluded(offset.0),
+                std::ops::Bound::Unbounded,
+            ))
             .next()
             .or_else(|| self.anchors.iter().next())?;
         Some(BookmarkAnchor {
@@ -345,6 +419,9 @@ impl BookmarkSet {
             for edit in &sorted {
                 let s = edit.range.start.0;
                 let e = edit.range.end.0;
+                if e < s {
+                    continue;
+                }
                 if anchor < s {
                     break;
                 }
@@ -453,6 +530,33 @@ mod tests {
         assert_eq!(
             bm.next_after(ByteOffset(14)).map(|x| x.offset),
             Some(ByteOffset(30))
+        );
+    }
+
+    #[test]
+    fn macro_enforces_name_json_and_insert_caps_and_bookmark_wraps_u64_max() {
+        assert!(DeclarativeMacro::from_json(&" ".repeat(MAX_MACRO_JSON_BYTES + 1)).is_err());
+        let bad_name = DeclarativeMacro {
+            name: "bad\u{202E}name".to_owned(),
+            steps: vec![],
+        };
+        assert!(bad_name.to_json().is_err());
+
+        let mut rec = MacroRecorder::default();
+        rec.start();
+        assert!(
+            rec.record(EditorMacroOp::InsertText {
+                text: "a".repeat(MAX_MACRO_INSERT_TEXT_BYTES + 1),
+            })
+            .is_err()
+        );
+
+        let mut bm = BookmarkSet::new();
+        assert!(bm.toggle(ByteOffset(10)));
+        assert!(bm.toggle(ByteOffset(u64::MAX)));
+        assert_eq!(
+            bm.next_after(ByteOffset(u64::MAX)).map(|b| b.offset),
+            Some(ByteOffset(10))
         );
     }
 }
