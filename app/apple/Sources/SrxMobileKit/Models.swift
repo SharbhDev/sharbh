@@ -222,6 +222,7 @@ public struct PlanDagGraph: Equatable, Sendable {
 /// Sanitized Mermaid `plan/` dependency graph response.
 public struct PlanGraphResp: Codable, Equatable, Sendable {
     public static let maxNodes = 250
+    public static let maxEdges = 1_000
     public static let maxBytes = 32 * 1024
 
     public let mermaid: String
@@ -236,7 +237,7 @@ public struct PlanGraphResp: Codable, Equatable, Sendable {
     public func parseDag() -> PlanDagGraph {
         let source = mermaid.isEmpty ? markdown : mermaid
         let stripped = Self.stripFence(source)
-        let bounded = String(stripped.utf8.prefix(Self.maxBytes).compactMap { UnicodeScalar($0) }.map(Character.init))
+        let bounded = Self.truncateUtf8(stripped, maxBytes: Self.maxBytes)
 
         var safeLines: [String] = []
         for line in bounded.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
@@ -288,7 +289,7 @@ public struct PlanGraphResp: Codable, Equatable, Sendable {
                 if let lhs = Self.parseNodeToken(left), let rhs = Self.parseNodeToken(right) {
                     upsert(lhs.id, label: lhs.label, status: lhs.status)
                     upsert(rhs.id, label: rhs.label, status: rhs.status)
-                    if labels[lhs.id] != nil && labels[rhs.id] != nil {
+                    if labels[lhs.id] != nil && labels[rhs.id] != nil && rawEdges.count < Self.maxEdges {
                         rawEdges.append((lhs.id, rhs.id))
                     }
                 }
@@ -367,17 +368,44 @@ public struct PlanGraphResp: Codable, Equatable, Sendable {
         return source
     }
 
+    private static func truncateUtf8(_ text: String, maxBytes: Int) -> String {
+        guard text.utf8.count > maxBytes else { return text }
+        var end = text.startIndex
+        var used = 0
+        for scalar in text.unicodeScalars {
+            let len = scalar.utf8.count
+            if used + len > maxBytes { break }
+            used += len
+            end = text.unicodeScalars.index(after: end)
+        }
+        return String(text[..<end])
+    }
+
+    private static func startsWithDirectiveKeyword(_ lower: String, _ keyword: String) -> Bool {
+        guard lower.hasPrefix(keyword) else { return false }
+        let idx = lower.index(lower.startIndex, offsetBy: keyword.count)
+        return idx < lower.endIndex && lower[idx].isWhitespace
+    }
+
     private static func isDangerousLine(_ trimmed: String) -> Bool {
         let lower = trimmed.lowercased()
-        return lower.hasPrefix("click ")
-            || lower.contains("javascript:")
-            || lower.contains("href=")
-            || lower.contains("<script")
+        let compact = lower.filter { !$0.isWhitespace }
+        let withoutArrows = lower
+            .replacingOccurrences(of: "-.->", with: "")
+            .replacingOccurrences(of: "-->", with: "")
+        return startsWithDirectiveKeyword(lower, "click")
+            || startsWithDirectiveKeyword(lower, "style")
+            || startsWithDirectiveKeyword(lower, "classdef")
+            || startsWithDirectiveKeyword(lower, "linkstyle")
+            || compact.contains("%%{")
+            || compact.contains("javascript:")
+            || compact.contains("vbscript:")
+            || compact.contains("data:text/html")
+            || compact.contains("href=")
+            || compact.contains("onclick=")
+            || compact.contains("onerror=")
             || lower.contains("<")
-            || lower.contains(">") && !lower.contains("-->") && !lower.contains("-.->")
-            || lower.hasPrefix("style ")
-            || lower.hasPrefix("classdef ")
-            || lower.hasPrefix("linkstyle ")
+            || withoutArrows.contains(">")
     }
 
     private static func parseNodeToken(_ token: String) -> (id: String, label: String?, status: String?)? {
