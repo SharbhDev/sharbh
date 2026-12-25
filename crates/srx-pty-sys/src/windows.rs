@@ -24,15 +24,6 @@ pub struct SpawnedPty {
 impl SpawnedPty {
     /// Resizes the ConPTY viewport.
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), PtySysError> {
-        if input_read.is_null()
-            || input_read == INVALID_HANDLE_VALUE
-            || output_write.is_null()
-            || output_write == INVALID_HANDLE_VALUE
-        {
-            return Err(PtySysError::Io(
-                "ConPTY pipe handles must be valid".to_owned(),
-            ));
-        }
         if cols == 0 || rows == 0 {
             return Err(PtySysError::Io(
                 "PTY dimensions must be non-zero".to_owned(),
