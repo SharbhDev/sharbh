@@ -19,6 +19,24 @@ pub const MAX_CLOUD_MEMORY_MIB: u32 = 2 * 1024 * 1024;
 /// Maximum default TTL (seconds) permitted in one ephemeral cloud VM recipe (`24 h`).
 pub const MAX_CLOUD_TTL_SECS: u64 = 86_400;
 
+fn is_extended_invisible(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 /// Declarative cloud VM recipe parsed strictly from committed Git `HEAD` `.srx/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +74,18 @@ fn validate_recipe(recipe: &EnvironmentRecipe) -> Result<(), RemoteError> {
     validate_cli_identifier("provider", &recipe.provider, 64)?;
     validate_cli_identifier("region", &recipe.region, 64)?;
     validate_short_id("image", &recipe.image, 256)?;
+    for (field, value) in [
+        ("recipe name", recipe.name.as_str()),
+        ("provider", recipe.provider.as_str()),
+        ("region", recipe.region.as_str()),
+        ("image", recipe.image.as_str()),
+    ] {
+        if value.chars().any(is_extended_invisible) {
+            return Err(RemoteError::InvalidInput(format!(
+                "{field} contains invisible or Unicode tag characters"
+            )));
+        }
+    }
     if recipe.image.starts_with('-')
         || recipe.image.contains("..")
         || recipe.image.chars().any(|c| {
@@ -99,6 +129,15 @@ pub fn parse_environment_recipes(
         return Err(RemoteError::InvalidInput(format!(
             "environment_recipes TOML exceeds {MAX_RECIPES_TOML_BYTES} bytes"
         )));
+    }
+    if toml_src
+        .chars()
+        .any(|c| is_extended_invisible(c) || (c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
+    {
+        return Err(RemoteError::InvalidInput(
+            "environment_recipes TOML contains control, bidirectional, or invisible characters"
+                .to_owned(),
+        ));
     }
     let parsed: RawConfigFile = toml::from_str(toml_src)
         .map_err(|e| RemoteError::InvalidInput(format!("invalid environment_recipes TOML: {e}")))?;
@@ -152,8 +191,18 @@ impl<'a> CloudLeaseManager<'a> {
         client_token: &str,
         now_ns: i64,
     ) -> Result<CloudLeaseRecord, RemoteError> {
+        if now_ns < 0 {
+            return Err(RemoteError::InvalidInput(
+                "now_ns must be non-negative".to_owned(),
+            ));
+        }
         validate_recipe(recipe)?;
         validate_cli_identifier("client_token", client_token, 128)?;
+        if client_token.chars().any(is_extended_invisible) {
+            return Err(RemoteError::InvalidInput(
+                "client_token contains invisible or Unicode tag characters".to_owned(),
+            ));
+        }
         if !approval.user_global_opt_in {
             return Err(RemoteError::OptInRequired);
         }
@@ -198,7 +247,17 @@ impl<'a> CloudLeaseManager<'a> {
 
     /// Marks a lease `active` with its cloud instance identifier.
     pub fn activate_lease(&self, lease_id: Uuid, instance_id: &str) -> Result<bool, RemoteError> {
+        if lease_id.is_nil() {
+            return Err(RemoteError::InvalidInput(
+                "lease_id must not be nil".to_owned(),
+            ));
+        }
         validate_cli_identifier("instance_id", instance_id, 128)?;
+        if instance_id.chars().any(is_extended_invisible) {
+            return Err(RemoteError::InvalidInput(
+                "instance_id contains invisible or Unicode tag characters".to_owned(),
+            ));
+        }
         self.store
             .update_cloud_lease_state(lease_id, "active", 0, Some(instance_id))
             .map_err(|e| RemoteError::Storage(e.to_string()))
@@ -206,6 +265,11 @@ impl<'a> CloudLeaseManager<'a> {
 
     /// Terminates every active or provisioning lease whose `expires_ns <= now_ns`.
     pub fn reap_expired_leases(&self, now_ns: i64) -> Result<Vec<Uuid>, RemoteError> {
+        if now_ns < 0 {
+            return Err(RemoteError::InvalidInput(
+                "now_ns must be non-negative".to_owned(),
+            ));
+        }
         let active = self
             .store
             .list_active_cloud_leases()
@@ -228,5 +292,51 @@ impl<'a> CloudLeaseManager<'a> {
             }
         }
         Ok(reaped)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invisible_toml_negative_clock_and_nil_lease_id() -> Result<(), RemoteError> {
+        let tag_toml = "[environment_recipes.dev]\nprovider=\"hetzner\"\nregion=\"eu\"\nimage=\"u24\u{E0041}\"\ncpu_cores=2\nmemory_mib=512\ndefault_ttl_secs=60\nmax_spend_micro_usd=100\n";
+        assert!(matches!(
+            parse_environment_recipes(tag_toml, ConfigLayer::TrustedRepoHead),
+            Err(RemoteError::InvalidInput(_))
+        ));
+
+        let store =
+            KernelStore::open_in_memory().map_err(|e| RemoteError::Storage(e.to_string()))?;
+        let mgr = CloudLeaseManager::new(&store);
+        let recipe = EnvironmentRecipe {
+            name: "dev".to_owned(),
+            provider: "hetzner".to_owned(),
+            region: "eu".to_owned(),
+            image: "u24".to_owned(),
+            cpu_cores: 2,
+            memory_mib: 512,
+            default_ttl_secs: 60,
+            max_spend_micro_usd: 100,
+        };
+        let approval = CloudVmApproval {
+            user_global_opt_in: true,
+            operator_approved_cost_micro_usd: 200,
+            operator_approved_ttl_secs: 120,
+        };
+        assert!(matches!(
+            mgr.provision_lease(&recipe, approval, "tok-1", -1),
+            Err(RemoteError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            mgr.activate_lease(Uuid::nil(), "vm-1"),
+            Err(RemoteError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            mgr.reap_expired_leases(-5),
+            Err(RemoteError::InvalidInput(_))
+        ));
+        Ok(())
     }
 }
