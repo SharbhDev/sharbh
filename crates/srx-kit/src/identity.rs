@@ -11,19 +11,43 @@ use srx_proto::{EgressTier, IdStatusResp};
 const RECOVERY_KIT_MARKER: &str = "SRX-RK1-";
 const MAX_SRX_ID_SHORT_CHARS: usize = 15;
 
+fn is_extra_invisible_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{034F}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{180E}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
+fn contains_recovery_kit_marker(s: &str) -> bool {
+    s.to_ascii_uppercase().contains(RECOVERY_KIT_MARKER)
+}
+
 fn sanitize_short_srx_id(raw: &str) -> Option<String> {
-    let cleaned = strip_unsafe_before_redact(raw);
-    if cleaned.contains(RECOVERY_KIT_MARKER) {
+    let cleaned: String = strip_unsafe_before_redact(raw)
+        .chars()
+        .filter(|&c| !is_extra_invisible_char(c))
+        .collect();
+    if contains_recovery_kit_marker(&cleaned) {
         return None;
     }
     let matcher = LinearSecretMatcher::new();
     let (redacted, _) = matcher.redact(&cleaned);
     let filtered: String = redacted
         .chars()
-        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .filter(|&c| !c.is_control() && !c.is_whitespace() && !is_extra_invisible_char(c))
         .take(MAX_SRX_ID_SHORT_CHARS)
         .collect();
-    if filtered.is_empty() || filtered.contains(RECOVERY_KIT_MARKER) {
+    if filtered.is_empty() || contains_recovery_kit_marker(&filtered) {
         None
     } else {
         Some(filtered)
@@ -61,7 +85,7 @@ impl IdentityStatusView {
             device_count: resp.device_count,
             revoked_count: resp.revoked_count,
             vault_count: u32::try_from(resp.vault_epochs.len()).unwrap_or(u32::MAX),
-            sync_paused_airgap: egress_tier == Some(EgressTier::AirgapLocal),
+            sync_paused_airgap: egress_tier.unwrap_or(resp.egress_tier) == EgressTier::AirgapLocal,
         }
     }
 
@@ -137,5 +161,35 @@ mod tests {
         };
         let scrubbed = IdentityStatusView::from_status_resp(&leaked, None);
         assert_eq!(scrubbed.srx_id_short, None);
+        assert!(!scrubbed.is_airgap_paused());
+
+        for obfuscated in [
+            "srx-rk1-lowercase-secret",
+            "Srx-Rk1-MixedCase-Secret",
+            "SRX\u{E0001}-RK1-TAG-INJECTED",
+            "SRX\u{3164}-RK1-HANGUL-FILLER",
+        ] {
+            let attempt = IdStatusResp {
+                srx_id: Some(obfuscated.to_owned()),
+                ..leaked.clone()
+            };
+            assert_eq!(
+                IdentityStatusView::from_status_resp(&attempt, None).srx_id_short,
+                None,
+                "expected recovery kit redaction for {obfuscated:?}"
+            );
+        }
+
+        let airgap_resp = IdStatusResp {
+            egress_tier: EgressTier::AirgapLocal,
+            srx_id: Some("srx:id:abcdef0123456789".to_owned()),
+            ..leaked
+        };
+        let from_resp_airgap = IdentityStatusView::from_status_resp(&airgap_resp, None);
+        assert!(from_resp_airgap.is_airgap_paused());
+        assert_eq!(
+            from_resp_airgap.badge_label().as_deref(),
+            Some("ID:LOCAL-ONLY")
+        );
     }
 }
