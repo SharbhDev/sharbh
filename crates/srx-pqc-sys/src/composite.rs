@@ -70,6 +70,52 @@ fn is_all_zero(slice: &[u8]) -> bool {
     core::hint::black_box(acc) == 0
 }
 
+/// Canonical `y`-coordinates of all small-order Curve25519 torsion points (`E(F_p)[8]`).
+const ED25519_SMALL_ORDER_YS: [[u8; ED25519_PK_BYTES]; 5] = [
+    [0x00; ED25519_PK_BYTES],
+    [
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ],
+    [
+        0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x7f,
+    ],
+    [
+        0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98,
+        0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53,
+        0xfc, 0x05,
+    ],
+    [
+        0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67,
+        0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac,
+        0x03, 0x7a,
+    ],
+];
+
+fn is_weak_or_non_canonical_ed25519_pk(pk: &[u8]) -> bool {
+    let Ok(raw) = <&[u8; ED25519_PK_BYTES]>::try_from(pk) else {
+        return true;
+    };
+    let mut y = *raw;
+    y[31] &= 0x7f;
+    // Reject non-canonical y >= p = 2^255 - 19.
+    if y[31] == 0x7f && y[1..31].iter().all(|&b| b == 0xff) && y[0] >= 0xed {
+        return true;
+    }
+    let mut matched = false;
+    for weak in &ED25519_SMALL_ORDER_YS {
+        let mut diff = 0u8;
+        for (a, b) in y.iter().zip(weak.iter()) {
+            diff |= a ^ b;
+        }
+        matched |= core::hint::black_box(diff) == 0;
+    }
+    matched
+}
+
 /// Generates a deterministic composite `id-MLDSA65-Ed25519-SHA512` keypair from a 64-byte seed.
 pub fn compsig_keypair(
     mut seed64: [u8; COMPSIG_KEYGEN_SEED_BYTES],
@@ -79,6 +125,12 @@ pub fn compsig_keypair(
     mldsa_seed.copy_from_slice(&seed64[..MLDSA65_KEYGEN_SEED_BYTES]);
     ed_seed.copy_from_slice(&seed64[MLDSA65_KEYGEN_SEED_BYTES..]);
     zeroize_slice(&mut seed64);
+
+    if is_all_zero(&mldsa_seed) || is_all_zero(&ed_seed) {
+        zeroize_slice(&mut mldsa_seed);
+        zeroize_slice(&mut ed_seed);
+        return None;
+    }
 
     let (mldsa_vk, mut mldsa_sk) = mldsa65_keypair(mldsa_seed);
     zeroize_slice(&mut mldsa_seed);
@@ -188,7 +240,10 @@ pub fn compsig_verify(
     };
     let ed_sig = &sig[mldsa_end..];
 
-    if is_all_zero(mldsa_vk) || is_all_zero(ed_vk) || is_all_zero(mldsa_sig) || is_all_zero(ed_sig)
+    if is_all_zero(mldsa_vk)
+        || is_weak_or_non_canonical_ed25519_pk(ed_vk)
+        || is_all_zero(mldsa_sig)
+        || is_all_zero(ed_sig)
     {
         return false;
     }
@@ -221,4 +276,51 @@ pub fn compsig_verify_with_oid(
         return false;
     }
     compsig_verify(vk, msg, ctx, sig)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compsig_keypair_rejects_all_zero_component_seeds() {
+        let mut zero_mldsa = [0x61u8; COMPSIG_KEYGEN_SEED_BYTES];
+        zero_mldsa[..MLDSA65_KEYGEN_SEED_BYTES].fill(0);
+        assert!(compsig_keypair(zero_mldsa).is_none());
+
+        let mut zero_ed = [0x61u8; COMPSIG_KEYGEN_SEED_BYTES];
+        zero_ed[MLDSA65_KEYGEN_SEED_BYTES..].fill(0);
+        assert!(compsig_keypair(zero_ed).is_none());
+
+        assert!(compsig_keypair([0u8; COMPSIG_KEYGEN_SEED_BYTES]).is_none());
+    }
+
+    #[test]
+    fn compsig_verify_rejects_small_order_and_non_canonical_ed25519_keys() {
+        let seed64 = [0x42u8; COMPSIG_KEYGEN_SEED_BYTES];
+        let rand64 = [0x24u8; COMPSIG_SIGN_RAND_BYTES];
+        let Some((vk, sk)) = compsig_keypair(seed64) else {
+            return;
+        };
+        let Some(sig) = compsig_sign(&sk, b"msg", b"ctx", rand64) else {
+            return;
+        };
+        assert!(compsig_verify(&vk, b"msg", b"ctx", &sig));
+
+        for weak_y in &ED25519_SMALL_ORDER_YS {
+            let mut bad_vk = vk;
+            bad_vk[MLDSA65_VK_BYTES..].copy_from_slice(weak_y);
+            assert!(!compsig_verify(&bad_vk, b"msg", b"ctx", &sig));
+            bad_vk[COMPSIG_VK_BYTES - 1] |= 0x80;
+            assert!(!compsig_verify(&bad_vk, b"msg", b"ctx", &sig));
+        }
+
+        // Non-canonical y = p = 2^255 - 19.
+        let mut non_canonical = [0xffu8; ED25519_PK_BYTES];
+        non_canonical[0] = 0xed;
+        non_canonical[31] = 0x7f;
+        let mut bad_vk = vk;
+        bad_vk[MLDSA65_VK_BYTES..].copy_from_slice(&non_canonical);
+        assert!(!compsig_verify(&bad_vk, b"msg", b"ctx", &sig));
+    }
 }
