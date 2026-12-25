@@ -43,11 +43,44 @@ fn glob_parts_match(pat: &[&str], path: &[&str]) -> bool {
     prev[t_len]
 }
 
+const MAX_PROMOTION_SIGNATURE_BYTES: usize = 512;
+const MAX_EXPECTED_CODE_BYTES: usize = 128;
+
+const fn is_invisible_or_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn has_unsafe_gate_chars(s: &str) -> bool {
+    s.chars().any(|c| c.is_control() || is_invisible_or_bidi(c))
+}
+
 fn normalize_scope_path(raw: &str) -> Result<String, ()> {
+    let bytes = raw.as_bytes();
+    let has_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
     if raw.is_empty()
-        || raw.chars().any(char::is_control)
+        || raw.trim() != raw
+        || has_unsafe_gate_chars(raw)
         || raw.starts_with('/')
         || raw.starts_with('\\')
+        || has_drive
     {
         return Err(());
     }
@@ -133,18 +166,22 @@ pub fn evaluate_diff_scope(
             matched_forbidden.push(format!("{path} (invalid-path)"));
             continue;
         };
+        let norm_lower = normalized.to_ascii_lowercase();
         for glob in &ceiling.forbidden_globs {
             let norm_glob = normalize_glob_pattern(glob);
-            if glob_matches(&norm_glob, &normalized) {
+            if glob_matches(&norm_glob, &normalized)
+                || glob_matches(&norm_glob.to_ascii_lowercase(), &norm_lower)
+            {
                 matched_forbidden.push(format!("{normalized} ({glob})"));
             }
         }
         for protected in &ceiling.protected_paths {
             let pnorm = normalize_protected_path(protected);
+            let pnorm_lower = pnorm.to_ascii_lowercase();
             if pnorm.is_empty()
-                || normalized == pnorm
-                || normalized
-                    .strip_prefix(&pnorm)
+                || norm_lower == pnorm_lower
+                || norm_lower
+                    .strip_prefix(&pnorm_lower)
                     .is_some_and(|rest| rest.starts_with('/'))
             {
                 matched_protected.push(normalized.clone());
@@ -260,7 +297,11 @@ impl RulePromotionTracker {
         signature: &str,
         expected_code: &str,
     ) -> Option<FixturePair> {
-        if signature.trim().is_empty() {
+        if signature.trim().is_empty()
+            || signature.len() > MAX_PROMOTION_SIGNATURE_BYTES
+            || expected_code.len() > MAX_EXPECTED_CODE_BYTES
+            || has_unsafe_gate_chars(expected_code)
+        {
             return None;
         }
         if !self.counts.contains_key(signature) && self.counts.len() >= MAX_PROMOTION_SIGNATURES {
@@ -352,12 +393,17 @@ pub fn verify_trust_root(
     }
     let mut known: BTreeMap<&str, &str> = BTreeMap::new();
     for signer in &root.signers {
-        if signer.key_id.trim().is_empty()
-            || signer.principal_nfc.trim().is_empty()
+        if signer.key_id.is_empty()
+            || signer.key_id.trim() != signer.key_id
+            || has_unsafe_gate_chars(&signer.key_id)
+            || signer.principal_nfc.is_empty()
+            || signer.principal_nfc.trim() != signer.principal_nfc
+            || has_unsafe_gate_chars(&signer.principal_nfc)
             || signer.public_key_bytes.is_empty()
+            || signer.public_key_bytes.iter().all(|&b| b == 0)
         {
             return Err(SupplyChainError::SignatureInvalid(
-                "signer entry has empty key_id, principal_nfc, or public_key_bytes".to_owned(),
+                "signer entry has invalid key_id, principal_nfc, or public_key_bytes".to_owned(),
             ));
         }
         if known
@@ -371,7 +417,7 @@ pub fn verify_trust_root(
         }
     }
     let mut valid_signers: BTreeSet<&str> = BTreeSet::new();
-    let mut valid_principals: BTreeSet<&str> = BTreeSet::new();
+    let mut valid_principals: BTreeSet<String> = BTreeSet::new();
     for key_id in active_signer_key_ids {
         if root.revoked_key_ids.contains(key_id) {
             return Err(SupplyChainError::RevokedSigner(key_id.clone()));
@@ -382,7 +428,7 @@ pub fn verify_trust_root(
             )));
         };
         valid_signers.insert(key_id.as_str());
-        valid_principals.insert(principal);
+        valid_principals.insert(principal.to_ascii_lowercase());
     }
     if valid_signers.len() < usize::from(root.quorum_m) {
         return Err(SupplyChainError::SodViolation(format!(
@@ -399,4 +445,78 @@ pub fn verify_trust_root(
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TrustRootSigner;
+
+    #[test]
+    fn diff_scope_blocks_case_variant_drive_prefix_and_invisible_paths() {
+        let ceiling = DiffScopeCeiling {
+            max_files: 10,
+            max_changed_lines: 100,
+            forbidden_globs: vec![".github/**".to_owned()],
+            protected_paths: vec!["crates/srx-policy".to_owned()],
+        };
+        for bad in [
+            ".GITHUB/workflows/ci.yml",
+            "CRATES/SRX-POLICY/src/lib.rs",
+            "C:\\Windows\\win.ini",
+            "src/lib.rs\u{200B}",
+            " src/lib.rs",
+        ] {
+            let v = evaluate_diff_scope(&ceiling, &[bad.to_owned()], 1, 0);
+            assert_eq!(
+                v.disposition,
+                Disposition::Block,
+                "expected block for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn trust_root_blocks_case_alias_sod_bypass_and_zero_public_keys() {
+        let alias_root = TrustRoot {
+            version: 1,
+            not_before_ns: 0,
+            expires_ns: 100,
+            quorum_m: 2,
+            signers: vec![
+                TrustRootSigner {
+                    key_id: "k1".to_owned(),
+                    principal_nfc: "Alice".to_owned(),
+                    public_key_bytes: vec![1; 32],
+                },
+                TrustRootSigner {
+                    key_id: "k2".to_owned(),
+                    principal_nfc: "alice".to_owned(),
+                    public_key_bytes: vec![2; 32],
+                },
+            ],
+            revoked_key_ids: BTreeSet::new(),
+        };
+        assert!(matches!(
+            verify_trust_root(&alias_root, 1, 50, &["k1".to_owned(), "k2".to_owned()]),
+            Err(SupplyChainError::SodViolation(_))
+        ));
+
+        let zero_pk_root = TrustRoot {
+            version: 1,
+            not_before_ns: 0,
+            expires_ns: 100,
+            quorum_m: 1,
+            signers: vec![TrustRootSigner {
+                key_id: "k1".to_owned(),
+                principal_nfc: "alice".to_owned(),
+                public_key_bytes: vec![0; 32],
+            }],
+            revoked_key_ids: BTreeSet::new(),
+        };
+        assert!(matches!(
+            verify_trust_root(&zero_pk_root, 1, 50, &["k1".to_owned()]),
+            Err(SupplyChainError::SignatureInvalid(_))
+        ));
+    }
 }
