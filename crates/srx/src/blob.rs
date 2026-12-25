@@ -62,18 +62,31 @@ fn is_unsafe_blob_char(c: char) -> bool {
                 | '\u{200B}'..='\u{200F}'
                 | '\u{202A}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
+                | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
 fn validate_parent_not_symlink(parent: &Path, label: &str) -> Result<(), String> {
-    if parent != Path::new(".")
-        && let Ok(meta) = fs::symlink_metadata(parent)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
-    {
-        return Err(format!(
-            "{label} parent directory must be a non-symlink directory"
-        ));
+    let mut cur = Some(parent);
+    while let Some(ancestor) = cur {
+        if ancestor.as_os_str().is_empty() || ancestor == Path::new(".") {
+            break;
+        }
+        #[cfg(target_os = "macos")]
+        let skip_os_symlink = matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc"));
+        #[cfg(not(target_os = "macos"))]
+        let skip_os_symlink = false;
+        if !skip_os_symlink
+            && let Ok(meta) = fs::symlink_metadata(ancestor)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+        {
+            return Err(format!(
+                "{label} parent directory must be a non-symlink directory"
+            ));
+        }
+        cur = ancestor.parent();
     }
     Ok(())
 }
@@ -133,10 +146,58 @@ fn open_regular_nofollow_checked(
 }
 
 #[cfg(any(unix, test))]
+fn is_valid_tracker_authority(authority: &str) -> bool {
+    if authority.is_empty()
+        || !authority.is_ascii()
+        || authority.contains('@')
+        || authority.contains('\\')
+        || authority.contains('%')
+    {
+        return false;
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ip_str, rest)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ip_str.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        return match rest {
+            "" => true,
+            _ => rest
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .is_some_and(|p| p > 0),
+        };
+    }
+    let (host, port_opt) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if let Some(port_str) = port_opt
+        && (port_str.is_empty()
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+            || port_str.parse::<u16>().ok().is_none_or(|p| p == 0))
+    {
+        return false;
+    }
+    !host.is_empty()
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && !host.starts_with('-')
+        && !host.ends_with('-')
+        && !host.contains("..")
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
+#[cfg(any(unix, test))]
 fn validate_cli_tracker_hint(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > MAX_CLI_TRACKER_URL_BYTES
+        || trimmed.contains('\\')
         || trimmed
             .chars()
             .any(|c| is_unsafe_blob_char(c) || c.is_whitespace())
@@ -150,7 +211,7 @@ fn validate_cli_tracker_hint(raw: &str) -> Result<String, String> {
         .or_else(|| lower.strip_prefix("udp://"))
         .ok_or_else(|| "tracker URL hint must use http://, https://, or udp://".to_owned())?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
+    if !is_valid_tracker_authority(authority) {
         return Err("tracker URL hint must have a valid authority without userinfo".to_owned());
     }
     Ok(trimmed.to_owned())
@@ -531,7 +592,8 @@ fn read_torrent_file_bounded(path: &Path) -> Result<Vec<u8>, String> {
 pub fn inspect_torrent_offline(path: &Path) -> Result<TorrentInspectReport, String> {
     let raw = read_torrent_file_bounded(path)?;
     let parsed = parse_bep52_torrent(&raw).map_err(|e| format!("invalid BEP 52 torrent: {e}"))?;
-    let hints = extract_bep52_torrent_hints(&raw).unwrap_or_default();
+    let hints =
+        extract_bep52_torrent_hints(&raw).map_err(|e| format!("invalid torrent hints: {e}"))?;
     let files = parsed
         .files
         .into_iter()
@@ -1009,7 +1071,8 @@ fn percent_encode_unreserved(raw: &str) -> String {
 pub fn format_magnet_v2_from_torrent(path: &Path) -> Result<String, String> {
     let raw = read_torrent_file_bounded(path)?;
     let parsed = parse_bep52_torrent(&raw).map_err(|e| format!("invalid BEP 52 torrent: {e}"))?;
-    let hints = extract_bep52_torrent_hints(&raw).unwrap_or_default();
+    let hints =
+        extract_bep52_torrent_hints(&raw).map_err(|e| format!("invalid torrent hints: {e}"))?;
     let mut uri = format!(
         "magnet:?xt=urn:btmh:1220{}&dn={}&xl={}",
         hex_lower(&parsed.btmh_sha256),
@@ -1065,9 +1128,15 @@ fn print_json_or_text<T: serde::Serialize>(
 
 /// Offline fallback for `srx blob explain` when `srxd` is not running.
 pub fn explain_offline(target: &str) -> Result<BlobExplainResponse, String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() || trimmed.chars().any(is_unsafe_blob_char) {
+        return Err("target must be non-empty and free of control/invisible characters".to_owned());
+    }
     let policy =
         CedarPolicyEngine::new([0u8; 32]).map_err(|e| format!("load baseline policy: {e}"))?;
-    let is_public = target.starts_with("magnet:") || target.starts_with("https://");
+    let lower = trimmed.to_ascii_lowercase();
+    let is_magnet = lower.starts_with("magnet:");
+    let is_public = is_magnet || lower.starts_with("https://") || lower.starts_with("http://");
     let egress_tier = EgressTier::AirgapLocal;
     let ctx = PolicyContext {
         session_id: SessionId([0u8; 16]),
@@ -1104,7 +1173,7 @@ pub fn explain_offline(target: &str) -> Result<BlobExplainResponse, String> {
                 principal_id: "operator".to_owned(),
                 action: "FetchBlob".to_owned(),
                 resource_type: "Repo".to_owned(),
-                resource_id: sanitize_url_for_audit(target),
+                resource_id: sanitize_url_for_audit(trimmed),
                 context: ctx,
             },
             is_public,
@@ -1117,15 +1186,15 @@ pub fn explain_offline(target: &str) -> Result<BlobExplainResponse, String> {
         PolicyVerdict::RequireDeclassification { rule_id, .. } => (false, rule_id),
         PolicyVerdict::Forbid { rule_id } => (false, rule_id),
     };
-    let stripped_hints = if target.starts_with("magnet:") {
-        match srx_collab::parse_magnet_v2_uri(target) {
+    let stripped_hints = if is_magnet {
+        match srx_collab::parse_magnet_v2_uri(trimmed) {
             Ok(parsed) => {
                 u32::try_from(parsed.trackers.len().saturating_add(parsed.webseeds.len()))
                     .unwrap_or(u32::MAX)
             }
             Err(e) => {
                 return Ok(BlobExplainResponse {
-                    target: sanitize_url_for_audit(target),
+                    target: sanitize_url_for_audit(trimmed),
                     egress_tier,
                     allowed: false,
                     reason: format!("invalid_magnet_v2: {e}"),
@@ -1134,10 +1203,10 @@ pub fn explain_offline(target: &str) -> Result<BlobExplainResponse, String> {
             }
         }
     } else {
-        u32::from(target.contains("tr="))
+        u32::from(lower.contains("tr="))
     };
     Ok(BlobExplainResponse {
-        target: sanitize_url_for_audit(target),
+        target: sanitize_url_for_audit(trimmed),
         egress_tier,
         allowed,
         reason,
@@ -1186,16 +1255,25 @@ pub fn checkout_cas_files_cow(
         now_ns()
     );
     let stage_dir = parent.join(stage_name);
-    fs::create_dir(&stage_dir).map_err(|e| SysError::Io(format!("create checkout stage: {e}")))?;
+    #[cfg(unix)]
+    let stage_create = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(&stage_dir)
+    };
+    #[cfg(not(unix))]
+    let stage_create = fs::create_dir(&stage_dir);
+    stage_create.map_err(|e| SysError::Io(format!("create checkout stage: {e}")))?;
 
     let result = (|| -> Result<usize, SysError> {
         let mut seen_rel = BTreeSet::new();
         for (rel_path, digest_hex) in files {
             let clean_rel = validate_torrent_rel_path(rel_path)
                 .map_err(|e| SysError::PathTraversal(e.to_string()))?;
-            if !seen_rel.insert(clean_rel.clone()) {
+            if !seen_rel.insert(clean_rel.to_ascii_lowercase()) {
                 return Err(SysError::PathTraversal(format!(
-                    "duplicate checkout relative path: {clean_rel}"
+                    "duplicate or case-colliding checkout relative path: {clean_rel}"
                 )));
             }
             if digest_hex.len() != 64
@@ -2356,6 +2434,9 @@ mod tests {
             let sym_dir = root.join("sym-dir");
             assert!(std::os::unix::fs::symlink(&real_dir, &sym_dir).is_ok());
             assert!(write_pointer_toml_file(&sym_dir.join("ptr.toml"), &manifest).is_err());
+            assert!(
+                write_pointer_toml_file(&sym_dir.join("nested/sub/ptr.toml"), &manifest).is_err()
+            );
         }
 
         let _ = fs::remove_dir_all(&root);
@@ -2422,5 +2503,87 @@ mod tests {
         assert!(
             merge_cli_webseed_hints(&mut req, &["https://cdn.example/a\n".to_owned()]).is_err()
         );
+    }
+
+    #[test]
+    fn blob_cli_rejects_tag_chars_smuggled_trackers_case_collisions_and_uppercase_schemes() {
+        let root_hex = "ab".repeat(32);
+        let uri = format!("magnet:?xt=urn:btmh:1220{root_hex}&dn=weights.bin&xl=81920");
+
+        for bad_tracker in [
+            "https://evil.example\\@good.example/ann",
+            "https://trk%2f.example/ann",
+            "https://:8080/ann",
+            "https://trk.example:0/ann",
+            "https://trk.example:notaport/ann",
+            "https://trk.example/ann\u{E0001}",
+            "https://trk.example/ann\u{FE0F}",
+            "https://[not-ipv6]:8080/ann",
+        ] {
+            assert!(
+                build_bt_fetch_request_from_magnet(
+                    &uri,
+                    &[],
+                    &[bad_tracker.to_owned()],
+                    false,
+                    false
+                )
+                .is_err(),
+                "expected invalid tracker refusal for {bad_tracker:?}"
+            );
+        }
+
+        assert!(
+            build_bt_fetch_request_from_magnet(
+                &uri,
+                &[],
+                &["https://[2001:db8::1]:8443/announce".to_owned()],
+                false,
+                false
+            )
+            .is_ok()
+        );
+
+        let upper_v1 = format!("MAGNET:?xt=urn:btih:{}", "cd".repeat(20));
+        let upper_resp = match explain_offline(&upper_v1) {
+            Ok(r) => r,
+            Err(e) => panic!("explain_offline uppercase magnet failed: {e}"),
+        };
+        assert!(!upper_resp.allowed);
+        assert!(upper_resp.reason.starts_with("invalid_magnet_v2:"));
+
+        let upper_http = match explain_offline("HTTP://mirror.example/model.gguf") {
+            Ok(r) => r,
+            Err(e) => panic!("explain_offline uppercase http failed: {e}"),
+        };
+        assert!(!upper_http.allowed);
+
+        assert!(explain_offline("").is_err());
+        assert!(explain_offline("https://mirror.example/a\u{E0001}").is_err());
+
+        let root = std::env::temp_dir().join(format!(
+            "srx-blob-case-test-{}-{}",
+            std::process::id(),
+            now_ns()
+        ));
+        let cas_dir = root.join("cas");
+        assert!(fs::create_dir_all(&cas_dir).is_ok());
+        let payload = b"case-collision-payload";
+        let digest = blake3::hash(payload).to_hex().to_string();
+        assert!(fs::write(cas_dir.join(&digest), payload).is_ok());
+
+        assert!(
+            checkout_cas_files_cow(
+                &cas_dir,
+                &[
+                    ("sub/Model.bin".to_owned(), digest.clone()),
+                    ("sub/model.bin".to_owned(), digest),
+                ],
+                &root.join("out")
+            )
+            .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
