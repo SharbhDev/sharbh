@@ -33,6 +33,7 @@ if [ "${SRX_SHELL_INTEGRATION:-1}" != "0" ] && [ -z "${TMUX:-}" ] && [ -z "${ZEL
   _srx_precmd() {
     local _srx_rc=$?
     printf '\033]133;D;%s\007\033]133;A\007' "$_srx_rc"
+    return "$_srx_rc"
   }
   _srx_preexec() {
     printf '\033]133;C\007'
@@ -49,6 +50,7 @@ if [ "${SRX_SHELL_INTEGRATION:-1}" != "0" ] && [ -z "${TMUX:-}" ] && [ -z "${ZEL
   _srx_prompt_cmd() {
     local _srx_rc=$?
     printf '\033]133;D;%s\007\033]133;A\007' "$_srx_rc"
+    return "$_srx_rc"
   }
   case "${PROMPT_COMMAND:-}" in
     *_srx_prompt_cmd*) ;;
@@ -79,5 +81,32 @@ if [ "${SRX_SHELL_INTEGRATION:-1}" != "0" ] && [ -z "${TMUX:-}" ] && [ -z "${ZEL
 fi
 "#
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ShellKind, generate_shell_init};
+
+    #[test]
+    fn zsh_and_bash_hooks_preserve_previous_exit_code() {
+        let zsh = generate_shell_init(ShellKind::Zsh);
+        assert!(zsh.contains("local _srx_rc=$?"));
+        assert!(zsh.contains("return \"$_srx_rc\""));
+
+        let bash = generate_shell_init(ShellKind::Bash);
+        assert!(bash.contains("local _srx_rc=$?"));
+        assert!(bash.contains("return \"$_srx_rc\""));
+    }
+
+    #[test]
+    fn shell_kind_parse_accepts_aliases_case_insensitively() {
+        assert_eq!(ShellKind::parse("ZSH"), Some(ShellKind::Zsh));
+        assert_eq!(ShellKind::parse("bash"), Some(ShellKind::Bash));
+        assert_eq!(ShellKind::parse("fish"), Some(ShellKind::Fish));
+        assert_eq!(ShellKind::parse("nu"), Some(ShellKind::Nushell));
+        assert_eq!(ShellKind::parse("nushell"), Some(ShellKind::Nushell));
+        assert_eq!(ShellKind::parse("posix"), Some(ShellKind::Sh));
+        assert_eq!(ShellKind::parse("cmd"), None);
     }
 }
