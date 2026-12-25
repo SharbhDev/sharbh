@@ -216,6 +216,15 @@ pub fn install_hooks(repo_root: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        let hooks_dir = repo_root.join(".githooks");
+        if let Ok(meta) = fs::symlink_metadata(&hooks_dir)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+        {
+            return Err(format!(
+                "Refusing symlink or non-directory hooks dir {}",
+                hooks_dir.display()
+            ));
+        }
         for name in HOOK_NAMES {
             let path = repo_root.join(".githooks").join(name);
             match fs::symlink_metadata(&path) {
@@ -236,17 +245,37 @@ pub fn install_hooks(repo_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn is_bidi_control(c: char) -> bool {
+fn is_invisible_or_bidi(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
 fn is_safe_staged_rel_path(rel: &str) -> bool {
     !rel.is_empty()
         && !rel.starts_with('-')
-        && !rel.chars().any(|c| c.is_control() || is_bidi_control(c))
+        && !rel.contains('\\')
+        && !rel
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_bidi(c))
+        && !rel
+            .split('/')
+            .any(|seg| seg.is_empty() || seg.ends_with('.') || seg.ends_with(' '))
         && Path::new(rel)
             .components()
             .all(|c| matches!(c, Component::Normal(_)))
@@ -457,9 +486,13 @@ fn validate_dco_message(text: &str) -> Result<(), String> {
         }
         if let Some(rest) = line.strip_prefix("Signed-off-by:") {
             let value = rest.trim();
-            if value.chars().any(|c| c.is_control() || is_bidi_control(c)) {
+            if value
+                .chars()
+                .any(|c| c.is_control() || is_invisible_or_bidi(c))
+            {
                 return Err(
-                    "Signed-off-by trailer contains control or Unicode BiDi characters.".to_owned(),
+                    "Signed-off-by trailer contains control or invisible Unicode characters."
+                        .to_owned(),
                 );
             }
             if let Some((name, email_part)) = value.rsplit_once('<')
@@ -467,7 +500,11 @@ fn validate_dco_message(text: &str) -> Result<(), String> {
             {
                 let name = name.trim();
                 let email = email.trim();
-                if !name.is_empty() && email.contains('@') && !email.contains(char::is_whitespace) {
+                if !name.is_empty()
+                    && !name.contains('<')
+                    && !name.contains('>')
+                    && is_valid_dco_email(email)
+                {
                     has_valid_sob = true;
                 }
             }
@@ -482,10 +519,37 @@ fn validate_dco_message(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn is_valid_dco_email(email: &str) -> bool {
+    if email.is_empty()
+        || email.contains(char::is_whitespace)
+        || email.contains('<')
+        || email.contains('>')
+    {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains("..")
+}
+
 fn commit_msg(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let Some(msg_path) = args.first() else {
         return Err("Missing commit message file path for commit-msg hook.".to_owned());
     };
+    if msg_path.is_empty()
+        || msg_path
+            .chars()
+            .any(|c| c == '\0' || c.is_control() || is_invisible_or_bidi(c))
+    {
+        return Err("Invalid commit message file path.".to_owned());
+    }
     let path = if Path::new(msg_path).is_absolute() {
         Path::new(msg_path).to_path_buf()
     } else {
@@ -678,5 +742,31 @@ mod tests {
                 journeys: true,
             }
         );
+    }
+
+    #[test]
+    fn dco_and_staged_path_reject_malformed_emails_invisibles_and_backslashes() {
+        for bad_dco in [
+            "feat: x\n\nSigned-off-by: Dev <@>\n",
+            "feat: x\n\nSigned-off-by: Dev <a@@b.com>\n",
+            "feat: x\n\nSigned-off-by: Dev <user@nodot>\n",
+            "feat: x\n\nSigned-off-by: Dev <user@.example.com>\n",
+            "feat: x\n\nSigned-off-by: \u{200B} <dev@example.com>\n",
+            "feat: x\n\nSigned-off-by: Dev <dev\u{E0001}@example.com>\n",
+        ] {
+            assert!(
+                validate_dco_message(bad_dco).is_err(),
+                "expected err for {bad_dco:?}"
+            );
+        }
+        assert!(super::is_safe_staged_rel_path("README.md"));
+        for bad_rel in [
+            "docs\\README.md",
+            "docs/README.md.",
+            "docs/README\u{200B}.md",
+            "docs/README\u{E0001}.md",
+        ] {
+            assert!(!super::is_safe_staged_rel_path(bad_rel));
+        }
     }
 }
