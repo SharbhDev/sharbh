@@ -7,13 +7,102 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Component, Path};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MAX_SVG_BYTES: usize = 64 * 1024;
 const SUMMARY_START: &str = "<!-- srx:journeys:start:summary -->";
 const SUMMARY_END: &str = "<!-- srx:journeys:end:summary -->";
 const DIAGRAMS_START: &str = "<!-- srx:journeys:start:diagrams -->";
 const DIAGRAMS_END: &str = "<!-- srx:journeys:end:diagrams -->";
+
+static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const UNIX_O_NOFOLLOW: i32 = 0x1_0000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x2_0000;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x0800;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn is_valid_hex_color(raw: &str) -> bool {
+    let Some(hex) = raw.strip_prefix('#') else {
+        return false;
+    };
+    matches!(hex.len(), 3 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn validate_parent_ancestors_not_symlink(parent: &Path) -> Result<(), String> {
+    let mut cur = Some(parent);
+    while let Some(ancestor) = cur {
+        if ancestor.as_os_str().is_empty() || ancestor == Path::new(".") {
+            break;
+        }
+        #[cfg(target_os = "macos")]
+        let skip_os_symlink = matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc"));
+        #[cfg(not(target_os = "macos"))]
+        let skip_os_symlink = false;
+        if !skip_os_symlink
+            && let Ok(meta) = fs::symlink_metadata(ancestor)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+        {
+            return Err(format!(
+                "Refusing symlink or non-directory ancestor: {}",
+                ancestor.display()
+            ));
+        }
+        cur = ancestor.parent();
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct Palette {
@@ -50,9 +139,15 @@ impl Palette {
             }
         }
         let get = |key: &str| -> Result<String, String> {
-            hex.get(key)
-                .cloned()
-                .ok_or_else(|| format!("Missing '{key}' under [anchors.hex] in brand/tokens.toml."))
+            let val = hex.get(key).cloned().ok_or_else(|| {
+                format!("Missing '{key}' under [anchors.hex] in brand/tokens.toml.")
+            })?;
+            if !is_valid_hex_color(&val) {
+                return Err(format!(
+                    "Invalid hex color '{val}' for '{key}' in brand/tokens.toml."
+                ));
+            }
+            Ok(val)
         };
         Ok(Self {
             bg: get("deep-void-dark")?,
@@ -101,7 +196,9 @@ fn mermaid_label(s: &str) -> String {
 pub fn render_contracts_json(repo: &JourneysRepo) -> String {
     let mut out = String::from("{\n  \"schema_version\": 1,\n  \"surfaces\": {\n");
     for (si, (sname, sf)) in repo.screen_files.iter().enumerate() {
-        let _ = writeln!(out, "    \"{}\": {{", sname);
+        out.push_str("    ");
+        json_escape_str(sname, &mut out);
+        out.push_str(": {\n");
         let _ = writeln!(
             out,
             "      \"canvas_width\": {},\n      \"canvas_height\": {},\n      \"screens\": [",
@@ -262,6 +359,28 @@ pub fn render_surface_svg(
     pal: &Palette,
     wired_screens: &BTreeMap<String, bool>,
 ) -> Result<String, String> {
+    if sf.canvas_width <= 0 || sf.canvas_height <= 0 {
+        return Err(format!(
+            "Surface '{}' canvas dimensions must be positive (got {}x{}).",
+            sf.surface, sf.canvas_width, sf.canvas_height
+        ));
+    }
+    for (name, color) in [
+        ("bg", &pal.bg),
+        ("panel", &pal.panel),
+        ("elevated", &pal.elevated),
+        ("border", &pal.border),
+        ("fg", &pal.fg),
+        ("muted", &pal.muted),
+        ("accent", &pal.accent),
+        ("warn", &pal.warn),
+        ("ok", &pal.ok),
+        ("danger", &pal.danger),
+    ] {
+        if !is_valid_hex_color(color) {
+            return Err(format!("Invalid SVG palette color '{color}' for '{name}'."));
+        }
+    }
     let cols = 2i64;
     let card_w = 560i64;
     let card_h = 340i64;
@@ -547,14 +666,22 @@ pub fn replace_marker_block(
     let s_idx = doc
         .find(start)
         .ok_or_else(|| format!("Missing sync marker '{start}'."))?;
+    if doc[s_idx + start.len()..].contains(start) {
+        return Err(format!("Duplicate sync marker '{start}'."));
+    }
     let e_idx = doc
         .find(end)
         .ok_or_else(|| format!("Missing sync marker '{end}'."))?;
+    if doc[e_idx + end.len()..].contains(end) {
+        return Err(format!("Duplicate sync marker '{end}'."));
+    }
     if e_idx <= s_idx {
         return Err(format!("Marker '{end}' appears before '{start}'."));
     }
     let after_end = e_idx + end.len();
-    let tail_start = if doc.as_bytes().get(after_end) == Some(&b'\n') {
+    let tail_start = if doc.as_bytes().get(after_end..after_end + 2) == Some(b"\r\n") {
+        after_end + 2
+    } else if doc.as_bytes().get(after_end) == Some(&b'\n') {
         after_end + 1
     } else {
         after_end
@@ -610,24 +737,158 @@ pub fn expected_outputs(
 }
 
 pub fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
+    if path.as_os_str().is_empty() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!(
+            "Refusing empty or parent-traversing output path: {}",
+            path.display()
+        ));
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .map_err(|e| format!("Cannot create temp file {}: {e}", tmp.display()))?;
-    f.write_all(content.as_bytes())
-        .map_err(|e| format!("Cannot write {}: {e}", tmp.display()))?;
-    f.sync_all()
-        .map_err(|e| format!("Cannot sync {}: {e}", tmp.display()))?;
-    drop(f);
-    fs::rename(&tmp, path).map_err(|e| format!("Cannot replace {}: {e}", path.display()))?;
-    Ok(())
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(format!(
+            "Refusing to overwrite symlink or non-regular file: {}",
+            path.display()
+        ));
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    validate_parent_ancestors_not_symlink(parent)?;
+    fs::create_dir_all(parent).map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
+    validate_parent_ancestors_not_symlink(parent)?;
+    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("Output path missing UTF-8 file name: {}", path.display()))?;
+    let tmp = parent.join(format!(".{fname}.tmp.{}.{seq}", std::process::id()));
+    let write_res = (|| -> Result<(), String> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+        }
+        let mut f = opts
+            .open(&tmp)
+            .map_err(|e| format!("Cannot create temp file {}: {e}", tmp.display()))?;
+        f.write_all(content.as_bytes())
+            .map_err(|e| format!("Cannot write {}: {e}", tmp.display()))?;
+        f.sync_all()
+            .map_err(|e| format!("Cannot sync {}: {e}", tmp.display()))?;
+        drop(f);
+        if let Ok(meta) = fs::symlink_metadata(path)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+        {
+            return Err(format!(
+                "Output target changed to symlink or non-regular file: {}",
+                path.display()
+            ));
+        }
+        fs::rename(&tmp, path).map_err(|e| format!("Cannot replace {}: {e}", path.display()))?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_res
 }
 
 #[allow(dead_code)]
 fn _keep_flow_ref(_: &JourneyFlow) {}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Palette, is_valid_hex_color, render_surface_svg, replace_marker_block, write_atomic,
+    };
+    use crate::journeys::schema::ScreenFile;
+    use std::collections::BTreeMap;
+    use std::fs;
+
+    fn sample_palette() -> Palette {
+        Palette {
+            bg: "#0b0d10".to_owned(),
+            panel: "#141820".to_owned(),
+            elevated: "#1b212c".to_owned(),
+            border: "#2a3342".to_owned(),
+            fg: "#e6edf3".to_owned(),
+            muted: "#8b949e".to_owned(),
+            accent: "#58a6ff".to_owned(),
+            warn: "#d29922".to_owned(),
+            ok: "#3fb950".to_owned(),
+            danger: "#f85149".to_owned(),
+        }
+    }
+
+    #[test]
+    fn render_guards_reject_zero_canvas_bad_palette_and_duplicate_markers() {
+        assert!(is_valid_hex_color("#fff"));
+        assert!(is_valid_hex_color("#0b0d10"));
+        assert!(is_valid_hex_color("#0b0d10ff"));
+        assert!(!is_valid_hex_color("red"));
+        assert!(!is_valid_hex_color("#123456\" onload=\"alert(1)"));
+
+        let sf = ScreenFile {
+            surface: "cli".to_owned(),
+            canvas_width: 0,
+            canvas_height: 800,
+            screens: Vec::new(),
+        };
+        assert!(render_surface_svg(&sf, &sample_palette(), &BTreeMap::new()).is_err());
+
+        let mut bad_pal = sample_palette();
+        bad_pal.bg = "#000\"/><script>".to_owned();
+        let ok_sf = ScreenFile {
+            surface: "cli".to_owned(),
+            canvas_width: 1200,
+            canvas_height: 800,
+            screens: Vec::new(),
+        };
+        assert!(render_surface_svg(&ok_sf, &bad_pal, &BTreeMap::new()).is_err());
+
+        assert!(
+            replace_marker_block(
+                "<!-- S -->a<!-- S -->b<!-- E -->",
+                "<!-- S -->",
+                "<!-- E -->",
+                "X\n"
+            )
+            .is_err()
+        );
+        assert_eq!(
+            replace_marker_block(
+                "head\r\n<!-- S -->old<!-- E -->\r\ntail",
+                "<!-- S -->",
+                "<!-- E -->",
+                "NEW\n"
+            ),
+            Ok("head\r\nNEW\ntail".to_owned())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_rejects_symlink_target_and_symlink_ancestor() {
+        let root = std::env::temp_dir().join(format!("srx-journeys-render-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let real = root.join("real");
+        let sym = root.join("sym");
+        assert!(fs::create_dir_all(&real).is_ok());
+        assert!(std::os::unix::fs::symlink(&real, &sym).is_ok());
+
+        assert!(write_atomic(&sym.join("nested/out.svg"), "x").is_err());
+
+        let target = real.join("target.svg");
+        let link = real.join("link.svg");
+        assert!(fs::write(&target, "orig").is_ok());
+        assert!(std::os::unix::fs::symlink(&target, &link).is_ok());
+        assert!(write_atomic(&link, "evil").is_err());
+        assert_eq!(fs::read_to_string(&target).ok().as_deref(), Some("orig"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
