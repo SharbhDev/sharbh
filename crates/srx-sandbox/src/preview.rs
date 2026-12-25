@@ -13,6 +13,15 @@ pub const PREVIEW_COOKIE_NAME: &str = "__Host-srx_preview";
 /// Maximum concurrent active routes retained in [`LoopbackPreviewProxy`].
 pub const MAX_PREVIEW_ROUTES: usize = 256;
 
+fn is_invalid_route_ident(raw: &str) -> bool {
+    raw.is_empty()
+        || raw.len() > 128
+        || raw.trim() != raw
+        || raw
+            .chars()
+            .any(|ch| is_bidi_or_invisible_control(ch) || ch.is_whitespace() || ch == ':')
+}
+
 /// Thread-safe in-memory route table enforcing flat `.localhost` hosts and lease TTLs.
 pub struct LoopbackPreviewProxy {
     routes: Mutex<BTreeMap<String, RegisteredRoute>>,
@@ -183,20 +192,7 @@ impl LoopbackPreviewProxy {
 
 impl PreviewProxy for LoopbackPreviewProxy {
     fn register_route(&self, route: &PreviewRoute, now_ns: i64) -> Result<(), SandboxError> {
-        if route.branch_slug.is_empty()
-            || route.branch_slug.len() > 128
-            || route.branch_slug != route.branch_slug.trim()
-            || route
-                .branch_slug
-                .chars()
-                .any(|c| c.is_whitespace() || is_bidi_or_invisible_control(c))
-            || route.worktree_id.is_empty()
-            || route.worktree_id.len() > 128
-            || route.worktree_id != route.worktree_id.trim()
-            || route
-                .worktree_id
-                .chars()
-                .any(|c| c.is_whitespace() || is_bidi_or_invisible_control(c))
+        if is_invalid_route_ident(&route.branch_slug) || is_invalid_route_ident(&route.worktree_id)
         {
             return Err(SandboxError::PolicyDenied(
                 "invalid preview route branch_slug or worktree_id".to_owned(),
@@ -303,5 +299,58 @@ impl PreviewProxy for LoopbackPreviewProxy {
             .filter(|e| e.route.expires_ns > now_ns)
             .map(|e| e.route.clone())
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_loopback_host_avoids_delimiter_collisions_and_trailing_hyphens() {
+        let Ok(proxy) = LoopbackPreviewProxy::try_new() else {
+            panic!("try_new failed");
+        };
+        let fwd = [7u8; 16];
+        let h1 = proxy.format_loopback_host("a:b", "c", &fwd);
+        let h2 = proxy.format_loopback_host("a", "b:c", &fwd);
+        assert_ne!(h1, h2);
+        assert!(LoopbackPreviewProxy::is_valid_flat_localhost(&h1));
+        assert!(LoopbackPreviewProxy::is_valid_flat_localhost(&h2));
+
+        let slug = format!("{}-tail", "a".repeat(49));
+        let h3 = proxy.format_loopback_host(&slug, "wt-1", &fwd);
+        assert!(LoopbackPreviewProxy::is_valid_flat_localhost(&h3));
+        assert!(!h3.contains("--"));
+    }
+
+    #[test]
+    fn register_route_rejects_whitespace_colon_and_unicode_tag_identifiers() {
+        let Ok(proxy) = LoopbackPreviewProxy::try_new() else {
+            panic!("try_new failed");
+        };
+        let fwd = [9u8; 16];
+        let host = proxy.format_loopback_host("feat", "wt-1", &fwd);
+        for bad in [" feat", "feat ", "fe at", "a:b", "feat\u{E0041}"] {
+            let r_slug = PreviewRoute {
+                branch_slug: bad.to_owned(),
+                worktree_id: "wt-1".to_owned(),
+                leased_port: 4100,
+                loopback_host: host.clone(),
+                forward_uuid: fwd,
+                expires_ns: 2_000,
+            };
+            assert!(proxy.register_route(&r_slug, 1_000).is_err());
+
+            let r_wt = PreviewRoute {
+                branch_slug: "feat".to_owned(),
+                worktree_id: bad.to_owned(),
+                leased_port: 4100,
+                loopback_host: host.clone(),
+                forward_uuid: fwd,
+                expires_ns: 2_000,
+            };
+            assert!(proxy.register_route(&r_wt, 1_000).is_err());
+        }
     }
 }
