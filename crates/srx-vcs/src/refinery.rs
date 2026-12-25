@@ -23,6 +23,19 @@ const MAX_TASTE_EVENTS: usize = 4_096;
 const MAX_TASTE_HUNK_BYTES: usize = 16 * 1024;
 const MAX_TASTE_META_BYTES: usize = 1024;
 
+fn is_forbidden_refinery_char(c: char) -> bool {
+    c.is_control()
+        || is_bidi_override(c)
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 /// Result of speculative `git merge-tree --write-tree` batch verification.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MergeTreeOutcome {
@@ -380,9 +393,10 @@ impl RefineryQueue for LocalRefineryQueue {
             ));
         }
         for lane in &item.required_lanes {
-            if lane.is_empty()
+            if lane.trim().is_empty()
+                || lane != lane.trim()
                 || lane.len() > MAX_REFINERY_LANE_BYTES
-                || lane.chars().any(|c| c.is_control() || is_bidi_override(c))
+                || lane.chars().any(is_forbidden_refinery_char)
             {
                 return Err(VcsError::Io(
                     "refinery item contains invalid verification lane".to_owned(),
@@ -575,7 +589,8 @@ impl InMemoryTasteDiffFeed {
 
 impl TasteDiffFeed for InMemoryTasteDiffFeed {
     fn append(&self, event: &TasteDiffEvent) -> Result<(), VcsError> {
-        if event.event_id.is_empty()
+        if event.event_id.trim().is_empty()
+            || event.event_id != event.event_id.trim()
             || event.event_id.len() > MAX_TASTE_META_BYTES
             || event.repo_id.len() > MAX_TASTE_META_BYTES
             || event.file_path.len() > MAX_TASTE_META_BYTES
@@ -598,9 +613,10 @@ impl TasteDiffFeed for InMemoryTasteDiffFeed {
             event.file_path.as_str(),
             event.reason_code.as_deref().unwrap_or(""),
         ] {
-            if meta.chars().any(|c| c.is_control() || is_bidi_override(c)) {
+            if meta.chars().any(is_forbidden_refinery_char) {
                 return Err(VcsError::Io(
-                    "taste diff metadata contains control or bidi character".to_owned(),
+                    "taste diff metadata contains forbidden control or invisible character"
+                        .to_owned(),
                 ));
             }
         }
@@ -755,4 +771,59 @@ fn fingerprint_taste_event(ev: &TasteDiffEvent) -> [u8; 32] {
     }
     h.update(&ev.decided_ns.to_le_bytes());
     *h.finalize().as_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AuthorKind, DiffDecision};
+    use srx_proto::{ChangeId, RepoHashAlgo};
+
+    #[test]
+    fn refinery_and_taste_feed_reject_unicode_tags_invisibles_and_padded_ids() {
+        let q = LocalRefineryQueue::new();
+        let Some(oid) = Oid::from_slice(RepoHashAlgo::Sha1, &[3; 20]) else {
+            panic!("valid sha1 oid");
+        };
+        for bad_lane in [" Lane0", "Lane0 ", "   ", "Lane\u{200B}0", "Lane\u{E0041}"] {
+            let res = q.enqueue(RefineryItem {
+                queue_id: 0,
+                idempotency_key: IdempotencyKey([9; 16]),
+                change_id: ChangeId([9; 16]),
+                head_oid: oid,
+                target_branch: "main".to_owned(),
+                required_lanes: vec![bad_lane.to_owned()],
+                state: RefineryState::Queued,
+            });
+            assert!(
+                res.is_err(),
+                "expected invalid lane rejection: {bad_lane:?}"
+            );
+        }
+
+        let feed = InMemoryTasteDiffFeed::new();
+        for (ev_id, path) in [
+            (" ev-1", "src/lib.rs"),
+            ("ev-1 ", "src/lib.rs"),
+            ("   ", "src/lib.rs"),
+            ("ev-\u{E0041}", "src/lib.rs"),
+            ("ev-2", "src/\u{200B}lib.rs"),
+        ] {
+            let res = feed.append(&TasteDiffEvent {
+                event_id: ev_id.to_owned(),
+                change_id: ChangeId([1; 16]),
+                repo_id: "sharbh".to_owned(),
+                decision: DiffDecision::Accepted,
+                file_path: path.to_owned(),
+                unified_hunk: "+ok".to_owned(),
+                reason_code: None,
+                reviewer_kind: AuthorKind::Human,
+                decided_ns: 1,
+            });
+            assert!(
+                res.is_err(),
+                "expected taste event rejection: {ev_id:?} / {path:?}"
+            );
+        }
+    }
 }
