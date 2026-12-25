@@ -135,11 +135,20 @@ struct RawIncidentAlert {
 fn is_invisible_or_bidi(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -216,6 +225,10 @@ fn validate_confined_uri(
         || lower.contains("%2f")
         || lower.contains("%5c")
         || lower.contains("%00")
+        || lower.contains("%252e")
+        || lower.contains("%252f")
+        || lower.contains("%255c")
+        || lower.contains("%2500")
     {
         return Err(VerifyError::SandboxViolation(format!(
             "sarif artifact URI contains encoded traversal or separator: {uri}"
@@ -358,6 +371,11 @@ fn parse_location(
             end_line,
         });
     }
+    if reg.end_line == Some(0) {
+        return Err(VerifyError::InvalidInput(
+            "sarif region endLine must be >= 1".to_owned(),
+        ));
+    }
     Ok(FindingLocation::FileOnly)
 }
 
@@ -422,7 +440,10 @@ pub fn ingest_sarif_bytes(
                 .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| VerifyError::InvalidInput("sarif result missing ruleId".to_owned()))?
                 .to_owned();
-            if rule_id.len() > MAX_SARIF_RULE_ID_BYTES || has_unsafe_text_char(&rule_id, false) {
+            if rule_id.len() > MAX_SARIF_RULE_ID_BYTES
+                || rule_id.trim() != rule_id
+                || has_unsafe_text_char(&rule_id, false)
+            {
                 return Err(VerifyError::InvalidInput(
                     "sarif ruleId invalid length or control/BiDi character".to_owned(),
                 ));
@@ -444,7 +465,8 @@ pub fn ingest_sarif_bytes(
                     ));
                 }
                 for (k, v) in map {
-                    if k.len() > MAX_SARIF_PARTIAL_FP_BYTES
+                    if k.is_empty()
+                        || k.len() > MAX_SARIF_PARTIAL_FP_BYTES
                         || v.len() > MAX_SARIF_PARTIAL_FP_BYTES
                         || has_unsafe_text_char(k, false)
                         || has_unsafe_text_char(v, false)
@@ -574,4 +596,76 @@ pub fn ingest_incident_alert(raw_json: &[u8]) -> Result<IncidentAlert, VerifyErr
         trust_rank: TrustRank::UntrustedExternal,
         redaction_count,
     })
+}
+
+#[cfg(test)]
+mod sarif_hardening_tests {
+    use super::*;
+
+    fn test_confined_root(tag: &str) -> (std::path::PathBuf, ConfinedDir) {
+        let dir =
+            std::env::temp_dir().join(format!("srx_sarif_hardening_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let root = match ConfinedDir::open(&dir) {
+            Ok(r) => r,
+            Err(e) => panic!("open confined dir: {e}"),
+        };
+        (dir, root)
+    }
+
+    #[test]
+    fn rejects_double_encoded_uri_and_unicode_tags() {
+        let (dir, root) = test_confined_root("uri");
+        assert!(validate_confined_uri("src/%252e%252e/etc/passwd", &root).is_err());
+        assert!(validate_confined_uri("src/%252fsecret.rs", &root).is_err());
+        assert!(validate_confined_uri("src/%255csecret.rs", &root).is_err());
+        assert!(validate_confined_uri("src/%2500.rs", &root).is_err());
+        assert!(validate_confined_uri("src/a\u{E0001}b.rs", &root).is_err());
+        assert!(validate_confined_uri("src/a\u{00AD}b.rs", &root).is_err());
+        assert!(validate_confined_uri("src/a\u{2060}b.rs", &root).is_err());
+        assert!(validate_confined_uri("src/main.rs", &root).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_zero_end_line_without_start_line_and_untrimmed_rule_or_empty_fp_key() {
+        let reg = RawSarifRegion {
+            start_line: None,
+            end_line: Some(0),
+            byte_offset: None,
+            byte_length: None,
+        };
+        assert!(parse_location(Some(&reg), false, "src/lib.rs").is_err());
+
+        let (dir, root) = test_confined_root("fields");
+        let untrimmed_rule = br#"{
+            "version": "2.1.0",
+            "runs": [{
+                "results": [{
+                    "ruleId": " SRX001 ",
+                    "message": { "text": "ok" },
+                    "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "src/lib.rs" } } }]
+                }]
+            }]
+        }"#;
+        assert!(ingest_sarif_bytes(untrimmed_rule, &root, false).is_err());
+
+        let empty_fp_key = br#"{
+            "version": "2.1.0",
+            "runs": [{
+                "results": [{
+                    "ruleId": "SRX001",
+                    "partialFingerprints": { "": "abc" },
+                    "message": { "text": "ok" },
+                    "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "src/lib.rs" } } }]
+                }]
+            }]
+        }"#;
+        assert!(ingest_sarif_bytes(empty_fp_key, &root, false).is_err());
+
+        let tag_in_msg = br#"{"version":"2.1.0","runs":[{"results":[{"ruleId":"SRX001","message":{"text":"token ghp\u00AD_secret"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/lib.rs"}}}]}]}]}"#;
+        assert!(ingest_sarif_bytes(tag_in_msg, &root, false).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
