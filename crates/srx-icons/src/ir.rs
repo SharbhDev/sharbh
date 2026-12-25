@@ -495,11 +495,14 @@ pub fn validate_bytecode(bytecode: &[u8]) -> Result<usize, IrError> {
         let cmd = item?;
         count += 1;
         match cmd {
-            VectorCmd::StyleStroke | VectorCmd::StyleFillCw | VectorCmd::StyleFillCcw => {}
+            VectorCmd::StyleStroke | VectorCmd::StyleFillCw | VectorCmd::StyleFillCcw => {
+                has_move = false;
+            }
             VectorCmd::StyleStrokeDashed { dash_q, gap_q } => {
                 if dash_q == 0 || gap_q == 0 {
                     return Err(IrError::InvalidRadius);
                 }
+                has_move = false;
             }
             VectorCmd::MoveTo { x, y } => {
                 check_endpoint(x)?;
@@ -565,6 +568,7 @@ pub fn validate_bytecode(bytecode: &[u8]) -> Result<usize, IrError> {
                 if !r.is_finite() || r <= 0.0 {
                     return Err(IrError::InvalidRadius);
                 }
+                has_move = false;
                 drawables += 1;
             }
             VectorCmd::RoundedRect { x, y, w, h, rx } => {
@@ -575,11 +579,13 @@ pub fn validate_bytecode(bytecode: &[u8]) -> Result<usize, IrError> {
                 if !w.is_finite() || !h.is_finite() || !rx.is_finite() || w <= 0.0 || h <= 0.0 {
                     return Err(IrError::InvalidRadius);
                 }
+                has_move = false;
                 drawables += 1;
             }
             VectorCmd::Dot { cx, cy } => {
                 check_endpoint(cx)?;
                 check_endpoint(cy)?;
+                has_move = false;
                 drawables += 1;
             }
             VectorCmd::Ellipse { cx, cy, rx, ry } => {
@@ -588,6 +594,7 @@ pub fn validate_bytecode(bytecode: &[u8]) -> Result<usize, IrError> {
                 if !rx.is_finite() || !ry.is_finite() || rx <= 0.0 || ry <= 0.0 {
                     return Err(IrError::InvalidRadius);
                 }
+                has_move = false;
                 drawables += 1;
             }
         }
@@ -1552,4 +1559,63 @@ pub fn render_android_vector_drawable(
     push_vd_path(&mut out, &mut path_buf, paint, style, &mut path_closed, sw);
     out.push_str("</vector>");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_bytecode_requires_move_after_style_or_shape_flush() {
+        let after_style = [
+            OP_MOVE_TO,
+            q(4),
+            q(4),
+            OP_LINE_TO,
+            q(20),
+            q(4),
+            OP_STYLE_FILL_CW,
+            OP_LINE_TO,
+            q(20),
+            q(20),
+        ];
+        assert_eq!(
+            validate_bytecode(&after_style),
+            Err(IrError::PathCommandWithoutMove)
+        );
+
+        let after_circle = [
+            OP_MOVE_TO,
+            q(4),
+            q(4),
+            OP_LINE_TO,
+            q(20),
+            q(4),
+            OP_CIRCLE,
+            q(12),
+            q(12),
+            ql(4, 0),
+            OP_LINE_TO,
+            q(20),
+            q(20),
+        ];
+        assert_eq!(
+            validate_bytecode(&after_circle),
+            Err(IrError::PathCommandWithoutMove)
+        );
+
+        let valid_after_shape = [
+            OP_CIRCLE,
+            q(12),
+            q(12),
+            ql(4, 0),
+            OP_MOVE_TO,
+            q(4),
+            q(20),
+            OP_LINE_TO,
+            q(20),
+            q(20),
+        ];
+        assert_eq!(validate_bytecode(&valid_after_shape), Ok(3));
+    }
 }
