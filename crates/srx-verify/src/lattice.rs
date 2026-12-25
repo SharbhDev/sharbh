@@ -76,9 +76,23 @@ pub fn compute_disposition(reports: &[VerifyReport]) -> Disposition {
             report.assurance_rank,
         );
 
+        let derived = report.envelope.status.to_verdict();
+        let tree_mutated = report.envelope.pre_tree_sha384 != report.envelope.post_tree_sha384
+            || matches!(
+                report.envelope.verdict,
+                Verdict::Unknown {
+                    reason: UnknownReason::TreeMutated
+                }
+            )
+            || matches!(
+                derived,
+                Verdict::Unknown {
+                    reason: UnknownReason::TreeMutated
+                }
+            );
+
         let effective = match report.envelope.bucket {
             Bucket::Deterministic => {
-                let derived = report.envelope.status.to_verdict();
                 if matches!(report.envelope.verdict, Verdict::Fail)
                     || matches!(derived, Verdict::Fail)
                     || matches!(
@@ -93,7 +107,8 @@ pub fn compute_disposition(reports: &[VerifyReport]) -> Disposition {
                             reason: UnknownReason::DetectorInert | UnknownReason::TreeMutated
                         }
                     )
-                    || report.envelope.pre_tree_sha384 != report.envelope.post_tree_sha384
+                    || tree_mutated
+                    || !report.envelope.read_only_verified
                     || report.disposition == Disposition::Block
                 {
                     Disposition::Block
@@ -106,8 +121,11 @@ pub fn compute_disposition(reports: &[VerifyReport]) -> Disposition {
             }
             Bucket::NonDeterministic => {
                 let _ = capped_rank;
-                if report.disposition == Disposition::Block
+                if tree_mutated {
+                    Disposition::Block
+                } else if report.disposition == Disposition::Block
                     || !report.envelope.is_pass()
+                    || !report.envelope.read_only_verified
                     || report.disposition == Disposition::Hold
                 {
                     Disposition::Hold
@@ -131,6 +149,9 @@ pub fn compute_disposition(reports: &[VerifyReport]) -> Disposition {
 
 /// Returns true only when `next` satisfies epistemic override rules over `prior`.
 pub fn verify_override_allowed(prior: &VerificationEnvelope, next: &VerificationEnvelope) -> bool {
+    if !next.read_only_verified || next.pre_tree_sha384 != next.post_tree_sha384 {
+        return false;
+    }
     let mut norm_prior = prior.clone();
     norm_prior.verdict = prior.status.to_verdict();
     norm_prior.tier =
@@ -145,4 +166,81 @@ pub fn verify_override_allowed(prior: &VerificationEnvelope, next: &Verification
         return false;
     }
     norm_next.may_override(&norm_prior)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CacheKey, FailureAttribution};
+    use srx_proto::{
+        ChangeId, ContentDigest, Oid, ProtoVersion, RepoHashAlgo, Sha384Digest, VerifyLane,
+    };
+    use std::collections::BTreeMap;
+
+    fn sample_report(bucket: Bucket, read_only_verified: bool) -> VerifyReport {
+        VerifyReport {
+            envelope: VerificationEnvelope {
+                schema_version: ProtoVersion::CURRENT,
+                envelope_id: [1u8; 16],
+                change_id: ChangeId([2u8; 16]),
+                tree_oid: Oid {
+                    algo: RepoHashAlgo::Sha256,
+                    bytes: [3u8; 32],
+                },
+                pre_tree_sha384: Sha384Digest([4u8; 48]),
+                post_tree_sha384: Sha384Digest([4u8; 48]),
+                bucket,
+                tier: EvidenceTier::BoundedProof,
+                status: VerificationStatus::Verified,
+                verdict: Verdict::Pass,
+                verifier_id: "test".to_owned(),
+                tool_version: "1.0.0".to_owned(),
+                eval_utc: "2026-12-25T00:00:00Z".to_owned(),
+                duration_ms: 1,
+                evidence_digest: ContentDigest([5u8; 32]),
+                read_only_verified,
+                summary: "ok".to_owned(),
+            },
+            lane: VerifyLane::Lane0,
+            assurance_rank: AssuranceRank::DeterministicProof,
+            disposition: Disposition::Ship,
+            attribution: FailureAttribution::NotApplicable,
+            cache_key: CacheKey {
+                tree_sha384: Sha384Digest([4u8; 48]),
+                tool_id: "test".to_owned(),
+                tool_version: "1.0.0".to_owned(),
+                rule_pack_sha256: [6u8; 32],
+                lane_config_sha256: [7u8; 32],
+            },
+            recorded_ns: 0,
+            replay_tokens: Vec::new(),
+            findings: Vec::new(),
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn unverified_read_only_and_tree_mutation_block_disposition_and_override() {
+        let det_unverified = sample_report(Bucket::Deterministic, false);
+        assert_eq!(compute_disposition(&[det_unverified]), Disposition::Block);
+
+        let det_ok = sample_report(Bucket::Deterministic, true);
+        let mut nd_mutated = sample_report(Bucket::NonDeterministic, true);
+        nd_mutated.envelope.post_tree_sha384 = Sha384Digest([9u8; 48]);
+        assert_eq!(
+            compute_disposition(&[det_ok.clone(), nd_mutated]),
+            Disposition::Block
+        );
+
+        let mut prior = det_ok.envelope.clone();
+        prior.tier = EvidenceTier::Heuristic;
+        let mut next = det_ok.envelope;
+        next.tier = EvidenceTier::FormalProof;
+        next.read_only_verified = false;
+        assert!(!verify_override_allowed(&prior, &next));
+
+        next.read_only_verified = true;
+        next.post_tree_sha384 = Sha384Digest([9u8; 48]);
+        assert!(!verify_override_allowed(&prior, &next));
+    }
 }
