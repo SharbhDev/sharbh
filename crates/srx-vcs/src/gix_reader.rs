@@ -230,7 +230,14 @@ impl VcsReader for GixVcsReader {
         } else {
             self.runner.clone()
         };
-        runner.run(&self.repo_root, &["cat-file", "blob", &hex], &[])
+        let out = runner.run(&self.repo_root, &["cat-file", "blob", &hex], &[])?;
+        if out.len() > max_bytes {
+            return Err(VcsError::Io(format!(
+                "blob length {} exceeds limit {max_bytes}",
+                out.len()
+            )));
+        }
+        Ok(out)
     }
 
     fn diff_trees(&self, base: &Oid, head: &Oid) -> Result<Vec<u8>, VcsError> {
@@ -253,6 +260,7 @@ impl VcsReader for GixVcsReader {
     }
 
     fn blame_ai(&self, path: &str, commit: &Oid) -> Result<Vec<AiBlameSpan>, VcsError> {
+        validate_blame_rel_path(path)?;
         self.check_oid_algo(commit)?;
         let Some(store) = &self.blame_store else {
             return Ok(Vec::new());
@@ -321,11 +329,7 @@ pub(crate) fn probe_repo_algo(
         });
     }
     let fmt = String::from_utf8_lossy(&stdout);
-    if fmt.trim().eq_ignore_ascii_case("sha256") {
-        Ok(RepoHashAlgo::Sha256)
-    } else {
-        Ok(RepoHashAlgo::Sha1)
-    }
+    parse_repo_algo_label(fmt.trim())
 }
 
 pub(crate) fn probe_ref_backend(
@@ -346,9 +350,115 @@ pub(crate) fn probe_ref_backend(
         });
     }
     let fmt = String::from_utf8_lossy(&stdout);
-    if fmt.trim().eq_ignore_ascii_case("reftable") {
-        Ok(RefBackend::Reftable)
+    parse_ref_backend_label(fmt.trim())
+}
+
+fn parse_repo_algo_label(label: &str) -> Result<RepoHashAlgo, VcsError> {
+    if label.eq_ignore_ascii_case("sha256") {
+        Ok(RepoHashAlgo::Sha256)
+    } else if label.eq_ignore_ascii_case("sha1") {
+        Ok(RepoHashAlgo::Sha1)
     } else {
+        Err(VcsError::Io(format!(
+            "unsupported git object format '{label}'"
+        )))
+    }
+}
+
+fn parse_ref_backend_label(label: &str) -> Result<RefBackend, VcsError> {
+    if label.eq_ignore_ascii_case("reftable") {
+        Ok(RefBackend::Reftable)
+    } else if label.eq_ignore_ascii_case("files") {
         Ok(RefBackend::Files)
+    } else {
+        Err(VcsError::Io(format!(
+            "unsupported git ref backend '{label}'"
+        )))
+    }
+}
+
+const fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn validate_blame_rel_path(path: &str) -> Result<(), VcsError> {
+    if path.is_empty()
+        || path.len() > 1_024
+        || path.starts_with('/')
+        || path.starts_with('\\')
+        || path.starts_with('-')
+        || path.contains('\\')
+        || path
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+        || path
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(VcsError::Io(
+            "invalid repository-relative blame path".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_parsers_fail_closed_on_unknown_formats() {
+        assert_eq!(parse_repo_algo_label("sha1").ok(), Some(RepoHashAlgo::Sha1));
+        assert_eq!(
+            parse_repo_algo_label("sha256").ok(),
+            Some(RepoHashAlgo::Sha256)
+        );
+        assert!(parse_repo_algo_label("sha512").is_err());
+        assert!(parse_repo_algo_label("").is_err());
+
+        assert_eq!(
+            parse_ref_backend_label("files").ok(),
+            Some(RefBackend::Files)
+        );
+        assert_eq!(
+            parse_ref_backend_label("reftable").ok(),
+            Some(RefBackend::Reftable)
+        );
+        assert!(parse_ref_backend_label("packed").is_err());
+        assert!(parse_ref_backend_label("").is_err());
+    }
+
+    #[test]
+    fn blame_path_validation_rejects_traversal_abs_dash_controls_and_bidi() {
+        assert!(validate_blame_rel_path("crates/srx-vcs/src/lib.rs").is_ok());
+        for bad in [
+            "",
+            "/etc/passwd",
+            "-flag",
+            "../secret.rs",
+            "a/../b.rs",
+            "a\\b.rs",
+            "src/foo\n.rs",
+            "src/foo\u{202E}.rs",
+        ] {
+            assert!(
+                validate_blame_rel_path(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
     }
 }
