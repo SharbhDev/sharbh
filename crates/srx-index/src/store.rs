@@ -87,12 +87,19 @@ const MAX_FTS_TOKEN_CHARS: usize = 128;
 pub(crate) fn is_bidi_override(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{2029}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{2069}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -206,6 +213,11 @@ fn open_sqlite_nofollow_0600(path: &Path) -> Result<(Connection, PathBuf), Index
                 detail: format!("set_permissions 0600 on srx-index.db failed: {e}"),
             })?;
     }
+
+    reject_if_symlink_or_nonfile(&resolved)?;
+    reject_if_symlink_or_nonfile(&sidecar_path(&resolved, "-wal"))?;
+    reject_if_symlink_or_nonfile(&sidecar_path(&resolved, "-shm"))?;
+    reject_if_symlink_or_nonfile(&sidecar_path(&resolved, "-journal"))?;
 
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
@@ -386,9 +398,13 @@ impl SqliteSearchIndex {
             let resolved_shm = sidecar_path(&resolved, "-shm");
             let resolved_journal = sidecar_path(&resolved, "-journal");
             for sidecar in [&resolved_wal, &resolved_shm, &resolved_journal] {
-                if let Ok(meta) = std::fs::symlink_metadata(sidecar)
-                    && meta.file_type().is_file()
-                {
+                if let Ok(meta) = std::fs::symlink_metadata(sidecar) {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                        return Err(IndexError::InvalidInput(format!(
+                            "refusing symlink or non-regular sidecar: {}",
+                            sidecar.display()
+                        )));
+                    }
                     std::fs::set_permissions(sidecar, std::fs::Permissions::from_mode(0o600))
                         .map_err(|e| IndexError::Storage {
                             detail: format!(
@@ -449,9 +465,15 @@ impl SqliteSearchIndex {
         let _ = std::fs::remove_file(&shadow_shm);
         let _ = std::fs::remove_file(&shadow_journal);
 
-        {
-            let shadow = Self::open(&shadow_path, Arc::clone(&embedder))?;
-            drop(shadow);
+        match Self::open(&shadow_path, Arc::clone(&embedder)) {
+            Ok(shadow) => drop(shadow),
+            Err(err) => {
+                let _ = std::fs::remove_file(&shadow_path);
+                let _ = std::fs::remove_file(&shadow_wal);
+                let _ = std::fs::remove_file(&shadow_shm);
+                let _ = std::fs::remove_file(&shadow_journal);
+                return Err(err);
+            }
         }
         let _ = std::fs::remove_file(&shadow_wal);
         let _ = std::fs::remove_file(&shadow_shm);
@@ -1470,7 +1492,11 @@ impl SearchIndex for SqliteSearchIndex {
                 if !known_symbols.contains(src) || !known_symbols.contains(dst) {
                     reachability_unknown = true;
                 } else {
-                    edges = bfs_path(&all_edges, src, dst, req.max_depth);
+                    let (found_edges, truncated) = bfs_path(&all_edges, src, dst, req.max_depth);
+                    edges = found_edges;
+                    if edges.is_empty() && truncated {
+                        reachability_unknown = true;
+                    }
                     let mut seen_nodes = BTreeSet::new();
                     for edge in &edges {
                         for end in [&edge.0, &edge.1] {
@@ -1750,9 +1776,14 @@ impl SqliteSearchIndex {
 
 type GraphEdge = (String, String, String);
 
-fn bfs_path(all_edges: &[GraphEdge], src: &str, dst: &str, max_depth: u8) -> Vec<GraphEdge> {
+fn bfs_path(
+    all_edges: &[GraphEdge],
+    src: &str,
+    dst: &str,
+    max_depth: u8,
+) -> (Vec<GraphEdge>, bool) {
     if src == dst {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let mut adj: BTreeMap<&str, Vec<&GraphEdge>> = BTreeMap::new();
     for edge in all_edges {
@@ -1761,6 +1792,7 @@ fn bfs_path(all_edges: &[GraphEdge], src: &str, dst: &str, max_depth: u8) -> Vec
     let mut visited: BTreeSet<&str> = BTreeSet::new();
     let mut parent: BTreeMap<&str, &GraphEdge> = BTreeMap::new();
     let mut queue: VecDeque<(&str, u8)> = VecDeque::new();
+    let mut truncated = false;
     visited.insert(src);
     queue.push_back((src, 0));
     while let Some((cur, depth)) = queue.pop_front() {
@@ -1775,25 +1807,28 @@ fn bfs_path(all_edges: &[GraphEdge], src: &str, dst: &str, max_depth: u8) -> Vec
                 }
             }
             path.reverse();
-            return path;
+            return (path, false);
         }
         if depth >= max_depth {
             continue;
         }
         if let Some(outgoing) = adj.get(cur) {
             for &edge in outgoing {
-                if visited.len() >= MAX_GRAPH_TRAVERSAL_NODES {
-                    return Vec::new();
-                }
                 let next = edge.1.as_str();
-                if visited.insert(next) {
-                    parent.insert(next, edge);
-                    queue.push_back((next, depth + 1));
+                if visited.contains(next) {
+                    continue;
                 }
+                if visited.len() >= MAX_GRAPH_TRAVERSAL_NODES {
+                    truncated = true;
+                    break;
+                }
+                visited.insert(next);
+                parent.insert(next, edge);
+                queue.push_back((next, depth + 1));
             }
         }
     }
-    Vec::new()
+    (Vec::new(), truncated)
 }
 
 fn sanitize_fts_query(raw: &str) -> String {
@@ -1844,5 +1879,43 @@ fn storage_err(err: rusqlite::Error) -> IndexError {
 fn lock_err() -> IndexError {
     IndexError::Storage {
         detail: "index mutex poisoned".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn bidi_override_blocks_unicode_tags_and_invisible_fillers() {
+        for bad in [
+            "path\u{E0061}.db",
+            "tok\u{00AD}en",
+            "tok\u{034F}en",
+            "tok\u{180E}en",
+            "tok\u{FFA0}en",
+        ] {
+            assert!(!is_valid_token(bad));
+            assert!(validate_db_path(Path::new(bad)).is_err());
+        }
+        assert!(is_valid_token("valid_symbol_name"));
+    }
+
+    #[test]
+    fn bfs_path_reports_truncation_and_preserves_already_queued_target() {
+        // Fan-out exceeding MAX_GRAPH_TRAVERSAL_NODES with target queued early.
+        let mut edges: Vec<GraphEdge> = Vec::new();
+        edges.push(("src".to_owned(), "dst".to_owned(), "calls".to_owned()));
+        for i in 0..(MAX_GRAPH_TRAVERSAL_NODES + 8) {
+            edges.push(("src".to_owned(), format!("n{i}"), "calls".to_owned()));
+        }
+        let (path, truncated) = bfs_path(&edges, "src", "dst", 2);
+        assert_eq!(path.len(), 1);
+        assert!(!truncated);
+
+        // Target unreachable because cap was exhausted before reaching it -> truncated = true.
+        let (miss, was_truncated) = bfs_path(&edges, "src", "unreachable_past_cap", 2);
+        assert!(miss.is_empty());
+        assert!(was_truncated);
     }
 }
