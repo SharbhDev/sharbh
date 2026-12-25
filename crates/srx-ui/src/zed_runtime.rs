@@ -10,15 +10,54 @@ use std::collections::VecDeque;
 pub const MAX_DEBUG_CONSOLE_LINES: usize = 500;
 /// Maximum sanitized output bytes retained per REPL cell.
 pub const MAX_REPL_OUTPUT_BYTES: usize = 64 * 1024;
+/// Maximum breakpoints tracked in [`DapWorkbenchModel`].
+pub const MAX_DAP_BREAKPOINTS: usize = 1_024;
+/// Maximum watch expressions tracked in [`DapWorkbenchModel`].
+pub const MAX_DAP_WATCHES: usize = 256;
+/// Maximum executed cells retained in [`ReplWorkbenchModel`].
+pub const MAX_REPL_CELLS: usize = 1_024;
+/// Maximum remote sessions tracked in [`RemoteWorkbenchModel`].
+pub const MAX_REMOTE_SESSIONS: usize = 128;
+/// Maximum forwarded ports per remote session.
+pub const MAX_FORWARDED_PORTS: usize = 64;
+/// Maximum installed WASI extensions tracked in [`ExtensionWorkbenchModel`].
+pub const MAX_WASI_EXTENSIONS: usize = 256;
 
-fn is_bidi(c: char) -> bool {
+const fn is_invisible_or_bidi(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
-/// Strips ANSI CSI/OSC sequences, C0/C1 control chars (except `\n`), and Unicode BiDi controls.
+fn has_unsafe_control_or_invisible(s: &str) -> bool {
+    s.chars().any(|c| c.is_control() || is_invisible_or_bidi(c))
+}
+
+fn is_safe_ident(s: &str, max_bytes: usize) -> bool {
+    !s.is_empty() && s.len() <= max_bytes && s.trim() == s && !has_unsafe_control_or_invisible(s)
+}
+
+fn is_safe_rel_path(path: &str) -> bool {
+    is_safe_ident(path, 1_024) && !path.split(['/', '\\']).any(|seg| seg == "..")
+}
+
+/// Strips ANSI escape sequences, C0/C1 control chars (except `\n`), and invisible/BiDi/Tag chars.
 pub fn sanitize_runtime_output(raw: &str, max_bytes: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(max_bytes));
     let mut chars = raw.chars().peekable();
@@ -33,10 +72,11 @@ pub fn sanitize_runtime_output(raw: &str, max_bytes: usize) -> String {
                         }
                     }
                 }
-                Some(']') => {
+                Some(']') | Some('P') | Some('_') | Some('^') | Some('X') => {
+                    let is_osc = chars.peek() == Some(&']');
                     let _ = chars.next();
                     while let Some(ch) = chars.next() {
-                        if ch == '\x07' {
+                        if is_osc && ch == '\x07' {
                             break;
                         }
                         if ch == '\x1b' && chars.peek() == Some(&'\\') {
@@ -45,11 +85,14 @@ pub fn sanitize_runtime_output(raw: &str, max_bytes: usize) -> String {
                         }
                     }
                 }
-                _ => {}
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
             }
             continue;
         }
-        if is_bidi(c) || (c.is_control() && c != '\n') {
+        if is_invisible_or_bidi(c) || (c.is_control() && c != '\n') {
             continue;
         }
         if out.len().saturating_add(c.len_utf8()) > max_bytes {
@@ -61,16 +104,31 @@ pub fn sanitize_runtime_output(raw: &str, max_bytes: usize) -> String {
 }
 
 fn is_sensitive_or_mutating_expr(expr: &str) -> bool {
-    let lower = expr.to_ascii_lowercase();
-    lower.contains("std::fs::remove")
-        || lower.contains("std::process::command")
-        || lower.contains("os.system")
-        || lower.contains("subprocess")
-        || lower.contains("exec(")
-        || lower.contains("eval(")
-        || lower.contains("rm -rf")
-        || lower.contains("secret")
-        || lower.contains("token")
+    let mut normalized = String::with_capacity(expr.len());
+    let mut prev_space = false;
+    for c in expr.chars() {
+        if is_invisible_or_bidi(c) || c.is_control() {
+            continue;
+        }
+        if c.is_whitespace() {
+            if !prev_space {
+                normalized.push(' ');
+                prev_space = true;
+            }
+        } else {
+            normalized.push(c.to_ascii_lowercase());
+            prev_space = false;
+        }
+    }
+    normalized.contains("std::fs::remove")
+        || normalized.contains("std::process::command")
+        || normalized.contains("os.system")
+        || normalized.contains("subprocess")
+        || normalized.contains("exec(")
+        || normalized.contains("eval(")
+        || normalized.contains("rm -rf")
+        || normalized.contains("secret")
+        || normalized.contains("token")
 }
 
 /// Breakpoint trigger variant inside [`DapWorkbenchModel`].
@@ -166,8 +224,13 @@ impl DapWorkbenchModel {
             return Err(SurfaceError::TvKioskReadOnly);
         }
         let rel_path = rel_path.into();
-        if line_1based == 0 || rel_path.trim().is_empty() || rel_path.chars().any(is_bidi) {
+        if line_1based == 0 || !is_safe_rel_path(&rel_path) {
             return Err(SurfaceError::Platform("invalid breakpoint".to_owned()));
+        }
+        if self.breakpoints.len() >= MAX_DAP_BREAKPOINTS {
+            return Err(SurfaceError::Platform(
+                "breakpoint limit exceeded".to_owned(),
+            ));
         }
         self.next_bp_id = self.next_bp_id.saturating_add(1);
         let id = self.next_bp_id;
@@ -201,10 +264,13 @@ impl DapWorkbenchModel {
             return Err(SurfaceError::TvKioskReadOnly);
         }
         let expr = expr.into();
-        if expr.trim().is_empty() || is_sensitive_or_mutating_expr(&expr) {
+        if !is_safe_ident(&expr, 1_024) || is_sensitive_or_mutating_expr(&expr) {
             return Err(SurfaceError::Platform(
                 "mutating or sensitive watch expression blocked".to_owned(),
             ));
+        }
+        if self.watch.len() >= MAX_DAP_WATCHES {
+            return Err(SurfaceError::Platform("watch limit exceeded".to_owned()));
         }
         self.watch.push(WatchEntry {
             expression: expr,
@@ -292,7 +358,7 @@ impl ReplWorkbenchModel {
             return Err(SurfaceError::TvKioskReadOnly);
         }
         let who = granted_by.into();
-        if who.trim().is_empty() || who.chars().any(is_bidi) {
+        if !is_safe_ident(&who, 256) {
             return Err(SurfaceError::Platform("invalid trust grantor".to_owned()));
         }
         self.trust = ReplTrustState::Trusted { granted_by: who };
@@ -313,11 +379,22 @@ impl ReplWorkbenchModel {
                 "REPL execution denied: workspace untrusted".to_owned(),
             ));
         }
+        let code = code.into();
+        if code.len() > MAX_REPL_OUTPUT_BYTES {
+            return Err(SurfaceError::Platform(
+                "REPL cell code exceeds size cap".to_owned(),
+            ));
+        }
+        if self.cells.len() >= MAX_REPL_CELLS {
+            return Err(SurfaceError::Platform(
+                "REPL cell limit exceeded".to_owned(),
+            ));
+        }
         self.next_cell_id = self.next_cell_id.saturating_add(1);
         let id = self.next_cell_id;
         self.cells.push(ReplCell {
             id,
-            code: code.into(),
+            code,
             output: sanitize_runtime_output(simulated_output, MAX_REPL_OUTPUT_BYTES),
             completed: true,
         });
@@ -382,6 +459,17 @@ impl RemoteWorkbenchModel {
         if kiosk_tv {
             return Err(SurfaceError::TvKioskReadOnly);
         }
+        if !is_safe_ident(&entry.id, 128)
+            || !is_safe_ident(&entry.label, 256)
+            || !is_safe_ident(&entry.transport, 64)
+        {
+            return Err(SurfaceError::Platform(
+                "invalid remote session metadata".to_owned(),
+            ));
+        }
+        if entry.forwarded_ports.len() > MAX_FORWARDED_PORTS || entry.forwarded_ports.contains(&0) {
+            return Err(SurfaceError::Platform("invalid forwarded ports".to_owned()));
+        }
         if entry.kind == RemoteTargetKind::Wsl2Vsock && entry.transport != "vsock" {
             return Err(SurfaceError::Platform(
                 "WSL 2 remote sessions require vsock transport".to_owned(),
@@ -397,6 +485,11 @@ impl RemoteWorkbenchModel {
         if let Some(existing) = self.sessions.iter_mut().find(|s| s.id == connected.id) {
             *existing = connected;
         } else {
+            if self.sessions.len() >= MAX_REMOTE_SESSIONS {
+                return Err(SurfaceError::Platform(
+                    "remote session limit exceeded".to_owned(),
+                ));
+            }
             self.sessions.push(connected);
         }
         Ok(())
@@ -433,6 +526,11 @@ impl RemoteWorkbenchModel {
             .find(|s| s.id == id)
             .ok_or_else(|| SurfaceError::Platform("remote session not found".to_owned()))?;
         if !s.forwarded_ports.contains(&port) {
+            if s.forwarded_ports.len() >= MAX_FORWARDED_PORTS {
+                return Err(SurfaceError::Platform(
+                    "forwarded port limit exceeded".to_owned(),
+                ));
+            }
             s.forwarded_ports.push(port);
         }
         Ok(())
@@ -473,10 +571,21 @@ impl ExtensionWorkbenchModel {
                 "unsigned WASI extension refused".to_owned(),
             ));
         }
-        if entry.id.trim().is_empty() || entry.id.chars().any(is_bidi) {
-            return Err(SurfaceError::Platform("invalid extension id".to_owned()));
+        if !is_safe_rel_path(&entry.id)
+            || entry.id.len() > 128
+            || !is_safe_ident(&entry.version, 64)
+            || entry.capabilities.iter().any(|c| !is_safe_ident(c, 128))
+        {
+            return Err(SurfaceError::Platform(
+                "invalid extension metadata".to_owned(),
+            ));
         }
         self.extensions.retain(|e| e.id != entry.id);
+        if self.extensions.len() >= MAX_WASI_EXTENSIONS {
+            return Err(SurfaceError::Platform(
+                "extension limit exceeded".to_owned(),
+            ));
+        }
         self.extensions.push(entry);
         Ok(())
     }
@@ -500,5 +609,62 @@ impl ExtensionWorkbenchModel {
         }
         self.extensions.retain(|e| e.id != id);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_strips_dcs_apc_two_byte_esc_and_invisible_tag_chars() {
+        let raw = "ok\x1bPdcs\x1b\\\x1b_apc\x1b\\\x1bc\u{200B}\u{E0001}end";
+        assert_eq!(sanitize_runtime_output(raw, 128), "okend");
+    }
+
+    #[test]
+    fn watch_expr_blocks_invisible_and_whitespace_obfuscation() {
+        let mut dap = DapWorkbenchModel::default();
+        assert!(dap.add_watch("se\u{200B}cret", false).is_err());
+        assert!(dap.add_watch("rm   -rf /", false).is_err());
+        assert!(
+            dap.add_breakpoint("../escape.rs", 1, DapBreakpointKind::Line, false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn remote_and_extension_reject_invalid_metadata_and_port_zero() {
+        let mut remote = RemoteWorkbenchModel::default();
+        assert!(
+            remote
+                .connect(
+                    RemoteSessionEntry {
+                        id: "ssh1".to_owned(),
+                        label: "dev".to_owned(),
+                        kind: RemoteTargetKind::Ssh,
+                        transport: "ssh".to_owned(),
+                        trusted: true,
+                        connected: false,
+                        forwarded_ports: vec![0],
+                    },
+                    false,
+                )
+                .is_err()
+        );
+        let mut ext = ExtensionWorkbenchModel::default();
+        assert!(
+            ext.install(
+                WasiExtensionEntry {
+                    id: "../evil".to_owned(),
+                    version: "1.0.0".to_owned(),
+                    verified_signature: true,
+                    capabilities: vec![],
+                    enabled: true,
+                },
+                false,
+            )
+            .is_err()
+        );
     }
 }
