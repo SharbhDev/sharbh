@@ -20,6 +20,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const MAX_CLI_ZED_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_CLI_ZED_THEME_FILES: usize = 64;
+const MAX_RELAY_URL_BYTES: usize = 2048;
 const FORBIDDEN_CLOUD_HOSTS: &[&str] = &["delta.dev", "zed.dev", "zed.industries"];
 
 /// Subcommands under `srx zed`.
@@ -228,11 +230,37 @@ struct DeltaAuditReport {
     unsafe_keys: Vec<String>,
 }
 
-fn is_bidi(c: char) -> bool {
+fn is_invisible_or_bidi(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
     )
+}
+
+fn sanitize_err_token(raw: &str) -> String {
+    const MAX_CHARS: usize = 64;
+    let mut out = String::new();
+    for (idx, ch) in raw.chars().enumerate() {
+        if idx >= MAX_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() || is_invisible_or_bidi(ch) {
+            out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn resolve_zed_dir(dir: &Path) -> PathBuf {
@@ -314,10 +342,14 @@ fn scan_zed_dir(base: &Path, scope: SettingScope) -> Result<ZedImportReport, Str
         && meta.file_type().is_dir()
         && let Ok(entries) = fs::read_dir(&themes_dir)
     {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("json")
-                && let Some(raw) = read_regular_capped(&path)
+        let mut theme_paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        theme_paths.sort();
+        for path in theme_paths.into_iter().take(MAX_CLI_ZED_THEME_FILES) {
+            if let Some(raw) = read_regular_capped(&path)
                 && let Ok(fam) = import_zed_theme_jsonc(&raw)
             {
                 report.themes = report.themes.saturating_add(fam.themes.len());
@@ -331,27 +363,119 @@ fn scan_zed_dir(base: &Path, scope: SettingScope) -> Result<ZedImportReport, Str
     Ok(report)
 }
 
+fn parse_relay_host(authority: &str) -> Result<String, String> {
+    if authority.is_empty() || authority.contains('@') {
+        return Err("invalid relay URL authority".to_owned());
+    }
+    let (host, port_opt) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((ipv6, after)) = rest.split_once(']') else {
+            return Err("invalid bracketed relay host".to_owned());
+        };
+        let port_opt = if after.is_empty() {
+            None
+        } else if let Some(p) = after.strip_prefix(':') {
+            Some(p)
+        } else {
+            return Err("invalid relay URL authority".to_owned());
+        };
+        (format!("[{ipv6}]"), port_opt)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        (h.to_owned(), Some(p))
+    } else {
+        (authority.to_owned(), None)
+    };
+
+    if let Some(port_str) = port_opt {
+        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("invalid relay URL port".to_owned());
+        }
+        let port = port_str
+            .parse::<u16>()
+            .map_err(|_| "invalid relay URL port".to_owned())?;
+        if port == 0 {
+            return Err("invalid relay URL port".to_owned());
+        }
+    }
+
+    let lower = host.to_ascii_lowercase();
+    if lower == "[::1]" {
+        return Ok(lower);
+    }
+    if lower.is_empty()
+        || lower.starts_with('.')
+        || lower.contains("..")
+        || !lower
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+    {
+        return Err("invalid relay URL host".to_owned());
+    }
+    let normalized = lower.trim_end_matches('.');
+    if normalized.is_empty()
+        || normalized
+            .split('.')
+            .any(|label| label.is_empty() || label.starts_with('-') || label.ends_with('-'))
+    {
+        return Err("invalid relay URL host".to_owned());
+    }
+    Ok(normalized.to_owned())
+}
+
+fn is_forbidden_cloud_host(host: &str) -> bool {
+    FORBIDDEN_CLOUD_HOSTS.iter().any(|forbidden| {
+        host == *forbidden
+            || host
+                .strip_suffix(forbidden)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
 fn validate_share_link(thread_id: &str, relay: &str) -> Result<String, String> {
     if thread_id.is_empty()
         || thread_id.len() > 128
+        || thread_id == "."
+        || thread_id == ".."
+        || thread_id.contains("..")
         || !thread_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
-        return Err(format!("invalid thread_id: `{thread_id}`"));
+        return Err(format!(
+            "invalid thread_id: `{}`",
+            sanitize_err_token(thread_id)
+        ));
     }
     let trimmed = relay.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || is_bidi(c)) {
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_RELAY_URL_BYTES
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || is_invisible_or_bidi(c))
+        || trimmed.contains(['?', '#', '\\'])
+    {
         return Err("invalid relay URL".to_owned());
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if FORBIDDEN_CLOUD_HOSTS.iter().any(|h| lower.contains(h)) {
+    let (is_https, rest) = if let Some((scheme, after)) = trimmed.split_once("://") {
+        if scheme.eq_ignore_ascii_case("https") {
+            (true, after)
+        } else if scheme.eq_ignore_ascii_case("http") {
+            (false, after)
+        } else {
+            return Err("relay URL must use https:// or loopback http://".to_owned());
+        }
+    } else {
+        return Err("relay URL must use https:// or loopback http://".to_owned());
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = parse_relay_host(authority)?;
+    if is_forbidden_cloud_host(&host) {
         return Err("proprietary Zed/Delta Cloud endpoints are refused".to_owned());
     }
-    let ok = lower.starts_with("https://")
-        || lower.starts_with("http://127.0.0.1")
-        || lower.starts_with("http://localhost");
-    if !ok {
+    if !is_https && !is_loopback_host(&host) {
         return Err("relay URL must use https:// or loopback http://".to_owned());
     }
     Ok(format!("srx://thread/{thread_id}?relay={trimmed}"))
@@ -471,7 +595,7 @@ pub fn run_delta(cmd: DeltaCommand) -> i32 {
                 if json {
                     let payload = serde_json::json!({
                         "thread_id": thread_id,
-                        "relay": relay,
+                        "relay": relay.trim(),
                         "link": link,
                     });
                     println!("{payload}");
@@ -914,5 +1038,43 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn validate_share_link_blocks_loopback_prefix_cloud_and_uri_injection() {
+        assert!(validate_share_link("thread-1", "https://relay.example.org/ws").is_ok());
+        assert!(validate_share_link("thread-1", "http://127.0.0.1:8787").is_ok());
+        assert!(validate_share_link("thread-1", "http://localhost:8787/r").is_ok());
+        assert!(validate_share_link("thread-1", "http://[::1]:8787").is_ok());
+
+        // Plaintext HTTP loopback prefix spoofing & userinfo bypasses must be rejected.
+        assert!(validate_share_link("thread-1", "http://localhost.evil.com/r").is_err());
+        assert!(validate_share_link("thread-1", "http://127.0.0.1.evil.com/r").is_err());
+        assert!(validate_share_link("thread-1", "http://localhost@evil.com/r").is_err());
+        assert!(validate_share_link("thread-1", "https://user:pass@relay.example.org").is_err());
+
+        // Forbidden cloud hosts (including trailing-dot, percent-encoded, and invisible-char variants).
+        assert!(validate_share_link("thread-1", "https://zed.dev").is_err());
+        assert!(validate_share_link("thread-1", "https://api.zed.dev.").is_err());
+        assert!(validate_share_link("thread-1", "https://delta.dev/relay").is_err());
+        assert!(validate_share_link("thread-1", "https://zed%2edev").is_err());
+        assert!(validate_share_link("thread-1", "https://zed\u{200B}.dev").is_err());
+
+        // Query/fragment/backslash/empty-host/invalid-port and traversal thread_ids.
+        assert!(validate_share_link("thread-1", "https://relay.example.org?a=1").is_err());
+        assert!(validate_share_link("thread-1", "https://relay.example.org#frag").is_err());
+        assert!(validate_share_link("thread-1", "https://relay.example.org\\x").is_err());
+        assert!(validate_share_link("thread-1", "https://").is_err());
+        assert!(validate_share_link("thread-1", "http://127.0.0.1:0").is_err());
+        assert!(validate_share_link("..", "https://relay.example.org").is_err());
+        assert!(validate_share_link(".", "https://relay.example.org").is_err());
+        assert!(validate_share_link("a..b", "https://relay.example.org").is_err());
+
+        let err = match validate_share_link("\x1b[31mbad", "https://relay.example.org") {
+            Err(e) => e,
+            Ok(other) => panic!("expected error, got {other}"),
+        };
+        assert!(!err.contains('\x1b'));
+        assert!(err.contains("\\u{001B}"));
     }
 }
