@@ -1009,17 +1009,33 @@ fn format_instruct_prompt<'a>(
     }
 }
 
-/// Buffers incomplete multi-byte UTF-8 sequences during incremental byte-level BPE streaming.
+const WINDOW_COMPACT_THRESHOLD: usize = 24;
+const WINDOW_CONTEXT_TOKENS: usize = 4;
+
+fn decode_token_slice(tokenizer: &Tokenizer, ids: &[u32]) -> String {
+    tokenizer
+        .decode(ids, true)
+        .or_else(|_| tokenizer.decode(ids, false))
+        .unwrap_or_default()
+}
+
+/// Buffers incomplete multi-byte UTF-8 sequences with O(1)-amortized sliding-window decoding.
 struct IncrementalDecoder {
     ids: Vec<u32>,
-    emitted_bytes: usize,
+    window_start: usize,
+    emitted_tokens: usize,
+    window_prefix_text: String,
+    total_emitted_bytes: usize,
 }
 
 impl IncrementalDecoder {
     fn new() -> Self {
         Self {
             ids: Vec::new(),
-            emitted_bytes: 0,
+            window_start: 0,
+            emitted_tokens: 0,
+            window_prefix_text: String::new(),
+            total_emitted_bytes: 0,
         }
     }
 
@@ -1028,31 +1044,55 @@ impl IncrementalDecoder {
         if self.ids.is_empty() {
             return String::new();
         }
-        let decoded = tokenizer
-            .decode(&self.ids, true)
-            .or_else(|_| tokenizer.decode(&self.ids, false))
-            .unwrap_or_default();
-        if !flush && decoded.ends_with('\u{FFFD}') {
+        let window = decode_token_slice(tokenizer, &self.ids[self.window_start..]);
+        if !flush && window.ends_with('\u{FFFD}') {
             return String::new();
         }
-        if decoded.len() <= self.emitted_bytes {
+        if let Some(delta_slice) = window.strip_prefix(&self.window_prefix_text) {
+            let delta = delta_slice.to_owned();
+            self.emitted_tokens = self.ids.len();
+            self.total_emitted_bytes = self.total_emitted_bytes.saturating_add(delta.len());
+            if !delta.is_empty()
+                && self.emitted_tokens.saturating_sub(self.window_start) >= WINDOW_COMPACT_THRESHOLD
+            {
+                let next_start = self.emitted_tokens.saturating_sub(WINDOW_CONTEXT_TOKENS);
+                let candidate_prefix =
+                    decode_token_slice(tokenizer, &self.ids[next_start..self.emitted_tokens]);
+                if !candidate_prefix.ends_with('\u{FFFD}') {
+                    self.window_start = next_start;
+                    self.window_prefix_text = candidate_prefix;
+                } else {
+                    self.window_prefix_text = window;
+                }
+            } else {
+                self.window_prefix_text = window;
+            }
+            return delta;
+        }
+        // Fallback when a special token or normalizer alters prefix text across the window anchor.
+        let decoded = decode_token_slice(tokenizer, &self.ids);
+        if decoded.len() <= self.total_emitted_bytes {
             return String::new();
         }
-        if decoded.is_char_boundary(self.emitted_bytes) {
-            let delta = decoded[self.emitted_bytes..].to_owned();
-            self.emitted_bytes = decoded.len();
-            delta
+        let delta = if decoded.is_char_boundary(self.total_emitted_bytes) {
+            let out = decoded[self.total_emitted_bytes..].to_owned();
+            self.total_emitted_bytes = decoded.len();
+            out
         } else if flush {
-            let mut start = self.emitted_bytes.min(decoded.len());
+            let mut start = self.total_emitted_bytes.min(decoded.len());
             while start > 0 && !decoded.is_char_boundary(start) {
                 start -= 1;
             }
-            let delta = decoded[start..].to_owned();
-            self.emitted_bytes = decoded.len();
-            delta
+            let out = decoded[start..].to_owned();
+            self.total_emitted_bytes = decoded.len();
+            out
         } else {
-            String::new()
-        }
+            return String::new();
+        };
+        self.emitted_tokens = self.ids.len();
+        self.window_start = self.emitted_tokens.saturating_sub(WINDOW_CONTEXT_TOKENS);
+        self.window_prefix_text = decode_token_slice(tokenizer, &self.ids[self.window_start..]);
+        delta
     }
 }
 
@@ -1507,6 +1547,44 @@ mod tests {
         assert_eq!(dec.push_and_take(&tok, &[1], false), "");
         assert_eq!(dec.push_and_take(&tok, &[2], false), "é");
         assert_eq!(dec.push_and_take(&tok, &[3], true), "b");
+    }
+
+    #[test]
+    fn incremental_decoder_matches_full_decode_across_long_stream_and_multibyte_utf8() {
+        let mut vocab = Vocab::default();
+        vocab.insert("fn".to_owned(), 0u32);
+        vocab.insert("Ġmain".to_owned(), 1u32);
+        vocab.insert("()".to_owned(), 2u32);
+        vocab.insert("Ġcaf".to_owned(), 3u32);
+        vocab.insert("Ã".to_owned(), 4u32);
+        vocab.insert("©".to_owned(), 5u32);
+        vocab.insert("Ġ".to_owned(), 6u32);
+        vocab.insert("ok".to_owned(), 7u32);
+        // 3-byte UTF-8 '✓' ([0xE2, 0x9C, 0x93]) in GPT-2 ByteLevel alphabet.
+        vocab.insert("â".to_owned(), 8u32);
+        vocab.insert("ľ".to_owned(), 9u32);
+        vocab.insert("ĵ".to_owned(), 10u32);
+        let model = BPE::new(vocab, Vec::new());
+        let mut tok = Tokenizer::new(model);
+        tok.with_pre_tokenizer(Some(ByteLevelPreTok::default()));
+        tok.with_decoder(Some(ByteLevelDecoder::default()));
+
+        let pattern = [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        let mut all_ids = Vec::with_capacity(pattern.len() * 8);
+        for _ in 0..8 {
+            all_ids.extend_from_slice(&pattern);
+        }
+        let mut dec = IncrementalDecoder::new();
+        let mut streamed = String::new();
+        for (i, &id) in all_ids.iter().enumerate() {
+            let flush = i + 1 == all_ids.len();
+            streamed.push_str(&dec.push_and_take(&tok, &[id], flush));
+        }
+        let expected = tok
+            .decode(&all_ids, true)
+            .unwrap_or_else(|e| panic!("full decode: {e}"));
+        assert_eq!(streamed, expected);
+        assert!(dec.window_start > 0, "expected sliding window compaction");
     }
 
     #[test]

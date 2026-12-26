@@ -105,7 +105,11 @@ fn quantize_q8_0(t: &Tensor, scale_dtype: DType) -> candle_core::Result<(Tensor,
     let n_groups = kv_quant_groups(d);
     let group_dim = d / n_groups;
     let t_f32 = if t.dtype() == DType::F32 {
-        t.contiguous()?
+        if t.is_contiguous() {
+            t.clone()
+        } else {
+            t.contiguous()?
+        }
     } else {
         t.to_dtype(DType::F32)?
     };
@@ -120,18 +124,24 @@ fn quantize_q8_0(t: &Tensor, scale_dtype: DType) -> candle_core::Result<(Tensor,
     };
     let t_g = t_f32.reshape((b, h, s, n_groups, group_dim))?;
     let abs_max = t_g.abs()?.max_keepdim(4)?;
-    let scale_f32 = (abs_max / 127.0)?.clamp(min_scale, max_scale)?;
-    let q_u8 = (t_g
+    let scale_f32 = abs_max
+        .affine(1.0 / 127.0, 0.0)?
+        .clamp(min_scale, max_scale)?;
+    let q_u8 = t_g
         .broadcast_div(&scale_f32)?
         .round()?
         .clamp(-127.0f32, 127.0f32)?
-        + 128.0)?
+        .affine(1.0, 128.0)?
         .to_dtype(DType::U8)?
         .reshape((b, h, s, d))?
         .contiguous()?;
     let scale_4d = scale_f32.squeeze(4)?;
     let scale = if scale_dtype == DType::F32 {
-        scale_4d.contiguous()?
+        if scale_4d.is_contiguous() {
+            scale_4d
+        } else {
+            scale_4d.contiguous()?
+        }
     } else {
         scale_4d.to_dtype(scale_dtype)?.contiguous()?
     };
@@ -141,7 +151,7 @@ fn quantize_q8_0(t: &Tensor, scale_dtype: DType) -> candle_core::Result<(Tensor,
 fn dequantize_q8_0(q_u8: &Tensor, scale: &Tensor, out_dtype: DType) -> candle_core::Result<Tensor> {
     let (b, h, s, d) = q_u8.dims4()?;
     let n_groups = scale.dim(3)?;
-    let centered = (q_u8.to_dtype(out_dtype)? - 128.0)?;
+    let centered = q_u8.to_dtype(out_dtype)?.affine(1.0, -128.0)?;
     if n_groups == 1 {
         centered.broadcast_mul(scale)
     } else {
@@ -162,7 +172,11 @@ fn quantize_q4_0(t: &Tensor, scale_dtype: DType) -> candle_core::Result<(Tensor,
     let n_groups = kv_quant_groups(d);
     let group_dim = d / n_groups;
     let t_f32 = if t.dtype() == DType::F32 {
-        t.contiguous()?
+        if t.is_contiguous() {
+            t.clone()
+        } else {
+            t.contiguous()?
+        }
     } else {
         t.to_dtype(DType::F32)?
     };
@@ -178,7 +192,9 @@ fn quantize_q4_0(t: &Tensor, scale_dtype: DType) -> candle_core::Result<(Tensor,
     let t_g = t_f32.reshape((b, h, s, n_groups, group_dim))?;
     let min_f32 = t_g.min_keepdim(4)?;
     let max_f32 = t_g.max_keepdim(4)?;
-    let scale_f32 = ((max_f32 - &min_f32)? / 15.0)?.clamp(min_scale, max_scale)?;
+    let scale_f32 = (max_f32 - &min_f32)?
+        .affine(1.0 / 15.0, 0.0)?
+        .clamp(min_scale, max_scale)?;
     let q_f32 = t_g
         .broadcast_sub(&min_f32)?
         .broadcast_div(&scale_f32)?
@@ -187,16 +203,26 @@ fn quantize_q4_0(t: &Tensor, scale_dtype: DType) -> candle_core::Result<(Tensor,
     let pairs = q_f32.reshape((b, h, s, half_d, 2))?;
     let lo = pairs.narrow(4, 0, 1)?.squeeze(4)?;
     let hi = pairs.narrow(4, 1, 1)?.squeeze(4)?;
-    let packed_u8 = ((hi * 16.0)? + lo)?.to_dtype(DType::U8)?.contiguous()?;
+    let packed_u8 = (hi.affine(16.0, 0.0)? + lo)?
+        .to_dtype(DType::U8)?
+        .contiguous()?;
     let scale_4d = scale_f32.squeeze(4)?;
     let min_4d = min_f32.squeeze(4)?;
     let scale = if scale_dtype == DType::F32 {
-        scale_4d.contiguous()?
+        if scale_4d.is_contiguous() {
+            scale_4d
+        } else {
+            scale_4d.contiguous()?
+        }
     } else {
         scale_4d.to_dtype(scale_dtype)?.contiguous()?
     };
     let min = if scale_dtype == DType::F32 {
-        min_4d.contiguous()?
+        if min_4d.is_contiguous() {
+            min_4d
+        } else {
+            min_4d.contiguous()?
+        }
     } else {
         min_4d.to_dtype(scale_dtype)?.contiguous()?
     };
@@ -329,13 +355,16 @@ pub fn compute_slot1_max_tokens_for_model(
 }
 
 #[derive(Debug)]
-struct LayerKv {
-    k: Tensor,
-    v: Tensor,
-    k_scale: Option<Tensor>,
-    v_scale: Option<Tensor>,
-    k_min: Option<Tensor>,
-    v_min: Option<Tensor>,
+enum LayerKv {
+    Uncompressed {
+        k: Tensor,
+        v: Tensor,
+    },
+    PackedQuant {
+        kv: Tensor,
+        scale: Tensor,
+        min: Option<Tensor>,
+    },
 }
 
 /// One preallocated, volatile per-layer KV-cache slot paired with its committed token prefix.
@@ -459,112 +488,98 @@ impl KvSlot {
         let n_groups = kv_quant_groups(self.head_dim);
         let mut next_layers = Vec::with_capacity(self.n_layers);
         for layer_idx in 0..self.n_layers {
-            let (k, v, k_scale, v_scale, k_min, v_min) = match self.quant {
-                KvQuant::Uncompressed => (
-                    Tensor::zeros(
+            let next_layer = match self.quant {
+                KvQuant::Uncompressed => {
+                    let k = Tensor::zeros(
                         (1, self.n_kv_head, new_cap, self.head_dim),
                         self.dtype,
                         &self.device,
-                    )?,
-                    Tensor::zeros(
+                    )?;
+                    let v = Tensor::zeros(
                         (1, self.n_kv_head, new_cap, self.head_dim),
                         self.dtype,
                         &self.device,
-                    )?,
-                    None,
-                    None,
-                    None,
-                    None,
-                ),
-                KvQuant::Q8_0 => (
-                    Tensor::zeros(
-                        (1, self.n_kv_head, new_cap, self.head_dim),
+                    )?;
+                    if self.valid_len > 0
+                        && let Some(LayerKv::Uncompressed {
+                            k: old_k_buf,
+                            v: old_v_buf,
+                        }) = self.layers.get(layer_idx)
+                    {
+                        let old_k = old_k_buf.narrow(2, 0, self.valid_len)?.contiguous()?;
+                        let old_v = old_v_buf.narrow(2, 0, self.valid_len)?.contiguous()?;
+                        k.slice_set(&old_k, 2, 0)?;
+                        v.slice_set(&old_v, 2, 0)?;
+                    }
+                    LayerKv::Uncompressed { k, v }
+                }
+                KvQuant::Q8_0 => {
+                    let kv = Tensor::zeros(
+                        (2, self.n_kv_head, new_cap, self.head_dim),
                         DType::U8,
                         &self.device,
-                    )?,
-                    Tensor::zeros(
-                        (1, self.n_kv_head, new_cap, self.head_dim),
+                    )?;
+                    let scale = Tensor::zeros(
+                        (2, self.n_kv_head, new_cap, n_groups),
+                        self.dtype,
+                        &self.device,
+                    )?;
+                    if self.valid_len > 0
+                        && let Some(LayerKv::PackedQuant {
+                            kv: old_kv_buf,
+                            scale: old_scale_buf,
+                            ..
+                        }) = self.layers.get(layer_idx)
+                    {
+                        let old_kv = old_kv_buf.narrow(2, 0, self.valid_len)?.contiguous()?;
+                        let old_scale = old_scale_buf.narrow(2, 0, self.valid_len)?.contiguous()?;
+                        kv.slice_set(&old_kv, 2, 0)?;
+                        scale.slice_set(&old_scale, 2, 0)?;
+                    }
+                    LayerKv::PackedQuant {
+                        kv,
+                        scale,
+                        min: None,
+                    }
+                }
+                KvQuant::Q4_0 => {
+                    let kv = Tensor::zeros(
+                        (2, self.n_kv_head, new_cap, self.head_dim / 2),
                         DType::U8,
                         &self.device,
-                    )?,
-                    Some(Tensor::zeros(
-                        (1, self.n_kv_head, new_cap, n_groups),
+                    )?;
+                    let scale = Tensor::zeros(
+                        (2, self.n_kv_head, new_cap, n_groups),
                         self.dtype,
                         &self.device,
-                    )?),
-                    Some(Tensor::zeros(
-                        (1, self.n_kv_head, new_cap, n_groups),
+                    )?;
+                    let min = Tensor::zeros(
+                        (2, self.n_kv_head, new_cap, n_groups),
                         self.dtype,
                         &self.device,
-                    )?),
-                    None,
-                    None,
-                ),
-                KvQuant::Q4_0 => (
-                    Tensor::zeros(
-                        (1, self.n_kv_head, new_cap, self.head_dim / 2),
-                        DType::U8,
-                        &self.device,
-                    )?,
-                    Tensor::zeros(
-                        (1, self.n_kv_head, new_cap, self.head_dim / 2),
-                        DType::U8,
-                        &self.device,
-                    )?,
-                    Some(Tensor::zeros(
-                        (1, self.n_kv_head, new_cap, n_groups),
-                        self.dtype,
-                        &self.device,
-                    )?),
-                    Some(Tensor::zeros(
-                        (1, self.n_kv_head, new_cap, n_groups),
-                        self.dtype,
-                        &self.device,
-                    )?),
-                    Some(Tensor::zeros(
-                        (1, self.n_kv_head, new_cap, n_groups),
-                        self.dtype,
-                        &self.device,
-                    )?),
-                    Some(Tensor::zeros(
-                        (1, self.n_kv_head, new_cap, n_groups),
-                        self.dtype,
-                        &self.device,
-                    )?),
-                ),
+                    )?;
+                    if self.valid_len > 0
+                        && let Some(LayerKv::PackedQuant {
+                            kv: old_kv_buf,
+                            scale: old_scale_buf,
+                            min: Some(old_min_buf),
+                        }) = self.layers.get(layer_idx)
+                    {
+                        let old_kv = old_kv_buf.narrow(2, 0, self.valid_len)?.contiguous()?;
+                        let old_scale = old_scale_buf.narrow(2, 0, self.valid_len)?.contiguous()?;
+                        let old_min = old_min_buf.narrow(2, 0, self.valid_len)?.contiguous()?;
+                        kv.slice_set(&old_kv, 2, 0)?;
+                        scale.slice_set(&old_scale, 2, 0)?;
+                        min.slice_set(&old_min, 2, 0)?;
+                    }
+                    LayerKv::PackedQuant {
+                        kv,
+                        scale,
+                        min: Some(min),
+                    }
+                }
             };
-            if self.valid_len > 0
-                && let Some(old) = self.layers.get(layer_idx)
-            {
-                let old_k = old.k.narrow(2, 0, self.valid_len)?.contiguous()?;
-                let old_v = old.v.narrow(2, 0, self.valid_len)?.contiguous()?;
-                k.slice_set(&old_k, 2, 0)?;
-                v.slice_set(&old_v, 2, 0)?;
-                if let (Some(new_ks), Some(old_ks)) = (&k_scale, &old.k_scale) {
-                    let s = old_ks.narrow(2, 0, self.valid_len)?.contiguous()?;
-                    new_ks.slice_set(&s, 2, 0)?;
-                }
-                if let (Some(new_vs), Some(old_vs)) = (&v_scale, &old.v_scale) {
-                    let s = old_vs.narrow(2, 0, self.valid_len)?.contiguous()?;
-                    new_vs.slice_set(&s, 2, 0)?;
-                }
-                if let (Some(new_km), Some(old_km)) = (&k_min, &old.k_min) {
-                    let m = old_km.narrow(2, 0, self.valid_len)?.contiguous()?;
-                    new_km.slice_set(&m, 2, 0)?;
-                }
-                if let (Some(new_vm), Some(old_vm)) = (&v_min, &old.v_min) {
-                    let m = old_vm.narrow(2, 0, self.valid_len)?.contiguous()?;
-                    new_vm.slice_set(&m, 2, 0)?;
-                }
-            }
-            next_layers.push(LayerKv {
-                k,
-                v,
-                k_scale,
-                v_scale,
-                k_min,
-                v_min,
-            });
+            next_layers.push(next_layer);
         }
         self.layers = next_layers;
         self.capacity = new_cap;
@@ -634,61 +649,49 @@ impl KvSlot {
         let Some(layer) = self.layers.get(layer_idx) else {
             candle_core::bail!("kv layer index {layer_idx} out of range");
         };
-        match self.quant {
-            KvQuant::Uncompressed => {
+        match (self.quant, layer) {
+            (KvQuant::Uncompressed, LayerKv::Uncompressed { k: k_buf, v: v_buf }) => {
                 let k_src = k.contiguous()?;
                 let v_src = v.contiguous()?;
-                layer.k.slice_set(&k_src, 2, offset)?;
-                layer.v.slice_set(&v_src, 2, offset)?;
-                let k_view = layer.k.narrow(2, view_start, view_len)?;
-                let v_view = layer.v.narrow(2, view_start, view_len)?;
+                k_buf.slice_set(&k_src, 2, offset)?;
+                v_buf.slice_set(&v_src, 2, offset)?;
+                let k_view = k_buf.narrow(2, view_start, view_len)?;
+                let v_view = v_buf.narrow(2, view_start, view_len)?;
                 Ok((k_view, v_view))
             }
-            KvQuant::Q8_0 => {
-                let (Some(k_scale_buf), Some(v_scale_buf)) = (&layer.k_scale, &layer.v_scale)
-                else {
-                    candle_core::bail!("q8_0 kv layer {layer_idx} missing scale buffer");
-                };
-                let (q_k, s_k) = quantize_q8_0(k, self.dtype)?;
-                let (q_v, s_v) = quantize_q8_0(v, self.dtype)?;
-                layer.k.slice_set(&q_k, 2, offset)?;
-                layer.v.slice_set(&q_v, 2, offset)?;
-                k_scale_buf.slice_set(&s_k, 2, offset)?;
-                v_scale_buf.slice_set(&s_v, 2, offset)?;
-                let k_q_view = layer.k.narrow(2, view_start, view_len)?;
-                let v_q_view = layer.v.narrow(2, view_start, view_len)?;
-                let k_s_view = k_scale_buf.narrow(2, view_start, view_len)?;
-                let v_s_view = v_scale_buf.narrow(2, view_start, view_len)?;
-                Ok((
-                    dequantize_q8_0(&k_q_view, &k_s_view, self.dtype)?,
-                    dequantize_q8_0(&v_q_view, &v_s_view, self.dtype)?,
-                ))
+            (KvQuant::Q8_0, LayerKv::PackedQuant { kv, scale, .. }) => {
+                let kv_in = Tensor::cat(&[k, v], 0)?;
+                let (q_kv, s_kv) = quantize_q8_0(&kv_in, self.dtype)?;
+                kv.slice_set(&q_kv, 2, offset)?;
+                scale.slice_set(&s_kv, 2, offset)?;
+                let kv_q_view = kv.narrow(2, view_start, view_len)?;
+                let kv_s_view = scale.narrow(2, view_start, view_len)?;
+                let kv_deq = dequantize_q8_0(&kv_q_view, &kv_s_view, self.dtype)?;
+                Ok((kv_deq.narrow(0, 0, 1)?, kv_deq.narrow(0, 1, 1)?))
             }
-            KvQuant::Q4_0 => {
-                let (Some(k_scale_buf), Some(v_scale_buf), Some(k_min_buf), Some(v_min_buf)) =
-                    (&layer.k_scale, &layer.v_scale, &layer.k_min, &layer.v_min)
-                else {
-                    candle_core::bail!("q4_0 kv layer {layer_idx} missing scale or min buffer");
-                };
-                let (q_k, s_k, m_k) = quantize_q4_0(k, self.dtype)?;
-                let (q_v, s_v, m_v) = quantize_q4_0(v, self.dtype)?;
-                layer.k.slice_set(&q_k, 2, offset)?;
-                layer.v.slice_set(&q_v, 2, offset)?;
-                k_scale_buf.slice_set(&s_k, 2, offset)?;
-                v_scale_buf.slice_set(&s_v, 2, offset)?;
-                k_min_buf.slice_set(&m_k, 2, offset)?;
-                v_min_buf.slice_set(&m_v, 2, offset)?;
-                let k_q_view = layer.k.narrow(2, view_start, view_len)?;
-                let v_q_view = layer.v.narrow(2, view_start, view_len)?;
-                let k_s_view = k_scale_buf.narrow(2, view_start, view_len)?;
-                let v_s_view = v_scale_buf.narrow(2, view_start, view_len)?;
-                let k_m_view = k_min_buf.narrow(2, view_start, view_len)?;
-                let v_m_view = v_min_buf.narrow(2, view_start, view_len)?;
-                Ok((
-                    dequantize_q4_0(&k_q_view, &k_s_view, &k_m_view, self.dtype)?,
-                    dequantize_q4_0(&v_q_view, &v_s_view, &v_m_view, self.dtype)?,
-                ))
+            (
+                KvQuant::Q4_0,
+                LayerKv::PackedQuant {
+                    kv,
+                    scale,
+                    min: Some(min_buf),
+                },
+            ) => {
+                let kv_in = Tensor::cat(&[k, v], 0)?;
+                let (q_kv, s_kv, m_kv) = quantize_q4_0(&kv_in, self.dtype)?;
+                kv.slice_set(&q_kv, 2, offset)?;
+                scale.slice_set(&s_kv, 2, offset)?;
+                min_buf.slice_set(&m_kv, 2, offset)?;
+                let kv_q_view = kv.narrow(2, view_start, view_len)?;
+                let kv_s_view = scale.narrow(2, view_start, view_len)?;
+                let kv_m_view = min_buf.narrow(2, view_start, view_len)?;
+                let kv_deq = dequantize_q4_0(&kv_q_view, &kv_s_view, &kv_m_view, self.dtype)?;
+                Ok((kv_deq.narrow(0, 0, 1)?, kv_deq.narrow(0, 1, 1)?))
             }
+            _ => candle_core::bail!(
+                "kv layer {layer_idx} storage variant mismatch for quant {:?}",
+                self.quant
+            ),
         }
     }
 
@@ -1432,6 +1435,105 @@ mod tests {
                 assert_eq!(*a, *b, "{quant:?} v idx {idx}: {a} vs {b}");
             }
             assert!(slot.append_layer_window(0, &k_tail, &v_tail, 4, 6).is_err());
+        }
+    }
+
+    #[test]
+    fn kv_slot_packed_q8_and_q4_preserve_distinct_k_v_across_growth_and_sliding_window() {
+        #[cfg(feature = "local-infer-metal")]
+        let (dev, dtype) = (Device::new_metal(0).unwrap_or(Device::Cpu), DType::F16);
+        #[cfg(not(feature = "local-infer-metal"))]
+        let (dev, dtype) = (Device::Cpu, DType::F32);
+
+        let n_kv_head = 2usize;
+        let head_dim = 64usize;
+        let seq_init = 6usize;
+        let mut k_data = Vec::with_capacity(n_kv_head * seq_init * head_dim);
+        let mut v_data = Vec::with_capacity(n_kv_head * seq_init * head_dim);
+        for h in 0..n_kv_head {
+            for s in 0..seq_init {
+                for d in 0..head_dim {
+                    let kv_base = (h * 7 + s * 3 + (d % 13)) as f32;
+                    k_data.push(1.0 + kv_base * 0.05);
+                    v_data.push(-2.0 - kv_base * 0.04);
+                }
+            }
+        }
+        let k_all = Tensor::from_vec(k_data.clone(), (1, n_kv_head, seq_init, head_dim), &dev)
+            .unwrap_or_else(|e| panic!("k_all: {e}"))
+            .to_dtype(dtype)
+            .unwrap_or_else(|e| panic!("k_all cast: {e}"));
+        let v_all = Tensor::from_vec(v_data.clone(), (1, n_kv_head, seq_init, head_dim), &dev)
+            .unwrap_or_else(|e| panic!("v_all: {e}"))
+            .to_dtype(dtype)
+            .unwrap_or_else(|e| panic!("v_all cast: {e}"));
+
+        for (quant, tol) in [
+            (super::KvQuant::Q8_0, 0.05f32),
+            (super::KvQuant::Q4_0, 0.25f32),
+        ] {
+            let mut slot =
+                KvSlot::new_with_quant(1, n_kv_head, head_dim, 1_024, dtype, quant, dev.clone());
+            slot.ensure_capacity(seq_init)
+                .unwrap_or_else(|e| panic!("ensure init {quant:?}: {e}"));
+            let _ = slot
+                .append_layer(0, &k_all, &v_all, 0)
+                .unwrap_or_else(|e| panic!("append init {quant:?}: {e}"));
+            slot.commit_tokens(&[1, 2, 3, 4, 5, 6], 0);
+
+            // Force geometric growth 512 -> 1024 and verify distinct K vs V remain intact under sliding window.
+            slot.ensure_capacity(600)
+                .unwrap_or_else(|e| panic!("ensure grow {quant:?}: {e}"));
+            let k_tail = Tensor::full(3.5f32, (1, n_kv_head, 1, head_dim), &dev)
+                .unwrap_or_else(|e| panic!("k_tail: {e}"))
+                .to_dtype(dtype)
+                .unwrap_or_else(|e| panic!("k_tail cast: {e}"));
+            let v_tail = Tensor::full(-4.5f32, (1, n_kv_head, 1, head_dim), &dev)
+                .unwrap_or_else(|e| panic!("v_tail: {e}"))
+                .to_dtype(dtype)
+                .unwrap_or_else(|e| panic!("v_tail cast: {e}"));
+            let (k_win, v_win) = slot
+                .append_layer_window(0, &k_tail, &v_tail, seq_init, 2)
+                .unwrap_or_else(|e| panic!("append win {quant:?}: {e}"));
+            assert_eq!(k_win.dims4().ok(), Some((1, n_kv_head, 5, head_dim)));
+            assert_eq!(v_win.dims4().ok(), Some((1, n_kv_head, 5, head_dim)));
+            assert!(k_win.is_contiguous());
+            assert!(v_win.is_contiguous());
+
+            let k_got = k_win
+                .to_dtype(DType::F32)
+                .and_then(|t| t.flatten_all()?.to_vec1::<f32>())
+                .unwrap_or_else(|e| panic!("k_got {quant:?}: {e}"));
+            let v_got = v_win
+                .to_dtype(DType::F32)
+                .and_then(|t| t.flatten_all()?.to_vec1::<f32>())
+                .unwrap_or_else(|e| panic!("v_got {quant:?}: {e}"));
+            for h in 0..n_kv_head {
+                for s_off in 0..4usize {
+                    let s = 2 + s_off;
+                    for d in 0..head_dim {
+                        let got_idx = (h * 5 + s_off) * head_dim + d;
+                        let ref_idx = (h * seq_init + s) * head_dim + d;
+                        assert!(
+                            (k_got[got_idx] - k_data[ref_idx]).abs() <= tol,
+                            "{quant:?} K mismatch h={h} s={s} d={d}: {} vs {}",
+                            k_got[got_idx],
+                            k_data[ref_idx]
+                        );
+                        assert!(
+                            (v_got[got_idx] - v_data[ref_idx]).abs() <= tol,
+                            "{quant:?} V mismatch h={h} s={s} d={d}: {} vs {}",
+                            v_got[got_idx],
+                            v_data[ref_idx]
+                        );
+                    }
+                }
+                let tail_base = (h * 5 + 4) * head_dim;
+                for d in 0..head_dim {
+                    assert!((k_got[tail_base + d] - 3.5).abs() <= tol);
+                    assert!((v_got[tail_base + d] + 4.5).abs() <= tol);
+                }
+            }
         }
     }
 }

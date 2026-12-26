@@ -291,7 +291,16 @@ pub struct BenchConfig {
     pub llama_args: Option<Vec<String>>,
     /// Permit a debug-profile `srx-llm-local` worker. Debug builds are 5-40x slower and make the report invalid.
     pub allow_debug_build: bool,
+    /// Fail fast before spawning workers if host 1-minute load > `25` or swap used > `2 GiB`.
+    pub require_clean_host: bool,
 }
+
+/// Maximum 1-minute host load allowed when `--require-clean-host` is set.
+pub const CLEAN_HOST_MAX_LOAD_1M: f64 = 25.0;
+/// Maximum host swap usage (MiB) allowed when `--require-clean-host` is set.
+pub const CLEAN_HOST_MAX_SWAP_USED_MIB: f64 = 2_048.0;
+/// Maximum sustained 1-minute mean swap-in rate (MiB/s) for a clean soak.
+pub const MAX_CLEAN_SWAP_IN_MIB_PER_S: f64 = 10.0;
 
 /// Maximum new tokens per request, the same for every engine.
 pub const BENCH_MAX_TOKENS: u32 = 256;
@@ -478,7 +487,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         }
         "-h" | "--help" | "help" => {
             println!(
-                "Usage:\n  cargo xtask bench local-16gb [--engine <llama-server|mlx-lm|srx-llm-local>] [--model <path>] [--worker-bin <path>] [--srx-llm-bin <path>] [--endpoint <url>] [--duration-secs <u64>] [--corpus <path>] [--calibration-file <path>] [--kv-quant <f16|q8_0|q4_0>] [--with-cargo-check|--no-cargo-check] [--erase-slots|--no-erase-slots] [--probe-cancel|--no-probe-cancel]\n  cargo xtask bench parity --candidate <report.json> --baseline <report.json>\n  cargo xtask bench hooks [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--require-interop]\n  cargo xtask bench proof [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--keep-evidence <dir>]\n  cargo xtask bench soak [--mode <smoke|soak-72h>] [--cycles <u32>] [--duration-secs <u64>] [--ops-per-cycle <u32>] [--sample-interval-secs <u64>] [--skip-build] [--json] [--out <path>]\n  cargo xtask bench codemode [--json]\n  cargo xtask bench cagebench [--bin <path>] [--receipt <path>] [--sig <path>] [--allowed-signers <path>] [--identity <id>] [--namespace <ns>] [--require-cagebench] [--json]"
+                "Usage:\n  cargo xtask bench local-16gb [--engine <llama-server|mlx-lm|srx-llm-local>] [--model <path>] [--worker-bin <path>] [--srx-llm-bin <path>] [--endpoint <url>] [--duration-secs <u64>] [--corpus <path>] [--calibration-file <path>] [--kv-quant <f16|q8_0|q4_0>] [--with-cargo-check|--no-cargo-check] [--erase-slots|--no-erase-slots] [--probe-cancel|--no-probe-cancel] [--require-clean-host]\n  cargo xtask bench parity --candidate <report.json> --baseline <report.json>\n  cargo xtask bench hooks [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--require-interop]\n  cargo xtask bench proof [--json] [--skip-build] [--bin-dir <dir>] [--out <path>] [--keep-evidence <dir>]\n  cargo xtask bench soak [--mode <smoke|soak-72h>] [--cycles <u32>] [--duration-secs <u64>] [--ops-per-cycle <u32>] [--sample-interval-secs <u64>] [--skip-build] [--json] [--out <path>]\n  cargo xtask bench codemode [--json]\n  cargo xtask bench cagebench [--bin <path>] [--receipt <path>] [--sig <path>] [--allowed-signers <path>] [--identity <id>] [--namespace <ns>] [--require-cagebench] [--json]"
             );
             Ok(())
         }
@@ -1061,6 +1070,7 @@ pub fn parse_args(repo_root: &Path, args: &[String]) -> Result<BenchConfig, Stri
     let mut explicit_with_cargo = false;
     let mut llama_args: Option<Vec<String>> = None;
     let mut allow_debug_build = false;
+    let mut require_clean_host = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -1140,6 +1150,10 @@ pub fn parse_args(repo_root: &Path, args: &[String]) -> Result<BenchConfig, Stri
                 allow_debug_build = true;
                 i += 1;
             }
+            "--require-clean-host" => {
+                require_clean_host = true;
+                i += 1;
+            }
             other => {
                 if let Some(v) = other.strip_prefix("--engine=") {
                     engine = BenchEngine::parse(v)?;
@@ -1190,6 +1204,7 @@ pub fn parse_args(repo_root: &Path, args: &[String]) -> Result<BenchConfig, Stri
         kv_quant,
         llama_args,
         allow_debug_build,
+        require_clean_host,
     })
 }
 
@@ -1404,6 +1419,12 @@ pub fn run_local_16gb(repo_root: &Path, cfg: &BenchConfig) -> Result<BenchReport
         return Err("Corpus must contain at least one item.".to_owned());
     }
 
+    let start_load = sample_host_load_1m();
+    let start_swap = sample_host_swap_used_mib();
+    if cfg.require_clean_host {
+        check_clean_host(start_load, start_swap)?;
+    }
+
     let stop_cargo = Arc::new(AtomicBool::new(false));
     let isolated_target = if cfg.with_cargo_check {
         Some(IsolatedSoakTargetDir::create(repo_root)?)
@@ -1493,6 +1514,26 @@ pub fn run_local_16gb(repo_root: &Path, cfg: &BenchConfig) -> Result<BenchReport
 
     let mut report = result?;
     report.settings = bench_settings(repo_root, cfg, items.len());
+    if let Some(load) = start_load {
+        report
+            .settings
+            .insert("host_load_1m_start".to_owned(), format!("{load:.2}"));
+    }
+    if let Some(load) = sample_host_load_1m() {
+        report
+            .settings
+            .insert("host_load_1m_end".to_owned(), format!("{load:.2}"));
+    }
+    if let Some(swap) = start_swap {
+        report
+            .settings
+            .insert("host_swap_used_mib_start".to_owned(), format!("{swap:.2}"));
+    }
+    if let Some(swap) = sample_host_swap_used_mib() {
+        report
+            .settings
+            .insert("host_swap_used_mib_end".to_owned(), format!("{swap:.2}"));
+    }
     report.host_ram_gib = detect_host_ram_gib();
     report.duration_secs = cfg.duration_secs;
     report.swap_in_mib_per_s_1m_mean_max = swap_max.lock().map(|g| *g).unwrap_or(0.0);
@@ -2664,7 +2705,7 @@ pub fn evaluate_pass(r: &BenchReport) -> bool {
     {
         return false;
     }
-    if r.oom_kills > 0 || r.swap_in_mib_per_s_1m_mean_max >= 10.0 {
+    if r.oom_kills > 0 || r.swap_in_mib_per_s_1m_mean_max >= MAX_CLEAN_SWAP_IN_MIB_PER_S {
         return false;
     }
     if r.valid_tool_json_pct < 99.5 || r.semantic_accuracy_pct < 95.0 {
@@ -2780,6 +2821,100 @@ fn sample_swap_in_bytes() -> Option<u64> {
         let text = std::fs::read_to_string("/proc/vmstat").ok()?;
         parse_proc_vmstat_swap_in_bytes(&text)
     }
+}
+
+fn parse_macos_loadavg_1m(text: &str) -> Option<f64> {
+    let inner = text.trim().trim_start_matches('{').trim_end_matches('}');
+    let v = inner.split_whitespace().next()?.parse::<f64>().ok()?;
+    (v.is_finite() && v >= 0.0).then_some(v)
+}
+
+fn parse_linux_loadavg_1m(text: &str) -> Option<f64> {
+    let v = text.split_whitespace().next()?.parse::<f64>().ok()?;
+    (v.is_finite() && v >= 0.0).then_some(v)
+}
+
+fn parse_macos_swapusage_used_mib(text: &str) -> Option<f64> {
+    let (_, rest) = text.split_once("used =")?;
+    let tok = rest.split_whitespace().next()?;
+    let (num_str, mult) = if let Some(s) = tok.strip_suffix('M') {
+        (s, 1.0)
+    } else if let Some(s) = tok.strip_suffix('G') {
+        (s, 1_024.0)
+    } else {
+        let s = tok.strip_suffix('K')?;
+        (s, 1.0 / 1_024.0)
+    };
+    let val = num_str.parse::<f64>().ok()? * mult;
+    (val.is_finite() && val >= 0.0).then_some(val)
+}
+
+fn parse_linux_swap_used_mib(meminfo: &str) -> Option<f64> {
+    let mut total_kib = None;
+    let mut free_kib = None;
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("SwapTotal:") {
+            total_kib = rest.split_whitespace().next()?.parse::<u64>().ok();
+        } else if let Some(rest) = line.strip_prefix("SwapFree:") {
+            free_kib = rest.split_whitespace().next()?.parse::<u64>().ok();
+        }
+    }
+    let used_kib = total_kib?.saturating_sub(free_kib?);
+    Some(used_kib as f64 / 1_024.0)
+}
+
+fn sample_host_load_1m() -> Option<f64> {
+    if cfg!(target_os = "macos") {
+        let mut cmd = Command::new("sysctl");
+        cmd.args(["-n", "vm.loadavg"]);
+        let out = run_cmd_bounded(
+            &mut cmd,
+            SYS_PROBE_TIMEOUT,
+            SYS_PROBE_MAX_BYTES,
+            SYS_PROBE_MAX_BYTES,
+        )
+        .ok()?;
+        parse_macos_loadavg_1m(&String::from_utf8_lossy(&out.stdout))
+    } else {
+        let text = std::fs::read_to_string("/proc/loadavg").ok()?;
+        parse_linux_loadavg_1m(&text)
+    }
+}
+
+fn sample_host_swap_used_mib() -> Option<f64> {
+    if cfg!(target_os = "macos") {
+        let mut cmd = Command::new("sysctl");
+        cmd.args(["-n", "vm.swapusage"]);
+        let out = run_cmd_bounded(
+            &mut cmd,
+            SYS_PROBE_TIMEOUT,
+            SYS_PROBE_MAX_BYTES,
+            SYS_PROBE_MAX_BYTES,
+        )
+        .ok()?;
+        parse_macos_swapusage_used_mib(&String::from_utf8_lossy(&out.stdout))
+    } else {
+        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+        parse_linux_swap_used_mib(&text)
+    }
+}
+
+fn check_clean_host(load_1m: Option<f64>, swap_used_mib: Option<f64>) -> Result<(), String> {
+    let load = load_1m
+        .ok_or_else(|| "clean-host check failed: could not read 1-minute host load.".to_owned())?;
+    let swap = swap_used_mib
+        .ok_or_else(|| "clean-host check failed: could not read host swap usage.".to_owned())?;
+    if !load.is_finite() || load > CLEAN_HOST_MAX_LOAD_1M {
+        return Err(format!(
+            "clean-host check failed: load_1m {load:.2} > {CLEAN_HOST_MAX_LOAD_1M:.1}"
+        ));
+    }
+    if !swap.is_finite() || swap > CLEAN_HOST_MAX_SWAP_USED_MIB {
+        return Err(format!(
+            "clean-host check failed: swap_used_mib {swap:.2} > {CLEAN_HOST_MAX_SWAP_USED_MIB:.1}"
+        ));
+    }
+    Ok(())
 }
 
 fn detect_host_ram_gib() -> u64 {
@@ -3218,6 +3353,16 @@ pub fn evaluate_parity(candidate: &BenchReport, baseline: &BenchReport) -> Parit
                     None => warnings.push(format!("{label} llama-server flags are not recorded")),
                 }
             }
+        }
+    }
+    for (label, r) in [("candidate", candidate), ("baseline", baseline)] {
+        if !r.swap_in_mib_per_s_1m_mean_max.is_finite()
+            || r.swap_in_mib_per_s_1m_mean_max >= MAX_CLEAN_SWAP_IN_MIB_PER_S
+        {
+            warnings.push(format!(
+                "contended host: {label} swap_in_mib_per_s_1m_mean_max={:.2} >= {MAX_CLEAN_SWAP_IN_MIB_PER_S:.1} MiB/s",
+                r.swap_in_mib_per_s_1m_mean_max
+            ));
         }
     }
     ParityReport {
@@ -3864,5 +4009,88 @@ mod cagebench_tests {
             assert!(run_bench_cagebench(&sym_opts).is_err());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod clean_host_tests {
+    use super::*;
+
+    #[test]
+    fn host_load_and_swap_parsers_handle_macos_and_linux_formats() {
+        assert_eq!(parse_macos_loadavg_1m("{ 30.81 27.60 22.70 }"), Some(30.81));
+        assert_eq!(parse_macos_loadavg_1m("bad"), None);
+        assert_eq!(parse_macos_loadavg_1m("{ -1.0 0.0 0.0 }"), None);
+
+        assert_eq!(
+            parse_linux_loadavg_1m("1.42 2.10 3.00 2/980 12345"),
+            Some(1.42)
+        );
+        assert_eq!(parse_linux_loadavg_1m(""), None);
+
+        assert_eq!(
+            parse_macos_swapusage_used_mib(
+                "total = 4096.00M  used = 3067.88M  free = 1028.12M  (encrypted)"
+            ),
+            Some(3067.88)
+        );
+        assert_eq!(
+            parse_macos_swapusage_used_mib("total = 8.00G  used = 1.50G  free = 6.50G"),
+            Some(1536.0)
+        );
+        assert_eq!(parse_macos_swapusage_used_mib("total = 0M"), None);
+
+        let meminfo = "MemTotal: 16384000 kB\nSwapTotal: 4194304 kB\nSwapFree: 2097152 kB\n";
+        assert_eq!(parse_linux_swap_used_mib(meminfo), Some(2048.0));
+        assert_eq!(parse_linux_swap_used_mib("MemTotal: 16384000 kB\n"), None);
+    }
+
+    #[test]
+    fn check_clean_host_enforces_thresholds_and_fails_closed_when_missing() {
+        assert!(check_clean_host(Some(12.5), Some(1024.0)).is_ok());
+        assert!(check_clean_host(Some(25.0), Some(2048.0)).is_ok());
+        assert!(check_clean_host(Some(25.1), Some(512.0)).is_err());
+        assert!(check_clean_host(Some(10.0), Some(2049.0)).is_err());
+        assert!(check_clean_host(None, Some(0.0)).is_err());
+        assert!(check_clean_host(Some(1.0), None).is_err());
+        assert!(check_clean_host(Some(f64::NAN), Some(0.0)).is_err());
+    }
+
+    #[test]
+    fn parse_args_wires_require_clean_host_and_parity_warns_on_swap_contention() {
+        let cfg = parse_args(
+            Path::new("."),
+            &[
+                "--model".to_owned(),
+                "m.gguf".to_owned(),
+                "--require-clean-host".to_owned(),
+            ],
+        )
+        .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        assert!(cfg.require_clean_host);
+
+        let base = BenchReport {
+            host_ram_gib: 36,
+            duration_secs: 60,
+            peak_rss_mib: Some(2000.0),
+            swap_in_mib_per_s_1m_mean_max: 12.5,
+            decode_tok_per_s: 50.0,
+            valid_tool_json_pct: 100.0,
+            semantic_accuracy_pct: 100.0,
+            ..BenchReport::default()
+        };
+        let cand = BenchReport {
+            swap_in_mib_per_s_1m_mean_max: 0.2,
+            ..base.clone()
+        };
+        let p = evaluate_parity(&cand, &base);
+        assert!(p.passed);
+        assert!(
+            p.warnings
+                .iter()
+                .any(|w| w.contains("contended host: baseline")),
+            "expected baseline contention warning, got {:?}",
+            p.warnings
+        );
     }
 }
