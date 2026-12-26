@@ -21,6 +21,27 @@ use std::ops::Range;
 /// Maximum cached `(rel_path, BufferRev, annotations_rev)` line-decoration maps.
 pub const MAX_DECORATION_CACHE_ENTRIES: usize = 64;
 
+/// Returns the digit column count (at least 4) for `total_lines`.
+#[must_use]
+pub fn line_number_digits(total_lines: usize) -> usize {
+    let mut n = total_lines.max(1);
+    let mut digits = 0usize;
+    while n > 0 {
+        digits += 1;
+        n /= 10;
+    }
+    digits.max(4)
+}
+
+/// Returns the width of the line-number gutter in pixels for `total_lines`.
+#[must_use]
+pub fn line_number_gutter_width_px(total_lines: usize) -> f32 {
+    const DIGIT_ADVANCE_PX: f32 = 8.5;
+    const GUTTER_PAD_PX: f32 = 14.0;
+    let digits = line_number_digits(total_lines);
+    (digits as f32) * DIGIT_ADVANCE_PX + GUTTER_PAD_PX
+}
+
 /// Cache key combining path, buffer revision, and annotation/peer-cursor revision.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LineDecorationCacheKey {
@@ -156,12 +177,19 @@ pub fn render_code_pane(
         .map(|d| d.rel_path.clone());
 
     let mut tab_strip = div()
+        .id("code-tab-strip")
+        .debug_selector(|| "code-tab-strip".to_owned())
         .flex()
         .flex_row()
         .items_center()
+        .flex_shrink_0()
+        .w_full()
+        .min_w_0()
         .gap_1()
         .h(px(32.0))
         .px_2()
+        .overflow_x_scroll()
+        .track_scroll(&view.code_tab_scroll)
         .bg(chrome_bg)
         .border_b_1()
         .border_color(rgba8(z1_border));
@@ -171,14 +199,19 @@ pub fn render_code_pane(
         let name = rel.rsplit('/').next().unwrap_or(rel.as_str()).to_owned();
         let rel_open = rel.clone();
         let rel_close = rel.clone();
+        let rel_tab_dbg = rel.clone();
         let rel_dbg = rel.clone();
         let is_dirty = is_active && view.workspace.active_doc.as_ref().is_some_and(|d| d.dirty);
         tab_strip = tab_strip.child(
             div()
                 .id(SharedString::from(format!("code-tab-{rel}")))
+                .debug_selector(move || format!("code-tab-{rel_tab_dbg}"))
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_shrink_0()
+                .max_w(px(200.0))
+                .overflow_hidden()
                 .gap_2()
                 .px_2()
                 .py_1()
@@ -206,11 +239,19 @@ pub fn render_code_pane(
                     cx.notify();
                 }))
                 .child(file_icon(rel, false, false, 12.0, syn, chrome))
-                .child(if is_dirty { format!("{name} *") } else { name })
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(if is_dirty { format!("{name} *") } else { name }),
+                )
                 .child(
                     div()
                         .id(SharedString::from(format!("code-tab-close-{rel}")))
                         .debug_selector(move || format!("code-tab-close-{rel_dbg}"))
+                        .flex_shrink_0()
                         .p_1()
                         .rounded(px(chip_r))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
@@ -258,29 +299,45 @@ pub fn render_code_pane(
                 })
                 .unwrap_or((0, 0));
 
-            let toolbar = div()
+            let toolbar_primary = div()
+                .id("code-toolbar-primary")
+                .debug_selector(|| "code-toolbar-primary".to_owned())
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .gap_2()
                 .h(px(28.0))
                 .px_3()
                 .bg(rgba8(chrome.bg_canvas))
-                .border_b_1()
-                .border_color(rgba8(border))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
                         .gap_2()
                         .text_xs()
                         .text_color(rgba8(chrome.fg_muted))
-                        .child(format!("{breadcrumbs}  ·  {line_count} lines"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(format!("{breadcrumbs}  ·  {line_count} lines")),
+                        )
                         .when(lsp_diag_count > 0, |el| {
                             el.child(
                                 div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_color(rgba8(chrome.status_warn))
                                     .child(format!("LSP: {lsp_diag_count}")),
                             )
@@ -288,6 +345,8 @@ pub fn render_code_pane(
                         .when(quick_diff_count > 0, |el| {
                             el.child(
                                 div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_color(rgba8(chrome.accent_primary))
                                     .child(format!("±{quick_diff_count}")),
                             )
@@ -295,6 +354,8 @@ pub fn render_code_pane(
                         .when(conflict_count > 0, |el| {
                             el.child(
                                 div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_color(rgba8(chrome.status_fail))
                                     .child(format!("Conflicts: {conflict_count}")),
                             )
@@ -305,234 +366,17 @@ pub fn render_code_pane(
                         .flex()
                         .flex_row()
                         .items_center()
+                        .flex_shrink_0()
                         .gap_1()
-                        .when(!kiosk, |el| {
-                            el.child(
-                                div()
-                                    .id("code-btn-pin")
-                                    .px_2()
-                                    .py_1()
-                                    .rounded(px(chip_r))
-                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                    .text_xs()
-                                    .text_color(rgba8(if ide_tab_pinned {
-                                        chrome.accent_primary
-                                    } else {
-                                        chrome.fg_secondary
-                                    }))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let res = this
-                                            .shell
-                                            .dispatch_ide_action(
-                                                crate::ide::IdeAction::TogglePinActiveTab,
-                                            )
-                                            .map(|_| ());
-                                        this.apply_action_status(res);
-                                        cx.notify();
-                                    }))
-                                    .child(if ide_tab_pinned { "Pinned" } else { "Pin" }),
-                            )
-                            .child(
-                                div()
-                                    .id("code-btn-zen")
-                                    .px_2()
-                                    .py_1()
-                                    .rounded(px(chip_r))
-                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                    .text_xs()
-                                    .text_color(rgba8(if zen_active {
-                                        chrome.accent_primary
-                                    } else {
-                                        chrome.fg_secondary
-                                    }))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let res = this.toggle_zen_mode().map(|_| ());
-                                        this.apply_action_status(res);
-                                        cx.notify();
-                                    }))
-                                    .child(if zen_active { "Exit Zen" } else { "Zen" }),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("code-btn-keymap")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(chip_r))
-                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                .text_xs()
-                                .text_color(rgba8(chrome.accent_primary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let res = this.execute_palette_action(next_keymap_action);
-                                    this.apply_action_status(res);
-                                    cx.notify();
-                                }))
-                                .child(keymap_label),
-                        )
-                        .child(
-                            div()
-                                .id("code-btn-agent-profile")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(chip_r))
-                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                .text_xs()
-                                .text_color(rgba8(chrome.fg_secondary))
-                                .when(!kiosk, |el| {
-                                    el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                        let res =
-                                            this.execute_palette_action("agent: cycle profile");
-                                        this.apply_action_status(res);
-                                        cx.notify();
-                                    }))
-                                })
-                                .child(format!("Agent: {}", view.oc.agent_profile.label())),
-                        )
-                        .child(
-                            div()
-                                .id("code-btn-layout-style")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(chip_r))
-                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                .text_xs()
-                                .text_color(rgba8(chrome.fg_secondary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let res =
-                                        this.execute_palette_action("zed: toggle layout style");
-                                    this.apply_action_status(res);
-                                    cx.notify();
-                                }))
-                                .child(view.zed_delta.settings.layout_style.label()),
-                        )
-                        .child(
-                            div()
-                                .id("code-btn-rel-lines")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(chip_r))
-                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                .text_xs()
-                                .text_color(rgba8(
-                                    if view.zed_delta.settings.relative_line_numbers {
-                                        chrome.accent_primary
-                                    } else {
-                                        chrome.fg_muted
-                                    },
-                                ))
-                                .when(!kiosk, |el| {
-                                    el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                        let res = this.execute_palette_action(
-                                            "zed: toggle relative line numbers",
-                                        );
-                                        this.apply_action_status(res);
-                                        cx.notify();
-                                    }))
-                                })
-                                .child("Rel#"),
-                        )
-                        .child(
-                            div()
-                                .id("code-btn-inline-blame")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(chip_r))
-                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                .text_xs()
-                                .text_color(rgba8(if view.zed_delta.show_agent_blame {
-                                    chrome.accent_primary
-                                } else {
-                                    chrome.fg_muted
-                                }))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let res =
-                                        this.execute_palette_action("zed: toggle inline blame");
-                                    this.apply_action_status(res);
-                                    cx.notify();
-                                }))
-                                .child("Blame"),
-                        )
-                        .when(!kiosk, |el| {
-                            el.child(
-                                div()
-                                    .id("code-btn-undo")
-                                    .px_2()
-                                    .py_1()
-                                    .rounded(px(chip_r))
-                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                    .text_xs()
-                                    .text_color(rgba8(chrome.fg_secondary))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let res = this.execute_palette_action("editor: undo");
-                                        this.apply_action_status(res);
-                                        cx.notify();
-                                    }))
-                                    .child("Undo"),
-                            )
-                            .child(
-                                div()
-                                    .id("code-btn-redo")
-                                    .px_2()
-                                    .py_1()
-                                    .rounded(px(chip_r))
-                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                    .text_xs()
-                                    .text_color(rgba8(chrome.fg_secondary))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let res = this.execute_palette_action("editor: redo");
-                                        this.apply_action_status(res);
-                                        cx.notify();
-                                    }))
-                                    .child("Redo"),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("code-btn-fold")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(chip_r))
-                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                .text_xs()
-                                .text_color(rgba8(chrome.fg_secondary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let res = this.execute_palette_action("editor: toggle fold");
-                                    this.apply_action_status(res);
-                                    cx.notify();
-                                }))
-                                .child("Fold"),
-                        )
-                        .child(
-                            div()
-                                .id("code-btn-split")
-                                .px_2()
-                                .py_1()
-                                .rounded(px(chip_r))
-                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                .text_xs()
-                                .text_color(rgba8(chrome.fg_secondary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let res = this.execute_palette_action("workspace: split right");
-                                    this.apply_action_status(res);
-                                    cx.notify();
-                                }))
-                                .child(format!("Split ({pane_count})")),
-                        )
                         .child(
                             div()
                                 .id("code-btn-find")
+                                .debug_selector(|| "code-btn-find".to_owned())
                                 .flex()
                                 .flex_row()
                                 .items_center()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .gap_1()
                                 .px_2()
                                 .py_1()
@@ -552,6 +396,9 @@ pub fn render_code_pane(
                             el.child(
                                 div()
                                     .id("code-btn-revert")
+                                    .debug_selector(|| "code-btn-revert".to_owned())
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .px_2()
                                     .py_1()
                                     .rounded(px(chip_r))
@@ -569,6 +416,9 @@ pub fn render_code_pane(
                             .child(
                                 div()
                                     .id("code-btn-save")
+                                    .debug_selector(|| "code-btn-save".to_owned())
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .px_2()
                                     .py_1()
                                     .rounded(px(chip_r))
@@ -585,6 +435,270 @@ pub fn render_code_pane(
                             )
                         }),
                 );
+
+            let toolbar_secondary = div()
+                .id("code-toolbar-secondary")
+                .debug_selector(|| "code-toolbar-secondary".to_owned())
+                .flex()
+                .flex_row()
+                .items_center()
+                .w_full()
+                .min_w_0()
+                .h(px(26.0))
+                .px_3()
+                .gap_1()
+                .overflow_x_scroll()
+                .track_scroll(&view.code_toolbar_scroll)
+                .bg(rgba8(chrome.bg_canvas))
+                .border_t_1()
+                .border_color(rgba8(border))
+                .when(!kiosk, |el| {
+                    el.child(
+                        div()
+                            .id("code-btn-pin")
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .px_2()
+                            .py_1()
+                            .rounded(px(chip_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .text_xs()
+                            .text_color(rgba8(if ide_tab_pinned {
+                                chrome.accent_primary
+                            } else {
+                                chrome.fg_secondary
+                            }))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let res = this
+                                    .shell
+                                    .dispatch_ide_action(crate::ide::IdeAction::TogglePinActiveTab)
+                                    .map(|_| ());
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                            .child(if ide_tab_pinned { "Pinned" } else { "Pin" }),
+                    )
+                    .child(
+                        div()
+                            .id("code-btn-zen")
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .px_2()
+                            .py_1()
+                            .rounded(px(chip_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .text_xs()
+                            .text_color(rgba8(if zen_active {
+                                chrome.accent_primary
+                            } else {
+                                chrome.fg_secondary
+                            }))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.toggle_zen_mode().map(|_| ());
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                            .child(if zen_active { "Exit Zen" } else { "Zen" }),
+                    )
+                })
+                .child(
+                    div()
+                        .id("code-btn-keymap")
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .text_xs()
+                        .text_color(rgba8(chrome.accent_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let res = this.execute_palette_action(next_keymap_action);
+                            this.apply_action_status(res);
+                            cx.notify();
+                        }))
+                        .child(keymap_label),
+                )
+                .child(
+                    div()
+                        .id("code-btn-agent-profile")
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .when(!kiosk, |el| {
+                            el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.execute_palette_action("agent: cycle profile");
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                        })
+                        .child(format!("Agent: {}", view.oc.agent_profile.label())),
+                )
+                .child(
+                    div()
+                        .id("code-btn-layout-style")
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let res = this.execute_palette_action("zed: toggle layout style");
+                            this.apply_action_status(res);
+                            cx.notify();
+                        }))
+                        .child(view.zed_delta.settings.layout_style.label()),
+                )
+                .child(
+                    div()
+                        .id("code-btn-rel-lines")
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .text_xs()
+                        .text_color(rgba8(if view.zed_delta.settings.relative_line_numbers {
+                            chrome.accent_primary
+                        } else {
+                            chrome.fg_muted
+                        }))
+                        .when(!kiosk, |el| {
+                            el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                let res = this
+                                    .execute_palette_action("zed: toggle relative line numbers");
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                        })
+                        .child("Rel#"),
+                )
+                .child(
+                    div()
+                        .id("code-btn-inline-blame")
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .text_xs()
+                        .text_color(rgba8(if view.zed_delta.show_agent_blame {
+                            chrome.accent_primary
+                        } else {
+                            chrome.fg_muted
+                        }))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let res = this.execute_palette_action("zed: toggle inline blame");
+                            this.apply_action_status(res);
+                            cx.notify();
+                        }))
+                        .child("Blame"),
+                )
+                .when(!kiosk, |el| {
+                    el.child(
+                        div()
+                            .id("code-btn-undo")
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .px_2()
+                            .py_1()
+                            .rounded(px(chip_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_secondary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.execute_palette_action("editor: undo");
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                            .child("Undo"),
+                    )
+                    .child(
+                        div()
+                            .id("code-btn-redo")
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .px_2()
+                            .py_1()
+                            .rounded(px(chip_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_secondary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.execute_palette_action("editor: redo");
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                            .child("Redo"),
+                    )
+                })
+                .child(
+                    div()
+                        .id("code-btn-fold")
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let res = this.execute_palette_action("editor: toggle fold");
+                            this.apply_action_status(res);
+                            cx.notify();
+                        }))
+                        .child("Fold"),
+                )
+                .child(
+                    div()
+                        .id("code-btn-split")
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let res = this.execute_palette_action("workspace: split right");
+                            this.apply_action_status(res);
+                            cx.notify();
+                        }))
+                        .child(format!("Split ({pane_count})")),
+                );
+
+            let toolbar = div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .border_b_1()
+                .border_color(rgba8(border))
+                .child(toolbar_primary)
+                .child(toolbar_secondary);
 
             let find_bar = if find_focused || !view.editor_find_buf.is_empty() {
                 let find_display = if find_focused {
@@ -743,6 +857,9 @@ pub fn render_code_pane(
                         }
                         map
                     });
+                    let total_lines = doc.line_count();
+                    let gutter_digits = line_number_digits(total_lines);
+                    let gutter_width_px = line_number_gutter_width_px(total_lines);
                     let lines = doc.visible_lines_with_folds(range.start, range.len());
                     let mut rows = Vec::with_capacity(lines.len());
                     for (line_no, text, is_fold_start, is_collapsed) in lines {
@@ -768,9 +885,13 @@ pub fn render_code_pane(
                             None => (" ", chrome.fg_muted),
                         };
                         let line_num_text = if rel_nums && !is_cursor {
-                            format!("{:>4}", cursor_line.abs_diff(line_idx))
+                            format!(
+                                "{:>width$}",
+                                cursor_line.abs_diff(line_idx),
+                                width = gutter_digits
+                            )
                         } else {
-                            format!("{line_no:>4}")
+                            format!("{line_no:>width$}", width = gutter_digits)
                         };
                         let blame_eol = deco.blame_by_line.get(&line_no).cloned();
                         let peer_here = deco.peers_by_line.get(&line_no).map(|(name, c)| {
@@ -837,11 +958,19 @@ pub fn render_code_pane(
                                     this.apply_action_status(res);
                                     cx.notify();
                                 }))
-                                .child(div().w(px(3.0)).h_full().mr_1().bg(rgba8(gutter_color)))
+                                .child(
+                                    div()
+                                        .w(px(3.0))
+                                        .flex_shrink_0()
+                                        .h_full()
+                                        .mr_1()
+                                        .bg(rgba8(gutter_color)),
+                                )
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("code-bp-{line_no}")))
                                         .w(px(12.0))
+                                        .flex_shrink_0()
                                         .text_color(rgba8(bp_color))
                                         .when(!row_kiosk, |el| {
                                             el.cursor_pointer().on_click(cx.listener(
@@ -860,6 +989,7 @@ pub fn render_code_pane(
                                     div()
                                         .id(SharedString::from(format!("code-fold-{line_no}")))
                                         .w(px(14.0))
+                                        .flex_shrink_0()
                                         .text_color(rgba8(chrome.fg_muted))
                                         .cursor_pointer()
                                         .when(is_fold_start, |el| {
@@ -877,13 +1007,18 @@ pub fn render_code_pane(
                                 .child(
                                     div()
                                         .w(px(10.0))
+                                        .flex_shrink_0()
                                         .text_color(rgba8(qd_color))
                                         .child(qd_glyph),
                                 )
                                 .child(
                                     div()
-                                        .w(px(40.0))
-                                        .pr_3()
+                                        .debug_selector(move || format!("code-gutter-{line_no}"))
+                                        .w(px(gutter_width_px))
+                                        .flex_shrink_0()
+                                        .pr_2()
+                                        .text_right()
+                                        .whitespace_nowrap()
                                         .text_color(rgba8(if is_cursor {
                                             chrome.fg_secondary
                                         } else {
@@ -970,6 +1105,11 @@ pub fn render_code_pane(
                     .border_color(rgba8(chrome.accent_primary))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_xs()
                             .text_color(rgba8(chrome.fg_primary))
                             .child(format!(
@@ -983,6 +1123,7 @@ pub fn render_code_pane(
                                 .flex()
                                 .flex_row()
                                 .items_center()
+                                .flex_shrink_0()
                                 .gap_1()
                                 .child(
                                     div()
@@ -1050,20 +1191,33 @@ pub fn render_code_pane(
             };
             let ide_symbols = view.shell.ide().lsp_overlay.doc_symbols.clone();
             let preview_mode = view.preview_mode;
-            let preview_strip =
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .h(px(24.0))
-                    .px_3()
-                    .bg(chrome_bg)
-                    .border_b_1()
-                    .border_color(rgba8(z1_border))
-                    .child(
-                        div().flex().flex_row().items_center().gap_1().children(
+            let preview_strip = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .flex_shrink_0()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .gap_2()
+                .h(px(24.0))
+                .px_3()
+                .bg(chrome_bg)
+                .border_b_1()
+                .border_color(rgba8(z1_border))
+                .child(
+                    div()
+                        .id("code-preview-tabs")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .track_scroll(&view.code_preview_tab_scroll)
+                        .gap_1()
+                        .children(
                             [
                                 (
                                     "Markdown",
@@ -1091,6 +1245,8 @@ pub fn render_code_pane(
                                 let active = preview_mode == mode;
                                 div()
                                     .id(SharedString::from(format!("code-preview-{lbl}")))
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .px_2()
                                     .rounded(px(chip_r))
                                     .text_xs()
@@ -1112,9 +1268,20 @@ pub fn render_code_pane(
                                     .child(lbl)
                             }),
                         ),
-                    )
-                    .child(div().flex().flex_row().items_center().gap_2().child(
-                        match preview_mode {
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .flex_shrink_0()
+                        .max_w(px(220.0))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .gap_2()
+                        .child(match preview_mode {
                             crate::subsystems::PreviewSurfaceMode::Markdown => {
                                 let sync = &view.shell.subsystems().markdown_sync;
                                 let lbl = format!(
@@ -1253,8 +1420,8 @@ pub fn render_code_pane(
                                     )
                                     .into_any_element()
                             }
-                        },
-                    ));
+                        }),
+                );
 
             let lsp_overlay = &view.shell.ide().lsp_overlay;
             let show_lsp_popup = lsp_overlay.hover_card.is_some()
@@ -1321,6 +1488,10 @@ pub fn render_code_pane(
                 .when(view.breadcrumbs_visible, |el| {
                     el.child(
                         div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .px_3()
                             .py_1()
                             .bg(rgba8(chrome.bg_canvas))
@@ -1462,6 +1633,8 @@ pub fn render_code_pane(
     };
 
     div()
+        .id("code-pane")
+        .debug_selector(|| "code-pane".to_owned())
         .flex()
         .flex_col()
         .flex_1()
@@ -1559,5 +1732,23 @@ mod tests {
             let _ = cache.get_or_insert_with(key, LineDecorationMap::default);
         }
         assert_eq!(cache.len(), MAX_DECORATION_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn line_number_gutter_scales_with_digit_count() {
+        use super::{line_number_digits, line_number_gutter_width_px};
+
+        assert_eq!(line_number_digits(1), 4);
+        assert_eq!(line_number_digits(9_999), 4);
+        assert_eq!(line_number_digits(10_000), 5);
+        assert_eq!(line_number_digits(99_999), 5);
+        assert_eq!(line_number_digits(100_000), 6);
+
+        let w4 = line_number_gutter_width_px(500);
+        let w5 = line_number_gutter_width_px(10_000);
+        let w6 = line_number_gutter_width_px(100_000);
+        assert!(w4 >= 48.0);
+        assert!(w5 > w4);
+        assert!(w6 > w5);
     }
 }

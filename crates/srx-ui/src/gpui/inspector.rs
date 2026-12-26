@@ -19,6 +19,9 @@ use srx_kit::{
 use srx_proto::GateStatus;
 use std::ops::Range;
 
+/// Uniform pixel height for virtualized diff rows in the inspector.
+pub const DIFF_ROW_H_PX: f32 = 22.0;
+
 /// Renders the collapsible 328 px right contextual inspector panel.
 pub fn render_inspector(
     view: &SharbhDesktopView,
@@ -50,12 +53,32 @@ pub fn render_inspector(
     ];
 
     let mut seg = div()
+        .id("insp-tab-strip")
+        .debug_selector(|| "insp-tab-strip".to_owned())
         .flex()
         .flex_row()
-        .flex_wrap()
         .items_center()
+        .flex_shrink_0()
+        .w_full()
+        .min_w_0()
         .gap(px(item_gap))
-        .p(px(item_gap))
+        .px(px(item_gap))
+        .py(px(4.0))
+        .overflow_x_scroll()
+        .track_scroll(&view.inspector_tab_scroll)
+        .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+            let delta = ev.delta.pixel_delta(px(16.0));
+            let dx = f32::from(delta.x);
+            let dy = f32::from(delta.y);
+            if dx.abs() < 0.01 && dy.is_finite() && dy.abs() > 0.01 {
+                let cur = this.inspector_tab_scroll.offset();
+                let max_x = f32::from(this.inspector_tab_scroll.max_offset().x);
+                let next_x = (f32::from(cur.x) + dy).clamp(-max_x.max(0.0), 0.0);
+                this.inspector_tab_scroll
+                    .set_offset(gpui::point(px(next_x), cur.y));
+                cx.notify();
+            }
+        }))
         .border_b_1()
         .border_color(rgba8(zone1_accent_border_ref(theme_id, chrome, intent)));
     for (tab, glyph, label) in tabs {
@@ -63,9 +86,12 @@ pub fn render_inspector(
         seg = seg.child(
             div()
                 .id(SharedString::from(format!("insp-tab-{label}")))
+                .debug_selector(move || format!("insp-tab-{label}"))
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .gap_1()
                 .px(px(row_px))
                 .py(px(row_py))
@@ -135,11 +161,14 @@ pub fn render_inspector(
     };
 
     div()
+        .id("inspector-pane")
+        .debug_selector(|| "workbench-inspector".to_owned())
         .flex()
         .flex_col()
         .w(px(view.inspector_width_px))
         .flex_shrink_0()
         .min_h_0()
+        .overflow_hidden()
         .bg(morph_chrome_bg_palette(spec, intent))
         .child(seg)
         .child(
@@ -575,28 +604,26 @@ fn render_diff_body(
                         change_id,
                         is_human_edit,
                     } => {
+                        let row_idx = row.row_index;
                         let short_id = format_short_change_id(&change_id);
                         let prov_label = match this.oc.provenance_for(&change_id) {
-                            Some(prov) => {
-                                let short_prompt: String =
-                                    prov.prompt_title.chars().take(18).collect();
-                                format!("Turn {} · {} · {}", prov.turn_id, short_prompt, short_id)
-                            }
-                            None => format!("ChangeId · {short_id}"),
+                            Some(prov) => format!("T{} · {short_id}", prov.turn_id),
+                            None => short_id.clone(),
                         };
                         let risk_label = standardized_risk_label(risk, false);
                         div()
-                            .id(SharedString::from(format!(
-                                "insp-hunk-hdr-{}",
-                                row.row_index
-                            )))
+                            .id(SharedString::from(format!("insp-hunk-hdr-{row_idx}")))
+                            .debug_selector(move || format!("insp-hunk-hdr-{row_idx}"))
                             .flex()
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .gap_2()
+                            .h(px(DIFF_ROW_H_PX))
+                            .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .gap_1()
                             .px_2()
-                            .py_1()
                             .border_t_1()
                             .border_color(rgba8(border))
                             .bg(rgba8(chrome.bg_elevated))
@@ -606,11 +633,17 @@ fn render_diff_body(
                                     .flex_row()
                                     .items_center()
                                     .gap_1()
+                                    .flex_1()
                                     .min_w_0()
+                                    .overflow_hidden()
                                     .child(file_icon(&path, false, false, 12.0, syn, chrome))
                                     .child(
                                         div()
+                                            .flex_1()
                                             .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
                                             .text_xs()
                                             .text_color(rgba8(chrome.fg_primary))
                                             .child(format!("{path} ({line_count})")),
@@ -618,6 +651,8 @@ fn render_diff_body(
                                     .when(risk != DiffHunkRisk::Normal, |el| {
                                         el.child(
                                             div()
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
                                                 .px_1()
                                                 .rounded(px(chip_r))
                                                 .bg(rgba8(chrome.bg_recessed))
@@ -637,16 +672,19 @@ fn render_diff_body(
                                     .flex()
                                     .flex_row()
                                     .items_center()
+                                    .flex_shrink_0()
                                     .gap_1()
                                     .child(
                                         div()
                                             .id(SharedString::from(format!(
-                                                "insp-hunk-prov-{short_id}-{}",
-                                                row.row_index
+                                                "insp-hunk-prov-{short_id}-{row_idx}"
                                             )))
                                             .flex()
                                             .flex_row()
                                             .items_center()
+                                            .flex_shrink_0()
+                                            .max_w(px(72.0))
+                                            .overflow_hidden()
                                             .gap_1()
                                             .px_1()
                                             .rounded(px(chip_r))
@@ -664,15 +702,26 @@ fn render_diff_body(
                                                 10.0,
                                                 chrome.accent_primary,
                                             ))
-                                            .child(prov_label),
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(prov_label),
+                                            ),
                                     )
                                     .when(!kiosk, |el| {
                                         el.child(
                                             div()
                                                 .id(SharedString::from(format!(
-                                                    "insp-hunk-accept-{short_id}-{}",
-                                                    row.row_index
+                                                    "insp-hunk-accept-{short_id}-{row_idx}"
                                                 )))
+                                                .debug_selector(move || {
+                                                    format!("insp-hunk-accept-{row_idx}")
+                                                })
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
                                                 .px_1()
                                                 .rounded(px(chip_r))
                                                 .bg(rgba8(chrome.bg_recessed))
@@ -693,9 +742,13 @@ fn render_diff_body(
                                                 el.child(
                                                     div()
                                                         .id(SharedString::from(format!(
-                                                            "insp-hunk-reject-{short_id}-{}",
-                                                            row.row_index
+                                                            "insp-hunk-reject-{short_id}-{row_idx}"
                                                         )))
+                                                        .debug_selector(move || {
+                                                            format!("insp-hunk-reject-{row_idx}")
+                                                        })
+                                                        .flex_shrink_0()
+                                                        .whitespace_nowrap()
                                                         .px_1()
                                                         .rounded(px(chip_r))
                                                         .bg(rgba8(chrome.bg_recessed))
@@ -724,37 +777,50 @@ fn render_diff_body(
                         path,
                         line_count,
                         change_id: _,
-                    } => div()
-                        .id(SharedString::from(format!(
-                            "insp-hunk-folded-{}",
-                            row.row_index
-                        )))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .border_t_1()
-                        .border_color(rgba8(border))
-                        .bg(rgba8(chrome.bg_recessed))
-                        .text_xs()
-                        .text_color(rgba8(chrome.fg_muted))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_boilerplate_hunks();
-                            cx.notify();
-                        }))
-                        .child(format!(
-                            "{} · {path} ({line_count} lines) — click to expand",
-                            standardized_risk_label(DiffHunkRisk::Boilerplate, true)
-                        ))
-                        .into_any_element(),
+                    } => {
+                        let row_idx = row.row_index;
+                        div()
+                            .id(SharedString::from(format!("insp-hunk-folded-{row_idx}")))
+                            .debug_selector(move || format!("insp-hunk-folded-{row_idx}"))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .h(px(DIFF_ROW_H_PX))
+                            .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .gap_1()
+                            .px_2()
+                            .border_t_1()
+                            .border_color(rgba8(border))
+                            .bg(rgba8(chrome.bg_recessed))
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_muted))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_boilerplate_hunks();
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(format!(
+                                        "{} · {path} ({line_count} lines) — click to expand",
+                                        standardized_risk_label(DiffHunkRisk::Boilerplate, true)
+                                    )),
+                            )
+                            .into_any_element()
+                    }
                     VirtualDiffRowKind::DiffLine {
                         hunk_index: _,
                         line_index: _,
                         text,
                     } => {
+                        let row_idx = row.row_index;
                         let (bg, fg) = if text.starts_with("@@") {
                             (diff.hunk_bg, diff.hunk_fg)
                         } else if text.starts_with('+') {
@@ -765,11 +831,28 @@ fn render_diff_body(
                             (chrome.bg_canvas, chrome.fg_secondary)
                         };
                         div()
+                            .id(SharedString::from(format!("insp-diff-line-{row_idx}")))
+                            .debug_selector(move || format!("insp-diff-line-{row_idx}"))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .h(px(DIFF_ROW_H_PX))
+                            .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
                             .px_2()
                             .bg(rgba8(bg))
-                            .text_xs()
-                            .text_color(rgba8(fg))
-                            .child(text)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_xs()
+                                    .text_color(rgba8(fg))
+                                    .child(text),
+                            )
                             .into_any_element()
                     }
                 })

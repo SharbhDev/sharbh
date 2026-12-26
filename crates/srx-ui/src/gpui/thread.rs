@@ -61,10 +61,16 @@ pub fn render_thread_stage(
     let active_session = view.selected_session.is_some();
 
     let header = div()
+        .id("thread-header")
+        .debug_selector(|| "thread-header".to_owned())
         .flex()
         .flex_row()
+        .flex_wrap()
+        .flex_shrink_0()
         .items_center()
         .justify_between()
+        .min_w_0()
+        .overflow_hidden()
         .gap_2()
         .p(px(pad))
         .rounded(px(card_r))
@@ -75,11 +81,15 @@ pub fn render_thread_stage(
             div()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
-                .gap_3()
+                .min_w_0()
+                .gap_2()
                 .child(icon("sharbh-mono", 16.0, chrome.accent_primary))
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgba8(chrome.fg_primary))
@@ -90,6 +100,9 @@ pub fn render_thread_stage(
                         .flex()
                         .flex_row()
                         .items_center()
+                        .min_w_0()
+                        .max_w(px(180.0))
+                        .overflow_hidden()
                         .gap_1()
                         .px_2()
                         .py_1()
@@ -99,7 +112,14 @@ pub fn render_thread_stage(
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgba8(chrome.fg_secondary))
                         .child(icon("git-branch", 12.0, chrome.fg_muted))
-                        .child(branch.to_owned()),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(branch.to_owned()),
+                        ),
                 )
                 .when_some(
                     live.quota_summary.as_ref().and_then(|q| {
@@ -115,6 +135,9 @@ pub fn render_thread_stage(
                                 .flex()
                                 .flex_row()
                                 .items_center()
+                                .min_w_0()
+                                .max_w(px(180.0))
+                                .overflow_hidden()
                                 .gap_1()
                                 .px_2()
                                 .py_1()
@@ -131,12 +154,23 @@ pub fn render_thread_stage(
                                     this.open_quota_popover();
                                     cx.notify();
                                 }))
-                                .child(anchor_label),
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(anchor_label),
+                                ),
                         )
                     },
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_xs()
                         .text_color(rgba8(chrome.fg_muted))
                         .child(format!(
@@ -148,14 +182,19 @@ pub fn render_thread_stage(
             div()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
+                .min_w_0()
                 .gap(px(item_gap))
                 .child(
                     div()
                         .id("thread-btn-refresh-diff")
+                        .debug_selector(|| "thread-btn-refresh-diff".to_owned())
                         .flex()
                         .flex_row()
                         .items_center()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .gap_1()
                         .px(px(row_px))
                         .py(px(row_py))
@@ -181,9 +220,12 @@ pub fn render_thread_stage(
                     el.child(
                         div()
                             .id("thread-btn-new-run")
+                            .debug_selector(|| "thread-btn-new-run".to_owned())
                             .flex()
                             .flex_row()
                             .items_center()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .gap_1()
                             .px_2()
                             .py_1()
@@ -206,9 +248,12 @@ pub fn render_thread_stage(
                     el.child(
                         div()
                             .id("thread-btn-ide-view")
+                            .debug_selector(|| "thread-btn-ide-view".to_owned())
                             .flex()
                             .flex_row()
                             .items_center()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .gap_1()
                             .px_2()
                             .py_1()
@@ -237,9 +282,13 @@ pub fn render_thread_stage(
     }
 
     let artifacts_strip = div()
+        .id("thread-artifacts-strip")
+        .debug_selector(|| "thread-artifacts-strip".to_owned())
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
+        .min_w_0()
         .gap_2()
         .child(
             div()
@@ -247,6 +296,8 @@ pub fn render_thread_stage(
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .gap_1()
                 .px_2()
                 .py_1()
@@ -271,6 +322,8 @@ pub fn render_thread_stage(
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .gap_1()
                 .px_2()
                 .py_1()
@@ -295,6 +348,8 @@ pub fn render_thread_stage(
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .gap_1()
                 .px_2()
                 .py_1()
@@ -348,6 +403,8 @@ pub fn render_thread_stage(
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .min_w_0()
+                .overflow_hidden()
                 .gap_2()
                 .px_2()
                 .py_1()
@@ -356,14 +413,25 @@ pub fn render_thread_stage(
                 .border_1()
                 .border_color(rgba8(border))
                 .text_xs()
-                .child(div().text_color(rgba8(chrome.fg_secondary)).child(format!(
-                    "{}:{} · {}: {}",
-                    c.file_path, c.line_1based, c.author, c.body
-                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .child(format!(
+                            "{}:{} · {}: {}",
+                            c.file_path, c.line_1based, c.author, c.body
+                        )),
+                )
                 .when(!kiosk, |el| {
                     el.child(
                         div()
                             .id(SharedString::from(format!("delta-resolve-{cid}")))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .px_1()
                             .rounded(px(chip_r))
                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
@@ -381,10 +449,16 @@ pub fn render_thread_stage(
     }
 
     let delta_bar = div()
+        .id("thread-delta-bar")
+        .debug_selector(|| "thread-delta-bar".to_owned())
         .flex()
         .flex_row()
+        .flex_wrap()
+        .flex_shrink_0()
         .items_center()
         .justify_between()
+        .min_w_0()
+        .overflow_hidden()
         .gap_2()
         .px_2()
         .py_1()
@@ -393,29 +467,42 @@ pub fn render_thread_stage(
         .border_1()
         .border_color(rgba8(zone1_accent_border_ref(theme_id, chrome, intent)))
         .text_xs()
-        .child(div().text_color(rgba8(chrome.fg_secondary)).child({
-            let thread_kind = if view.zed_collab.peers().is_empty() {
-                "Thread"
-            } else {
-                "Multiplayer Thread"
-            };
-            format!(
-                "{thread_kind} · {} · {} ops · {} open comments",
-                view.zed_delta.active_worktree_id,
-                view.zed_delta.ops().len(),
-                open_comments.len()
-            )
-        }))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(rgba8(chrome.fg_secondary))
+                .child({
+                    let thread_kind = if view.zed_collab.peers().is_empty() {
+                        "Thread"
+                    } else {
+                        "Multiplayer Thread"
+                    };
+                    format!(
+                        "{thread_kind} · {} · {} ops · {} open comments",
+                        view.zed_delta.active_worktree_id,
+                        view.zed_delta.ops().len(),
+                        open_comments.len()
+                    )
+                }),
+        )
         .child(
             div()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
+                .min_w_0()
                 .gap_1()
                 .when(!kiosk, |el| {
                     el.child(
                         div()
                             .id("delta-btn-fork")
+                            .debug_selector(|| "delta-btn-fork".to_owned())
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .px_2()
                             .py_1()
                             .rounded(px(chip_r))
@@ -433,6 +520,8 @@ pub fn render_thread_stage(
                     .child(
                         div()
                             .id("delta-btn-switch")
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .px_2()
                             .py_1()
                             .rounded(px(chip_r))
@@ -450,6 +539,8 @@ pub fn render_thread_stage(
                     .child(
                         div()
                             .id("delta-btn-rewind")
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .px_2()
                             .py_1()
                             .rounded(px(chip_r))
@@ -468,6 +559,8 @@ pub fn render_thread_stage(
                 .child(
                     div()
                         .id("delta-btn-blame")
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .px_2()
                         .py_1()
                         .rounded(px(chip_r))
@@ -486,6 +579,8 @@ pub fn render_thread_stage(
                     el.child(
                         div()
                             .id("delta-btn-share")
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .px_2()
                             .py_1()
                             .rounded(px(chip_r))
@@ -503,6 +598,9 @@ pub fn render_thread_stage(
                     .child(
                         div()
                             .id("delta-btn-preview")
+                            .debug_selector(|| "delta-btn-preview".to_owned())
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .px_2()
                             .py_1()
                             .rounded(px(chip_r))
@@ -536,8 +634,11 @@ pub fn render_thread_stage(
             .debug_selector(|| "thread-blocked-approval-banner".to_owned())
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .justify_between()
+            .min_w_0()
+            .overflow_hidden()
             .gap_2()
             .p(px(pad))
             .rounded(px(card_r))
@@ -589,11 +690,14 @@ pub fn render_thread_stage(
     });
 
     div()
+        .id("thread-stage")
+        .debug_selector(|| "thread-stage".to_owned())
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
         .min_h_0()
+        .overflow_hidden()
         .gap(px(gap))
         .child(header)
         .when_some(blocked_banner, |el, banner| el.child(banner))
@@ -616,8 +720,11 @@ pub fn render_thread_stage(
                         .id("thread-rotation-divider")
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
+                        .min_w_0()
+                        .overflow_hidden()
                         .gap_2()
                         .p_2()
                         .rounded(px(card_r))
@@ -874,6 +981,8 @@ fn render_thread_card(
         .id(SharedString::from(format!("thread-card-{turn_id}")))
         .flex()
         .flex_col()
+        .min_w_0()
+        .overflow_hidden()
         .gap_2()
         .p(px(pad))
         .rounded(px(card_r))
@@ -891,16 +1000,22 @@ fn render_thread_card(
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .min_w_0()
                 .gap_2()
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
                         .gap_2()
                         .child(icon(kind_glyph, 12.0, chrome.accent_primary))
                         .child(
                             div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgba8(chrome.fg_muted))
@@ -908,6 +1023,11 @@ fn render_thread_card(
                         )
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgba8(chrome.fg_primary))
@@ -921,6 +1041,8 @@ fn render_thread_card(
                             .flex()
                             .flex_row()
                             .items_center()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .gap_1()
                             .px_2()
                             .py_1()
@@ -944,6 +1066,7 @@ fn render_thread_card(
         )
         .child(
             div()
+                .min_w_0()
                 .text_xs()
                 .text_color(rgba8(chrome.fg_secondary))
                 .child(card.body.clone()),

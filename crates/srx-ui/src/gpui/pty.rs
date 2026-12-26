@@ -569,9 +569,20 @@ pub fn render_terminal_pane(
     let mono = resolve_mono_font(view.shell.font_profile());
     let font_profile_epoch = view.shell.font_profile_epoch();
 
-    let mut tabs = div().flex().flex_row().items_center().gap_1();
+    let mut tabs = div()
+        .id("pty-tabs-scroll")
+        .debug_selector(|| "pty-tabs-scroll".to_owned())
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_1()
+        .min_w_0()
+        .overflow_x_scroll()
+        .track_scroll(&view.pty_tab_scroll)
+        .gap_1();
     for (idx, sess) in sessions.iter().enumerate() {
         let sid = sess.session_id.clone();
+        let sid_dbg = sess.session_id.clone();
         let is_sel = selected.as_deref() == Some(sess.session_id.as_str());
         let label = view
             .terminal_emulators
@@ -594,9 +605,13 @@ pub fn render_terminal_pane(
         tabs = tabs.child(
             div()
                 .id(SharedString::from(format!("pty-tab-{}", sess.session_id)))
+                .debug_selector(move || format!("pty-tab-{sid_dbg}"))
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_shrink_0()
+                .max_w(px(160.0))
+                .overflow_hidden()
                 .gap_2()
                 .px_2()
                 .py_1()
@@ -626,10 +641,18 @@ pub fn render_terminal_pane(
                     div()
                         .w(px(6.0))
                         .h(px(6.0))
+                        .flex_shrink_0()
                         .rounded_full()
                         .bg(rgba8(dot_col)),
                 )
-                .child(label),
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label),
+                ),
         );
     }
 
@@ -642,10 +665,16 @@ pub fn render_terminal_pane(
 
     let has_selection = view.term_selection.is_some();
     let header = div()
+        .id("pty-header")
+        .debug_selector(|| "pty-header".to_owned())
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
+        .flex_shrink_0()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .gap_2()
         .h(px(32.0))
         .px_2()
@@ -657,14 +686,18 @@ pub fn render_terminal_pane(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap_2()
+                .flex_1()
                 .min_w_0()
+                .overflow_hidden()
+                .gap_2()
                 .child(icon("terminal", 13.0, chrome.accent_primary))
                 .child(tabs)
                 .when(!kiosk, |el| {
                     el.child(
                         div()
                             .id("pty-btn-new")
+                            .debug_selector(|| "pty-btn-new".to_owned())
+                            .flex_shrink_0()
                             .p_1()
                             .rounded(px(chip_r))
                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
@@ -682,9 +715,12 @@ pub fn render_terminal_pane(
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_shrink_0()
                 .gap_2()
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .font_family(mono.clone())
                         .text_xs()
                         .text_color(rgba8(chrome.fg_muted))
@@ -694,9 +730,12 @@ pub fn render_terminal_pane(
                     el.child(
                         div()
                             .id("pty-btn-copy")
+                            .debug_selector(|| "pty-btn-copy".to_owned())
                             .flex()
                             .flex_row()
                             .items_center()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .gap_1()
                             .px_2()
                             .py_1()
@@ -719,6 +758,8 @@ pub fn render_terminal_pane(
                 .child(
                     div()
                         .id("pty-btn-clear")
+                        .debug_selector(|| "pty-btn-clear".to_owned())
+                        .flex_shrink_0()
                         .p_1()
                         .rounded(px(chip_r))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
@@ -733,6 +774,8 @@ pub fn render_terminal_pane(
                     el.child(
                         div()
                             .id("pty-btn-kill")
+                            .debug_selector(|| "pty-btn-kill".to_owned())
+                            .flex_shrink_0()
                             .p_1()
                             .rounded(px(chip_r))
                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
@@ -946,12 +989,19 @@ pub fn render_terminal_pane(
         (BottomDrawerTab::Processes, "Processes"),
     ];
     let mut drawer_bar = div()
+        .id("pty-drawer-bar")
+        .debug_selector(|| "pty-drawer-bar".to_owned())
         .flex()
         .flex_row()
         .items_center()
+        .flex_shrink_0()
+        .w_full()
+        .min_w_0()
         .gap_1()
         .h(px(26.0))
         .px_2()
+        .overflow_x_scroll()
+        .track_scroll(&view.drawer_tab_scroll)
         .bg(chrome_bg)
         .border_b_1()
         .border_color(rgba8(z1_border));
@@ -960,6 +1010,9 @@ pub fn render_terminal_pane(
         drawer_bar = drawer_bar.child(
             div()
                 .id(SharedString::from(format!("bottom-tab-{label}")))
+                .debug_selector(move || format!("bottom-tab-{label}"))
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .px_2()
                 .py_1()
                 .rounded(px(chip_r))
@@ -986,6 +1039,8 @@ pub fn render_terminal_pane(
         let mut body = div()
             .flex()
             .flex_col()
+            .w_full()
+            .min_w_0()
             .flex_1()
             .min_h_0()
             .p_3()
@@ -995,33 +1050,40 @@ pub fn render_terminal_pane(
         match view.bottom_drawer_tab {
             BottomDrawerTab::Problems => {
                 let filter = view.problems_filter_severity;
-                let filter_bar = div().flex().flex_row().items_center().gap_1().children(
-                    [(0u8, "All"), (1u8, "Errors"), (2u8, "Warnings")]
-                        .into_iter()
-                        .map(|(sev, lbl)| {
-                            let active = filter == sev;
-                            div()
-                                .id(SharedString::from(format!("prob-filter-{lbl}")))
-                                .px_2()
-                                .rounded(px(chip_r))
-                                .bg(rgba8(if active {
-                                    chrome.bg_selection
-                                } else {
-                                    chrome.bg_elevated
-                                }))
-                                .text_color(rgba8(if active {
-                                    chrome.accent_primary
-                                } else {
-                                    chrome.fg_muted
-                                }))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.problems_filter_severity = sev;
-                                    cx.notify();
-                                }))
-                                .child(lbl)
-                        }),
-                );
+                let filter_bar = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .min_w_0()
+                    .gap_1()
+                    .children(
+                        [(0u8, "All"), (1u8, "Errors"), (2u8, "Warnings")]
+                            .into_iter()
+                            .map(|(sev, lbl)| {
+                                let active = filter == sev;
+                                div()
+                                    .id(SharedString::from(format!("prob-filter-{lbl}")))
+                                    .px_2()
+                                    .rounded(px(chip_r))
+                                    .bg(rgba8(if active {
+                                        chrome.bg_selection
+                                    } else {
+                                        chrome.bg_elevated
+                                    }))
+                                    .text_color(rgba8(if active {
+                                        chrome.accent_primary
+                                    } else {
+                                        chrome.fg_muted
+                                    }))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.problems_filter_severity = sev;
+                                        cx.notify();
+                                    }))
+                                    .child(lbl)
+                            }),
+                    );
                 body = body.child(filter_bar);
                 let active_rel = view
                     .workspace
@@ -1083,8 +1145,14 @@ pub fn render_terminal_pane(
             BottomDrawerTab::Output => {
                 let out = &view.shell.subsystems().output;
                 let chan_names: Vec<String> = out.channels.keys().cloned().collect();
-                let chan_bar = div().flex().flex_row().items_center().gap_1().children(
-                    chan_names.into_iter().take(6).map(|ch| {
+                let chan_bar = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .min_w_0()
+                    .gap_1()
+                    .children(chan_names.into_iter().take(6).map(|ch| {
                         let active = out.active_channel == ch;
                         let ch_click = ch.clone();
                         div()
@@ -1108,41 +1176,50 @@ pub fn render_terminal_pane(
                                 cx.notify();
                             }))
                             .child(ch)
-                    }),
-                );
-                let level_bar = div().flex().flex_row().items_center().gap_1().children(
-                    [
-                        (crate::subsystems::OutputLogLevel::Trace, "Trace"),
-                        (crate::subsystems::OutputLogLevel::Info, "Info"),
-                        (crate::subsystems::OutputLogLevel::Warn, "Warn"),
-                        (crate::subsystems::OutputLogLevel::Error, "Error"),
-                    ]
-                    .into_iter()
-                    .map(|(lvl, lbl)| {
-                        let active = out.min_level == lvl;
-                        div()
-                            .id(SharedString::from(format!("out-lvl-{lbl}")))
-                            .px_1()
-                            .rounded(px(chip_r))
-                            .text_color(rgba8(if active {
-                                chrome.accent_primary
-                            } else {
-                                chrome.fg_muted
-                            }))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.shell.subsystems_mut().output.min_level = lvl;
-                                cx.notify();
-                            }))
-                            .child(lbl)
-                    }),
-                );
+                    }));
+                let level_bar = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .flex_shrink_0()
+                    .gap_1()
+                    .children(
+                        [
+                            (crate::subsystems::OutputLogLevel::Trace, "Trace"),
+                            (crate::subsystems::OutputLogLevel::Info, "Info"),
+                            (crate::subsystems::OutputLogLevel::Warn, "Warn"),
+                            (crate::subsystems::OutputLogLevel::Error, "Error"),
+                        ]
+                        .into_iter()
+                        .map(|(lvl, lbl)| {
+                            let active = out.min_level == lvl;
+                            div()
+                                .id(SharedString::from(format!("out-lvl-{lbl}")))
+                                .px_1()
+                                .rounded(px(chip_r))
+                                .text_color(rgba8(if active {
+                                    chrome.accent_primary
+                                } else {
+                                    chrome.fg_muted
+                                }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.shell.subsystems_mut().output.min_level = lvl;
+                                    cx.notify();
+                                }))
+                                .child(lbl)
+                        }),
+                    );
                 body = body.child(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
+                        .min_w_0()
+                        .gap_1()
                         .child(chan_bar)
                         .child(level_bar),
                 );
@@ -1205,22 +1282,35 @@ pub fn render_terminal_pane(
                             .flex_row()
                             .items_center()
                             .justify_between()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .gap_2()
                             .text_color(rgba8(chrome.fg_primary))
-                            .child(format!(
-                                "{} [{}] · {}{}",
-                                task.label,
-                                task.group,
-                                task.source,
-                                if task.auto_run_denied {
-                                    " · review required"
-                                } else {
-                                    ""
-                                }
-                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(format!(
+                                        "{} [{}] · {}{}",
+                                        task.label,
+                                        task.group,
+                                        task.source,
+                                        if task.auto_run_denied {
+                                            " · review required"
+                                        } else {
+                                            ""
+                                        }
+                                    )),
+                            )
                             .when(!kiosk, |el| {
                                 el.child(
                                     div()
                                         .id(SharedString::from(format!("task-run-{idx}")))
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .px_2()
                                         .rounded(px(chip_r))
                                         .bg(rgba8(chrome.bg_elevated))
@@ -1255,19 +1345,32 @@ pub fn render_terminal_pane(
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .gap_2()
                                 .text_color(rgba8(chrome.fg_primary))
-                                .child(format!(
-                                    "PID {} · {} ({}) · {} KiB{}",
-                                    proc_entry.pid,
-                                    proc_entry.name,
-                                    proc_entry.kind,
-                                    proc_entry.rss_kib,
-                                    if protected { " · protected" } else { "" }
-                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(format!(
+                                            "PID {} · {} ({}) · {} KiB{}",
+                                            proc_entry.pid,
+                                            proc_entry.name,
+                                            proc_entry.kind,
+                                            proc_entry.rss_kib,
+                                            if protected { " · protected" } else { "" }
+                                        )),
+                                )
                                 .when(!kiosk && !protected, |el| {
                                     el.child(
                                         div()
                                             .id(SharedString::from(format!("proc-stop-{pid}")))
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
                                             .px_2()
                                             .rounded(px(chip_r))
                                             .bg(rgba8(chrome.bg_elevated))
@@ -1288,6 +1391,8 @@ pub fn render_terminal_pane(
             BottomDrawerTab::Terminal => {}
         }
         return div()
+            .id("pty-pane")
+            .debug_selector(|| "pty-pane".to_owned())
             .flex()
             .flex_col()
             .flex_1()
@@ -1303,6 +1408,8 @@ pub fn render_terminal_pane(
     }
 
     div()
+        .id("pty-pane")
+        .debug_selector(|| "pty-pane".to_owned())
         .flex()
         .flex_col()
         .flex_1()

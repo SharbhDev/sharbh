@@ -432,6 +432,14 @@ pub struct WorkspaceFileEntry {
     pub preview_kind: FilePreviewKind,
 }
 
+/// Outcome of a bounded workspace directory scan.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceScanOutcome {
+    pub entries: Vec<WorkspaceFileEntry>,
+    pub truncated_files: bool,
+    pub truncated_depth: bool,
+}
+
 /// Bounded workspace file explorer with `.gitignore` filtering and fuzzy quick-open.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WorkspaceExplorer;
@@ -439,6 +447,11 @@ pub struct WorkspaceExplorer;
 impl WorkspaceExplorer {
     /// Scans `root` up to [`MAX_SCAN_DEPTH`] and [`MAX_WORKSPACE_FILES`], skipping symlinks and sensitive dirs.
     pub fn scan_dir(root: &Path) -> Result<Vec<WorkspaceFileEntry>, SurfaceError> {
+        Ok(Self::scan_dir_with_status(root)?.entries)
+    }
+
+    /// Scans `root` and reports exact file-count and depth truncation flags.
+    pub fn scan_dir_with_status(root: &Path) -> Result<WorkspaceScanOutcome, SurfaceError> {
         let canon_root = fs::canonicalize(root).map_err(|e| {
             SurfaceError::Platform(format!(
                 "workspace root unavailable '{}': {e}",
@@ -472,21 +485,17 @@ impl WorkspaceExplorer {
         }
 
         let mut entries = Vec::new();
+        let mut truncated_files = false;
+        let mut truncated_depth = false;
         let mut stack: Vec<(PathBuf, usize)> = vec![(canon_root.clone(), 0)];
 
         while let Some((dir, depth)) = stack.pop() {
-            if entries.len() >= MAX_WORKSPACE_FILES {
-                break;
-            }
             let Ok(read_dir) = fs::read_dir(&dir) else {
                 continue;
             };
             let mut children: Vec<_> = read_dir.filter_map(Result::ok).collect();
             children.sort_by_key(|e| e.file_name());
             for child in children {
-                if entries.len() >= MAX_WORKSPACE_FILES {
-                    break;
-                }
                 let os_name = child.file_name();
                 let Some(name) = os_name.to_str() else {
                     continue;
@@ -512,10 +521,16 @@ impl WorkspaceExplorer {
                     }
                     if depth < MAX_SCAN_DEPTH {
                         stack.push((path, depth + 1));
+                    } else {
+                        truncated_depth = true;
                     }
                 } else if meta.file_type().is_file() {
                     if gitignore.is_ignored(&rel_path, false) {
                         continue;
+                    }
+                    if entries.len() >= MAX_WORKSPACE_FILES {
+                        truncated_files = true;
+                        break;
                     }
                     entries.push(WorkspaceFileEntry {
                         preview_kind: classify_extension(&rel_path),
@@ -524,10 +539,17 @@ impl WorkspaceExplorer {
                     });
                 }
             }
+            if truncated_files {
+                break;
+            }
         }
 
         entries.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-        Ok(entries)
+        Ok(WorkspaceScanOutcome {
+            entries,
+            truncated_files,
+            truncated_depth,
+        })
     }
 
     /// Returns up to `limit` files ranked by `srx_editor::score_fuzzy`.
@@ -1877,6 +1899,8 @@ pub fn preview_confined(
 pub struct WorkspaceWorkbenchState {
     pub root: Option<PathBuf>,
     pub files: Vec<WorkspaceFileEntry>,
+    pub scan_truncated_files: bool,
+    pub scan_truncated_depth: bool,
     pub quick_open_query: String,
     pub workspace_search_query: String,
     pub workspace_search_case_sensitive: bool,
@@ -1903,6 +1927,8 @@ impl WorkspaceWorkbenchState {
         Self {
             root,
             files: Vec::new(),
+            scan_truncated_files: false,
+            scan_truncated_depth: false,
             quick_open_query: String::new(),
             workspace_search_query: String::new(),
             workspace_search_case_sensitive: false,
@@ -2142,11 +2168,15 @@ impl WorkspaceWorkbenchState {
     pub fn rescan(&mut self) -> Result<usize, SurfaceError> {
         let Some(ref root) = self.root else {
             self.files.clear();
+            self.scan_truncated_files = false;
+            self.scan_truncated_depth = false;
             return Ok(0);
         };
-        let files = WorkspaceExplorer::scan_dir(root)?;
-        let count = files.len();
-        self.files = files;
+        let outcome = WorkspaceExplorer::scan_dir_with_status(root)?;
+        let count = outcome.entries.len();
+        self.files = outcome.entries;
+        self.scan_truncated_files = outcome.truncated_files;
+        self.scan_truncated_depth = outcome.truncated_depth;
         Ok(count)
     }
 
