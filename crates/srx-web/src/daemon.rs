@@ -19,8 +19,10 @@ use srx_proto::{
     ChatSessionIdReq, ChatSessionMoveReq, ChatSessionRecord, ChatSessionUpdateReq,
     CustomizationEntryDto, CustomizationListResp, DiffCommentAddReq, DiffCommentListReq,
     DiffCommentRecord, DiffCommentResolveReq, DiffCommentResolveResp, DispatchRecord, EgressTier,
-    GateCreateReq, GateRecord, GateResolveReq, GateResolveResp, HoldReason, IdDeviceListResp,
-    IdFederationListResp, IdProfileListResp, IdStatusResp, IndexStatusResp, LearnApplyReq,
+    GateCreateReq, GateRecord, GateResolveReq, GateResolveResp, HoldReason, IdDeviceAddReq,
+    IdDeviceAddResp, IdDeviceListResp, IdDeviceRevokeReq, IdDeviceRevokeResp, IdFederationBindReq,
+    IdFederationBindResp, IdFederationListResp, IdFederationRevokeReq, IdFederationRevokeResp,
+    IdLinkTvReq, IdLinkTvResp, IdProfileListResp, IdStatusResp, IndexStatusResp, LearnApplyReq,
     LearnApplyResp, LearnDraftReq, LearnDraftResp, LiveSessionInfo, LoopStartRequest,
     LoopStartResponse, MachineManageReq, MachineRecord, MailboxCheckReq, MailboxMessage,
     MailboxSendReq, McpCallReq, McpCallResp, McpGrantDto, McpGrantReq, McpGrantsListReq,
@@ -1099,45 +1101,46 @@ mod unix {
         CMD_APPROVAL_DECIDE, CMD_APPROVAL_LIST, CMD_BG_TASKS_SUMMARY, CMD_BROWSER_ACT,
         CMD_BROWSER_ADD_TO_CHAT, CMD_BROWSER_LOGS, CMD_BROWSER_NAVIGATE, CMD_BROWSER_OPEN,
         CMD_BROWSER_SNAPSHOT, CMD_CUSTOMIZATION_LIST, CMD_GATE_CREATE, CMD_GATE_LIST,
-        CMD_GATE_RESOLVE, CMD_ID_DEVICE_LIST, CMD_ID_FEDERATION_LIST, CMD_ID_PROFILE_LIST,
-        CMD_ID_STATUS, CMD_INDEX_STATUS, CMD_LEARN_APPLY, CMD_LEARN_DRAFT, CMD_MAILBOX_CHECK,
-        CMD_MAILBOX_SEND, CMD_MCP_CALL, CMD_MCP_GRANT, CMD_MCP_GRANTS_LIST, CMD_MCP_PROBE,
-        CMD_MCP_REVOKE, CMD_MCP_STATUS, CMD_MEDIA_STAT_RANGE, CMD_PAIR_APPROVE, CMD_PAIR_CREATE,
-        CMD_PAIR_LIST, CMD_PAIR_REVOKE, CMD_PING, CMD_RELAY_PROBE, CMD_RELAY_STATUS,
-        CMD_RUN_CREATE, CMD_RUN_LIST, CMD_RUN_UPDATE, CMD_SCHEDULE_CREATE, CMD_SCHEDULE_DELETE,
-        CMD_SCHEDULE_LIST, CMD_SCHEDULE_RUN_NOW, CMD_SCHEDULE_TOGGLE, CMD_SESSION_FORK,
-        CMD_SESSION_KILL, CMD_SESSION_LIST, CMD_SESSION_READ, CMD_SESSION_SPAWN, CMD_SESSION_WRITE,
-        CMD_SETTINGS_GET, CMD_SETTINGS_UPDATE, CMD_SUBAGENT_KILL, CMD_SUBAGENT_LIST,
-        CMD_SUBAGENT_MESSAGE, CMD_SUBAGENT_SPAWN, CMD_TASK_CREATE, CMD_TASK_LIST, CMD_TASK_UPDATE,
-        CMD_THREAD_ARCHIVE, CMD_THREAD_CHECKPOINT_CREATE, CMD_THREAD_CHECKPOINT_LIST,
-        CMD_THREAD_CHECKPOINT_REVERT, CMD_THREAD_CREATE, CMD_THREAD_HANDOFF, CMD_THREAD_LIST,
-        CMD_THREAD_QUEUE_LIST, CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SWITCH_MODEL, CMD_USAGE_SUMMARY,
-        CMD_VERIFY_SELF_TEST, CMD_VERIFY_STATUS, CMD_WEBVIEW_HEALTH, CMD_WEBVIEW_RESTART,
-        CMD_WORKER_DONE, CMD_WORKER_START, CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE,
-        CMD_WORKTREE_DIFF, CMD_WORKTREE_LIST, CMD_WORKTREE_PR_DRAFT, CMD_WORKTREE_PUSH,
-        CMD_WORKTREE_REMOVE, CMD_WORKTREE_UPDATE_CARD, ChatCompactReq, ChatCompactResp,
-        ChatInboxCancelReq, ChatPromptReq, ChatPromptResp, ChatRevertReq, ChatRevertResp,
-        ChatSessionCreateReq, ChatSessionDetailResp, ChatSessionExportResp, ChatSessionIdReq,
-        ChatSessionListReq, ChatSessionMoveReq, ChatSessionRecord, ChatSessionUpdateReq,
-        CustomizationListResp, DiffCommentAddReq, DiffCommentListReq, DiffCommentRecord,
-        DiffCommentResolveReq, DiffCommentResolveResp, DispatchRecord, GateCreateReq, GateListReq,
-        GateRecord, GateResolveReq, GateResolveResp, IndexStatusResp, LearnApplyReq,
-        LearnApplyResp, LearnDraftReq, LearnDraftResp, LiveSessionInfo, LocalRpcClient,
-        MachineManageReq, MachineRecord, MailboxCheckReq, MailboxMessage, MailboxSendReq,
-        McpCallReq, McpCallResp, McpGrantDto, McpGrantReq, McpGrantsListReq, McpGrantsListResp,
-        McpProbeReq, McpProbeResp, McpRevokeReq, McpRevokeResp, McpStatusResp, MediaStatRangeReq,
-        MediaStatRangeResp, PairApproveReq, PairCreateReq, PairRevokeReq, PairedDeviceRecord,
-        PendingApprovalRecord, PinSyncReq, PinSyncResp, PlanGetRequest, PlanGetResponse,
-        PlanListResponse, PlanMutationOp, PlanMutationResponse, PluginUiSlotActionReq,
-        PluginUiSlotActionResp, RelayProbeResp, RelayStatusResp, RunCreateReq, RunRecord,
-        RunUpdateReq, ScheduleCreateReq, ScheduleIdReq, ScheduleRecord, ScheduleToggleReq,
-        SessionForkReq, SessionForkResp, SessionKillReq, SessionReadReq, SessionReadResp,
-        SessionSpawnReq, SessionWriteReq, SocketPlane, SubagentDto, SubagentKillReq,
-        SubagentKillResp, SubagentMessageReq, SubagentMessageResp, SubagentSpawnReq, TaskCreateReq,
-        TaskListReq, TaskRecord, TaskUpdateReq, ThreadArchiveReq, ThreadCheckpointCreateReq,
-        ThreadCheckpointListReq, ThreadCheckpointRecord, ThreadCheckpointRevertReq,
-        ThreadCheckpointRevertResp, ThreadCreateReq, ThreadHandoffReq, ThreadHandoffResp,
-        ThreadQueueItem, ThreadQueueListReq, ThreadQueuePushReq, ThreadRecord,
+        CMD_GATE_RESOLVE, CMD_ID_DEVICE_ADD, CMD_ID_DEVICE_LIST, CMD_ID_DEVICE_REVOKE,
+        CMD_ID_FEDERATION_BIND, CMD_ID_FEDERATION_LIST, CMD_ID_FEDERATION_REVOKE, CMD_ID_LINK_TV,
+        CMD_ID_PROFILE_LIST, CMD_ID_STATUS, CMD_INDEX_STATUS, CMD_LEARN_APPLY, CMD_LEARN_DRAFT,
+        CMD_MAILBOX_CHECK, CMD_MAILBOX_SEND, CMD_MCP_CALL, CMD_MCP_GRANT, CMD_MCP_GRANTS_LIST,
+        CMD_MCP_PROBE, CMD_MCP_REVOKE, CMD_MCP_STATUS, CMD_MEDIA_STAT_RANGE, CMD_PAIR_APPROVE,
+        CMD_PAIR_CREATE, CMD_PAIR_LIST, CMD_PAIR_REVOKE, CMD_PING, CMD_RELAY_PROBE,
+        CMD_RELAY_STATUS, CMD_RUN_CREATE, CMD_RUN_LIST, CMD_RUN_UPDATE, CMD_SCHEDULE_CREATE,
+        CMD_SCHEDULE_DELETE, CMD_SCHEDULE_LIST, CMD_SCHEDULE_RUN_NOW, CMD_SCHEDULE_TOGGLE,
+        CMD_SESSION_FORK, CMD_SESSION_KILL, CMD_SESSION_LIST, CMD_SESSION_READ, CMD_SESSION_SPAWN,
+        CMD_SESSION_WRITE, CMD_SETTINGS_GET, CMD_SETTINGS_UPDATE, CMD_SUBAGENT_KILL,
+        CMD_SUBAGENT_LIST, CMD_SUBAGENT_MESSAGE, CMD_SUBAGENT_SPAWN, CMD_TASK_CREATE,
+        CMD_TASK_LIST, CMD_TASK_UPDATE, CMD_THREAD_ARCHIVE, CMD_THREAD_CHECKPOINT_CREATE,
+        CMD_THREAD_CHECKPOINT_LIST, CMD_THREAD_CHECKPOINT_REVERT, CMD_THREAD_CREATE,
+        CMD_THREAD_HANDOFF, CMD_THREAD_LIST, CMD_THREAD_QUEUE_LIST, CMD_THREAD_QUEUE_PUSH,
+        CMD_THREAD_SWITCH_MODEL, CMD_USAGE_SUMMARY, CMD_VERIFY_SELF_TEST, CMD_VERIFY_STATUS,
+        CMD_WEBVIEW_HEALTH, CMD_WEBVIEW_RESTART, CMD_WORKER_DONE, CMD_WORKER_START,
+        CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE, CMD_WORKTREE_DIFF, CMD_WORKTREE_LIST,
+        CMD_WORKTREE_PR_DRAFT, CMD_WORKTREE_PUSH, CMD_WORKTREE_REMOVE, CMD_WORKTREE_UPDATE_CARD,
+        ChatCompactReq, ChatCompactResp, ChatInboxCancelReq, ChatPromptReq, ChatPromptResp,
+        ChatRevertReq, ChatRevertResp, ChatSessionCreateReq, ChatSessionDetailResp,
+        ChatSessionExportResp, ChatSessionIdReq, ChatSessionListReq, ChatSessionMoveReq,
+        ChatSessionRecord, ChatSessionUpdateReq, CustomizationListResp, DiffCommentAddReq,
+        DiffCommentListReq, DiffCommentRecord, DiffCommentResolveReq, DiffCommentResolveResp,
+        DispatchRecord, GateCreateReq, GateListReq, GateRecord, GateResolveReq, GateResolveResp,
+        IndexStatusResp, LearnApplyReq, LearnApplyResp, LearnDraftReq, LearnDraftResp,
+        LiveSessionInfo, LocalRpcClient, MachineManageReq, MachineRecord, MailboxCheckReq,
+        MailboxMessage, MailboxSendReq, McpCallReq, McpCallResp, McpGrantDto, McpGrantReq,
+        McpGrantsListReq, McpGrantsListResp, McpProbeReq, McpProbeResp, McpRevokeReq,
+        McpRevokeResp, McpStatusResp, MediaStatRangeReq, MediaStatRangeResp, PairApproveReq,
+        PairCreateReq, PairRevokeReq, PairedDeviceRecord, PendingApprovalRecord, PinSyncReq,
+        PinSyncResp, PlanGetRequest, PlanGetResponse, PlanListResponse, PlanMutationOp,
+        PlanMutationResponse, PluginUiSlotActionReq, PluginUiSlotActionResp, RelayProbeResp,
+        RelayStatusResp, RunCreateReq, RunRecord, RunUpdateReq, ScheduleCreateReq, ScheduleIdReq,
+        ScheduleRecord, ScheduleToggleReq, SessionForkReq, SessionForkResp, SessionKillReq,
+        SessionReadReq, SessionReadResp, SessionSpawnReq, SessionWriteReq, SocketPlane,
+        SubagentDto, SubagentKillReq, SubagentKillResp, SubagentMessageReq, SubagentMessageResp,
+        SubagentSpawnReq, TaskCreateReq, TaskListReq, TaskRecord, TaskUpdateReq, ThreadArchiveReq,
+        ThreadCheckpointCreateReq, ThreadCheckpointListReq, ThreadCheckpointRecord,
+        ThreadCheckpointRevertReq, ThreadCheckpointRevertResp, ThreadCreateReq, ThreadHandoffReq,
+        ThreadHandoffResp, ThreadQueueItem, ThreadQueueListReq, ThreadQueuePushReq, ThreadRecord,
         ThreadSwitchModelReq, UsageSummaryResp, VerifySelfTestResp, VerifyStatusResp,
         VoiceSessionReq, VoiceSessionResp, WebviewHealthResp, WebviewRestartReq,
         WebviewRestartResp, WorkerDoneReq, WorkerStartReq, WorktreeCardUpdateReq,
@@ -2074,6 +2077,66 @@ mod unix {
             profile.slug = sanitize_inline_label(&profile.slug, MAX_ID_BYTES);
         }
         Ok(resp)
+    }
+
+    pub fn add_identity_device(
+        state_dir: &Path,
+        req: &super::IdDeviceAddReq,
+    ) -> Result<super::IdDeviceAddResp, WebError> {
+        let mut client = connect(state_dir)?;
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("Invalid device add payload: {e}")))?;
+        let mut resp: super::IdDeviceAddResp = call_json(&mut client, CMD_ID_DEVICE_ADD, &body)?;
+        resp.device.device_label =
+            super::scrub_identity_field(&resp.device.device_label, MAX_ID_BYTES);
+        Ok(resp)
+    }
+
+    pub fn revoke_identity_device(
+        state_dir: &Path,
+        req: &super::IdDeviceRevokeReq,
+    ) -> Result<super::IdDeviceRevokeResp, WebError> {
+        let mut client = connect(state_dir)?;
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("Invalid device revoke payload: {e}")))?;
+        call_json(&mut client, CMD_ID_DEVICE_REVOKE, &body)
+    }
+
+    pub fn link_identity_tv(
+        state_dir: &Path,
+        req: &super::IdLinkTvReq,
+    ) -> Result<super::IdLinkTvResp, WebError> {
+        let mut client = connect(state_dir)?;
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("Invalid TV link payload: {e}")))?;
+        call_json(&mut client, CMD_ID_LINK_TV, &body)
+    }
+
+    pub fn bind_identity_federation(
+        state_dir: &Path,
+        req: &super::IdFederationBindReq,
+    ) -> Result<super::IdFederationBindResp, WebError> {
+        let mut client = connect(state_dir)?;
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("Invalid federation bind payload: {e}")))?;
+        let mut resp: super::IdFederationBindResp =
+            call_json(&mut client, CMD_ID_FEDERATION_BIND, &body)?;
+        if let Some(ref mut rec) = resp.record {
+            rec.issuer = super::scrub_identity_field(&rec.issuer, MAX_ID_BYTES);
+            rec.subject = super::scrub_identity_field(&rec.subject, MAX_ID_BYTES);
+            rec.audience = super::scrub_identity_field(&rec.audience, MAX_ID_BYTES);
+        }
+        Ok(resp)
+    }
+
+    pub fn revoke_identity_federation(
+        state_dir: &Path,
+        req: &super::IdFederationRevokeReq,
+    ) -> Result<super::IdFederationRevokeResp, WebError> {
+        let mut client = connect(state_dir)?;
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("Invalid federation revoke payload: {e}")))?;
+        call_json(&mut client, CMD_ID_FEDERATION_REVOKE, &body)
     }
 
     pub fn dispatch_mesh_intent(
@@ -4167,6 +4230,182 @@ pub fn list_daemon_identity_profiles(state_dir: &Path) -> Result<IdProfileListRe
         Ok(IdProfileListResp {
             profiles: Vec::new(),
         })
+    }
+}
+
+fn contains_recovery_kit_marker(raw: &str) -> bool {
+    raw.to_ascii_uppercase().contains("SRX-RK1-")
+}
+
+fn scrub_identity_field(raw: &str, max_bytes: usize) -> String {
+    if contains_recovery_kit_marker(raw) {
+        return "[REDACTED]".to_owned();
+    }
+    let matcher = LinearSecretMatcher::new();
+    let (scrubbed, _) = matcher.redact(raw);
+    if contains_recovery_kit_marker(&scrubbed) {
+        "[REDACTED]".to_owned()
+    } else {
+        sanitize_inline_label(&scrubbed, max_bytes)
+    }
+}
+
+/// Validates a strict 64-character ASCII hex identity identifier and rejects recovery-kit text.
+pub fn validate_identity_hex_64(raw: &str, field: &str) -> Result<String, WebError> {
+    let trimmed = raw.trim();
+    if contains_recovery_kit_marker(trimmed) {
+        return Err(WebError::BadRequest(format!(
+            "Refusing recovery-kit text in {field}."
+        )));
+    }
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(WebError::BadRequest(format!(
+            "{field} must be 64 ASCII hex characters."
+        )));
+    }
+    Ok(trimmed.to_ascii_lowercase())
+}
+
+/// Validates a bounded identity label, rejecting control/bidi chars and recovery-kit text.
+pub fn validate_identity_label(raw: &str, field: &str, max_len: usize) -> Result<String, WebError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > max_len {
+        return Err(WebError::BadRequest(format!(
+            "{field} must be 1..={max_len} bytes."
+        )));
+    }
+    if contains_recovery_kit_marker(trimmed) {
+        return Err(WebError::BadRequest(format!(
+            "Refusing recovery-kit text in {field}."
+        )));
+    }
+    if trimmed.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    }) {
+        return Err(WebError::BadRequest(format!(
+            "{field} contains disallowed control or bidi characters."
+        )));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Parses a surface kind string for identity device enrollment forms.
+pub fn parse_identity_surface_kind(raw: &str) -> Result<srx_proto::SurfaceKind, WebError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cli" => Ok(srx_proto::SurfaceKind::Cli),
+        "tui" => Ok(srx_proto::SurfaceKind::Tui),
+        "desktop" | "desktop-gui" => Ok(srx_proto::SurfaceKind::DesktopGui),
+        "web" => Ok(srx_proto::SurfaceKind::Web),
+        "mobile" => Ok(srx_proto::SurfaceKind::Mobile),
+        "tablet" => Ok(srx_proto::SurfaceKind::Tablet),
+        "tv" | "tv-kiosk" => Ok(srx_proto::SurfaceKind::TvKiosk),
+        _ => Err(WebError::BadRequest(
+            "surface_kind must be cli|tui|desktop|web|mobile|tablet|tv.".to_owned(),
+        )),
+    }
+}
+
+/// Enrolls one device against the live `srxd` identity store (Operator-only).
+pub fn add_daemon_identity_device(
+    state_dir: &Path,
+    req: &IdDeviceAddReq,
+) -> Result<IdDeviceAddResp, WebError> {
+    #[cfg(unix)]
+    {
+        unix::add_identity_device(state_dir, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Identity RPC bridge requires Unix.".to_owned(),
+        ))
+    }
+}
+
+/// Revokes one device against the live `srxd` identity store (Operator-only).
+pub fn revoke_daemon_identity_device(
+    state_dir: &Path,
+    req: &IdDeviceRevokeReq,
+) -> Result<IdDeviceRevokeResp, WebError> {
+    #[cfg(unix)]
+    {
+        unix::revoke_identity_device(state_dir, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Identity RPC bridge requires Unix.".to_owned(),
+        ))
+    }
+}
+
+/// Links one read-only TV device against the live `srxd` identity store (Operator-only).
+pub fn link_daemon_identity_tv(
+    state_dir: &Path,
+    req: &IdLinkTvReq,
+) -> Result<IdLinkTvResp, WebError> {
+    #[cfg(unix)]
+    {
+        unix::link_identity_tv(state_dir, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Identity RPC bridge requires Unix.".to_owned(),
+        ))
+    }
+}
+
+/// Binds one federated attestation against `srxd`, failing closed under `AirgapLocal`.
+pub fn bind_daemon_identity_federation(
+    state_dir: &Path,
+    egress: EgressTier,
+    req: &IdFederationBindReq,
+) -> Result<IdFederationBindResp, WebError> {
+    if egress == EgressTier::AirgapLocal {
+        return Err(WebError::Forbidden(
+            "Federation bind is blocked under AirgapLocal.".to_owned(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        unix::bind_identity_federation(state_dir, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Identity RPC bridge requires Unix.".to_owned(),
+        ))
+    }
+}
+
+/// Revokes one federated attestation against `srxd` (Operator-only).
+pub fn revoke_daemon_identity_federation(
+    state_dir: &Path,
+    req: &IdFederationRevokeReq,
+) -> Result<IdFederationRevokeResp, WebError> {
+    #[cfg(unix)]
+    {
+        unix::revoke_identity_federation(state_dir, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Identity RPC bridge requires Unix.".to_owned(),
+        ))
     }
 }
 

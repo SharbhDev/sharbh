@@ -169,5 +169,63 @@ fn identity_endpoints_enforce_auth_defaults_and_kiosk_denial()
         let (s, _) = call_once(&srv, "GET", route, "", Some(&kiosk_tok))?;
         assert_eq!(s, 403, "kiosk 403 for {route}");
     }
+
+    // All 5 mutating POST identity endpoints require Operator role (401 unauth, 403 Observer/Kiosk).
+    let mutating_routes = [
+        (
+            "/api/v1/daemon/identity/device/add",
+            serde_json::json!({
+                "node_id_hex": "11".repeat(32),
+                "device_label": "tablet-1",
+                "surface_kind": "tablet"
+            })
+            .to_string(),
+        ),
+        (
+            "/api/v1/daemon/identity/device/revoke",
+            serde_json::json!({ "node_id_hex": "11".repeat(32) }).to_string(),
+        ),
+        (
+            "/api/v1/daemon/identity/link-tv",
+            serde_json::json!({
+                "pairing_code": "PAIR-1234",
+                "device_label": "living-tv"
+            })
+            .to_string(),
+        ),
+        (
+            "/api/v1/daemon/identity/federation/bind",
+            serde_json::json!({
+                "jwt": "jwt",
+                "jwks_json": "{}",
+                "expected_issuer": "https://idp.example.com",
+                "expected_audience": "sharbh",
+                "source_trust_rank": 4
+            })
+            .to_string(),
+        ),
+        (
+            "/api/v1/daemon/identity/federation/revoke",
+            serde_json::json!({ "attestation_id_hex": "22".repeat(32) }).to_string(),
+        ),
+    ];
+    for (route, payload) in &mutating_routes {
+        let (s, _) = call_once(&srv, "POST", route, payload, None)?;
+        assert_eq!(s, 401, "missing bearer must return 401 for {route}");
+        let (s, _) = call_once(&srv, "POST", route, payload, Some(&obs_tok))?;
+        assert_eq!(s, 403, "observer must return 403 for {route}");
+        let (s, _) = call_once(&srv, "POST", route, payload, Some(&kiosk_tok))?;
+        assert_eq!(s, 403, "kiosk must return 403 for {route}");
+    }
+
+    // AirgapLocal blocks federation bind even for Operator sessions.
+    let (s, body) = call_once(
+        &srv,
+        "POST",
+        "/api/v1/daemon/identity/federation/bind",
+        "{}",
+        Some(&op_tok),
+    )?;
+    assert_eq!(s, 403, "AirgapLocal must block federation bind: {body}");
     Ok(())
 }

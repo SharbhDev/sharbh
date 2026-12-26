@@ -4747,6 +4747,7 @@ done\n",
                 relay_urls: Vec::new(),
                 egress: EgressTier::LanVpnMesh,
                 allow_remote: false,
+                ..WebSecurityConfig::default()
             })
             .unwrap_or_else(|e| panic!("bind web server: {e}")),
         );
@@ -4758,6 +4759,7 @@ done\n",
         let _ = h.join();
         assert_eq!(op_page.status, 200);
         assert!(op_page.body.contains("id=\"srx-identity-detail\""));
+        assert!(op_page.body.contains("id=\"srx-identity-controls\""));
         assert!(op_page.body.contains("data-readonly=\"true\""));
         assert!(op_page.body.contains("workstation-e2e"));
         assert!(op_page.body.contains("tablet-e2e"));
@@ -4804,12 +4806,77 @@ done\n",
         let _ = h.join();
         assert_eq!(prof_resp.status, 200, "{}", prof_resp.body);
 
-        // TV wallboard shows only the compact badge with zero detail/device/recovery leaks.
+        // Operator links a read-only TV device and revokes tablet-e2e over live HTTP -> srxd RPC.
+        let h = spawn_one_shot(Arc::clone(&server));
+        let link_resp = send_http(
+            addr,
+            "POST",
+            "/api/v1/daemon/identity/link-tv",
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &op_bearer),
+            ],
+            r#"{"pairing_code":"TVE2-1234","device_label":"wall-tv-e2e"}"#,
+        );
+        let _ = h.join();
+        assert_eq!(link_resp.status, 200, "{}", link_resp.body);
+        let link_json: Value = serde_json::from_str(&link_resp.body).unwrap_or_default();
+        assert_eq!(link_json["read_only"], true);
+
+        let h = spawn_one_shot(Arc::clone(&server));
+        let st_after_link = send_http(
+            addr,
+            "GET",
+            "/api/v1/daemon/identity",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        let _ = h.join();
+        assert_eq!(st_after_link.status, 200);
+        let st_after_link_json: Value =
+            serde_json::from_str(&st_after_link.body).unwrap_or_default();
+        assert_eq!(st_after_link_json["device_count"], 3);
+
+        let revoke_body = serde_json::json!({
+            "node_id_hex": "11".repeat(32),
+            "reason": "e2e-revoke"
+        })
+        .to_string();
+        let h = spawn_one_shot(Arc::clone(&server));
+        let revoke_resp = send_http(
+            addr,
+            "POST",
+            "/api/v1/daemon/identity/device/revoke",
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &op_bearer),
+            ],
+            &revoke_body,
+        );
+        let _ = h.join();
+        assert_eq!(revoke_resp.status, 200, "{}", revoke_resp.body);
+
+        let h = spawn_one_shot(Arc::clone(&server));
+        let st_after_revoke = send_http(
+            addr,
+            "GET",
+            "/api/v1/daemon/identity",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        let _ = h.join();
+        assert_eq!(st_after_revoke.status, 200);
+        let st_after_revoke_json: Value =
+            serde_json::from_str(&st_after_revoke.body).unwrap_or_default();
+        assert_eq!(st_after_revoke_json["device_count"], 3);
+        assert_eq!(st_after_revoke_json["revoked_count"], 1);
+
+        // TV wallboard shows only the compact badge with zero detail/controls/device/recovery leaks.
         let h = spawn_one_shot(Arc::clone(&server));
         let tv = send_http(addr, "GET", "/tv", &[], "");
         let _ = h.join();
         assert_eq!(tv.status, 200);
-        assert!(tv.body.contains("ID:2D"));
+        assert!(tv.body.contains("ID:3D"));
         assert!(!tv.body.to_ascii_lowercase().contains("<form"));
         assert!(!tv.body.to_ascii_lowercase().contains("<script"));
         assert!(!tv.body.to_ascii_lowercase().contains("style=\""));
@@ -4817,6 +4884,7 @@ done\n",
         assert!(!tv.body.contains("workstation-e2e"));
         assert!(!tv.body.contains("tablet-e2e"));
         assert!(!tv.body.contains("srx-identity-detail"));
+        assert!(!tv.body.contains("srx-identity-controls"));
 
         // KioskViewer can read status badge (200) but is denied device/federation/profile lists (403).
         let h = spawn_one_shot(Arc::clone(&server));

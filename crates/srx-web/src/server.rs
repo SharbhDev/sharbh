@@ -2,16 +2,17 @@
 
 use crate::daemon::{
     DaemonSnapshot, MAX_PTY_WRITE_BYTES, MAX_SWARM_EVENTS, add_daemon_diff_comment,
-    apply_daemon_learn, approve_daemon_pair, approve_daemon_plugin, archive_daemon_thread,
-    auth_daemon_provider, blame_daemon_delta, browser_daemon_act, browser_daemon_add_to_chat,
-    browser_daemon_logs, browser_daemon_navigate, browser_daemon_open, browser_daemon_snapshot,
-    call_daemon_mcp_tool, cancel_daemon_chat_inbox, check_daemon_mailbox, comment_daemon_delta,
-    commit_daemon_worktree, compact_daemon_chat, create_daemon_chat_session, create_daemon_gate,
-    create_daemon_pair, create_daemon_run, create_daemon_schedule, create_daemon_task,
-    create_daemon_thread, create_daemon_thread_checkpoint, create_daemon_worktree,
-    decide_daemon_approval, delete_daemon_chat, delete_daemon_schedule, disable_daemon_plugin,
-    disable_daemon_proximity, dispatch_daemon_mesh_intent, dispatch_daemon_work,
-    draft_daemon_learn, draft_daemon_worktree_pr, enable_daemon_plugin, enable_daemon_proximity,
+    add_daemon_identity_device, apply_daemon_learn, approve_daemon_pair, approve_daemon_plugin,
+    archive_daemon_thread, auth_daemon_provider, bind_daemon_identity_federation,
+    blame_daemon_delta, browser_daemon_act, browser_daemon_add_to_chat, browser_daemon_logs,
+    browser_daemon_navigate, browser_daemon_open, browser_daemon_snapshot, call_daemon_mcp_tool,
+    cancel_daemon_chat_inbox, check_daemon_mailbox, comment_daemon_delta, commit_daemon_worktree,
+    compact_daemon_chat, create_daemon_chat_session, create_daemon_gate, create_daemon_pair,
+    create_daemon_run, create_daemon_schedule, create_daemon_task, create_daemon_thread,
+    create_daemon_thread_checkpoint, create_daemon_worktree, decide_daemon_approval,
+    delete_daemon_chat, delete_daemon_schedule, disable_daemon_plugin, disable_daemon_proximity,
+    dispatch_daemon_mesh_intent, dispatch_daemon_work, draft_daemon_learn,
+    draft_daemon_worktree_pr, enable_daemon_plugin, enable_daemon_proximity,
     explain_daemon_blob_target, explain_daemon_plugin, export_daemon_chat,
     fetch_daemon_collab_cursors, fetch_daemon_delta_snapshot, fetch_daemon_pool_status,
     fetch_daemon_quota_summary, fetch_daemon_usage, fetch_daemon_worktree_diff,
@@ -19,29 +20,31 @@ use crate::daemon::{
     get_daemon_plan_item, get_daemon_settings, get_daemon_tasks_summary, get_daemon_webview_health,
     grant_daemon_mcp_tool, handoff_daemon_thread, import_daemon_chat, interrupt_daemon_chat,
     invoke_daemon_plugin_slot_action, kill_daemon_session, kill_daemon_subagent,
-    list_daemon_chat_sessions_with_archived, list_daemon_customizations, list_daemon_diff_comments,
-    list_daemon_gates, list_daemon_identity_devices, list_daemon_identity_federation,
-    list_daemon_identity_profiles, list_daemon_machines, list_daemon_marketplace_shards,
-    list_daemon_pairs, list_daemon_plan_items, list_daemon_plugin_slots, list_daemon_plugins,
-    list_daemon_schedules, list_daemon_subagents, list_daemon_tasks,
-    list_daemon_thread_checkpoints, list_daemon_thread_queue, list_daemon_threads,
-    manage_daemon_machine, message_daemon_subagent, move_daemon_chat, mutate_daemon_plan,
-    push_daemon_thread_queue, push_daemon_worktree, query_daemon_blob_surface,
-    query_daemon_identity_status, query_daemon_mcp_grants, query_daemon_mcp_status,
-    query_daemon_mesh_banner, query_daemon_proximity_view, query_daemon_snapshot,
-    query_daemon_swarm_events, read_daemon_session, record_daemon_delta_op, remove_daemon_plugin,
-    remove_daemon_worktree, resolve_daemon_diff_comment, resolve_daemon_gate,
-    restart_daemon_webview, revert_daemon_chat, revert_daemon_thread_checkpoint,
-    revoke_daemon_mcp_tool, revoke_daemon_pair, revoke_daemon_plugin, rewind_daemon_delta,
-    run_daemon_mcp_probe, run_daemon_pool_action, run_daemon_relay_probe, run_daemon_schedule_now,
-    run_daemon_verify_self_test, sanitize_terminal_output, search_daemon_marketplace,
-    send_daemon_chat_prompt, send_daemon_mailbox, share_daemon_delta, spawn_daemon_session,
-    spawn_daemon_subagent, start_daemon_loop, start_daemon_worker, stat_daemon_media_range,
-    stop_daemon_blob_transfer, stream_daemon_swarm_events, switch_daemon_delta_worktree,
-    switch_daemon_thread_model, sync_daemon_pins, toggle_daemon_schedule,
-    update_daemon_chat_session, update_daemon_run, update_daemon_settings, update_daemon_task,
-    update_daemon_worktree_card, validate_blob_filter_name, validate_mesh_intent,
-    voice_daemon_session, write_daemon_session,
+    link_daemon_identity_tv, list_daemon_chat_sessions_with_archived, list_daemon_customizations,
+    list_daemon_diff_comments, list_daemon_gates, list_daemon_identity_devices,
+    list_daemon_identity_federation, list_daemon_identity_profiles, list_daemon_machines,
+    list_daemon_marketplace_shards, list_daemon_pairs, list_daemon_plan_items,
+    list_daemon_plugin_slots, list_daemon_plugins, list_daemon_schedules, list_daemon_subagents,
+    list_daemon_tasks, list_daemon_thread_checkpoints, list_daemon_thread_queue,
+    list_daemon_threads, manage_daemon_machine, message_daemon_subagent, move_daemon_chat,
+    mutate_daemon_plan, parse_identity_surface_kind, push_daemon_thread_queue,
+    push_daemon_worktree, query_daemon_blob_surface, query_daemon_identity_status,
+    query_daemon_mcp_grants, query_daemon_mcp_status, query_daemon_mesh_banner,
+    query_daemon_proximity_view, query_daemon_snapshot, query_daemon_swarm_events,
+    read_daemon_session, record_daemon_delta_op, remove_daemon_plugin, remove_daemon_worktree,
+    resolve_daemon_diff_comment, resolve_daemon_gate, restart_daemon_webview, revert_daemon_chat,
+    revert_daemon_thread_checkpoint, revoke_daemon_identity_device,
+    revoke_daemon_identity_federation, revoke_daemon_mcp_tool, revoke_daemon_pair,
+    revoke_daemon_plugin, rewind_daemon_delta, run_daemon_mcp_probe, run_daemon_pool_action,
+    run_daemon_relay_probe, run_daemon_schedule_now, run_daemon_verify_self_test,
+    sanitize_terminal_output, search_daemon_marketplace, send_daemon_chat_prompt,
+    send_daemon_mailbox, share_daemon_delta, spawn_daemon_session, spawn_daemon_subagent,
+    start_daemon_loop, start_daemon_worker, stat_daemon_media_range, stop_daemon_blob_transfer,
+    stream_daemon_swarm_events, switch_daemon_delta_worktree, switch_daemon_thread_model,
+    sync_daemon_pins, toggle_daemon_schedule, update_daemon_chat_session, update_daemon_run,
+    update_daemon_settings, update_daemon_task, update_daemon_worktree_card,
+    validate_blob_filter_name, validate_identity_hex_64, validate_identity_label,
+    validate_mesh_intent, voice_daemon_session, write_daemon_session,
 };
 use crate::error::WebError;
 use crate::market::{
@@ -3225,6 +3228,452 @@ fn dispatch(
                     "alert-warn",
                     "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
                 ),
+            };
+            render_ws_html(
+                cfg,
+                auth,
+                now_ns,
+                &session,
+                dir,
+                &entries,
+                None,
+                None,
+                None,
+                None,
+                None,
+                "",
+                false,
+                &[],
+                &probe,
+                None,
+                None,
+                Some((notice_res.0, &notice_res.1)),
+            )
+        }
+        ("POST", "/workspace/daemon/identity/device/add") => {
+            let form = parse_form(&req.body);
+            let token = form.get("session_token").map(String::as_str).unwrap_or("");
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_html(
+                    cfg.egress,
+                    &WebError::Unauthorized("Session expired or logged out.".to_owned()),
+                );
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_identity_device_add",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                return HttpResponse::err_html(
+                    cfg.egress,
+                    &WebError::Forbidden(
+                        "Only Operator sessions can enroll identity devices.".to_owned(),
+                    ),
+                );
+            }
+            let dir = form.get("dir").map(String::as_str).unwrap_or("");
+            let entries = load_dir_entries(cfg, dir).unwrap_or_default();
+            let probe = PolicyProbeInput::default();
+            let raw_hex = form.get("node_id_hex").map(String::as_str).unwrap_or("");
+            let raw_label = form.get("device_label").map(String::as_str).unwrap_or("");
+            let raw_surface = form
+                .get("surface_kind")
+                .map(String::as_str)
+                .unwrap_or("desktop");
+            let notice_res = match (
+                validate_identity_hex_64(raw_hex, "node_id_hex"),
+                validate_identity_label(raw_label, "device_label", 64),
+                parse_identity_surface_kind(raw_surface),
+            ) {
+                (Ok(node_id_hex), Ok(device_label), Ok(surface_kind)) => match &cfg.state_dir {
+                    Some(sd) => match add_daemon_identity_device(
+                        sd,
+                        &srx_proto::IdDeviceAddReq {
+                            node_id_hex,
+                            device_label,
+                            surface_kind,
+                            vault_mask: None,
+                        },
+                    ) {
+                        Ok(resp) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_identity_device_add",
+                                &session.role,
+                                "form",
+                                "OK",
+                            );
+                            (
+                                "alert-ok",
+                                format!("Enrolled device '{}'.", resp.device.device_label),
+                            )
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_identity_device_add",
+                                &session.role,
+                                "form",
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
+                    },
+                    None => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
+                },
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_device_add",
+                        &session.role,
+                        "form",
+                        "DENY",
+                    );
+                    ("alert-bad", e.to_string())
+                }
+            };
+            render_ws_html(
+                cfg,
+                auth,
+                now_ns,
+                &session,
+                dir,
+                &entries,
+                None,
+                None,
+                None,
+                None,
+                None,
+                "",
+                false,
+                &[],
+                &probe,
+                None,
+                None,
+                Some((notice_res.0, &notice_res.1)),
+            )
+        }
+        ("POST", "/workspace/daemon/identity/device/revoke") => {
+            let form = parse_form(&req.body);
+            let token = form.get("session_token").map(String::as_str).unwrap_or("");
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_html(
+                    cfg.egress,
+                    &WebError::Unauthorized("Session expired or logged out.".to_owned()),
+                );
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_identity_device_revoke",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                return HttpResponse::err_html(
+                    cfg.egress,
+                    &WebError::Forbidden(
+                        "Only Operator sessions can revoke identity devices.".to_owned(),
+                    ),
+                );
+            }
+            let dir = form.get("dir").map(String::as_str).unwrap_or("");
+            let entries = load_dir_entries(cfg, dir).unwrap_or_default();
+            let probe = PolicyProbeInput::default();
+            let raw_hex = form.get("node_id_hex").map(String::as_str).unwrap_or("");
+            let notice_res = match validate_identity_hex_64(raw_hex, "node_id_hex") {
+                Ok(node_id_hex) => match &cfg.state_dir {
+                    Some(sd) => match revoke_daemon_identity_device(
+                        sd,
+                        &srx_proto::IdDeviceRevokeReq {
+                            node_id_hex,
+                            reason: Some("revoked-from-web".to_owned()),
+                        },
+                    ) {
+                        Ok(resp) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_identity_device_revoke",
+                                &session.role,
+                                "form",
+                                "OK",
+                            );
+                            let short =
+                                &resp.revoked_node_id_hex[..resp.revoked_node_id_hex.len().min(12)];
+                            ("alert-ok", format!("Revoked identity device {short}."))
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_identity_device_revoke",
+                                &session.role,
+                                "form",
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
+                    },
+                    None => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
+                },
+                Err(e) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_device_revoke",
+                        &session.role,
+                        "form",
+                        "DENY",
+                    );
+                    ("alert-bad", e.to_string())
+                }
+            };
+            render_ws_html(
+                cfg,
+                auth,
+                now_ns,
+                &session,
+                dir,
+                &entries,
+                None,
+                None,
+                None,
+                None,
+                None,
+                "",
+                false,
+                &[],
+                &probe,
+                None,
+                None,
+                Some((notice_res.0, &notice_res.1)),
+            )
+        }
+        ("POST", "/workspace/daemon/identity/link-tv") => {
+            let form = parse_form(&req.body);
+            let token = form.get("session_token").map(String::as_str).unwrap_or("");
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_html(
+                    cfg.egress,
+                    &WebError::Unauthorized("Session expired or logged out.".to_owned()),
+                );
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_identity_link_tv",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                return HttpResponse::err_html(
+                    cfg.egress,
+                    &WebError::Forbidden("Only Operator sessions can link TV devices.".to_owned()),
+                );
+            }
+            let dir = form.get("dir").map(String::as_str).unwrap_or("");
+            let entries = load_dir_entries(cfg, dir).unwrap_or_default();
+            let probe = PolicyProbeInput::default();
+            let raw_code = form.get("pairing_code").map(String::as_str).unwrap_or("");
+            let raw_label = form.get("device_label").map(String::as_str).unwrap_or("");
+            let notice_res = match (
+                validate_identity_label(raw_code, "pairing_code", 64),
+                validate_identity_label(raw_label, "device_label", 64),
+            ) {
+                (Ok(pairing_code), Ok(device_label)) => match &cfg.state_dir {
+                    Some(sd) => match link_daemon_identity_tv(
+                        sd,
+                        &srx_proto::IdLinkTvReq {
+                            pairing_code,
+                            device_label,
+                            tv_node_id_hex: None,
+                        },
+                    ) {
+                        Ok(resp) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_identity_link_tv",
+                                &session.role,
+                                "form",
+                                "OK",
+                            );
+                            let short = &resp.tv_node_id_hex[..resp.tv_node_id_hex.len().min(12)];
+                            (
+                                "alert-ok",
+                                format!(
+                                    "Linked read-only TV {short} (vault_mask={}).",
+                                    resp.vault_mask
+                                ),
+                            )
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_identity_link_tv",
+                                &session.role,
+                                "form",
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
+                    },
+                    None => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
+                },
+                (Err(e), _) | (_, Err(e)) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_link_tv",
+                        &session.role,
+                        "form",
+                        "DENY",
+                    );
+                    ("alert-bad", e.to_string())
+                }
+            };
+            render_ws_html(
+                cfg,
+                auth,
+                now_ns,
+                &session,
+                dir,
+                &entries,
+                None,
+                None,
+                None,
+                None,
+                None,
+                "",
+                false,
+                &[],
+                &probe,
+                None,
+                None,
+                Some((notice_res.0, &notice_res.1)),
+            )
+        }
+        ("POST", "/workspace/daemon/identity/federation/revoke") => {
+            let form = parse_form(&req.body);
+            let token = form.get("session_token").map(String::as_str).unwrap_or("");
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_html(
+                    cfg.egress,
+                    &WebError::Unauthorized("Session expired or logged out.".to_owned()),
+                );
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_identity_federation_revoke",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                return HttpResponse::err_html(
+                    cfg.egress,
+                    &WebError::Forbidden(
+                        "Only Operator sessions can revoke federation bindings.".to_owned(),
+                    ),
+                );
+            }
+            let dir = form.get("dir").map(String::as_str).unwrap_or("");
+            let entries = load_dir_entries(cfg, dir).unwrap_or_default();
+            let probe = PolicyProbeInput::default();
+            let raw_hex = form
+                .get("attestation_id_hex")
+                .map(String::as_str)
+                .unwrap_or("");
+            let notice_res = match validate_identity_hex_64(raw_hex, "attestation_id_hex") {
+                Ok(attestation_id_hex) => match &cfg.state_dir {
+                    Some(sd) => match revoke_daemon_identity_federation(
+                        sd,
+                        &srx_proto::IdFederationRevokeReq { attestation_id_hex },
+                    ) {
+                        Ok(resp) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_identity_federation_revoke",
+                                &session.role,
+                                "form",
+                                "OK",
+                            );
+                            let short =
+                                &resp.attestation_id_hex[..resp.attestation_id_hex.len().min(12)];
+                            (
+                                "alert-ok",
+                                format!(
+                                    "Revoked federation binding {short} (revoked={}).",
+                                    resp.revoked
+                                ),
+                            )
+                        }
+                        Err(e) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_identity_federation_revoke",
+                                &session.role,
+                                "form",
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
+                    },
+                    None => (
+                        "alert-warn",
+                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                    ),
+                },
+                Err(e) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_federation_revoke",
+                        &session.role,
+                        "form",
+                        "DENY",
+                    );
+                    ("alert-bad", e.to_string())
+                }
             };
             render_ws_html(
                 cfg,
@@ -6604,6 +7053,344 @@ fn dispatch(
             match list_daemon_identity_profiles(sd) {
                 Ok(list) => HttpResponse::json(200, json!(list)),
                 Err(err) => HttpResponse::err_json(&err),
+            }
+        }
+        ("POST", "/api/v1/daemon/identity/device/add") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_identity_device_add",
+                    &session.role,
+                    "api",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Only Operator sessions can enroll identity devices.".to_owned(),
+                ));
+            }
+            let res = serde_json::from_slice::<srx_proto::IdDeviceAddReq>(&req.body)
+                .map_err(|e| WebError::BadRequest(format!("Invalid device add JSON: {e}")))
+                .and_then(|mut body| {
+                    body.node_id_hex = validate_identity_hex_64(&body.node_id_hex, "node_id_hex")?;
+                    body.device_label =
+                        validate_identity_label(&body.device_label, "device_label", 64)?;
+                    let sd = cfg.state_dir.as_deref().ok_or_else(|| {
+                        WebError::BadRequest("No --state-dir configured.".to_owned())
+                    })?;
+                    add_daemon_identity_device(sd, &body)
+                });
+            match res {
+                Ok(resp) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_device_add",
+                        &session.role,
+                        "api",
+                        "OK",
+                    );
+                    HttpResponse::json(200, json!(resp))
+                }
+                Err(err) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_device_add",
+                        &session.role,
+                        "api",
+                        "DENY",
+                    );
+                    HttpResponse::err_json(&err)
+                }
+            }
+        }
+        ("POST", "/api/v1/daemon/identity/device/revoke") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_identity_device_revoke",
+                    &session.role,
+                    "api",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Only Operator sessions can revoke identity devices.".to_owned(),
+                ));
+            }
+            let res = serde_json::from_slice::<srx_proto::IdDeviceRevokeReq>(&req.body)
+                .map_err(|e| WebError::BadRequest(format!("Invalid device revoke JSON: {e}")))
+                .and_then(|mut body| {
+                    body.node_id_hex = validate_identity_hex_64(&body.node_id_hex, "node_id_hex")?;
+                    if let Some(ref reason) = body.reason {
+                        body.reason = Some(validate_identity_label(reason, "reason", 256)?);
+                    }
+                    let sd = cfg.state_dir.as_deref().ok_or_else(|| {
+                        WebError::BadRequest("No --state-dir configured.".to_owned())
+                    })?;
+                    revoke_daemon_identity_device(sd, &body)
+                });
+            match res {
+                Ok(resp) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_device_revoke",
+                        &session.role,
+                        "api",
+                        "OK",
+                    );
+                    HttpResponse::json(200, json!(resp))
+                }
+                Err(err) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_device_revoke",
+                        &session.role,
+                        "api",
+                        "DENY",
+                    );
+                    HttpResponse::err_json(&err)
+                }
+            }
+        }
+        ("POST", "/api/v1/daemon/identity/link-tv") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_identity_link_tv",
+                    &session.role,
+                    "api",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Only Operator sessions can link TV devices.".to_owned(),
+                ));
+            }
+            let res = serde_json::from_slice::<srx_proto::IdLinkTvReq>(&req.body)
+                .map_err(|e| WebError::BadRequest(format!("Invalid link-tv JSON: {e}")))
+                .and_then(|mut body| {
+                    body.pairing_code =
+                        validate_identity_label(&body.pairing_code, "pairing_code", 64)?;
+                    body.device_label =
+                        validate_identity_label(&body.device_label, "device_label", 64)?;
+                    if let Some(ref tv_hex) = body.tv_node_id_hex {
+                        body.tv_node_id_hex =
+                            Some(validate_identity_hex_64(tv_hex, "tv_node_id_hex")?);
+                    }
+                    let sd = cfg.state_dir.as_deref().ok_or_else(|| {
+                        WebError::BadRequest("No --state-dir configured.".to_owned())
+                    })?;
+                    link_daemon_identity_tv(sd, &body)
+                });
+            match res {
+                Ok(resp) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_link_tv",
+                        &session.role,
+                        "api",
+                        "OK",
+                    );
+                    HttpResponse::json(200, json!(resp))
+                }
+                Err(err) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_link_tv",
+                        &session.role,
+                        "api",
+                        "DENY",
+                    );
+                    HttpResponse::err_json(&err)
+                }
+            }
+        }
+        ("POST", "/api/v1/daemon/identity/federation/bind") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_identity_federation_bind",
+                    &session.role,
+                    "api",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Only Operator sessions can bind identity federation.".to_owned(),
+                ));
+            }
+            if cfg.egress == EgressTier::AirgapLocal {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_identity_federation_bind",
+                    &session.role,
+                    "airgap",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Federation bind is blocked under AirgapLocal.".to_owned(),
+                ));
+            }
+            let res = serde_json::from_slice::<srx_proto::IdFederationBindReq>(&req.body)
+                .map_err(|e| WebError::BadRequest(format!("Invalid federation bind JSON: {e}")))
+                .and_then(|body| {
+                    let _ = validate_identity_label(&body.expected_issuer, "expected_issuer", 256)?;
+                    let _ =
+                        validate_identity_label(&body.expected_audience, "expected_audience", 256)?;
+                    let sd = cfg.state_dir.as_deref().ok_or_else(|| {
+                        WebError::BadRequest("No --state-dir configured.".to_owned())
+                    })?;
+                    bind_daemon_identity_federation(sd, cfg.egress, &body)
+                });
+            match res {
+                Ok(resp) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_federation_bind",
+                        &session.role,
+                        "api",
+                        "OK",
+                    );
+                    HttpResponse::json(200, json!(resp))
+                }
+                Err(err) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_federation_bind",
+                        &session.role,
+                        "api",
+                        "DENY",
+                    );
+                    HttpResponse::err_json(&err)
+                }
+            }
+        }
+        ("POST", "/api/v1/daemon/identity/federation/revoke") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_identity_federation_revoke",
+                    &session.role,
+                    "api",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Only Operator sessions can revoke federation bindings.".to_owned(),
+                ));
+            }
+            let res = serde_json::from_slice::<srx_proto::IdFederationRevokeReq>(&req.body)
+                .map_err(|e| WebError::BadRequest(format!("Invalid federation revoke JSON: {e}")))
+                .and_then(|mut body| {
+                    body.attestation_id_hex =
+                        validate_identity_hex_64(&body.attestation_id_hex, "attestation_id_hex")?;
+                    let sd = cfg.state_dir.as_deref().ok_or_else(|| {
+                        WebError::BadRequest("No --state-dir configured.".to_owned())
+                    })?;
+                    revoke_daemon_identity_federation(sd, &body)
+                });
+            match res {
+                Ok(resp) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_federation_revoke",
+                        &session.role,
+                        "api",
+                        "OK",
+                    );
+                    HttpResponse::json(200, json!(resp))
+                }
+                Err(err) => {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_identity_federation_revoke",
+                        &session.role,
+                        "api",
+                        "DENY",
+                    );
+                    HttpResponse::err_json(&err)
+                }
             }
         }
         ("POST", "/api/v1/daemon/mesh/intent") => {

@@ -1643,6 +1643,97 @@ pub fn render_identity_detail_card_html(
     )
 }
 
+/// Renders Operator-only zero-JS identity controls (never shown on TV/kiosk/non-Operator views).
+pub fn render_identity_operator_controls_html(
+    egress: EgressTier,
+    is_operator: bool,
+    tok: &str,
+    cur_dir_esc: &str,
+    detail: &IdentityDetailView,
+) -> String {
+    if !is_operator || !detail.status.active || detail.kiosk_filtered {
+        return String::new();
+    }
+    let tok_esc = html_escape(tok);
+    let airgap_note = if egress == EgressTier::AirgapLocal {
+        "<p class=\"alert-warn\">Airgap Local-Only: federation bind and remote vault sync stay disabled.</p>"
+    } else {
+        ""
+    };
+    let mut device_revoke_rows = String::new();
+    for dev in &detail.devices {
+        if dev.revoked
+            || dev.node_id_hex.len() != 64
+            || !dev.node_id_hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            continue;
+        }
+        let hex_esc = html_escape(&dev.node_id_hex);
+        let label_esc = html_escape(&dev.device_label);
+        device_revoke_rows.push_str(&format!(
+            "<form method=\"post\" action=\"/workspace/daemon/identity/device/revoke\" class=\"inline-form\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok_esc}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
+<input type=\"hidden\" name=\"node_id_hex\" value=\"{hex_esc}\">\
+<button type=\"submit\">Revoke {label_esc}</button>\
+</form>"
+        ));
+    }
+    let mut fed_revoke_rows = String::new();
+    for fed in &detail.federation {
+        if fed.revoked
+            || fed.attestation_id_hex.len() != 64
+            || !fed
+                .attestation_id_hex
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+        {
+            continue;
+        }
+        let hex_esc = html_escape(&fed.attestation_id_hex);
+        let short_esc = html_escape(&fed.attestation_id_short);
+        fed_revoke_rows.push_str(&format!(
+            "<form method=\"post\" action=\"/workspace/daemon/identity/federation/revoke\" class=\"inline-form\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok_esc}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
+<input type=\"hidden\" name=\"attestation_id_hex\" value=\"{hex_esc}\">\
+<button type=\"submit\">Revoke binding {short_esc}</button>\
+</form>"
+        ));
+    }
+    format!(
+        "<div class=\"card card-spacer\" id=\"srx-identity-controls\">\
+<h3>Identity Controls (Operator)</h3>\
+{airgap_note}\
+<form method=\"post\" action=\"/workspace/daemon/identity/device/add\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok_esc}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
+<label>Node Hex (64): <input type=\"text\" name=\"node_id_hex\" maxlength=\"64\" required></label>\
+<label>Label: <input type=\"text\" name=\"device_label\" maxlength=\"64\" required></label>\
+<label>Surface: <select name=\"surface_kind\">\
+<option value=\"desktop\">Desktop</option>\
+<option value=\"mobile\">Mobile</option>\
+<option value=\"tablet\">Tablet</option>\
+<option value=\"cli\">CLI</option>\
+<option value=\"tui\">TUI</option>\
+<option value=\"web\">Web</option>\
+<option value=\"tv\">TV</option>\
+</select></label>\
+<button type=\"submit\">Enroll Device</button>\
+</form>\
+<form method=\"post\" action=\"/workspace/daemon/identity/link-tv\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok_esc}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
+<label>TV Code: <input type=\"text\" name=\"pairing_code\" maxlength=\"64\" required></label>\
+<label>TV Label: <input type=\"text\" name=\"device_label\" maxlength=\"64\" required></label>\
+<button type=\"submit\">Link Read-Only TV</button>\
+</form>\
+{device_revoke_rows}\
+{fed_revoke_rows}\
+</div>\n"
+    )
+}
+
 /// Renders a zero-JS HTML card for [`srx_kit::PtcTraceViewModel`] (`v0.2.0`).
 ///
 /// Enforces `INV-SURF-10` pill-only output on TV kiosks and zero `<button>`/`<form>` controls
@@ -4047,6 +4138,7 @@ pub fn render_workspace_page_for_view(view: &WorkspaceView<'_>, active_view: &st
 {proximity_disclosure_html}\
 {mesh_status_html}\
 {identity_detail_html}\
+{identity_controls_html}\
 <div class=\"card-spacer\"><section class=\"card ide-workbench-card\" aria-label=\"Native IDE Workbench\">\
 <h3>IDE Workbench &amp; Trust Posture</h3>\
 <p class=\"muted\">Breadcrumbs: <code>{ws_label_esc}</code> &rsaquo; <code>{dir_esc}</code></p>\
@@ -4094,6 +4186,13 @@ pub fn render_workspace_page_for_view(view: &WorkspaceView<'_>, active_view: &st
         identity_detail_html = render_identity_detail_card_html(
             view.egress,
             view.session.role == "KioskViewer",
+            &view.daemon.identity_detail,
+        ),
+        identity_controls_html = render_identity_operator_controls_html(
+            view.egress,
+            is_operator,
+            &tok,
+            &cur_dir_esc,
             &view.daemon.identity_detail,
         ),
     );
@@ -7676,6 +7775,103 @@ diff --git a/policies/auth.cedar b/policies/auth.cedar
         assert!(!tv_html.contains("idp.example.com"));
         assert!(!tv_html.contains("work-eu"));
         assert!(!tv_html.contains("srx-identity-detail"));
+        assert!(!tv_html.contains("srx-identity-controls"));
+    }
+
+    #[test]
+    fn identity_operator_controls_enforce_rbac_airgap_and_zero_js() {
+        let status = srx_proto::IdStatusResp {
+            active: true,
+            srx_id: Some("srx:id:1122334455667788".to_owned()),
+            egress_tier: EgressTier::LanVpnMesh,
+            device_count: 1,
+            revoked_count: 0,
+            vault_epochs: Vec::new(),
+        };
+        let dev_hex = "11".repeat(32);
+        let fed_hex = "22".repeat(32);
+        let devices = srx_proto::IdDeviceListResp {
+            srx_id: Some("srx:id:1122334455667788".to_owned()),
+            devices: vec![srx_proto::IdDeviceRecord {
+                node_id_hex: dev_hex.clone(),
+                device_label: "mac-studio".to_owned(),
+                surface_kind: srx_proto::SurfaceKind::DesktopGui,
+                vault_mask: 0b1_1111,
+                role: srx_proto::SignerRole::DeviceAdmin,
+                revoked: false,
+            }],
+        };
+        let fed = srx_proto::IdFederationListResp {
+            bindings: vec![srx_proto::FederatedAttestationRecord {
+                attestation_id_hex: fed_hex.clone(),
+                kind: srx_proto::FederationKind::OidcJwks,
+                issuer: "https://idp.example.com".to_owned(),
+                subject: "alice@example.com".to_owned(),
+                audience: "sharbh".to_owned(),
+                jwks_kid: "kid-1".to_owned(),
+                did_web: None,
+                issued_ns: 1,
+                expires_ns: 2,
+                revoked: false,
+            }],
+        };
+        let detail = IdentityDetailView::from_responses(
+            &status,
+            Some(EgressTier::LanVpnMesh),
+            Some(&devices),
+            Some(&fed),
+            None,
+        );
+
+        assert!(
+            render_identity_operator_controls_html(
+                EgressTier::LanVpnMesh,
+                false,
+                "tok",
+                ".",
+                &detail,
+            )
+            .is_empty()
+        );
+        assert!(
+            render_identity_operator_controls_html(
+                EgressTier::LanVpnMesh,
+                true,
+                "tok",
+                ".",
+                &IdentityDetailView::inactive(),
+            )
+            .is_empty()
+        );
+        assert!(
+            render_identity_operator_controls_html(
+                EgressTier::LanVpnMesh,
+                true,
+                "tok",
+                ".",
+                &detail.for_kiosk(),
+            )
+            .is_empty()
+        );
+
+        let html = render_identity_operator_controls_html(
+            EgressTier::AirgapLocal,
+            true,
+            "tok-1",
+            ".",
+            &detail,
+        );
+        assert!(html.contains("id=\"srx-identity-controls\""));
+        assert!(html.contains("Airgap Local-Only"));
+        assert!(html.contains("/workspace/daemon/identity/device/add"));
+        assert!(html.contains("/workspace/daemon/identity/device/revoke"));
+        assert!(html.contains("/workspace/daemon/identity/link-tv"));
+        assert!(html.contains("/workspace/daemon/identity/federation/revoke"));
+        assert!(html.contains(&dev_hex));
+        assert!(html.contains(&fed_hex));
+        assert!(!html.to_ascii_lowercase().contains("<script"));
+        assert!(!html.to_ascii_lowercase().contains("style=\""));
+        assert!(!html.contains("SRX-RK1-"));
     }
 
     #[test]
