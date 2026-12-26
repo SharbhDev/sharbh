@@ -1592,6 +1592,27 @@ public struct BrowserRefItem: Codable, Equatable, Identifiable, Sendable {
 /// Snapshot payload returned by `POST /api/v1/browser/snapshot`.
 public struct BrowserSnapshot: Codable, Equatable, Sendable {
     public let elements: [BrowserRefItem]
+    public let url: String
+    public let frameEpoch: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case elements
+        case url
+        case frameEpoch = "frame_epoch"
+    }
+
+    public init(elements: [BrowserRefItem], url: String = "", frameEpoch: UInt64 = 0) {
+        self.elements = elements
+        self.url = url
+        self.frameEpoch = frameEpoch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.elements = try c.decodeIfPresent([BrowserRefItem].self, forKey: .elements) ?? []
+        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        self.frameEpoch = try c.decodeIfPresent(UInt64.self, forKey: .frameEpoch) ?? 0
+    }
 }
 
 /// Live usage telemetry summary returned by `GET /api/v1/usage`.
