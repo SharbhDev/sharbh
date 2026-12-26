@@ -99,6 +99,11 @@ impl EditorSession {
         if self.large_file_readonly || self.buffer.is_read_only() {
             return Err(BufferError::ReadOnlyBuffer);
         }
+        if cursors_after.selections.len() > self.max_cursors {
+            return Err(BufferError::CursorLimitExceeded {
+                limit: self.max_cursors,
+            });
+        }
         let before = self.cursors.clone();
         self.undo.apply_and_record(
             &mut self.buffer,
@@ -201,19 +206,44 @@ impl EditorSession {
     }
 }
 
-/// Streams a `blake3` digest across `buf` in fixed `64 KiB` slices.
+/// Streams a `blake3` digest across `buf` in UTF-8-aligned `<= 64 KiB` slices.
 pub fn compute_streamed_blake3(buf: &RopeBuffer) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     let total = buf.len_bytes().0;
     let mut offset = 0u64;
     while offset < total {
-        let end = offset.saturating_add(HASH_CHUNK_BYTES as u64).min(total);
-        if let Ok(chunk) = buf.slice_utf8(ByteOffset(offset)..ByteOffset(end)) {
-            hasher.update(chunk.as_bytes());
-        } else {
-            break;
+        let mut end = offset.saturating_add(HASH_CHUNK_BYTES as u64).min(total);
+        let mut advanced = false;
+        // Back off up to 3 bytes if a multibyte UTF-8 scalar straddles the chunk boundary.
+        for _ in 0..4 {
+            if end <= offset {
+                break;
+            }
+            if let Ok(chunk) = buf.slice_utf8(ByteOffset(offset)..ByteOffset(end)) {
+                hasher.update(chunk.as_bytes());
+                offset = end;
+                advanced = true;
+                break;
+            }
+            end = end.saturating_sub(1);
         }
-        offset = end;
+        if !advanced {
+            // Advance across one multibyte scalar if `HASH_CHUNK_BYTES` was smaller than its width.
+            let limit = offset.saturating_add(4).min(total);
+            let mut step = offset.saturating_add(1).min(total);
+            while step <= limit {
+                if let Ok(chunk) = buf.slice_utf8(ByteOffset(offset)..ByteOffset(step)) {
+                    hasher.update(chunk.as_bytes());
+                    offset = step;
+                    advanced = true;
+                    break;
+                }
+                step = step.saturating_add(1);
+            }
+            if !advanced {
+                break;
+            }
+        }
     }
     *hasher.finalize().as_bytes()
 }
@@ -262,5 +292,26 @@ mod tests {
         let spans =
             session.viewport_suspicious_chars(ByteOffset(0)..ByteOffset(text.len() as u64), 8);
         assert_eq!(spans.len(), 1);
+    }
+
+    #[test]
+    fn streamed_blake3_handles_multibyte_utf8_across_64k_boundary_and_enforces_cursor_cap() {
+        let mut text = "a".repeat(HASH_CHUNK_BYTES - 2);
+        text.push('🦀');
+        text.push_str("tail-after-64k-boundary");
+        let buf = RopeBuffer::from_str(&text);
+        let streamed = compute_streamed_blake3(&buf);
+        let expected = *blake3::hash(text.as_bytes()).as_bytes();
+        assert_eq!(streamed, expected);
+
+        let mut session =
+            EditorSession::new(RopeBuffer::from_str("hello"), 1024, MAX_UNDO_BYTES, 1, 18);
+        let mut too_many = MultiCursorState::new(CursorSelection::caret(CharOffset(0)));
+        let extra = CursorSelection::caret(CharOffset(1));
+        too_many.selections.push(extra);
+        assert!(matches!(
+            session.apply_edits("noop", Vec::new(), too_many, 1, false),
+            Err(BufferError::CursorLimitExceeded { limit: 1 })
+        ));
     }
 }
