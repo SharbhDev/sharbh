@@ -471,8 +471,11 @@ impl LoadedGgufModel {
 
         let input_tokens = u32::try_from(prompt_ids.len()).unwrap_or(u32::MAX);
         let max_steps = req.max_tokens.clamp(1, MAX_DECODE_TOKENS) as usize;
+        let ngram_enabled = ngram_draft_enabled();
         let ephemeral_mode = req.cache_retention == CacheRetention::None;
         let is_native = matches!(&self.model, QuantizedModel::Native { .. });
+        let mut drafter =
+            (ngram_enabled && is_native).then(|| BufferNgramDrafter::new(&prompt_ids));
         let mut ephemeral_slot: Option<KvSlot> = None;
 
         let (reused_tokens, mut pos, mut pending_tokens, cache_miss_reason, slot_token_limit): (
@@ -700,6 +703,98 @@ impl LoadedGgufModel {
                     });
                     pending_tokens.extend_from_slice(&emitted);
                 } else {
+                    let remaining = max_steps.saturating_sub(output_tokens as usize);
+                    if remaining == 0 {
+                        break;
+                    }
+                    let slot_draft_cap = slot_token_limit.map_or(NGRAM_MAX_DRAFT_TOKENS, |lim| {
+                        lim.saturating_sub(pos.saturating_add(1))
+                    });
+                    let max_draft = remaining
+                        .saturating_sub(1)
+                        .min(NGRAM_MAX_DRAFT_TOKENS)
+                        .min(slot_draft_cap);
+                    let draft = if let Some(ref d) = drafter
+                        && pending_tokens.len() == 1
+                        && max_draft > 0
+                    {
+                        d.propose(max_draft, &self.stop_tokens)
+                    } else {
+                        Vec::new()
+                    };
+                    if !draft.is_empty() {
+                        let anchor = pending_tokens[0];
+                        let (accepted, emitted) = match self.verify_ngram_draft_greedy(
+                            slot_id,
+                            ephemeral_slot.as_mut(),
+                            anchor,
+                            &draft,
+                            pos,
+                        ) {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                if !ephemeral_mode {
+                                    self.clear_active_slot(slot_id);
+                                }
+                                return Err(e);
+                            }
+                        };
+                        pos = pos.saturating_add(1 + accepted);
+                        pending_tokens.clear();
+                        if let Some(ref mut d) = drafter {
+                            d.record_outcome(accepted);
+                        }
+                        let hit_stop = emitted.iter().any(|&t| self.is_stop_token(t));
+                        let visible: Vec<u32> = emitted
+                            .iter()
+                            .copied()
+                            .take_while(|&t| !self.is_stop_token(t))
+                            .collect();
+                        if visible.is_empty() {
+                            break;
+                        }
+                        output_tokens = output_tokens
+                            .saturating_add(u32::try_from(visible.len()).unwrap_or(u32::MAX));
+                        if let Some(ref mut d) = drafter {
+                            d.push_tokens(&visible);
+                        }
+                        seq = seq.saturating_add(1);
+                        let reached_slot_cap =
+                            slot_token_limit.is_some_and(|lim| pos.saturating_add(1) > lim);
+                        let is_last =
+                            hit_stop || (output_tokens as usize) >= max_steps || reached_slot_cap;
+                        let text_delta = decoder.push_and_take(&self.tokenizer, &visible, is_last);
+                        if is_last {
+                            emitted_done = true;
+                            on_chunk(StreamChunk {
+                                seq,
+                                text_delta,
+                                done: true,
+                                usage: Some(LlmUsage {
+                                    input_tokens,
+                                    cached_input_tokens,
+                                    cache_creation_input_tokens: 0,
+                                    output_tokens,
+                                    cache_miss_reason,
+                                    estimated_usd_micros: 0,
+                                }),
+                            });
+                            break;
+                        }
+                        on_chunk(StreamChunk {
+                            seq,
+                            text_delta,
+                            done: false,
+                            usage: None,
+                        });
+                        if let Some(&bonus) = visible.last() {
+                            pending_tokens.push(bonus);
+                        }
+                        continue;
+                    }
+                    if let Some(ref mut d) = drafter {
+                        d.tick_cooldown();
+                    }
                     if slot_token_limit
                         .is_some_and(|lim| pos.saturating_add(pending_tokens.len()) > lim)
                     {
@@ -726,10 +821,13 @@ impl LoadedGgufModel {
                         break;
                     }
                     output_tokens = output_tokens.saturating_add(1);
+                    if let Some(ref mut d) = drafter {
+                        d.push_tokens(&[next_tok]);
+                    }
                     seq = seq.saturating_add(1);
                     let reached_slot_cap =
                         slot_token_limit.is_some_and(|lim| pos.saturating_add(1) > lim);
-                    let is_last = step_idx + 1 == max_steps || reached_slot_cap;
+                    let is_last = (output_tokens as usize) >= max_steps || reached_slot_cap;
                     let text_delta = decoder.push_and_take(&self.tokenizer, &[next_tok], is_last);
                     if is_last {
                         emitted_done = true;
@@ -858,6 +956,32 @@ impl LoadedGgufModel {
                 self.cached_prompt_ids.extend_from_slice(tokens);
                 slice_last_logits(out)
             }
+        }
+    }
+
+    fn verify_ngram_draft_greedy(
+        &mut self,
+        slot_id: usize,
+        ephemeral: Option<&mut KvSlot>,
+        anchor_token: u32,
+        draft_tokens: &[u32],
+        index_pos: usize,
+    ) -> Result<(usize, Vec<u32>), LlmError> {
+        match &mut self.model {
+            QuantizedModel::Native { model, kv } => {
+                let slot = match ephemeral {
+                    Some(eph) => eph,
+                    None => kv.slot_mut(slot_id),
+                };
+                model
+                    .verify_ngram_draft_greedy(slot, anchor_token, draft_tokens, index_pos)
+                    .map_err(|e| LlmError::TransportFailed {
+                        detail: format!("native ngram draft verify failed: {e}"),
+                    })
+            }
+            _ => Err(LlmError::TransportFailed {
+                detail: "ngram draft verify requires native GqaModel".to_owned(),
+            }),
         }
     }
 
@@ -1006,6 +1130,90 @@ fn format_instruct_prompt<'a>(
                 ))
             }
         }
+    }
+}
+
+const NGRAM_MIN_LEN: usize = 3;
+const NGRAM_MAX_LEN: usize = 5;
+const NGRAM_MAX_DRAFT_TOKENS: usize = 4;
+const NGRAM_SEARCH_WINDOW: usize = 4_096;
+const NGRAM_MISS_COOLDOWN: usize = 4;
+
+fn parse_ngram_draft_flag(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on" | "yes"
+    )
+}
+
+fn ngram_draft_enabled() -> bool {
+    std::env::var("SRX_LLM_LOCAL_NGRAM_DRAFT")
+        .map(|v| parse_ngram_draft_flag(&v))
+        .unwrap_or(false)
+}
+
+/// Zero-RAM prompt-lookup self-speculative drafter over recent prompt and output token IDs.
+struct BufferNgramDrafter {
+    history: Vec<u32>,
+    cooldown: usize,
+}
+
+impl BufferNgramDrafter {
+    fn new(prompt_ids: &[u32]) -> Self {
+        let start = prompt_ids.len().saturating_sub(NGRAM_SEARCH_WINDOW);
+        Self {
+            history: prompt_ids[start..].to_vec(),
+            cooldown: 0,
+        }
+    }
+
+    fn push_tokens(&mut self, tokens: &[u32]) {
+        self.history.extend_from_slice(tokens);
+        if self.history.len() > NGRAM_SEARCH_WINDOW * 2 {
+            let drain = self.history.len() - NGRAM_SEARCH_WINDOW;
+            self.history.drain(..drain);
+        }
+    }
+
+    fn propose(&self, max_draft: usize, stop_tokens: &[u32]) -> Vec<u32> {
+        let cap = max_draft.min(NGRAM_MAX_DRAFT_TOKENS);
+        if self.cooldown > 0 || cap == 0 || self.history.len() <= NGRAM_MIN_LEN {
+            return Vec::new();
+        }
+        let max_n = NGRAM_MAX_LEN.min(self.history.len() - 1);
+        let search_start = self.history.len().saturating_sub(NGRAM_SEARCH_WINDOW);
+        for n in (NGRAM_MIN_LEN..=max_n).rev() {
+            let needle_start = self.history.len() - n;
+            let needle = &self.history[needle_start..];
+            for idx in (search_start..needle_start).rev() {
+                if &self.history[idx..idx + n] == needle {
+                    let follow = idx + n;
+                    let mut out = Vec::with_capacity(cap);
+                    for &tok in self.history[follow..].iter().take(cap) {
+                        if stop_tokens.contains(&tok) {
+                            break;
+                        }
+                        out.push(tok);
+                    }
+                    if !out.is_empty() {
+                        return out;
+                    }
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    fn record_outcome(&mut self, accepted: usize) {
+        self.cooldown = if accepted == 0 {
+            NGRAM_MISS_COOLDOWN
+        } else {
+            0
+        };
+    }
+
+    fn tick_cooldown(&mut self) {
+        self.cooldown = self.cooldown.saturating_sub(1);
     }
 }
 
@@ -1782,6 +1990,50 @@ mod tests {
             assert!(
                 !res.accepted,
                 "expected reject corpus #{idx} to be rejected, got {res:?}\n{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn buffer_ngram_drafter_prefers_longest_most_recent_match_and_cools_down() {
+        let stop = [99u32];
+        // Older 3-gram [1,2,3]->[10,11], newer 4-gram [0,1,2,3]->[20,21,22,99,23].
+        let mut d = super::BufferNgramDrafter::new(&[
+            1, 2, 3, 10, 11, 0, 1, 2, 3, 20, 21, 22, 99, 23, 0, 1, 2, 3,
+        ]);
+        assert_eq!(d.propose(4, &stop), vec![20, 21, 22]);
+        assert_eq!(d.propose(2, &stop), vec![20, 21]);
+
+        // Zero acceptance activates cooldown; ticks restore proposals.
+        d.record_outcome(0);
+        assert!(d.propose(4, &stop).is_empty());
+        for _ in 0..super::NGRAM_MISS_COOLDOWN {
+            d.tick_cooldown();
+        }
+        assert_eq!(d.propose(4, &stop), vec![20, 21, 22]);
+
+        // Positive acceptance clears cooldown immediately.
+        d.record_outcome(0);
+        assert!(d.propose(4, &stop).is_empty());
+        d.record_outcome(2);
+        assert_eq!(d.propose(4, &stop), vec![20, 21, 22]);
+
+        // History remains bounded across long streams.
+        let flood = vec![7u32; super::NGRAM_SEARCH_WINDOW * 3];
+        d.push_tokens(&flood);
+        assert!(d.history.len() <= super::NGRAM_SEARCH_WINDOW * 2);
+
+        // Opt-in flag defaults off and accepts explicit truthy tokens only.
+        for on in ["1", "true", "ON", " yes "] {
+            assert!(
+                super::parse_ngram_draft_flag(on),
+                "expected true for {on:?}"
+            );
+        }
+        for off in ["", "0", "false", "off", "no"] {
+            assert!(
+                !super::parse_ngram_draft_flag(off),
+                "expected false for {off:?}"
             );
         }
     }

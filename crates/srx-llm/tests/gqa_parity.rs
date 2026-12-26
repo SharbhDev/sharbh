@@ -1973,3 +1973,110 @@ fn gqa_fused_qkv_and_gate_up_match_split_across_prefill_and_decode() {
         );
     }
 }
+
+#[test]
+fn gqa_verify_ngram_draft_greedy_matches_token_by_token_greedy_and_kv_prefix() {
+    use srx_llm::gqa::GqaModel;
+
+    let dir = temp_dir("ngram-verify");
+    let gguf_path = dir.join("qwen2.gguf");
+    write_synthetic_gguf(&gguf_path, "qwen2");
+    let mut f_ref = std::fs::File::open(&gguf_path).unwrap_or_else(|e| panic!("open gguf: {e}"));
+    let ct_ref = gguf_file::Content::read(&mut f_ref).unwrap_or_else(|e| panic!("read gguf: {e}"));
+
+    #[cfg(feature = "local-infer-metal")]
+    let device = Device::new_metal(0).unwrap_or(Device::Cpu);
+    #[cfg(not(feature = "local-infer-metal"))]
+    let device = Device::Cpu;
+
+    let model = GqaModel::from_gguf("qwen2", &ct_ref, &mut f_ref, &device)
+        .unwrap_or_else(|e| panic!("load qwen2: {e}"));
+    let vocab = model.vocab_size();
+    let wrong_tok = |tok: u32| (tok + 1) % (vocab as u32);
+    let prompt = [2u32, 3, 4, 5, 6];
+
+    let argmax_id = |logits: Tensor| -> u32 {
+        let vals = logits
+            .to_dtype(DType::F32)
+            .and_then(|t| t.to_vec1::<f32>())
+            .unwrap_or_else(|e| panic!("logits f32: {e}"));
+        let (idx, _) = vals
+            .iter()
+            .copied()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap_or_else(|| panic!("empty logits"));
+        idx as u32
+    };
+
+    // Ground truth: 8 tokens of token-by-token greedy decode.
+    let mut ref_arena = model.create_kv_arena(64, 64);
+    let ref_slot = ref_arena.slot_mut(1);
+    let mut truth = Vec::with_capacity(8);
+    let mut pos = 0usize;
+    let first_logits = model
+        .forward_last_logits(ref_slot, &prompt, pos)
+        .unwrap_or_else(|e| panic!("ref prefill: {e}"));
+    pos += prompt.len();
+    let mut next = argmax_id(first_logits);
+    truth.push(next);
+    for _ in 1..8 {
+        let logits = model
+            .forward_last_logits(ref_slot, &[next], pos)
+            .unwrap_or_else(|e| panic!("ref decode: {e}"));
+        pos += 1;
+        next = argmax_id(logits);
+        truth.push(next);
+    }
+
+    // Speculative verification across partial, full, and zero-match drafts + continuation.
+    let mut spec_arena = model.create_kv_arena(64, 64);
+    let spec_slot = spec_arena.slot_mut(1);
+    let mut spos = 0usize;
+    let sp_logits = model
+        .forward_last_logits(spec_slot, &prompt, spos)
+        .unwrap_or_else(|e| panic!("spec prefill: {e}"));
+    spos += prompt.len();
+    let anchor0 = argmax_id(sp_logits);
+    assert_eq!(anchor0, truth[0]);
+    let mut got = vec![anchor0];
+
+    // 1. Partial match: [truth[1], truth[2], wrong] -> accept 2, emit [truth[1], truth[2], truth[3]].
+    let (acc1, em1) = model
+        .verify_ngram_draft_greedy(
+            spec_slot,
+            anchor0,
+            &[truth[1], truth[2], wrong_tok(truth[3])],
+            spos,
+        )
+        .unwrap_or_else(|e| panic!("verify partial: {e}"));
+    assert_eq!(acc1, 2);
+    assert_eq!(em1, vec![truth[1], truth[2], truth[3]]);
+    spos += 1 + acc1;
+    assert_eq!(spec_slot.valid_len(), spos);
+    got.extend_from_slice(&em1);
+
+    // 2. Full match: [truth[4], truth[5]] -> accept 2, emit [truth[4], truth[5], truth[6]].
+    let (acc2, em2) = model
+        .verify_ngram_draft_greedy(spec_slot, truth[3], &[truth[4], truth[5]], spos)
+        .unwrap_or_else(|e| panic!("verify full: {e}"));
+    assert_eq!(acc2, 2);
+    assert_eq!(em2, vec![truth[4], truth[5], truth[6]]);
+    spos += 1 + acc2;
+    assert_eq!(spec_slot.valid_len(), spos);
+    got.extend_from_slice(&em2);
+
+    // 3. Zero match: [wrong] -> accept 0, emit [truth[7]].
+    let (acc3, em3) = model
+        .verify_ngram_draft_greedy(spec_slot, truth[6], &[wrong_tok(truth[7])], spos)
+        .unwrap_or_else(|e| panic!("verify zero: {e}"));
+    assert_eq!(acc3, 0);
+    assert_eq!(em3, vec![truth[7]]);
+    spos += 1 + acc3;
+    assert_eq!(spec_slot.valid_len(), spos);
+    got.extend_from_slice(&em3);
+
+    assert_eq!(got, truth);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -862,6 +862,81 @@ impl GqaModel {
         })
     }
 
+    /// Verifies a self-speculative prompt-lookup draft batch with greedy exact-match acceptance,
+    /// rolls back `kv` to `index_pos + 1 + accepted_count`, and returns `(accepted_count, emitted)`
+    /// where `emitted` holds accepted draft tokens followed by one greedy bonus token.
+    pub fn verify_ngram_draft_greedy(
+        &self,
+        kv: &mut KvSlot,
+        anchor_token: u32,
+        draft_tokens: &[u32],
+        index_pos: usize,
+    ) -> candle_core::Result<(usize, Vec<u32>)> {
+        if draft_tokens.is_empty() {
+            candle_core::bail!("verify_ngram_draft_greedy called with empty draft");
+        }
+        let k = draft_tokens.len();
+        let vocab = self.vocab_size();
+        if vocab == 0
+            || (anchor_token as usize) >= vocab
+            || draft_tokens.iter().any(|&t| (t as usize) >= vocab)
+        {
+            candle_core::bail!("ngram draft token id exceeds model vocab size {vocab}");
+        }
+        let max_ctx = kv.max_tokens().min(self.max_rope_len);
+        if index_pos.checked_add(k + 1).is_none_or(|end| end > max_ctx) {
+            candle_core::bail!("ngram draft batch at pos {index_pos} exceeds max_ctx {max_ctx}");
+        }
+        let mut batch = Vec::with_capacity(k + 1);
+        batch.push(anchor_token);
+        batch.extend_from_slice(draft_tokens);
+
+        let logits_2d = self.forward_all_logits(kv, &batch, index_pos)?;
+        let (rows, _) = logits_2d.dims2()?;
+        if rows != k + 1 {
+            candle_core::bail!("unexpected logits row count {rows} for batch len {}", k + 1);
+        }
+
+        let argmax_ids: Option<Vec<u32>> = logits_2d
+            .argmax(candle_core::D::Minus1)
+            .and_then(|t| t.to_vec1::<u32>())
+            .ok()
+            .filter(|v| v.len() == rows);
+        let row_argmax = |row_idx: usize| -> candle_core::Result<u32> {
+            if let Some(ref ids) = argmax_ids {
+                return Ok(ids[row_idx]);
+            }
+            let row = logits_2d.get(row_idx)?.to_vec1::<f32>()?;
+            let (idx, _) = row
+                .iter()
+                .copied()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .ok_or_else(|| candle_core::Error::Msg("empty verifier logits row".to_owned()))?;
+            u32::try_from(idx)
+                .map_err(|_| candle_core::Error::Msg("argmax token index overflow".to_owned()))
+        };
+
+        let mut emitted = Vec::with_capacity(k + 1);
+        let mut accepted = 0usize;
+        for (i, &draft_tok) in draft_tokens.iter().enumerate() {
+            let target_tok = row_argmax(i)?;
+            if draft_tok == target_tok {
+                emitted.push(draft_tok);
+                accepted += 1;
+            } else {
+                emitted.push(target_tok);
+                break;
+            }
+        }
+        if accepted == k {
+            emitted.push(row_argmax(accepted)?);
+        }
+
+        kv.commit_tokens(&batch[..=accepted], index_pos);
+        Ok((accepted, emitted))
+    }
+
     fn forward_hidden(
         &self,
         kv: &mut KvSlot,
