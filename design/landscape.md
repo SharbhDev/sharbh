@@ -1068,6 +1068,14 @@
 | **Kamaji** (`kamaji`) | Open-source, **Apache-2.0** | Go hosted K8s CPs | `TenantControlPlane`, `indexers/`, `.ko.yaml` (`26.12.4-edge`, `2,124` stars). | **Interop** | Isolate shared datastore creds per tenant (see [kamaji](../dossiers/kamaji/README.md)). |
 | **Capsule** (`capsule`) | Open-source, **Apache-2.0** | Go K8s multi-tenancy | `Tenant` CRD, `SELF_ASSESSMENT.md`, `.fossa.yml` (`v0.16.1`, `2,240` stars). | **Interop** | Audit admission webhooks and quotas (see [capsule](../dossiers/capsule/README.md)). |
 | **Salt** (`salt`) | Open-source, **Apache-2.0** | Python fleet engine | `salt-ssh`, `rfcs/`, `.bandit`, `POLICY.rst` (`v3008.7`, `15,814` stars). | **Interop** | Vault master keys; scope pillar access (see [salt](../dossiers/salt/README.md)). |
+| **youki** (`youki`) | Open-source, **Apache-2.0** | Rust OCI runtime | `crates/`, `THREAT_MODEL.md`, `MigrationGuide.md` (`v0.9.0`, `7,775` stars). | **Interop** | Optional Linux OCI backend; isolate hostile code (see [youki](../dossiers/youki/README.md)). |
+| **Nydus** (`nydus`) | Open-source, **Apache-2.0** | Rust lazy RAFS FS | `nydus-snapshotter/`, `nydusify/`, `nydus-format/` (`v3.0.2`, `1,739` stars). | **Interop** | Vault registry auth; pin RAFS digests (see [nydus](../dossiers/nydus/README.md)). |
+| **Spegel** (`spegel`) | Open-source, **MIT** | Go P2P OCI mirror | Stateless DaemonSet, `charts/`, `AI_POLICY.md` (`v0.8.3`, `3,867` stars). | **Interop** | Allowlist registries; block cross-tenant leaks (see [spegel](../dossiers/spegel/README.md)). |
+| **kube-vip** (`kube-vip`) | Open-source, **Apache-2.0** | Go ARP/BGP VIP/LB | Lease election, `Dockerfile_iptables`, `ROADMAP.md` (`v1.3.3`, `3,031` stars). | **Interop** | Vault BGP creds; audit `NET_ADMIN` caps (see [kube-vip](../dossiers/kube-vip/README.md)). |
+| **Inspektor Gadget** (`inspektor-gadget`) | Open-source, **Apache-2.0** | Go/eBPF/Wasm probes | `gadgets/`, `wasmapi/`, `.vex/`, `LICENSE-bpf.txt` (`v0.59.1`, `2,998` stars). | **Interop** | Require signed gadgets; gate privileged runs (see [inspektor-gadget](../dossiers/inspektor-gadget/README.md)). |
+| **OpenCost** (`opencost`) | Open-source, **Apache-2.0** | Go/TS K8s FinOps | `spec/`, `protos/`, `ui/`, `PROMETHEUS.md` (`v1.122.0`, `6,869` stars). | **Interop** | Read-only billing creds; auth-gate `ui/` (see [opencost](../dossiers/opencost/README.md)). |
+| **Concourse** (`concourse`) | Open-source, **Apache-2.0** | Go container CI/CD | `atc/`, `fly/`, `tsa/`, `skymarshal/`, `tracing/` (`v8.3.4`, `7,950` stars). | **Interop** | Vault `vars/` secrets; scope team RBAC (see [concourse](../dossiers/concourse/README.md)). |
+| **Spinnaker** (`spinnaker`) | Open-source, **Apache-2.0** | Java/TS/Go CD suite | `clouddriver/`, `orca/`, `kayenta/`, `fiat/`, `spin/` (`spinnaker-release-2026.2.7`, `9,825` stars). | **Interop** | Enforce `fiat/` RBAC; isolate cloud IAM (see [spinnaker](../dossiers/spinnaker/README.md)). |
 
 ---
 

@@ -1098,3 +1098,11 @@
 | Kamaji | [kamaji](./kamaji/README.md) | Open-source, **Apache-2.0** *(hosted K8s control planes)* | **Interop** |
 | Capsule | [capsule](./capsule/README.md) | Open-source, **Apache-2.0** *(formerly `clastix/capsule`)* | **Interop** |
 | Salt | [salt](./salt/README.md) | Open-source, **Apache-2.0** *(fleet config and remote execution)* | **Interop** |
+| youki | [youki](./youki/README.md) | Open-source, **Apache-2.0** *(formerly `containers/youki`)* | **Interop** |
+| Nydus | [nydus](./nydus/README.md) | Open-source, **Apache-2.0** *(formerly `dragonflyoss/image-service`)* | **Interop** |
+| Spegel | [spegel](./spegel/README.md) | Open-source, **MIT** *(formerly `XenitAB/spegel`)* | **Interop** |
+| kube-vip | [kube-vip](./kube-vip/README.md) | Open-source, **Apache-2.0** *(formerly `plunder-app/kube-vip`)* | **Interop** |
+| Inspektor Gadget | [inspektor-gadget](./inspektor-gadget/README.md) | Open-source, **Apache-2.0** *(formerly `kinvolk/inspektor-gadget`)* | **Interop** |
+| OpenCost | [opencost](./opencost/README.md) | Open-source, **Apache-2.0** *(formerly `kubecost/opencost`)* | **Interop** |
+| Concourse | [concourse](./concourse/README.md) | Open-source, **Apache-2.0** *(container-based CI/CD pipelines)* | **Interop** |
+| Spinnaker | [spinnaker](./spinnaker/README.md) | Open-source, **Apache-2.0** *(multi-cloud continuous delivery)* | **Interop** |

@@ -260,6 +260,12 @@ Map alternate, renamed, sub-repo, and grouped entries to canonical Sharbh dossie
 | `vmware-tanzu/carvel-ytt` | [ytt](./ytt/README.md) | Transferred to `carvel-dev/ytt` (verified 2026-12-26) |
 | `k14s/ytt` | [ytt](./ytt/README.md) | Transferred to `carvel-dev/ytt` (verified 2026-12-26) |
 | `clastix/capsule` | [capsule](./capsule/README.md) | Transferred to `projectcapsule/capsule` (verified 2026-12-26) |
+| `containers/youki` | [youki](./youki/README.md) | Transferred to `youki-dev/youki` (verified 2026-12-26) |
+| `dragonflyoss/image-service` | [nydus](./nydus/README.md) | Transferred to `dragonflyoss/nydus` (verified 2026-12-26) |
+| `XenitAB/spegel` | [spegel](./spegel/README.md) | Transferred to `spegel-org/spegel` (verified 2026-12-26) |
+| `plunder-app/kube-vip` | [kube-vip](./kube-vip/README.md) | Transferred to `kube-vip/kube-vip` (verified 2026-12-26) |
+| `kinvolk/inspektor-gadget` | [inspektor-gadget](./inspektor-gadget/README.md) | Transferred to `inspektor-gadget/inspektor-gadget` (verified 2026-12-26) |
+| `kubecost/opencost` | [opencost](./opencost/README.md) | Transferred to `opencost/opencost` (verified 2026-12-26) |
 
 ---
 
