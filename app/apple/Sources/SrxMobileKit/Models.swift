@@ -3005,3 +3005,51 @@ public struct PluginUiSlotActionRespDto: Codable, Equatable, Sendable {
         case actionId = "action_id"
     }
 }
+
+/// Response returned by `POST /api/v1/worktrees/apply-patch`.
+public struct ApplyPatchResp: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let applied: Bool
+    public let worktreeId: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok, applied
+        case worktreeId = "worktree_id"
+    }
+}
+
+/// Touch quick-command palette entries and case-insensitive filtering helper.
+public enum QuickCommandPalette {
+    public struct CommandItem: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let title: String
+        public let subtitle: String
+        public let destination: String
+
+        public init(id: String, title: String, subtitle: String, destination: String) {
+            self.id = id
+            self.title = title
+            self.subtitle = subtitle
+            self.destination = destination
+        }
+    }
+
+    public static let all: [CommandItem] = [
+        CommandItem(id: "files", title: "Open Files", subtitle: "Browse confined worktree files", destination: "files"),
+        CommandItem(id: "diff", title: "Review Diff", subtitle: "Inspect unified diffs and apply patches", destination: "diff"),
+        CommandItem(id: "terminal", title: "Open Terminal", subtitle: "Attach to live PTY sessions", destination: "terminal"),
+        CommandItem(id: "quota", title: "Subscription Quota", subtitle: "Inspect rolling windows and account pool", destination: "quota"),
+        CommandItem(id: "approvals", title: "Pending Approvals", subtitle: "Triage gated agent actions", destination: "approvals"),
+        CommandItem(id: "refresh", title: "Refresh Daemon", subtitle: "Sync latest worktrees and status", destination: "refresh"),
+    ]
+
+    public static func filter(_ query: String) -> [CommandItem] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if needle.isEmpty {
+            return all
+        }
+        return all.filter {
+            $0.title.lowercased().contains(needle) || $0.subtitle.lowercased().contains(needle)
+        }
+    }
+}

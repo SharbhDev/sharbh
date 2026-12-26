@@ -1366,6 +1366,46 @@ private fun DiffScreen(
                 style = MaterialTheme.typography.bodySmall,
             )
         }
+        val activeWtId = selectedWorktreeId
+        val patchBody = diffResp?.diffUtf8.orEmpty()
+        if (!client.tvKiosk && activeWtId != null && patchBody.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                    onClick = {
+                        coroutineScope.launch(Dispatchers.IO) {
+                            val res = runCatching {
+                                client.applyWorktreePatch(activeWtId, patchBody, checkOnly = true)
+                            }
+                            mainHandler.post {
+                                res
+                                    .onSuccess { r ->
+                                        diffError = if (r.ok) "Patch check passed." else "Patch check failed."
+                                    }
+                                    .onFailure { diffError = it.message ?: "Patch check failed" }
+                            }
+                        }
+                    },
+                ) { Text("Check Patch") }
+                Button(
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                    onClick = {
+                        coroutineScope.launch(Dispatchers.IO) {
+                            val res = runCatching {
+                                client.applyWorktreePatch(activeWtId, patchBody, checkOnly = false)
+                            }
+                            mainHandler.post {
+                                res
+                                    .onSuccess { r ->
+                                        diffError = if (r.applied) "Patch applied." else "Patch not applied."
+                                    }
+                                    .onFailure { diffError = it.message ?: "Apply patch failed" }
+                            }
+                        }
+                    },
+                ) { Text("Apply Patch") }
+            }
+        }
         Card(
             modifier = Modifier.weight(0.72f).fillMaxWidth(),
             shape = RoundedCornerShape(morphIntent.cardCornerRadiusDp.dp),

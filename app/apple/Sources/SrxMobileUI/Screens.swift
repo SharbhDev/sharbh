@@ -586,6 +586,37 @@ struct DiffScreen: View {
                         .foregroundStyle(.secondary)
                 }
 
+                if !store.client.tvKiosk, let wtId = store.selectedDiffWorktreeId, !diffText.isEmpty {
+                    let minTarget = CGFloat(max(44, Int(store.appearance.touchTargetIosPt)))
+                    HStack(spacing: 8) {
+                        Button("Check Patch") {
+                            Task {
+                                do {
+                                    let res = try await store.client.applyWorktreePatch(worktreeId: wtId, patch: diffText, checkOnly: true)
+                                    store.statusBanner = res.ok ? "Patch check passed." : "Patch check failed."
+                                } catch {
+                                    store.statusBanner = "Patch check failed: \(error.localizedDescription)"
+                                }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: minTarget)
+                        Button("Apply Patch") {
+                            Task {
+                                do {
+                                    let res = try await store.client.applyWorktreePatch(worktreeId: wtId, patch: diffText, checkOnly: false)
+                                    store.statusBanner = res.applied ? "Patch applied." : "Patch not applied."
+                                } catch {
+                                    store.statusBanner = "Apply patch failed: \(error.localizedDescription)"
+                                }
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .frame(minHeight: minTarget)
+                    }
+                    .padding(.horizontal)
+                }
+
                 if !store.diffComments.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Inline Comments (\(store.diffComments.count))")

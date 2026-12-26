@@ -2730,3 +2730,43 @@ data class PluginUiSlotActionRespDto(
         )
     }
 }
+
+data class ApplyPatchResp(
+    val ok: Boolean,
+    val applied: Boolean,
+    val worktreeId: String,
+) {
+    companion object {
+        fun fromJson(json: JSONObject) = ApplyPatchResp(
+            ok = json.optBoolean("ok", false),
+            applied = json.optBoolean("applied", false),
+            worktreeId = json.optString("worktree_id"),
+        )
+    }
+}
+
+object QuickCommandPalette {
+    data class CommandItem(
+        val id: String,
+        val title: String,
+        val subtitle: String,
+        val destination: String,
+    )
+
+    val all: List<CommandItem> = listOf(
+        CommandItem("files", "Open Files", "Browse confined worktree files", "files"),
+        CommandItem("diff", "Review Diff", "Inspect unified diffs and apply patches", "diff"),
+        CommandItem("terminal", "Open Terminal", "Attach to live PTY sessions", "terminal"),
+        CommandItem("quota", "Subscription Quota", "Inspect rolling windows and account pool", "quota"),
+        CommandItem("approvals", "Pending Approvals", "Triage gated agent actions", "approvals"),
+        CommandItem("refresh", "Refresh Daemon", "Sync latest worktrees and status", "refresh"),
+    )
+
+    fun filter(query: String): List<CommandItem> {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) return all
+        return all.filter {
+            it.title.lowercase().contains(needle) || it.subtitle.lowercase().contains(needle)
+        }
+    }
+}

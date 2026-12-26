@@ -1908,6 +1908,22 @@ public final class GatewayClient: @unchecked Sendable {
         return try decoder.decode(PoolActionResp.self, from: data)
     }
 
+    /// Checks or applies a unified patch against a confined worktree (`POST /api/v1/worktrees/apply-patch`).
+    public func applyWorktreePatch(
+        worktreeId: String,
+        patch: String,
+        checkOnly: Bool = false
+    ) async throws -> ApplyPatchResp {
+        try ensureWritable()
+        let body: [String: Any] = [
+            "worktree_id": worktreeId,
+            "patch": patch,
+            "check_only": checkOnly,
+        ]
+        let data = try await postData("/api/v1/worktrees/apply-patch", body: body)
+        return try decoder.decode(ApplyPatchResp.self, from: data)
+    }
+
     /// Lists confined worktree files (`GET /api/v1/files`, kiosk-compatible).
     public func listWorkspaceFiles(worktreeId: String? = nil) async throws -> [WorkspaceFileListItemDto] {
         var query: [String: String] = [:]

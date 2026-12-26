@@ -1593,6 +1593,19 @@ class GatewayClient(
         return PoolActionResp.fromJson(JSONObject(postRaw("/api/v1/auth/pool/action", body)))
     }
 
+    fun applyWorktreePatch(
+        worktreeId: String,
+        patch: String,
+        checkOnly: Boolean = false,
+    ): ApplyPatchResp {
+        ensureWritable()
+        val body = JSONObject()
+            .put("worktree_id", worktreeId)
+            .put("patch", patch)
+            .put("check_only", checkOnly)
+        return ApplyPatchResp.fromJson(JSONObject(postRaw("/api/v1/worktrees/apply-patch", body)))
+    }
+
     fun listWorkspaceFiles(worktreeId: String? = null): List<WorkspaceFileListItemDto> {
         val raw = if (worktreeId != null) {
             getRaw("/api/v1/files", mapOf("worktree_id" to worktreeId))

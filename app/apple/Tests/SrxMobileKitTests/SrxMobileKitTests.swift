@@ -1243,6 +1243,24 @@ final class SrxMobileKitTests: XCTestCase {
         )
     }
 
+    func testQuickCommandPaletteFilterAndApplyPatchKioskGuard() async throws {
+        XCTAssertEqual(QuickCommandPalette.filter("").count, 6)
+        XCTAssertEqual(QuickCommandPalette.filter("quota").map(\.id), ["quota"])
+        XCTAssertEqual(QuickCommandPalette.filter("diff").map(\.id), ["diff"])
+
+        let data = #"{"ok":true,"applied":true,"worktree_id":"wt-1"}"#.data(using: .utf8)!
+        let resp = try JSONDecoder().decode(ApplyPatchResp.self, from: data)
+        XCTAssertEqual(resp, ApplyPatchResp(ok: true, applied: true, worktreeId: "wt-1"))
+
+        let kiosk = GatewayClient(baseUrl: "http://127.0.0.1:7840", token: "tok", tvKiosk: true)
+        do {
+            _ = try await kiosk.applyWorktreePatch(worktreeId: "wt-1", patch: "--- a/x\n+++ b/x\n", checkOnly: false)
+            XCTFail("TV kiosk must reject apply-patch")
+        } catch {
+            XCTAssertTrue(true)
+        }
+    }
+
     func testTerminalExtraKeysAndHostConnectionLabel() {
         XCTAssertEqual(TerminalExtraKeys.all.count, 8)
         XCTAssertEqual(TerminalExtraKeys.all.first?.label, "Esc")

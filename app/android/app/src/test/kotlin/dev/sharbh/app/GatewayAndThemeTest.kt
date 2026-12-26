@@ -1010,6 +1010,25 @@ class GatewayAndThemeTest {
     }
 
     @Test
+    fun quickCommandPaletteFilterAndApplyPatchKioskGuard() {
+        assertEquals(6, dev.sharbh.app.net.QuickCommandPalette.filter("").size)
+        assertEquals(listOf("quota"), dev.sharbh.app.net.QuickCommandPalette.filter("quota").map { it.id })
+        assertEquals(listOf("diff"), dev.sharbh.app.net.QuickCommandPalette.filter("diff").map { it.id })
+
+        val resp = dev.sharbh.app.net.ApplyPatchResp.fromJson(
+            JSONObject("""{"ok":true,"applied":true,"worktree_id":"wt-1"}"""),
+        )
+        assertEquals(true, resp.ok)
+        assertEquals(true, resp.applied)
+        assertEquals("wt-1", resp.worktreeId)
+
+        val kiosk = GatewayClient(baseUrl = "http://127.0.0.1:7840", token = "tok", tvKiosk = true)
+        assertThrows(IllegalStateException::class.java) {
+            kiosk.applyWorktreePatch("wt-1", "--- a/x\n+++ b/x\n", checkOnly = false)
+        }
+    }
+
+    @Test
     fun terminalExtraKeysAndHostConnectionLabel() {
         val keys = dev.sharbh.app.net.TerminalExtraKeys.all
         assertEquals(8, keys.size)
