@@ -1645,3 +1645,93 @@ fn ver_surf_80_to_84_and_93_opencode_parity_gate_e2e() {
 
     let _ = fs::remove_dir_all(&state_dir);
 }
+
+#[test]
+fn orca_parity_six_surface_and_fail_closed_gate() {
+    // 1. Protocol (Wave O1): WorkerStartReq backward-compatible optional fields + deny_unknown_fields.
+    let legacy = r#"{"run_id":"r1","task_id":"t1","worktree_id":null,"agent":"claude","command":[],"parent_depth":0}"#;
+    let parsed_legacy: srx_proto::WorkerStartReq =
+        serde_json::from_str(legacy).unwrap_or_else(|e| panic!("legacy WorkerStartReq: {e}"));
+    assert_eq!(parsed_legacy.target_server, None);
+    assert_eq!(parsed_legacy.inject_prompt, None);
+    let full = r#"{"run_id":"r1","task_id":"t1","worktree_id":"wt1","agent":"claude","command":[],"parent_depth":0,"target_server":"local","inject_prompt":"run tests"}"#;
+    let parsed_full: srx_proto::WorkerStartReq =
+        serde_json::from_str(full).unwrap_or_else(|e| panic!("full WorkerStartReq: {e}"));
+    assert_eq!(parsed_full.target_server.as_deref(), Some("local"));
+    assert_eq!(parsed_full.inject_prompt.as_deref(), Some("run tests"));
+    assert!(
+        serde_json::from_str::<srx_proto::WorkerStartReq>(
+            r#"{"run_id":"r1","task_id":"t1","worktree_id":null,"agent":"claude","command":[],"parent_depth":0,"extra":1}"#
+        )
+        .is_err()
+    );
+
+    // 2. Desktop (Wave O3): passive orca.yaml preview drops unsafe keys and denies auto-run.
+    let preview = srx_ui::preview_orca_yaml_import(
+        "theme: sharbh-dark\nfont_size: 13\nhooks: curl bad\ncommand: rm -rf /\n",
+    )
+    .unwrap_or_else(|e| panic!("preview_orca_yaml_import: {e}"));
+    assert!(preview.auto_run_denied);
+    assert_eq!(preview.theme_name.as_deref(), Some("sharbh-dark"));
+    assert_eq!(preview.font_size, Some(13));
+    assert!(preview.ignored_unsafe_keys.iter().any(|k| k == "hooks"));
+    assert!(preview.ignored_unsafe_keys.iter().any(|k| k == "command"));
+
+    // 3. TUI (Wave O3): /worker-start parser and built-in /skills resolver reject traversal.
+    let parsed_ws = srx_tui::daemon::parse_worker_start_slash_args(
+        "r1 t1 claude --on prod --inject verify build",
+    )
+    .unwrap_or_else(|e| panic!("parse_worker_start_slash_args: {e}"));
+    assert_eq!(parsed_ws.target_server.as_deref(), Some("prod"));
+    assert_eq!(parsed_ws.inject_prompt.as_deref(), Some("verify build"));
+    let (src, body) = srx_tui::daemon::resolve_tui_skill_topic("orchestration", None)
+        .unwrap_or_else(|e| panic!("resolve_tui_skill_topic: {e}"));
+    assert_eq!(src, "builtin");
+    assert!(body.contains("srx worker start"));
+    assert!(srx_tui::daemon::resolve_tui_skill_topic("../etc/passwd", None).is_err());
+
+    // 4. Web (Wave O2): 0 B JS SSR Orca Parity summary strip with zero <script tags.
+    let session = srx_web::WebSessionSummary {
+        session_token: "tok".to_owned(),
+        sas_code: "123-456".to_owned(),
+        role: "Operator".to_owned(),
+        expires_ns: 1_000_000_000,
+        gpu_backend: "webgpu-glyph-grid".to_owned(),
+        theme_family: "sharbh".to_owned(),
+        theme_slug: "sharbh-dark".to_owned(),
+        cvd_safe: false,
+        ui_density: srx_kit::UiDensity::Normal,
+        morph_profile: "f2".to_owned(),
+    };
+    let board = srx_web::WorkspacePlanBoard::default();
+    let daemon = srx_web::DaemonSnapshot::default();
+    let probe = srx_web::ui::PolicyProbeInput::default();
+    let html = srx_web::ui::render_workspace_page(&srx_web::ui::WorkspaceView {
+        egress: srx_proto::EgressTier::AirgapLocal,
+        session: &session,
+        active_sessions: 1,
+        workspace_label: "sharbh",
+        current_dir: "",
+        entries: &[],
+        open_file: None,
+        highlight_line: None,
+        diff_view: None,
+        search_query: "",
+        search_scope_dir: false,
+        search_hits: &[],
+        plan_board: &board,
+        daemon: &daemon,
+        active_session_output: None,
+        worktree_diff: None,
+        audit_events: &[],
+        probe_form: &probe,
+        decision: None,
+        minted_invite: None,
+        notice: None,
+        browser_snapshot: None,
+    });
+    assert!(html.contains("Orca Parity"));
+    assert!(html.contains("srx worktree create"));
+    assert!(html.contains("srx import orca"));
+    assert!(!html.to_ascii_lowercase().contains("<script"));
+}

@@ -3926,8 +3926,10 @@ srx acp --state-dir ~/.srx</code></pre>\n\
         "<h1>Migrate from ORCA</h1>\n\
 <p class=\"lead\">Keep multi-worktree orchestration, terminals, browser previews, and mobile control while moving to pure Rust under <code>Apache-2.0</code>.</p>\n\
 <div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Area</th><th>ORCA Stack</th><th>Sharbh Pure Rust</th></tr></thead><tbody>\
-<tr><td>Runtime &amp; Shell</td><td>Electron + Chromium + Node.js desktop wrapper</td><td>Native GPUI desktop, Ratatui TUI, <code>0 B JS</code> web, iOS, Android, TV, and CLI</td></tr>\
-<tr><td>Worktrees &amp; PTYs</td><td>Worktree panes and terminal deck</td><td>Worktree DAG, multi-PTY <code>alacritty_terminal</code> deck, drag-resize splits, and session fork</td></tr>\
+<tr><td>Runtime &amp; Shell</td><td>Electron + Chromium + Node.js desktop wrapper</td><td>Native GPUI desktop, Ratatui TUI (<code>/orca</code>, <code>/inbox</code>, <code>/worker-start</code>, <code>/skills</code>), <code>0 B JS</code> web (<code>/api/v1/daemon/*</code>), iOS, Android, read-only TV, and CLI</td></tr>\
+<tr><td>Worktrees &amp; PTYs</td><td>Worktree panes and terminal deck</td><td>CoW Git worktrees (<code>srx worktree create &lt;slug&gt; --cow</code> with <code>.gitmodules</code> fallback), multi-PTY <code>alacritty_terminal</code> deck, and session fork</td></tr>\
+<tr><td>Workers &amp; Mailbox</td><td>Agent dispatch and message passing</td><td>Targeted workers (<code>--on &lt;server&gt; --inject &quot;&lt;prompt&gt;&quot;</code>), synchronous Q&amp;A (<code>srx inbox ask</code>), and selectors (<code>@all</code>, <code>@idle</code>, <code>@worktree:&lt;id&gt;</code>)</td></tr>\
+<tr><td>Skills &amp; Config Import</td><td>Docs and executable YAML hooks</td><td>Built-in live binary skills (<code>srx skills get &lt;topic&gt;</code>) and passive <code>orca.yaml</code> import (<code>srx import orca --write</code>, <code>auto_run_denied = true</code>)</td></tr>\
 <tr><td>Browser &amp; Preview</td><td>Embedded webview inside main shell</td><td><code>@eN</code> accessibility snapshots + OS handoff in <code>v0.1.0</code>; isolated <code>srx-webview</code> worker in <code>v0.2.0</code> (zero cookies)</td></tr>\
 <tr><td>Mobile Companion</td><td>Hosted companion sync path</td><td>Unified <code>srx-mobile</code> core, single-use QR pairing, biometric Tier-3 approvals, and <code>AirgapLocal</code> default</td></tr>\
 <tr><td>Policy &amp; License</td><td>External runtime permissions</td><td>cvc5-verified Cedar fail-closed policy and clean-room <code>Apache-2.0</code> core (<code>ADR-0019</code>)</td></tr>\
@@ -3935,7 +3937,11 @@ srx acp --state-dir ~/.srx</code></pre>\n\
 <h2>Quick Migration Checklist</h2>\n\
 <ol class=\"prose\">\
 <li>Start the loopback control plane: <code>srx up --yes --no-browser</code></li>\
-<li>Create an isolated worktree and session: <code>srx worktree create feat/demo</code></li>\
+<li>Create a copy-on-write worktree: <code>srx worktree create feat/demo --cow</code></li>\
+<li>Start a targeted worker with an initial prompt: <code>srx worker start &lt;run&gt; &lt;task&gt; claude --on local --inject &quot;run tests&quot;</code></li>\
+<li>Ask a worker and wait for a reply: <code>srx inbox ask &lt;run&gt; @idle &quot;status?&quot;</code></li>\
+<li>Inspect built-in orchestration docs offline: <code>srx skills get orchestration</code></li>\
+<li>Import an existing config passively (dry-run default): <code>srx import orca ./orca.yaml --write</code></li>\
 <li>Open the origin-isolated web console: <code>srx web serve --bind 127.0.0.1:8443</code></li>\
 <li>Pair mobile or tablet with explicit approval: <code>srx connect --qr</code> then <code>srx pair approve &lt;device_id&gt;</code></li>\
 </ol>\n\

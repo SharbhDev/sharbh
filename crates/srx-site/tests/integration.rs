@@ -6316,3 +6316,45 @@ fn benchmarks_cagebench_v003_and_receipt_panel() {
     let _ = fs::remove_file(&opaque_path);
     let _ = fs::remove_dir_all(&out_opaque);
 }
+
+#[test]
+fn orca_migration_page_builds_cleanly_for_website() {
+    let root = repo_root();
+    let out = temp_dir("orca-web");
+    build_site(&BuildOptions {
+        target: SiteTarget::Website,
+        repo: root,
+        out: out.clone(),
+        origin: "https://sharbh.dev".to_owned(),
+        base_path: "/".to_owned(),
+        mode: BuildMode::Slim,
+        release_manifest: None,
+        bench_receipt: None,
+        cagebench_receipt: None,
+        attack_proof: None,
+        arcade_dir: None,
+        island_dir: None,
+        flagship_dir: None,
+        pitch_media_dir: None,
+        fonts_dir: None,
+    })
+    .unwrap_or_else(|e| panic!("build Website failed: {e}"));
+    let html = fs::read_to_string(out.join("migrate/orca/index.html"))
+        .unwrap_or_else(|e| panic!("read migrate/orca/index.html: {e}"));
+    assert!(html.contains("Migrate from ORCA"));
+    assert!(html.contains("srx worktree create feat/demo --cow"));
+    assert!(html.contains("srx worker start"));
+    assert!(html.contains("--inject"));
+    assert!(html.contains("srx inbox ask"));
+    assert!(html.contains("srx skills get orchestration"));
+    assert!(html.contains("srx import orca"));
+    assert!(html.contains("auto_run_denied = true"));
+    assert!(
+        srx_site::verify::verify_tier1_no_executable_scripts(
+            std::path::Path::new("migrate/orca/index.html"),
+            &html
+        )
+        .is_ok()
+    );
+    let _ = fs::remove_dir_all(&out);
+}
