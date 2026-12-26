@@ -17,7 +17,7 @@ Read these reference files next:
 * [AGENTS.md](./AGENTS.md) for license boundaries, verdict tiers, naming, and writing standards.
 * [principles/README.md](./principles/README.md) for all 15 normative core principles and conflict precedence.
 * [README.md](./README.md) for project overview, `v0.1.0` workflow, and links to all 32 accepted ADRs.
-* [dossiers/README.md](./dossiers/README.md) for all 897 cataloged tool dossiers.
+* [dossiers/README.md](./dossiers/README.md) for all 901 cataloged tool dossiers.
 * [specs/README.md](./specs/README.md) for all 10 normative crate specifications (44 planned crates).
 * [features/matrix.md](./features/matrix.md) for cross-ADE capabilities and subsystem owners.
 <!-- srx:sync:end:contributing_start -->
