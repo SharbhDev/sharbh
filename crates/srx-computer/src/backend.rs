@@ -6,6 +6,10 @@ use std::sync::Mutex;
 
 /// Minimal PNG signature header emitted by [`DryRunAccessibilityBackend`].
 const DRY_RUN_PNG_HEADER: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+/// Maximum synthetic windows retained by [`DryRunAccessibilityBackend`].
+pub const MAX_DRY_RUN_WINDOWS: usize = 1_024;
+/// Maximum dispatched events retained by [`DryRunAccessibilityBackend`].
+pub const MAX_DRY_RUN_EVENTS: usize = 16_384;
 
 /// Platform-neutral adapter over macOS AX, Windows UIAutomation, and Linux AT-SPI.
 pub trait AccessibilityBackend: Send + Sync {
@@ -37,6 +41,11 @@ impl DryRunAccessibilityBackend {
         let mut guard = self.windows.lock().map_err(|_| {
             ComputerError::PlatformUnavailable("window map lock poisoned".to_owned())
         })?;
+        if !guard.contains_key(&info.window_id) && guard.len() >= MAX_DRY_RUN_WINDOWS {
+            return Err(ComputerError::PlatformUnavailable(format!(
+                "dry-run window registry capacity exceeded ({MAX_DRY_RUN_WINDOWS})"
+            )));
+        }
         guard.insert(info.window_id, info);
         Ok(())
     }
@@ -66,9 +75,21 @@ impl AccessibilityBackend for DryRunAccessibilityBackend {
     }
 
     fn dispatch_input(&self, window_id: u64, event: &InputEvent) -> Result<(), ComputerError> {
+        let windows = self.windows.lock().map_err(|_| {
+            ComputerError::PlatformUnavailable("window map lock poisoned".to_owned())
+        })?;
+        if !windows.contains_key(&window_id) {
+            return Err(ComputerError::WindowNotAllowlisted(window_id));
+        }
+        drop(windows);
         let mut guard = self.dispatched.lock().map_err(|_| {
             ComputerError::PlatformUnavailable("event log lock poisoned".to_owned())
         })?;
+        if guard.len() >= MAX_DRY_RUN_EVENTS {
+            return Err(ComputerError::PlatformUnavailable(format!(
+                "dry-run event log capacity exceeded ({MAX_DRY_RUN_EVENTS})"
+            )));
+        }
         guard.push((window_id, event.clone()));
         Ok(())
     }
@@ -145,5 +166,47 @@ impl AccessibilityBackend for NativeOsAccessibilityBackend {
             });
         }
         Err(self.unavailable())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_window(id: u64) -> WindowInfo {
+        WindowInfo {
+            window_id: id,
+            owner_app: "App".to_owned(),
+            bundle_or_class_id: "org.example.App".to_owned(),
+            title: "Main".to_owned(),
+            is_sharbh_window: false,
+            is_os_security_or_tcc_dialog: false,
+            is_cedar_approval_modal: false,
+        }
+    }
+
+    #[test]
+    fn dry_run_dispatch_rejects_unregistered_window() {
+        let backend = DryRunAccessibilityBackend::new(OsPlatform::LinuxAtSpi);
+        assert_eq!(
+            backend.dispatch_input(99, &InputEvent::PointerClick { button: 1 }),
+            Err(ComputerError::WindowNotAllowlisted(99))
+        );
+    }
+
+    #[test]
+    fn dry_run_register_window_enforces_capacity_and_allows_updates() -> Result<(), ComputerError> {
+        let backend = DryRunAccessibilityBackend::new(OsPlatform::LinuxAtSpi);
+        for id in 0..MAX_DRY_RUN_WINDOWS {
+            backend.register_window(sample_window(id as u64))?;
+        }
+        // Updating an existing window ID succeeds at capacity.
+        backend.register_window(sample_window(0))?;
+        // Inserting a brand-new window ID past capacity fails closed.
+        assert!(matches!(
+            backend.register_window(sample_window(MAX_DRY_RUN_WINDOWS as u64)),
+            Err(ComputerError::PlatformUnavailable(_))
+        ));
+        Ok(())
     }
 }
