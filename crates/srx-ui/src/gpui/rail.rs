@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_TREE_ROWS: usize = 128;
 const MAX_FLAT_FILTER_ROWS: usize = 64;
+const MAX_TREE_DEPTH: usize = 64;
 
 /// One visible directory or file row rendered in the explorer rail.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +86,11 @@ pub fn build_explorer_tree_rows(
             .take(MAX_FLAT_FILTER_ROWS)
             .map(|rel| ExplorerTreeRow {
                 path: rel.clone(),
-                name: rel.rsplit('/').next().unwrap_or(rel.as_str()).to_owned(),
+                name: rel
+                    .rsplit(['/', '\\'])
+                    .find(|seg| !seg.is_empty())
+                    .unwrap_or(rel.as_str())
+                    .to_owned(),
                 depth: 0,
                 is_dir: false,
                 is_collapsed: false,
@@ -95,18 +100,19 @@ pub fn build_explorer_tree_rows(
 
     let mut root = DirNode::default();
     for rel in paths {
-        let trimmed = rel.trim_matches('/');
-        if trimmed.is_empty() {
+        let segs: Vec<&str> = rel
+            .split(['/', '\\'])
+            .filter(|seg| !seg.is_empty())
+            .collect();
+        if segs.is_empty() || segs.len() > MAX_TREE_DEPTH {
             continue;
         }
-        let mut segments = trimmed.split('/').peekable();
         let mut cursor = &mut root;
-        while let Some(seg) = segments.next() {
-            if segments.peek().is_some() {
-                cursor = cursor.dirs.entry(seg.to_owned()).or_default();
-            } else {
-                cursor.files.insert(seg.to_owned(), trimmed.to_owned());
-            }
+        for seg in &segs[..segs.len() - 1] {
+            cursor = cursor.dirs.entry((*seg).to_owned()).or_default();
+        }
+        if let Some(last) = segs.last() {
+            cursor.files.insert((*last).to_owned(), segs.join("/"));
         }
     }
 
@@ -606,5 +612,33 @@ mod tests {
         let flat = build_explorer_tree_rows(&paths, &collapsed, true);
         assert_eq!(flat.len(), 4);
         assert!(flat.iter().all(|r| r.depth == 0 && !r.is_dir));
+    }
+
+    #[test]
+    fn explorer_tree_normalizes_separators_skips_empty_segments_and_bounds_depth() {
+        let deep = format!("{}leaf.rs", "d/".repeat(MAX_TREE_DEPTH + 10));
+        let paths = vec![
+            "src//nested///lib.rs".to_owned(),
+            r"crates\srx-ui\main.rs".to_owned(),
+            "///".to_owned(),
+            deep,
+        ];
+        let collapsed = BTreeSet::new();
+        let rows = build_explorer_tree_rows(&paths, &collapsed, false);
+        assert!(rows.iter().all(|r| !r.name.is_empty()));
+        assert!(
+            rows.iter()
+                .any(|r| r.path == "src/nested/lib.rs" && !r.is_dir && r.depth == 2)
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.path == "crates/srx-ui/main.rs" && !r.is_dir && r.depth == 2)
+        );
+        assert!(!rows.iter().any(|r| r.name == "leaf.rs"));
+
+        let flat =
+            build_explorer_tree_rows(&[r"crates\srx-ui\main.rs".to_owned()], &collapsed, true);
+        assert_eq!(flat.len(), 1);
+        assert_eq!(flat[0].name, "main.rs");
     }
 }
