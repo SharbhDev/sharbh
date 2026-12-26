@@ -9,6 +9,26 @@ use std::sync::{Arc, Mutex};
 
 /// Permitted clock-skew window for `SpendLeaseV1.issued_ns` (`60 s`).
 const SPEND_LEASE_CLOCK_SKEW_NS: i64 = 60_000_000_000;
+/// Maximum permitted TTL for a single `SpendLeaseV1` (`7 days`, matching `srx-policy`).
+const MAX_SPEND_LEASE_TTL_NS: i64 = 7 * 24 * 3600 * 1_000_000_000;
+/// Maximum concurrent in-flight reservation legs tracked in one ledger.
+const MAX_ACTIVE_RESERVATIONS: usize = 4_096;
+
+fn is_bidi_or_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+    )
+}
+
+fn is_safe_lease_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.trim() == s
+        && !s
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || is_bidi_or_invisible(c))
+}
 
 /// Persistence boundary for `spend_reservations` without coupling `srx-llm` to `srx-store`.
 pub trait SpendReservationSink: Send + Sync + 'static {
@@ -64,14 +84,14 @@ pub fn estimate_max_request_cost_micros(
     messages_json_bytes: usize,
     max_output_tokens: u32,
 ) -> Result<u64, LlmError> {
-    if catalog.price_micros_per_mtok(model_id).is_none() {
+    let Some((in_micros, out_micros)) = catalog.price_micros_per_mtok(model_id) else {
         return Err(LlmError::SpendLeasePricingUnknown {
             model_id: model_id.to_owned(),
         });
-    }
+    };
     let est_input_tokens =
         u32::try_from((messages_json_bytes as u64).div_ceil(4).max(1)).unwrap_or(u32::MAX);
-    Ok(estimate_cost_micros_for_provider(
+    let raw = estimate_cost_micros_for_provider(
         catalog,
         provider,
         model_id,
@@ -79,7 +99,9 @@ pub fn estimate_max_request_cost_micros(
         0,
         0,
         max_output_tokens,
-    ))
+    );
+    let priced = in_micros > 0 || (out_micros > 0 && max_output_tokens > 0);
+    Ok(if priced { raw.max(1) } else { raw })
 }
 
 pub(crate) fn hex_lower_bytes(bytes: &[u8]) -> String {
@@ -121,9 +143,9 @@ impl SpendLeaseLedger {
                 detail: format!("SpendLeaseV1 schema_ver must equal {SPEND_LEASE_V1_SCHEMA_VER}"),
             });
         }
-        if lease.lease_id.is_empty() {
+        if !is_safe_lease_ident(&lease.lease_id) {
             return Err(LlmError::SpendLeaseStoreFailed {
-                detail: "lease_id must not be empty".to_owned(),
+                detail: "lease_id must be a non-empty safe identifier".to_owned(),
             });
         }
         if lease.budget_micro_usd == 0 {
@@ -131,9 +153,14 @@ impl SpendLeaseLedger {
                 detail: "budget_micro_usd must be greater than zero".to_owned(),
             });
         }
-        if lease.issued_ns <= 0 || lease.expires_ns <= lease.issued_ns {
+        let Some(ttl_ns) = lease.expires_ns.checked_sub(lease.issued_ns) else {
             return Err(LlmError::SpendLeaseStoreFailed {
-                detail: "expires_ns must exceed positive issued_ns".to_owned(),
+                detail: "lease TTL overflow".to_owned(),
+            });
+        };
+        if lease.issued_ns <= 0 || ttl_ns <= 0 || ttl_ns > MAX_SPEND_LEASE_TTL_NS {
+            return Err(LlmError::SpendLeaseStoreFailed {
+                detail: "expires_ns must exceed positive issued_ns within 7-day TTL".to_owned(),
             });
         }
         if let Some(max_req) = lease.max_request_micro_usd
@@ -198,9 +225,13 @@ impl SpendLeaseLedger {
         estimated_micro_usd: u64,
         now_ns: i64,
     ) -> Result<SpendReservationGuard, LlmError> {
-        if leg_id.is_empty() {
+        if !is_safe_lease_ident(leg_id)
+            || !is_safe_lease_ident(request_id)
+            || !is_safe_lease_ident(target_id)
+        {
             return Err(LlmError::SpendLeaseStoreFailed {
-                detail: "leg_id must not be empty".to_owned(),
+                detail: "leg_id, request_id, and target_id must be non-empty safe identifiers"
+                    .to_owned(),
             });
         }
         if now_ns <= 0
@@ -235,11 +266,18 @@ impl SpendLeaseLedger {
             let reserved_sum = st.active.values().copied().fold(0u64, u64::saturating_add);
             let committed = st.settled_micro_usd.saturating_add(reserved_sum);
             let remaining = self.lease.budget_micro_usd.saturating_sub(committed);
-            if estimated_micro_usd > remaining {
+            if remaining == 0 || estimated_micro_usd > remaining {
                 return Err(LlmError::SpendLeaseExceeded {
                     lease_id: self.lease.lease_id.clone(),
                     requested_micro_usd: estimated_micro_usd,
                     remaining_micro_usd: remaining,
+                });
+            }
+            if st.active.len() >= MAX_ACTIVE_RESERVATIONS {
+                return Err(LlmError::SpendLeaseStoreFailed {
+                    detail: format!(
+                        "active spend reservations reached {MAX_ACTIVE_RESERVATIONS} cap"
+                    ),
                 });
             }
             if st.active.contains_key(leg_id) {
@@ -811,6 +849,58 @@ mod tests {
                 .any(|e| e.starts_with("settle:") && e.ends_with(":1500"))
         );
         assert!(evs.iter().any(|e| e.starts_with("release:")));
+        Ok(())
+    }
+
+    #[test]
+    fn estimate_floors_to_one_for_paid_models_and_rejects_exhausted_or_oversized_ttl()
+    -> Result<(), LlmError> {
+        let cheap_paid = FixedCatalog {
+            price: Some((100_000, 100_000)),
+        };
+        let est = estimate_max_request_cost_micros(&cheap_paid, "openai", "gpt-5-mini", 4, 1)?;
+        assert!(est >= 1, "paid model upper-bound estimate must not be zero");
+
+        let free_local = FixedCatalog {
+            price: Some((0, 0)),
+        };
+        assert_eq!(
+            estimate_max_request_cost_micros(&free_local, "local", "qwen-local", 4, 1)?,
+            0
+        );
+
+        let exhausted = Arc::new(SpendLeaseLedger::new(sample_lease(100, None, false), 100)?);
+        assert!(matches!(
+            exhausted.reserve("leg-zero", "req-1", "spend:test", 0, 1_500_000_000_000),
+            Err(LlmError::SpendLeaseExceeded {
+                remaining_micro_usd: 0,
+                ..
+            })
+        ));
+
+        let active = Arc::new(SpendLeaseLedger::new(sample_lease(100, None, false), 0)?);
+        assert!(matches!(
+            active.reserve("leg-1", "", "spend:test", 10, 1_500_000_000_000),
+            Err(LlmError::SpendLeaseStoreFailed { .. })
+        ));
+        assert!(matches!(
+            active.reserve("leg-1", "req-1", "bad\nid", 10, 1_500_000_000_000),
+            Err(LlmError::SpendLeaseStoreFailed { .. })
+        ));
+
+        let mut bad_ttl = sample_lease(100, None, false);
+        bad_ttl.expires_ns = bad_ttl.issued_ns + MAX_SPEND_LEASE_TTL_NS + 1;
+        assert!(matches!(
+            SpendLeaseLedger::new(bad_ttl, 0),
+            Err(LlmError::SpendLeaseStoreFailed { .. })
+        ));
+
+        let mut bad_id = sample_lease(100, None, false);
+        bad_id.lease_id = "bad id\u{202E}".to_owned();
+        assert!(matches!(
+            SpendLeaseLedger::new(bad_id, 0),
+            Err(LlmError::SpendLeaseStoreFailed { .. })
+        ));
         Ok(())
     }
 }
