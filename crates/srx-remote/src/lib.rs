@@ -50,12 +50,12 @@ pub use oauth::{
     PkceSessionTicket, compute_pkce_s256_challenge,
 };
 pub use ssh::{
-    MAX_STAGED_BINARY_BYTES, MAX_STAGED_REFS, MAX_STAGED_TARGETS, ManagedRemoteServer,
-    RemoteServerPlan, TransactionalSshActivator, sign_remote_server_plan,
+    MAX_HEALTH_TIMEOUT_MS, MAX_STAGED_BINARY_BYTES, MAX_STAGED_REFS, MAX_STAGED_TARGETS,
+    ManagedRemoteServer, RemoteServerPlan, TransactionalSshActivator, sign_remote_server_plan,
 };
 pub use wsl::{
-    MAX_WSL_RELAY_BINARY_BYTES, MIN_WSL_SECRET_BYTES, WslAuthChallenge, WslAuthResponse,
-    WslDistroSpec, WslTransportBinding, sign_wsl_challenge, verify_wsl_challenge,
+    MAX_WSL_PATH_BYTES, MAX_WSL_RELAY_BINARY_BYTES, MIN_WSL_SECRET_BYTES, WslAuthChallenge,
+    WslAuthResponse, WslDistroSpec, WslTransportBinding, sign_wsl_challenge, verify_wsl_challenge,
     verify_wsl_launch,
 };
 
@@ -153,13 +153,19 @@ pub(crate) fn base64url_encode_no_pad(bytes: &[u8]) -> String {
 pub(crate) fn is_bidi_or_invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{200E}'
-            | '\u{200F}'
+        '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
-            | '\u{200B}'..='\u{200D}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -169,6 +175,7 @@ pub(crate) fn validate_short_id(
     max_len: usize,
 ) -> Result<(), RemoteError> {
     if value.trim().is_empty()
+        || value != value.trim()
         || value.len() > max_len
         || value
             .chars()

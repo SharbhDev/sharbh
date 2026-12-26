@@ -62,7 +62,7 @@ fn validate_recipe(recipe: &EnvironmentRecipe) -> Result<(), RemoteError> {
             c.is_whitespace()
                 || matches!(
                     c,
-                    '\\' | ';' | '|' | '&' | '$' | '`' | '\'' | '"' | '<' | '>'
+                    '\\' | ';' | '|' | '&' | '$' | '`' | '\'' | '"' | '<' | '>' | '?' | '#'
                 )
         })
     {
@@ -163,9 +163,11 @@ impl<'a> CloudLeaseManager<'a> {
                 approval.operator_approved_cost_micro_usd, recipe.max_spend_micro_usd
             )));
         }
-        if approval.operator_approved_ttl_secs < recipe.default_ttl_secs {
+        if approval.operator_approved_ttl_secs < recipe.default_ttl_secs
+            || approval.operator_approved_ttl_secs > MAX_CLOUD_TTL_SECS
+        {
             return Err(RemoteError::ApprovalRequired(format!(
-                "approved TTL {}s < recipe default {}s",
+                "approved TTL {}s must be within {}..={MAX_CLOUD_TTL_SECS}",
                 approval.operator_approved_ttl_secs, recipe.default_ttl_secs
             )));
         }

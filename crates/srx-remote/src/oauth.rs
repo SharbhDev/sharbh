@@ -91,21 +91,31 @@ fn is_valid_s256_challenge(ch: &str) -> bool {
 }
 
 fn is_valid_provider_host(host: &str) -> bool {
-    !host.is_empty()
-        && host.len() <= 253
-        && !host.starts_with('-')
-        && !host.starts_with('.')
-        && !host.ends_with('.')
-        && !host.contains("..")
-        && !host.chars().any(|c| {
-            c.is_control()
-                || c.is_whitespace()
-                || is_bidi_or_invisible(c)
-                || matches!(
-                    c,
-                    '/' | '\\' | '@' | '?' | '#' | ':' | '%' | ';' | '<' | '>' | '"' | '\'' | '`'
-                )
-        })
+    if host.is_empty()
+        || host.len() > 253
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host
+            .chars()
+            .any(|c| c.is_control() || is_bidi_or_invisible(c))
+    {
+        return false;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels
+        .last()
+        .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    labels.iter().all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
 }
 
 /// Stateful loopback PKCE `S256` verifier enforcing single-use state and replay bounds.

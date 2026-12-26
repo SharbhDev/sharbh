@@ -104,3 +104,66 @@ fn planner_rejects_unvalidated_programmatic_spec_and_bad_grants() {
     };
     assert!(plan_devcontainer_session(&hook_spec, Some(&bad_grant)).is_err());
 }
+
+#[test]
+fn devcontainer_pass2_jsonc_pasting_escapes_root_and_strict_serde() {
+    use srx_remote::DevContainerSpec;
+
+    for bad in [
+        "{\"name\":\"evil\u{3164}\"}",
+        r#"{"forwardPorts": [80/*c*/80]}"#,
+        r#"{"runArgs": [" -v/var/run/docker.sock:/d"]}"#,
+        r#"{"runArgs": ["--pid=container:other"]}"#,
+        r#"{"runArgs": ["--net", "container:foo"]}"#,
+        r#"{"runArgs": ["--pid"]}"#,
+        r#"{"runArgs": ["--volumes-from", "other"]}"#,
+        r#"{"runArgs": ["--entrypoint=/bin/sh"]}"#,
+        r#"{"runArgs": ["--cgroup-parent=/"]}"#,
+        r#"{"runArgs": ["--user=root"]}"#,
+        r#"{"runArgs": ["-u", "0"]}"#,
+        r#"{"runArgs": ["-u"]}"#,
+        r#"{"mounts": ["/private/etc:/host-etc"]}"#,
+        r#"{"mounts": ["/var/lib/docker:/d"]}"#,
+        r#"{"mounts": ["/home/u/.ssh:/root/.ssh"]}"#,
+    ] {
+        assert!(
+            parse_devcontainer_jsonc(bad).is_err(),
+            "expected devcontainer reject for {bad}"
+        );
+    }
+
+    assert!(serde_json::from_str::<DevContainerSpec>(r#"{"extra":true}"#).is_err());
+    assert!(
+        serde_json::from_str::<DevContainerTrustGrant>(
+            r#"{"workspace_digest":"a","approved_by":"b","allow_lifecycle_hooks":true,"extra":1}"#
+        )
+        .is_err()
+    );
+
+    let hook_spec = DevContainerSpec {
+        post_create_command: vec!["cargo".to_owned(), "test".to_owned()],
+        ..DevContainerSpec::default()
+    };
+    assert!(
+        plan_devcontainer_session(
+            &hook_spec,
+            Some(&DevContainerTrustGrant {
+                workspace_digest: " abc".to_owned(),
+                approved_by: "sarvex".to_owned(),
+                allow_lifecycle_hooks: true,
+            }),
+        )
+        .is_err()
+    );
+    assert!(
+        plan_devcontainer_session(
+            &hook_spec,
+            Some(&DevContainerTrustGrant {
+                workspace_digest: "abc".to_owned(),
+                approved_by: "sarvex ".to_owned(),
+                allow_lifecycle_hooks: true,
+            }),
+        )
+        .is_err()
+    );
+}

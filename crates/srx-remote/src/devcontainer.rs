@@ -20,6 +20,7 @@ const MAX_JSON_DEPTH: usize = 32;
 
 /// Parsed passive representation of `.devcontainer/devcontainer.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DevContainerSpec {
     pub name: Option<String>,
     pub image: Option<String>,
@@ -36,6 +37,7 @@ pub struct DevContainerSpec {
 
 /// Explicit user trust grant required before running any DevContainer lifecycle hook.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DevContainerTrustGrant {
     pub workspace_digest: String,
     pub approved_by: String,
@@ -44,6 +46,7 @@ pub struct DevContainerTrustGrant {
 
 /// Validated, shell-free session launch plan for a DevContainer workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DevContainerSessionPlan {
     pub image: Option<String>,
     pub dockerfile: Option<String>,
@@ -67,6 +70,7 @@ const fn is_invisible_format(c: char) -> bool {
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{E0000}'..='\u{E007F}'
@@ -159,6 +163,7 @@ fn strip_jsonc(raw: &str) -> Result<String, RemoteError> {
                     "unterminated block comment in devcontainer.json".to_owned(),
                 ));
             }
+            out.push(' ');
         } else {
             out.push(c);
             i += 1;
@@ -241,6 +246,7 @@ fn is_dangerous_mount(mount: &str) -> bool {
         || lower.contains("containerd.sock")
         || lower.contains("podman.sock")
         || lower.contains("crio.sock")
+        || lower.contains("/.ssh")
     {
         return true;
     }
@@ -269,11 +275,16 @@ fn is_dangerous_mount(mount: &str) -> bool {
         const FORBIDDEN_EXACT: &[&str] = &[
             "",
             "/etc",
+            "/private/etc",
             "/proc",
             "/sys",
             "/dev",
             "/root",
             "/var/run",
+            "/private/var/run",
+            "/var/lib/docker",
+            "/var/lib/containerd",
+            "/var/lib/podman",
             "/run",
             "/boot",
             "/sbin",
@@ -284,12 +295,19 @@ fn is_dangerous_mount(mount: &str) -> bool {
             "/sys/",
             "/dev/",
             "/var/run/",
+            "/private/var/run/",
+            "/var/lib/docker/",
+            "/var/lib/containerd/",
+            "/var/lib/podman/",
             "/run/",
             "/etc/",
+            "/private/etc/",
             "/root/",
             "/boot/",
         ];
-        if FORBIDDEN_EXACT.contains(&src_lower.as_str())
+        if src_lower.contains("/.ssh")
+            || src_lower.ends_with("/.ssh")
+            || FORBIDDEN_EXACT.contains(&src_lower.as_str())
             || FORBIDDEN_PREFIX.iter().any(|p| src_lower.starts_with(p))
         {
             return true;
@@ -328,6 +346,11 @@ fn is_dangerous_security_opt(opt_raw: &str) -> bool {
         || lower.contains("no-new-privileges=false")
 }
 
+fn is_root_user_arg(val: &str) -> bool {
+    let first = val.trim().split(':').next().unwrap_or("");
+    first == "0" || first.eq_ignore_ascii_case("root")
+}
+
 fn validate_run_args(run_args: &[String]) -> Result<(), RemoteError> {
     if run_args.len() > MAX_RUN_ARGS {
         return Err(RemoteError::InvalidInput(format!(
@@ -340,7 +363,8 @@ fn validate_run_args(run_args: &[String]) -> Result<(), RemoteError> {
         if arg.is_empty() || arg.len() > MAX_FIELD_BYTES || has_bad_text(arg) {
             return Err(RemoteError::InvalidInput("invalid runArg entry".to_owned()));
         }
-        let lower = arg.trim().to_ascii_lowercase();
+        let trimmed = arg.trim();
+        let lower = trimmed.to_ascii_lowercase();
 
         if lower == "--privileged" {
             return Err(RemoteError::InvalidInput(
@@ -356,6 +380,43 @@ fn validate_run_args(run_args: &[String]) -> Result<(), RemoteError> {
             )));
         }
 
+        if lower == "--volumes-from"
+            || lower.starts_with("--volumes-from=")
+            || lower == "--entrypoint"
+            || lower.starts_with("--entrypoint=")
+            || lower == "--cgroup-parent"
+            || lower.starts_with("--cgroup-parent=")
+        {
+            return Err(RemoteError::InvalidInput(format!(
+                "unsafe devcontainer runArg rejected: `{arg}`"
+            )));
+        }
+
+        if let Some(val) = lower
+            .strip_prefix("--user=")
+            .or_else(|| lower.strip_prefix("-u="))
+        {
+            if is_root_user_arg(val) {
+                return Err(RemoteError::InvalidInput(format!(
+                    "unsafe root user runArg rejected: `{arg}`"
+                )));
+            }
+        } else if lower == "--user" || lower == "-u" {
+            let Some(next) = run_args.get(i + 1) else {
+                return Err(RemoteError::InvalidInput(format!(
+                    "missing value for `{arg}`"
+                )));
+            };
+            if is_root_user_arg(next) {
+                return Err(RemoteError::InvalidInput(format!(
+                    "unsafe root user runArg rejected: `{arg} {next}`"
+                )));
+            }
+            i += 1;
+            i += 1;
+            continue;
+        }
+
         const HOST_NS_FLAGS: &[&str] = &[
             "--pid",
             "--net",
@@ -366,21 +427,25 @@ fn validate_run_args(run_args: &[String]) -> Result<(), RemoteError> {
             "--cgroupns",
         ];
         if let Some((flag, val)) = lower.split_once('=') {
-            if HOST_NS_FLAGS.contains(&flag) && val.trim() == "host" {
+            let v = val.trim();
+            if HOST_NS_FLAGS.contains(&flag) && (v == "host" || v.starts_with("container:")) {
                 return Err(RemoteError::InvalidInput(format!(
                     "unsafe devcontainer namespace runArg rejected: `{arg}`"
                 )));
             }
         } else if HOST_NS_FLAGS.contains(&lower.as_str()) {
-            let next = run_args
-                .get(i + 1)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .unwrap_or_default();
-            if next == "host" {
+            let Some(next_raw) = run_args.get(i + 1) else {
                 return Err(RemoteError::InvalidInput(format!(
-                    "unsafe devcontainer namespace runArg rejected: `{arg} host`"
+                    "missing value for `{arg}`"
+                )));
+            };
+            let next = next_raw.trim().to_ascii_lowercase();
+            if next == "host" || next.starts_with("container:") {
+                return Err(RemoteError::InvalidInput(format!(
+                    "unsafe devcontainer namespace runArg rejected: `{arg} {next_raw}`"
                 )));
             }
+            i += 1;
         }
 
         if lower == "--device"
@@ -453,7 +518,10 @@ fn validate_run_args(run_args: &[String]) -> Result<(), RemoteError> {
                     "unsafe devcontainer mount rejected: `{arg}`"
                 )));
             }
-        } else if arg.starts_with("-v") && arg.len() > 2 && is_dangerous_mount(&arg[2..]) {
+        } else if trimmed.starts_with("-v")
+            && trimmed.len() > 2
+            && is_dangerous_mount(&trimmed[2..])
+        {
             return Err(RemoteError::InvalidInput(format!(
                 "unsafe devcontainer mount rejected: `{arg}`"
             )));
@@ -688,9 +756,11 @@ pub fn plan_devcontainer_session(
         let allowed = grant.is_some_and(|g| {
             g.allow_lifecycle_hooks
                 && !g.approved_by.trim().is_empty()
+                && g.approved_by == g.approved_by.trim()
                 && g.approved_by.len() <= 256
                 && !has_bad_text(&g.approved_by)
                 && !g.workspace_digest.trim().is_empty()
+                && g.workspace_digest == g.workspace_digest.trim()
                 && g.workspace_digest.len() <= 256
                 && !has_bad_text(&g.workspace_digest)
         });

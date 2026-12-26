@@ -14,6 +14,8 @@ type HmacSha256 = Hmac<Sha256>;
 const WSL_CHALLENGE_DOMAIN: &[u8] = b"SRX-WSL-VSOCK-V1\0";
 /// Maximum permitted WSL 2 guest relay binary size (`128 MiB`).
 pub const MAX_WSL_RELAY_BINARY_BYTES: usize = 128 * 1024 * 1024;
+/// Maximum permitted byte length for a WSL 2 guest relay binary path.
+pub const MAX_WSL_PATH_BYTES: usize = 4_096;
 /// Minimum required byte length for the WSL `vsock` mutual-auth HMAC secret.
 pub const MIN_WSL_SECRET_BYTES: usize = 16;
 const VMADDR_CID_ANY: u32 = u32::MAX;
@@ -73,14 +75,17 @@ pub fn verify_wsl_launch(
         ));
     };
     if raw_path.is_empty()
+        || raw_path.len() > MAX_WSL_PATH_BYTES
+        || raw_path != raw_path.trim()
         || raw_path == "/"
         || raw_path.ends_with('/')
         || !raw_path.starts_with('/')
+        || raw_path.contains("//")
         || raw_path.contains('\\')
         || raw_path
             .chars()
             .any(|c| c.is_control() || is_bidi_or_invisible(c))
-        || raw_path.split('/').any(|seg| seg == "..")
+        || raw_path.split('/').any(|seg| seg == "." || seg == "..")
         || spec
             .relay_binary_path
             .components()

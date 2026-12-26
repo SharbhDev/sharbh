@@ -543,3 +543,154 @@ fn oauth_layout_cloud_and_dispatch_block_bidi_normalized_secrets_and_cli_flags()
         ));
     }
 }
+
+#[test]
+fn remote_pass2_unicode_escape_layout_oauth_dns_ssh_cloud_wsl_hardening() {
+    use srx_remote::{MAX_HEALTH_TIMEOUT_MS, MAX_WSL_PATH_BYTES};
+
+    let matcher = LinearSecretMatcher::new();
+    // JSON \u0061-escaped ghp_ secret must be caught post-deserialization.
+    let escaped_secret = "ghp_\\u0061bcdefghijklmnopqrstuvwxyz0123456789";
+    let title_json = format!(
+        "{{\"schema_version\":1,\"host_id\":\"h\",\"workspace_name\":\"w\",\"captured_ns\":1,\"panes\":[{{\"pane_id\":\"p1\",\"title\":\"{escaped_secret}\",\"weight_pct\":100}}]}}"
+    );
+    assert!(matches!(
+        sanitize_and_validate_layout(&title_json, &matcher),
+        Err(RemoteError::SecretRejected(_))
+    ));
+    let ws_json = format!(
+        "{{\"schema_version\":1,\"host_id\":\"h\",\"workspace_name\":\"{escaped_secret}\",\"captured_ns\":1,\"panes\":[]}}"
+    );
+    assert!(matches!(
+        sanitize_and_validate_layout(&ws_json, &matcher),
+        Err(RemoteError::SecretRejected(_))
+    ));
+
+    // U+3164 and U+E0001 rejected in layout and OAuth.
+    for bad in [
+        "{\"schema_version\":1,\"host_id\":\"h\u{3164}\",\"workspace_name\":\"w\",\"captured_ns\":1,\"panes\":[]}",
+        "{\"schema_version\":1,\"host_id\":\"h\u{E0001}\",\"workspace_name\":\"w\",\"captured_ns\":1,\"panes\":[]}",
+    ] {
+        assert!(matches!(
+            sanitize_and_validate_layout(bad, &matcher),
+            Err(RemoteError::InvalidInput(_))
+        ));
+    }
+
+    let mut broker = HostOAuthBroker::new(HostOAuthBrokerConfig {
+        bind_addr: "127.0.0.1:48084"
+            .parse()
+            .unwrap_or_else(|e| panic!("addr: {e}")),
+        state_ttl_secs: 60,
+        max_pending_states: 4,
+    })
+    .unwrap_or_else(|e| panic!("broker: {e}"));
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    let challenge =
+        compute_pkce_s256_challenge(verifier).unwrap_or_else(|e| panic!("challenge: {e}"));
+    for bad_host in [
+        "0.0.0.0",
+        "127.0.0.1",
+        "evil.123",
+        "bad-.com",
+        "evil$host",
+        "a\u{3164}.com",
+        "a\u{E0001}.com",
+    ] {
+        assert!(
+            matches!(
+                broker.begin_session("ok-st", &challenge, bad_host, 100),
+                Err(RemoteError::InvalidInput(_))
+            ),
+            "expected OAuth host reject for {bad_host:?}"
+        );
+    }
+
+    // SSH health_timeout_ms > MAX_HEALTH_TIMEOUT_MS rejected.
+    let sk = SigningKey::from_bytes(&[0x72; 32]);
+    let act = TransactionalSshActivator::new(
+        sk.verifying_key().to_bytes(),
+        ProtoVersion { major: 1, minor: 2 },
+        "releases/v1",
+        10,
+    );
+    let bin = b"srxd-timeout-bin";
+    let plan = sign_remote_server_plan(
+        &sk,
+        RemoteServerPlan {
+            target_id: "t1".to_owned(),
+            binary_sha256: sha256(bin),
+            ed25519_sig: [0u8; 64],
+            min_protocol_ver: ProtoVersion { major: 1, minor: 0 },
+            release_epoch_ns: 20,
+            health_timeout_ms: MAX_HEALTH_TIMEOUT_MS + 1,
+        },
+    );
+    assert!(matches!(
+        poll_ready(act.stage_and_verify(&plan)),
+        Err(RemoteError::InvalidInput(_))
+    ));
+
+    // Cloud recipe rejects ?/# in image and operator_approved_ttl_secs > MAX_CLOUD_TTL_SECS.
+    for bad_img in ["ubuntu:24.04?x=1", "ubuntu:24.04#frag"] {
+        let toml = format!(
+            "[environment_recipes.dev]\nprovider=\"hetzner\"\nregion=\"eu\"\nimage=\"{bad_img}\"\ncpu_cores=2\nmemory_mib=512\ndefault_ttl_secs=60\nmax_spend_micro_usd=100\n"
+        );
+        assert!(matches!(
+            parse_environment_recipes(&toml, ConfigLayer::TrustedRepoHead),
+            Err(RemoteError::InvalidInput(_))
+        ));
+    }
+    let store = KernelStore::open_in_memory().unwrap_or_else(|e| panic!("db: {e}"));
+    let mgr = CloudLeaseManager::new(&store);
+    let ok_recipe = EnvironmentRecipe {
+        name: "dev".to_owned(),
+        provider: "hetzner".to_owned(),
+        region: "eu".to_owned(),
+        image: "ubuntu:24.04".to_owned(),
+        cpu_cores: 2,
+        memory_mib: 512,
+        default_ttl_secs: 60,
+        max_spend_micro_usd: 100,
+    };
+    assert!(matches!(
+        mgr.provision_lease(
+            &ok_recipe,
+            CloudVmApproval {
+                user_global_opt_in: true,
+                operator_approved_cost_micro_usd: 100,
+                operator_approved_ttl_secs: MAX_CLOUD_TTL_SECS + 1,
+            },
+            "tok-ttl",
+            100,
+        ),
+        Err(RemoteError::ApprovalRequired(_))
+    ));
+
+    // WSL rejects '.', '//', untrimmed, and > MAX_WSL_PATH_BYTES paths.
+    let wsl_bin = b"srx-wsl-bin";
+    let wsl_digest = sha256(wsl_bin);
+    let long_path = format!("/{}", "a".repeat(MAX_WSL_PATH_BYTES));
+    for bad_path in [
+        "/usr/./bin/srx-wsl",
+        "/usr//bin/srx-wsl",
+        " /usr/bin/srx-wsl",
+        long_path.as_str(),
+    ] {
+        let spec = WslDistroSpec {
+            name: "Ubuntu".to_owned(),
+            relay_binary_path: bad_path.into(),
+            expected_sha256: wsl_digest,
+            binding: WslTransportBinding::Vsock { cid: 2, port: 7842 },
+            run_login_shell_profile: false,
+        };
+        assert!(
+            matches!(
+                verify_wsl_launch(&spec, wsl_bin),
+                Err(RemoteError::InvalidInput(_))
+            ),
+            "expected WSL path reject for len={}",
+            bad_path.len()
+        );
+    }
+}

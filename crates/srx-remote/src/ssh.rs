@@ -17,6 +17,8 @@ pub const MAX_STAGED_BINARY_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_STAGED_TARGETS: usize = 64;
 /// Maximum pending staged artifact refs tracked simultaneously.
 pub const MAX_STAGED_REFS: usize = 256;
+/// Maximum allowed health probe timeout in milliseconds (`10 min`).
+pub const MAX_HEALTH_TIMEOUT_MS: u64 = 600_000;
 
 fn validate_target_id(target_id: &str) -> Result<(), RemoteError> {
     validate_cli_identifier("target_id", target_id, 128)
@@ -174,10 +176,10 @@ impl TransactionalSshActivator {
                 "binary_sha256 must not be all-zero".to_owned(),
             ));
         }
-        if plan.health_timeout_ms == 0 {
-            return Err(RemoteError::InvalidInput(
-                "health_timeout_ms must be >= 1".to_owned(),
-            ));
+        if plan.health_timeout_ms == 0 || plan.health_timeout_ms > MAX_HEALTH_TIMEOUT_MS {
+            return Err(RemoteError::InvalidInput(format!(
+                "health_timeout_ms must be within 1..={MAX_HEALTH_TIMEOUT_MS}"
+            )));
         }
         let req_ver = (plan.min_protocol_ver.major, plan.min_protocol_ver.minor);
         let host_ver = (self.host_protocol_ver.major, self.host_protocol_ver.minor);
@@ -193,7 +195,7 @@ impl TransactionalSshActivator {
                 candidate_epoch_ns: plan.release_epoch_ns,
             });
         }
-        if self.verifying_key == [0u8; 32] {
+        if bool::from(self.verifying_key.ct_eq(&[0u8; 32])) {
             return Err(RemoteError::SignatureInvalid(
                 "verifying key must not be all-zero".to_owned(),
             ));

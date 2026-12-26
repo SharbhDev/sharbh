@@ -152,6 +152,27 @@ fn validate_pane_node(
     Ok(())
 }
 
+fn check_decoded_secrets_in_str(s: &str, matcher: &LinearSecretMatcher) -> Result<(), RemoteError> {
+    if matches!(matcher.scan(s.as_bytes()), ScrubStatus::SecretFound { .. }) {
+        return Err(RemoteError::SecretRejected(
+            "secret pattern detected in decoded layout field".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_decoded_secrets_in_panes(
+    panes: &[PaneLayoutNode],
+    matcher: &LinearSecretMatcher,
+) -> Result<(), RemoteError> {
+    for pane in panes {
+        check_decoded_secrets_in_str(&pane.pane_id, matcher)?;
+        check_decoded_secrets_in_str(&pane.title, matcher)?;
+        check_decoded_secrets_in_panes(&pane.children, matcher)?;
+    }
+    Ok(())
+}
+
 /// Validates and parses a remote layout snapshot JSON payload, rejecting commands,
 /// env maps, forbidden keys, and detected secrets before restore (`TC-34`).
 pub fn sanitize_and_validate_layout(
@@ -192,7 +213,11 @@ pub fn sanitize_and_validate_layout(
     validate_short_id("workspace_name", &snapshot.workspace_name, 128)?;
     if let Some(ref active) = snapshot.active_pane_id {
         validate_short_id("active_pane_id", active, 64)?;
+        check_decoded_secrets_in_str(active, matcher)?;
     }
+    check_decoded_secrets_in_str(&snapshot.host_id, matcher)?;
+    check_decoded_secrets_in_str(&snapshot.workspace_name, matcher)?;
+    check_decoded_secrets_in_panes(&snapshot.panes, matcher)?;
     let mut total_panes = 0usize;
     let mut seen_pane_ids = BTreeSet::new();
     for pane in &snapshot.panes {
