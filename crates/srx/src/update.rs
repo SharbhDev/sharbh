@@ -28,6 +28,7 @@ const MAX_MANIFEST_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_DOWNLOAD_URL_BYTES: usize = 2_048;
 const MAX_STAGED_DEPTH: usize = 16;
+const MAX_ARCHIVE_ENTRIES: usize = 4_096;
 const RELEASE_QUERY_TIMEOUT: Duration = Duration::from_secs(35);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(135);
 const ARCHIVE_LIST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -559,7 +560,7 @@ fn push_ssh_string(dst: &mut Vec<u8>, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn split_signers_tokens(line: &str) -> Vec<String> {
+fn split_signers_tokens(line: &str) -> Result<Vec<String>, String> {
     let mut tokens = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;
@@ -577,10 +578,13 @@ fn split_signers_tokens(line: &str) -> Vec<String> {
             _ => cur.push(ch),
         }
     }
+    if in_quotes {
+        return Err("unclosed quote in allowed_signers line".to_owned());
+    }
     if !cur.is_empty() {
         tokens.push(cur);
     }
-    tokens
+    Ok(tokens)
 }
 
 fn decode_ed25519_pubkey_blob(blob: &[u8]) -> Result<[u8; 32], String> {
@@ -613,13 +617,16 @@ fn parse_allowed_signers(
     principal: &str,
     namespace: &str,
 ) -> Result<Vec<[u8; 32]>, String> {
+    if principal.is_empty() || namespace.is_empty() {
+        return Err("allowed_signers principal and namespace must not be empty".to_owned());
+    }
     let mut keys = Vec::new();
     for raw_line in text.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let tokens = split_signers_tokens(line);
+        let tokens = split_signers_tokens(line)?;
         if tokens.len() < 3 {
             continue;
         }
@@ -631,11 +638,26 @@ fn parse_allowed_signers(
         let mut namespace_allowed = true;
         if tokens[idx] != "ssh-ed25519" && !tokens[idx].starts_with("ssh-") {
             let opts = &tokens[idx];
-            if opts.split(',').any(|opt| opt.trim() == "cert-authority") {
-                return Err("cert-authority entries are forbidden in allowed_signers".to_owned());
-            }
-            for opt in split_signer_options(opts) {
-                if let Some(val) = opt.strip_prefix("namespaces=") {
+            let mut saw_namespaces = false;
+            for raw_opt in split_signer_options(opts)? {
+                let opt = raw_opt.trim();
+                if opt.is_empty() {
+                    return Err("empty option in allowed_signers entry".to_owned());
+                }
+                let lower = opt.to_ascii_lowercase();
+                if lower == "cert-authority" {
+                    return Err(
+                        "cert-authority entries are forbidden in allowed_signers".to_owned()
+                    );
+                }
+                if lower.starts_with("namespaces=") {
+                    if saw_namespaces {
+                        return Err(
+                            "duplicate namespaces option in allowed_signers entry".to_owned()
+                        );
+                    }
+                    saw_namespaces = true;
+                    let val = &opt["namespaces=".len()..];
                     let list = if let Some(after_q) = val.strip_prefix('"') {
                         let Some(end_q) = after_q.strip_suffix('"') else {
                             return Err(
@@ -647,6 +669,8 @@ fn parse_allowed_signers(
                         val
                     };
                     namespace_allowed = list.split(',').any(|ns| ns.trim() == namespace);
+                } else {
+                    return Err(format!("unsupported allowed_signers option '{opt}'"));
                 }
             }
             idx += 1;
@@ -670,7 +694,7 @@ fn parse_allowed_signers(
     Ok(keys)
 }
 
-fn split_signer_options(opts: &str) -> Vec<&str> {
+fn split_signer_options(opts: &str) -> Result<Vec<&str>, String> {
     let mut out = Vec::new();
     let mut start = 0usize;
     let mut in_quotes = false;
@@ -684,8 +708,11 @@ fn split_signer_options(opts: &str) -> Vec<&str> {
             _ => {}
         }
     }
+    if in_quotes {
+        return Err("unclosed quote in allowed_signers options".to_owned());
+    }
     out.push(&opts[start..]);
-    out
+    Ok(out)
 }
 
 /// Verifies an OpenSSH `SSHSIG` v1 Ed25519 detached signature against `allowed_signers_text`.
@@ -1016,11 +1043,22 @@ fn parse_feed_and_select_artifact(
             .get("bytes")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
+        if bytes > MAX_ARCHIVE_BYTES {
+            return Err(format!(
+                "artifact '{filename}' exceeds max archive size ({MAX_ARCHIVE_BYTES} bytes)"
+            ));
+        }
         let url = entry
             .get("url")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
         validate_download_url(url)?;
+        let expected_url = format!("{ALLOWED_DOWNLOAD_PREFIX}{tag}/{filename}");
+        if url != expected_url {
+            return Err(format!(
+                "artifact URL '{url}' does not match expected release path '{expected_url}'"
+            ));
+        }
         let candidate = ArtifactRef {
             filename: filename.to_owned(),
             target: entry_target.to_owned(),
@@ -1199,7 +1237,7 @@ fn validate_download_url(url: &str) -> Result<(), String> {
         || url
             .chars()
             .any(|c| c.is_whitespace() || is_unsafe_path_char(c))
-        || url.contains(['@', '?', '#', '\\'])
+        || url.contains(['@', '?', '#', '\\', '%'])
         || url.contains("..")
     {
         return Err(format!("refusing download from untrusted URL '{url}'"));
@@ -1239,13 +1277,29 @@ fn download_https_file(url: &str, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn has_windows_drive_prefix(entry: &str) -> bool {
+    let bytes = entry.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 fn validate_tar_listing_safe(listing: &str) -> Result<(), String> {
+    let mut count = 0usize;
     for raw in listing.lines() {
         let entry = raw.trim_end_matches('\r');
         if entry.is_empty() {
             continue;
         }
-        if entry.starts_with('/') || entry.starts_with('\\') || has_control_or_bidi(entry) {
+        count += 1;
+        if count > MAX_ARCHIVE_ENTRIES {
+            return Err(format!(
+                "archive listing exceeds maximum entry cap ({MAX_ARCHIVE_ENTRIES})"
+            ));
+        }
+        if entry.starts_with('/')
+            || entry.starts_with('\\')
+            || has_windows_drive_prefix(entry)
+            || has_control_or_bidi(entry)
+        {
             return Err(format!("unsafe tar entry '{entry}'"));
         }
         if entry.split(['/', '\\']).any(|seg| seg == "..") {
@@ -1253,6 +1307,21 @@ fn validate_tar_listing_safe(listing: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn create_private_dir_exclusive(dir: &Path, label: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder
+        .create(dir)
+        .map_err(|e| format!("cannot create {label} '{}': {e}", dir.display()))
 }
 
 fn verify_staged_tree_safe(root: &Path) -> Result<(), String> {
@@ -1325,8 +1394,8 @@ fn extract_archive(archive: &Path, dst_dir: &Path) -> Result<(), String> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    if name.starts_with('-') {
-        return Err("archive filename must not start with '-'".to_owned());
+    if name.starts_with('-') || archive.to_string_lossy().starts_with('-') {
+        return Err("archive path must not start with '-'".to_owned());
     }
     if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         let mut list_cmd = Command::new("tar");
@@ -1346,7 +1415,9 @@ fn extract_archive(archive: &Path, dst_dir: &Path) -> Result<(), String> {
                 "tar -tzf listing exceeded {MAX_ARCHIVE_LIST_BYTES} bytes"
             ));
         }
-        validate_tar_listing_safe(&String::from_utf8_lossy(&list.stdout))?;
+        let listing = std::str::from_utf8(&list.stdout)
+            .map_err(|_| "archive listing contains invalid UTF-8".to_owned())?;
+        validate_tar_listing_safe(listing)?;
         let mut extract_cmd = Command::new("tar");
         extract_cmd
             .args(["-xzf"])
@@ -1382,7 +1453,9 @@ fn extract_archive(archive: &Path, dst_dir: &Path) -> Result<(), String> {
                 "tar --zstd -tf listing exceeded {MAX_ARCHIVE_LIST_BYTES} bytes"
             ));
         }
-        validate_tar_listing_safe(&String::from_utf8_lossy(&list.stdout))?;
+        let listing = std::str::from_utf8(&list.stdout)
+            .map_err(|_| "archive listing contains invalid UTF-8".to_owned())?;
+        validate_tar_listing_safe(listing)?;
         let mut extract_cmd = Command::new("tar");
         extract_cmd
             .args(["--zstd", "-xf"])
@@ -1420,7 +1493,9 @@ fn extract_archive(archive: &Path, dst_dir: &Path) -> Result<(), String> {
                     "unzip -Z1 listing exceeded {MAX_ARCHIVE_LIST_BYTES} bytes"
                 ));
             }
-            validate_tar_listing_safe(&String::from_utf8_lossy(&list.stdout))?;
+            let listing = std::str::from_utf8(&list.stdout)
+                .map_err(|_| "archive listing contains invalid UTF-8".to_owned())?;
+            validate_tar_listing_safe(listing)?;
             let mut extract_cmd = Command::new("unzip");
             extract_cmd.args(["-q"]).arg(archive).arg("-d").arg(dst_dir);
             let extract = run_command_bounded(
@@ -1491,8 +1566,7 @@ fn apply_standalone_archive(
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let staging = prefix.join(format!(".sharbh-staging-{pid}-{nanos}"));
-    fs::create_dir_all(&staging)
-        .map_err(|e| format!("cannot create staging '{}': {e}", staging.display()))?;
+    create_private_dir_exclusive(&staging, "staging")?;
 
     let res = (|| -> Result<(), String> {
         extract_archive(archive, &staging)?;
@@ -1596,7 +1670,15 @@ fn apply_standalone_archive(
                 let bak = prefix.join(format!("{}.old", name.to_string_lossy()));
                 let had_old = dst.exists();
                 if had_old {
-                    let _ = fs::remove_file(&bak);
+                    if let Ok(bm) = fs::symlink_metadata(&bak) {
+                        if bm.file_type().is_symlink() || !bm.file_type().is_file() {
+                            return Err(format!(
+                                "refusing to remove non-regular backup '{}'",
+                                bak.display()
+                            ));
+                        }
+                        let _ = fs::remove_file(&bak);
+                    }
                     if let Err(e) = fs::rename(&dst, &bak) {
                         for (m_dst, m_bak, m_had) in moved.into_iter().rev() {
                             let _ = fs::remove_file(&m_dst);
@@ -1704,8 +1786,7 @@ pub fn cmd_update(args: UpdateArgs) -> Result<ExitCode, String> {
         None => {
             let tag = resolve_online_tag(&channel)?;
             let dir = std::env::temp_dir().join(format!("srx-update-{pid}-{nanos}"));
-            fs::create_dir_all(&dir)
-                .map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
+            create_private_dir_exclusive(&dir, "temp download dir")?;
             temp_dl_dir = Some(dir.clone());
             let sums_dst = dir.join("SHA256SUMS");
             let sig_dst = dir.join("SHA256SUMS.sig");
@@ -2178,5 +2259,43 @@ mod tests {
         let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"v0.1.0-extra"), 6);
         assert_eq!(capped, b"v0.1.0");
         assert!(trunc_over);
+    }
+
+    #[test]
+    fn hardens_signer_options_percent_urls_drive_entries_and_exclusive_staging() {
+        let key_part =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEho9NXaCEGrhxrVVn6V+h+SkdGWmdD835KFNn+YcHVp";
+        // Case-insensitive cert-authority, unsupported valid-before, duplicate namespaces, unclosed quotes.
+        for bad_line in [
+            format!("sarvex@sharbh CERT-AUTHORITY,namespaces=\"file\" {key_part}"),
+            format!("sarvex@sharbh valid-before=\"20200101\",namespaces=\"file\" {key_part}"),
+            format!("sarvex@sharbh namespaces=\"git\",namespaces=\"file\" {key_part}"),
+            format!("sarvex@sharbh namespaces=\"file {key_part}"),
+        ] {
+            assert!(parse_allowed_signers(&bad_line, "sarvex@sharbh", "file").is_err());
+        }
+
+        // Percent-encoded traversal rejected in download URLs.
+        assert!(
+            validate_download_url(&format!(
+                "{ALLOWED_DOWNLOAD_PREFIX}v1.0.0/%2e%2e/evil.tar.gz"
+            ))
+            .is_err()
+        );
+
+        // Windows drive-letter entries and excessive entry count rejected in archive listing.
+        assert!(validate_tar_listing_safe("C:evil.exe\n").is_err());
+        assert!(validate_tar_listing_safe("d:/evil.exe\n").is_err());
+        let huge = (0..=MAX_ARCHIVE_ENTRIES)
+            .map(|i| format!("f{i}.txt\n"))
+            .collect::<String>();
+        assert!(validate_tar_listing_safe(&huge).is_err());
+
+        // Exclusive staging directory fails if pre-created.
+        let dir = tmp_dir("exclusive-stage");
+        let existing = dir.join("already-here");
+        assert!(create_private_dir_exclusive(&existing, "test").is_ok());
+        assert!(create_private_dir_exclusive(&existing, "test").is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
