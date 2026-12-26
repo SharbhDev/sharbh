@@ -19,6 +19,7 @@ pub const MAX_USAGE_SUMMARY_BYTES: usize = 512;
 /// Maximum UTF-8 byte length of `session_key` and `model_id` fields.
 pub const MAX_USAGE_FIELD_BYTES: usize = 256;
 const MAX_USAGE_COST_USD: f64 = 1_000_000.0;
+const MAX_USAGE_COST_MICROS: u64 = 1_000_000_000_000;
 
 /// Supported external CLI source tools for local usage logs (`FF-032`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -87,8 +88,28 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     input[..end].to_owned()
 }
 
+fn is_invisible_or_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn strip_controls_and_invisible(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| !c.is_control() && !is_invisible_or_bidi(*c))
+        .collect()
+}
+
 fn sanitize_bounded_field(input: &str, max_bytes: usize) -> String {
-    let cleaned: String = input.chars().filter(|c| !c.is_control()).collect();
+    let cleaned = strip_controls_and_invisible(input);
     truncate_utf8(&cleaned, max_bytes)
 }
 
@@ -126,6 +147,7 @@ fn pick_cost_micros(val: &serde_json::Value) -> u64 {
         .pointer("/cost_micro_usd")
         .or_else(|| val.pointer("/estimated_usd_micros"))
         .and_then(serde_json::Value::as_u64)
+        && micros <= MAX_USAGE_COST_MICROS
     {
         return micros;
     }
@@ -277,11 +299,24 @@ pub fn parse_usage_log_str(source: UsageSourceTool, content: &str) -> UsageParse
         let recorded_ns = pick_i64(&val, &["/recorded_ns", "/timestamp_ns", "/ts_ns"]);
         let estimated_usd_micros = pick_cost_micros(&val);
 
-        let (raw_session_redacted, c1) = matcher.redact(raw_session);
-        let (raw_model_redacted, c2) = matcher.redact(raw_model);
-        let (clean_summary, c3) = matcher.redact(raw_summary);
-        let session_key = sanitize_bounded_field(&raw_session_redacted, MAX_USAGE_FIELD_BYTES);
-        let model_id = sanitize_bounded_field(&raw_model_redacted, MAX_USAGE_FIELD_BYTES);
+        let clean_session_in = strip_controls_and_invisible(raw_session);
+        let clean_model_in = strip_controls_and_invisible(raw_model);
+        let clean_summary_in = strip_controls_and_invisible(raw_summary);
+        let (raw_session_redacted, c1) = matcher.redact(&clean_session_in);
+        let (raw_model_redacted, c2) = matcher.redact(&clean_model_in);
+        let (clean_summary, c3) = matcher.redact(&clean_summary_in);
+        let session_trimmed = raw_session_redacted.trim();
+        let session_key = if session_trimmed.is_empty() {
+            "unknown-session".to_owned()
+        } else {
+            sanitize_bounded_field(session_trimmed, MAX_USAGE_FIELD_BYTES)
+        };
+        let model_trimmed = raw_model_redacted.trim();
+        let model_id = if model_trimmed.is_empty() {
+            "unknown-model".to_owned()
+        } else {
+            sanitize_bounded_field(model_trimmed, MAX_USAGE_FIELD_BYTES)
+        };
         let redacted_summary = sanitize_bounded_field(&clean_summary, MAX_USAGE_SUMMARY_BYTES);
         report.secrets_redacted = report
             .secrets_redacted
@@ -401,5 +436,30 @@ mod batch_ag_tests {
         symlink(&real, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
         assert!(parse_usage_log_file(UsageSourceTool::Claude, &link).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod usage_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn parse_usage_log_str_strips_invisibles_before_redact_and_caps_cost_micros() {
+        let log = concat!(
+            "{\"session_id\":\"\u{200B}\u{202E}  \",\"model\":\"\u{E0061}\",",
+            "\"summary\":\"token ghp_\u{200B}abcdefghijklmnopqrstuvwxyz1234567890\",",
+            "\"cost_micro_usd\":18446744073709551615,\"input_tokens\":10}\n",
+            "{\"session_id\":\"sess-1\",\"model\":\"claude-4\",",
+            "\"cost_micro_usd\":42500,\"output_tokens\":25}\n"
+        );
+        let report = parse_usage_log_str(UsageSourceTool::Claude, log);
+        assert_eq!(report.events.len(), 2);
+        assert!(report.secrets_redacted >= 1);
+        assert_eq!(report.events[0].session_key, "unknown-session");
+        assert_eq!(report.events[0].model_id, "unknown-model");
+        assert!(!report.events[0].redacted_summary.contains("ghp_"));
+        assert!(!report.events[0].redacted_summary.contains('\u{200B}'));
+        assert_eq!(report.events[0].estimated_usd_micros, 0);
+        assert_eq!(report.events[1].estimated_usd_micros, 42_500);
     }
 }
