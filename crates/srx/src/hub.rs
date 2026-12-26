@@ -957,17 +957,42 @@ fn search_verified_manifests(
         .collect()
 }
 
+fn is_unsafe_hub_char(c: char) -> bool {
+    crate::audit::is_unsafe_path_char(c)
+        || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}')
+}
+
 fn validate_hub_path(path: &Path, label: &str) -> Result<(), String> {
     if path.as_os_str().is_empty()
-        || path
-            .to_string_lossy()
-            .chars()
-            .any(crate::audit::is_unsafe_path_char)
+        || path.to_string_lossy().chars().any(is_unsafe_hub_char)
         || path.components().any(|c| matches!(c, Component::ParentDir))
     {
         return Err(format!(
             "{label} path is empty, contains control/BiDi characters, or traverses '..'"
         ));
+    }
+    Ok(())
+}
+
+fn validate_hub_ancestors_not_symlink(dir: &Path, label: &str) -> Result<(), String> {
+    let mut cur = Some(dir);
+    while let Some(ancestor) = cur {
+        if ancestor.as_os_str().is_empty() || ancestor == Path::new(".") {
+            break;
+        }
+        #[cfg(target_os = "macos")]
+        let skip_os_symlink = matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc"));
+        #[cfg(not(target_os = "macos"))]
+        let skip_os_symlink = false;
+        if !skip_os_symlink
+            && let Ok(meta) = std::fs::symlink_metadata(ancestor)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+        {
+            return Err(format!(
+                "{label} parent must be a regular non-symlink directory"
+            ));
+        }
+        cur = ancestor.parent();
     }
     Ok(())
 }
@@ -1045,6 +1070,7 @@ fn validate_output_target(path: &Path, label: &str) -> Result<PathBuf, String> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    validate_hub_ancestors_not_symlink(parent, label)?;
     let pmeta = std::fs::symlink_metadata(parent)
         .map_err(|e| format!("cannot stat {label} parent directory: {e}"))?;
     if pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir() {
@@ -1108,6 +1134,14 @@ fn write_bytes_atomic_mode(
         let _ = std::fs::remove_file(&tmp);
         return Err(err);
     }
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "{label} target changed to symlink or non-regular file"
+        ));
+    }
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("rename {label}: {e}"));
@@ -1142,13 +1176,16 @@ fn ensure_private_dir_nosymlink(dir: &Path, label: &str) -> Result<(), String> {
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(dir).map_err(|err| format!("create {label}: {err}"))?;
             #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-                    .map_err(|err| format!("chmod {label}: {err}"))?;
-            }
+            let created = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = std::fs::DirBuilder::new();
+                builder.mode(0o700);
+                builder.create(dir)
+            };
+            #[cfg(not(unix))]
+            let created = std::fs::create_dir(dir);
+            created.map_err(|err| format!("create {label}: {err}"))?;
             Ok(())
         }
         Err(e) => Err(format!("stat {label}: {e}")),
@@ -1159,9 +1196,12 @@ pub(crate) fn ensure_hub_cache_dir(state_dir: &Path, tap: &str) -> Result<PathBu
     if !is_valid_tap_id(tap) {
         return Err(format!("invalid tap id '{tap}'"));
     }
+    validate_hub_path(state_dir, "state directory")?;
+    validate_hub_ancestors_not_symlink(state_dir, "state directory")?;
     if !state_dir.exists() {
         std::fs::create_dir_all(state_dir).map_err(|e| format!("create state directory: {e}"))?;
     }
+    validate_hub_ancestors_not_symlink(state_dir, "state directory")?;
     let hub_dir = state_dir.join("hub");
     ensure_private_dir_nosymlink(&hub_dir, "hub cache directory")?;
     if tap == HUB_DEFAULT_TAP_ID {
@@ -1253,6 +1293,10 @@ fn has_path_traversal_segment(path: &str) -> bool {
     path.split('/').any(|seg| {
         let lower = seg.to_ascii_lowercase();
         matches!(lower.as_str(), ".." | "%2e%2e" | "%2e." | ".%2e")
+            || lower.contains("%2f")
+            || lower.contains("%5c")
+            || lower.contains("%00")
+            || lower.contains("%252e")
     })
 }
 
@@ -1261,7 +1305,7 @@ pub(crate) fn parse_https_allow_rule(raw_url: &str) -> Result<PinnedAllowRule, S
         || raw_url.len() > MAX_HUB_URL_BYTES
         || raw_url
             .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || crate::audit::is_unsafe_path_char(c))
+            .any(|c| c.is_whitespace() || c.is_control() || is_unsafe_hub_char(c))
     {
         return Err("Hub URL is empty, too long, or contains invalid characters".to_owned());
     }
@@ -4327,5 +4371,44 @@ mod tests {
         let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"{\"ok\":true}"), 4);
         assert_eq!(capped, b"{\"ok");
         assert!(trunc_over);
+    }
+
+    #[test]
+    fn hub_hardening_rejects_encoded_slashes_unicode_tags_and_symlink_ancestors() {
+        for bad_url in [
+            "https://hub.sharbh.dev/a%2fb",
+            "https://hub.sharbh.dev/a%5cb",
+            "https://hub.sharbh.dev/a%00b",
+            "https://hub.sharbh.dev/%252e%252e/secret",
+            "https://hub.sharbh.dev/snap\u{E0001}.json",
+            "https://hub.sharbh.dev/snap\u{FE0F}.json",
+        ] {
+            assert!(
+                parse_https_allow_rule(bad_url).is_err(),
+                "expected hub URL refusal for {bad_url:?}"
+            );
+        }
+
+        assert!(validate_hub_path(Path::new("snap\u{E0001}.json"), "test").is_err());
+        assert!(validate_hub_path(Path::new("snap\u{FE0F}.json"), "test").is_err());
+
+        #[cfg(unix)]
+        {
+            let tmp = std::env::temp_dir().join(format!(
+                "srx-hub-ancestor-test-{}-{}",
+                std::process::id(),
+                uuid::Uuid::now_v7()
+            ));
+            let real_dir = tmp.join("real");
+            let sym_dir = tmp.join("sym");
+            assert!(std::fs::create_dir_all(&real_dir).is_ok());
+            assert!(std::os::unix::fs::symlink(&real_dir, &sym_dir).is_ok());
+
+            assert!(ensure_hub_cache_dir(&sym_dir, "hub").is_err());
+            assert!(ensure_hub_cache_dir(&sym_dir.join("nested"), "hub").is_err());
+            assert!(validate_output_target(&sym_dir.join("nested/state.json"), "test").is_err());
+
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
     }
 }
