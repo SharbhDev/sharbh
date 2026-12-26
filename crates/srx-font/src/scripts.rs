@@ -151,7 +151,7 @@ fn compose_accented(base: char, marks: &[Mark], master: TypefaceMaster) -> (u16,
     let desc = master.desc;
     // Use dotless 'i'/'j' base with cursive exit hook on italic 'i'.
     let (adv, mut o) = if base == 'i' {
-        let w = if master.mono { MONO_ADVANCE } else { 440u16 };
+        let w = if master.mono { MONO_ADVANCE } else { 480u16 };
         let sx = f64::from(w) * 0.5;
         let mut out = GlyphOutline::empty();
         if master.cursive {
@@ -724,7 +724,7 @@ fn draw_latin_special(cp: u32, master: TypefaceMaster) -> (u16, GlyphOutline) {
             let w = if master.mono {
                 f64::from(MONO_ADVANCE)
             } else {
-                440.0
+                480.0
             };
             let sx = w * 0.5;
             if master.cursive {

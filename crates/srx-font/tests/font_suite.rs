@@ -1501,7 +1501,7 @@ fn wave8_all_glyphs_and_styles_unification() {
         }
     }
 
-    // 4. Accented 'í' (U+00ED) proportional advance matches ASCII 'i' (440),
+    // 4. Accented 'í' (U+00ED) proportional advance matches UI-Sans ASCII 'i' (480),
     //    and cursive italic 'i' differs from upright 'i'.
     let prop_up = build_latin_and_symbols(
         FontWeight::Regular,
@@ -1530,7 +1530,7 @@ fn wave8_all_glyphs_and_styles_unification() {
         .iter()
         .find(|g| g.codepoints.contains(&0x00ED))
         .unwrap_or_else(|| panic!("missing iacute U+00ED"));
-    assert_eq!(i_up.advance, 440);
+    assert_eq!(i_up.advance, 480);
     assert_eq!(i_acute.advance, i_up.advance);
     let pts_up: usize = i_up.outline.contours.iter().map(|c| c.0.len()).sum();
     let pts_it: usize = i_it.outline.contours.iter().map(|c| c.0.len()).sum();
@@ -2128,4 +2128,339 @@ fn wave9_phase1_declarative_mono_zero_overlap_point_compat_and_stems() {
         t_left_ext >= 140.0,
         "Regular 't' left crossbar extension {t_left_ext:.1} < 140 funits (stem={t_stem:?}, bar={t_bar:?})"
     );
+}
+
+#[test]
+fn wave9_phase2_declarative_sans_zero_overlap_point_compat_and_metrics() {
+    use srx_font::masters::sans::{
+        SansMetrics, build_sans_ascii_master, compile_sans_ascii_upright,
+        digits::SANS_DIGIT_ADVANCE,
+    };
+    use srx_font::masters::{compile_master, interpolate_master};
+    use srx_font::outline::{Contour, GlyphOutline, Point};
+    use srx_font::sfnt::read_u32;
+
+    fn flatten_contour(c: &Contour) -> Vec<(f64, f64)> {
+        let n = c.0.len();
+        if n < 3 {
+            return Vec::new();
+        }
+        let start = c.0.iter().position(|p| p.on_curve).unwrap_or(0);
+        let mut exp: Vec<Point> = Vec::with_capacity(n + 4);
+        for i in 0..n {
+            let cur = c.0[(start + i) % n];
+            if let Some(prev) = exp.last().copied()
+                && !prev.on_curve
+                && !cur.on_curve
+            {
+                exp.push(Point::on(
+                    ((i32::from(prev.x) + i32::from(cur.x)) / 2) as i16,
+                    ((i32::from(prev.y) + i32::from(cur.y)) / 2) as i16,
+                ));
+            }
+            exp.push(cur);
+        }
+        let m = exp.len();
+        let mut poly: Vec<(f64, f64)> = Vec::with_capacity(m * 4);
+        let mut i = 0;
+        while i < m {
+            let p0 = exp[i];
+            let p1 = exp[(i + 1) % m];
+            if p1.on_curve {
+                let a = (f64::from(p0.x), f64::from(p0.y));
+                if poly
+                    .last()
+                    .is_none_or(|&(lx, ly)| (lx - a.0).abs() > 0.5 || (ly - a.1).abs() > 0.5)
+                {
+                    poly.push(a);
+                }
+                i += 1;
+            } else {
+                let p2 = exp[(i + 2) % m];
+                for s in 0..16 {
+                    let t = (s as f64) / 16.0;
+                    let mt = 1.0 - t;
+                    let x = mt * mt * f64::from(p0.x)
+                        + 2.0 * mt * t * f64::from(p1.x)
+                        + t * t * f64::from(p2.x);
+                    let y = mt * mt * f64::from(p0.y)
+                        + 2.0 * mt * t * f64::from(p1.y)
+                        + t * t * f64::from(p2.y);
+                    if poly
+                        .last()
+                        .is_none_or(|&(lx, ly)| (lx - x).abs() > 0.5 || (ly - y).abs() > 0.5)
+                    {
+                        poly.push((x, y));
+                    }
+                }
+                i += 2;
+            }
+        }
+        while poly.len() > 2 {
+            let first = poly[0];
+            let last = poly[poly.len() - 1];
+            if (first.0 - last.0).abs() <= 0.5 && (first.1 - last.1).abs() <= 0.5 {
+                poly.pop();
+            } else {
+                break;
+            }
+        }
+        poly
+    }
+
+    fn orient(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
+        (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+    }
+
+    fn proper_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
+        let eps = 1e-4;
+        if a.0.max(b.0) + eps < c.0.min(d.0) - eps || c.0.max(d.0) + eps < a.0.min(b.0) - eps {
+            return false;
+        }
+        if a.1.max(b.1) + eps < c.1.min(d.1) - eps || c.1.max(d.1) + eps < a.1.min(b.1) - eps {
+            return false;
+        }
+        let o1 = orient(a, b, c);
+        let o2 = orient(a, b, d);
+        let o3 = orient(c, d, a);
+        let o4 = orient(c, d, b);
+        (o1 * o2 < -1e-2) && (o3 * o4 < -1e-2)
+    }
+
+    fn point_in_poly(pt: (f64, f64), poly: &[(f64, f64)]) -> bool {
+        let mut inside = false;
+        let n = poly.len();
+        let mut j = n - 1;
+        for i in 0..n {
+            let (xi, yi) = poly[i];
+            let (xj, yj) = poly[j];
+            if ((yi > pt.1) != (yj > pt.1)) && (pt.0 < (xj - xi) * (pt.1 - yi) / (yj - yi) + xi) {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
+    }
+
+    fn check_outline(label: &str, outline: &GlyphOutline) {
+        for (ci, c) in outline.contours.iter().enumerate() {
+            let m = c.0.len();
+            for i in 0..m {
+                let p0 = c.0[i];
+                let p1 = c.0[(i + 1) % m];
+                if p0.on_curve && !p1.on_curve {
+                    let p2 = c.0[(i + 2) % m];
+                    if p2.on_curve {
+                        assert!(
+                            p1.x >= p0.x.min(p2.x) && p1.x <= p0.x.max(p2.x),
+                            "{label} c{ci} X-extremum off-curve: {}, {}, {}",
+                            p0.x,
+                            p1.x,
+                            p2.x
+                        );
+                        assert!(
+                            p1.y >= p0.y.min(p2.y) && p1.y <= p0.y.max(p2.y),
+                            "{label} c{ci} Y-extremum off-curve: {}, {}, {}",
+                            p0.y,
+                            p1.y,
+                            p2.y
+                        );
+                    }
+                }
+            }
+        }
+        let polys: Vec<(bool, Vec<(f64, f64)>)> = outline
+            .contours
+            .iter()
+            .map(|c| (c.signed_area_2x() < 0.0, flatten_contour(c)))
+            .filter(|(_, p)| p.len() >= 3)
+            .collect();
+        for (ci, (_, poly)) in polys.iter().enumerate() {
+            let n = poly.len();
+            for i in 0..n {
+                let a = poly[i];
+                let b = poly[(i + 1) % n];
+                for j in (i + 2)..n {
+                    if i == 0 && j == n - 1 {
+                        continue;
+                    }
+                    let c = poly[j];
+                    let d = poly[(j + 1) % n];
+                    assert!(
+                        !proper_cross(a, b, c, d),
+                        "{label} c{ci} self-intersects: ({a:?}-{b:?}) x ({c:?}-{d:?})"
+                    );
+                }
+            }
+        }
+        for i in 0..polys.len() {
+            for j in (i + 1)..polys.len() {
+                let (cw_i, ref pi) = polys[i];
+                let (cw_j, ref pj) = polys[j];
+                for a_idx in 0..pi.len() {
+                    let a = pi[a_idx];
+                    let b = pi[(a_idx + 1) % pi.len()];
+                    for b_idx in 0..pj.len() {
+                        let c = pj[b_idx];
+                        let d = pj[(b_idx + 1) % pj.len()];
+                        assert!(
+                            !proper_cross(a, b, c, d),
+                            "{label} contour overlap c{i} x c{j}: ({a:?}-{b:?}) x ({c:?}-{d:?})"
+                        );
+                    }
+                }
+                if cw_i == cw_j {
+                    let nested_i_in_j = point_in_poly(pi[0], pj);
+                    let nested_j_in_i = point_in_poly(pj[0], pi);
+                    if nested_i_in_j {
+                        let has_hole = polys.iter().enumerate().any(|(k, &(cw_k, ref pk))| {
+                            k != i
+                                && k != j
+                                && cw_k != cw_i
+                                && point_in_poly(pi[0], pk)
+                                && point_in_poly(pk[0], pj)
+                        });
+                        assert!(
+                            has_hole,
+                            "{label} same-winding nesting c{i} inside c{j} (cw={cw_i}) without intervening hole"
+                        );
+                    } else if nested_j_in_i {
+                        let has_hole = polys.iter().enumerate().any(|(k, &(cw_k, ref pk))| {
+                            k != i
+                                && k != j
+                                && cw_k != cw_i
+                                && point_in_poly(pj[0], pk)
+                                && point_in_poly(pk[0], pi)
+                        });
+                        assert!(
+                            has_hole,
+                            "{label} same-winding nesting c{j} inside c{i} (cw={cw_i}) without intervening hole"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. UI-Sans metrics gates.
+    let s_reg = SansMetrics::for_weight(FontWeight::Regular);
+    let s_bold = SansMetrics::for_weight(FontWeight::Bold);
+    assert_eq!(s_reg.xh, 1096.0);
+    assert_eq!(s_bold.xh, 1096.0);
+    assert_eq!(s_reg.cap, 1496.0);
+    assert_eq!(SANS_DIGIT_ADVANCE, 1140);
+    assert!((184.0..=200.0).contains(&s_reg.v));
+    assert!((258.0..=274.0).contains(&s_bold.v));
+
+    // 2. All 94 printable UI-Sans ASCII × Reg/Bold/Med(0.333) × Upright/Italic (564 outlines).
+    let mut failures = Vec::new();
+    let check_panic = |label: String, o: &GlyphOutline, failures: &mut Vec<String>| {
+        let res =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_outline(&label, o)));
+        if let Err(payload) = res {
+            let msg = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_else(|| "unknown panic".to_owned());
+            failures.push(msg);
+        }
+    };
+    let mut checked = 0usize;
+    for cp in 0x21u32..=0x7Eu32 {
+        let ch = char::from_u32(cp).unwrap_or('?');
+        for cursive in [false, true] {
+            let reg = build_sans_ascii_master(ch, FontWeight::Regular, cursive);
+            let bold = build_sans_ascii_master(ch, FontWeight::Bold, cursive);
+            assert_eq!(
+                reg.advance, bold.advance,
+                "UI-Sans '{ch}' (cursive={cursive}) Reg/Bold advance mismatch: {} vs {}",
+                reg.advance, bold.advance
+            );
+            let med = match interpolate_master(&reg, &bold, 0.333) {
+                Ok(g) => g,
+                Err(e) => {
+                    failures.push(format!("Sans '{ch}' (cursive={cursive}) interp: {e}"));
+                    continue;
+                }
+            };
+            let style = if cursive {
+                FontStyle::Italic
+            } else {
+                FontStyle::Upright
+            };
+            check_panic(
+                format!("Sans '{ch}' reg {style:?}"),
+                &compile_master(&reg, style),
+                &mut failures,
+            );
+            check_panic(
+                format!("Sans '{ch}' bold {style:?}"),
+                &compile_master(&bold, style),
+                &mut failures,
+            );
+            check_panic(
+                format!("Sans '{ch}' med {style:?}"),
+                &compile_master(&med, style),
+                &mut failures,
+            );
+            checked += 3;
+        }
+    }
+    assert_eq!(checked, 564);
+    assert!(
+        failures.is_empty(),
+        "Phase 2 UI-Sans geometry/interpolation failures ({}):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+
+    // 3. Proportional width ordering and tabular digit alignment.
+    let adv = |ch: char| compile_sans_ascii_upright(ch, FontWeight::Regular, false).0;
+    assert!(
+        adv('i') < adv('t')
+            && adv('t') < adv('n')
+            && adv('n') < adv('O')
+            && adv('O') < adv('M')
+            && adv('M') < adv('W'),
+        "unexpected UI-Sans advance order: i={} t={} n={} O={} M={} W={}",
+        adv('i'),
+        adv('t'),
+        adv('n'),
+        adv('O'),
+        adv('M'),
+        adv('W')
+    );
+    for d in '0'..='9' {
+        assert_eq!(
+            adv(d),
+            SANS_DIGIT_ADVANCE,
+            "UI-Sans digit '{d}' advance != 1140"
+        );
+    }
+
+    // 4. Compiled SFNT preserves kern/GPOS/GSUB and unhinted gasp, and specimen showcases UI-Sans.
+    let variants = build_all_variants().unwrap_or_else(|e| panic!("build_all_variants: {e}"));
+    let sans = variants
+        .iter()
+        .find(|v| v.spec.filename == "SharbhNerdFont-Regular.ttf")
+        .unwrap_or_else(|| panic!("missing SharbhNerdFont-Regular.ttf"));
+    assert!(sans.audit.kern_pair_count >= 220);
+    assert!(sans.audit.gpos_lookup_count > 0);
+    assert!(sans.audit.gsub_lookup_count > 0);
+    let tables = parse_sfnt_tables(&sans.bytes).unwrap_or_else(|e| panic!("tables: {e}"));
+    assert!(table_slice(&sans.bytes, &tables, b"kern").is_ok());
+    assert!(table_slice(&sans.bytes, &tables, b"GPOS").is_ok());
+    assert!(table_slice(&sans.bytes, &tables, b"GSUB").is_ok());
+    let head = table_slice(&sans.bytes, &tables, b"head").unwrap_or(&[]);
+    assert_eq!(read_u32(head, 0).unwrap_or(0), 0x0001_0000);
+    let html = render_specimen_html(&variants);
+    for needle in [
+        "font-synthesis: none;",
+        "Sharbh UI-Sans",
+        "Wave 9 Phase 2",
+        "Tabular: 1111111111 / 8888888888",
+    ] {
+        assert!(html.contains(needle), "specimen missing `{needle}`");
+    }
 }

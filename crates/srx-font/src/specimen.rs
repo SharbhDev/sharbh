@@ -67,7 +67,7 @@ pub fn render_specimen_html(variants: &[BuiltVariant]) -> String {
     }
     out.push_str(
         r#":root { color-scheme: dark; }
-body { background: #0D1117; color: #F8FAFC; margin: 0; padding: 32px; font-family: 'Sharbh Nerd Font', system-ui, sans-serif; line-height: 1.5; }
+body { background: #0D1117; color: #F8FAFC; margin: 0; padding: 32px; font-family: 'Sharbh Nerd Font', system-ui, sans-serif; font-synthesis: none; line-height: 1.5; }
 h1, h2 { margin: 0 0 12px; color: #FDE68A; }
 section { background: #161D29; border: 1px solid #30363D; border-radius: 10px; padding: 20px; margin-bottom: 24px; }
 .mono { font-family: 'Sharbh Mono Nerd Font', monospace; font-feature-settings: "calt" 1, "liga" 1; }
@@ -85,6 +85,7 @@ section { background: #161D29; border: 1px solid #30363D; border-radius: 10px; p
 .cmp-light { background: #FFFFFF; color: #1F2328; border-color: #D0D7DE; }
 .cmp-label { font-family: system-ui, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; opacity: 0.72; margin-bottom: 8px; }
 .cmp-ref { font-family: 'JetBrains Mono', 'Geist Mono', 'SF Mono', ui-monospace, monospace; font-feature-settings: "calt" 1, "liga" 1; }
+.cmp-sans-ref { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; }
 .cmp-sample { margin: 4px 0; line-height: 1.45; white-space: nowrap; }
 .cmp-sample strong { font-weight: 700; }
 .cmp-sample em { font-style: italic; }
@@ -97,7 +98,7 @@ th, td { border-bottom: 1px solid #30363D; padding: 6px 8px; text-align: left; }
 </head>
 <body>
 <h1>Sharbh Clean-Room Apache-2.0 Nerd Font Suite</h1>
-<p class="meta">Zero-dependency pure-Rust generator (crates/srx-font). All 14 deterministic TTF binaries carry Apache-2.0 License metadata and zero OFL text. Wave 9 Phase 1: declarative zero-overlap Mono &amp; 19 coding ligature masters, 1228 cell (60%), 1126 x-height (55%), 196/290 stems, cardinal extrema, unhinted gasp 0x000A.</p>
+<p class="meta">Zero-dependency pure-Rust generator (crates/srx-font). All 14 deterministic TTF binaries carry Apache-2.0 License metadata and zero OFL text. Wave 9 Phase 2: declarative zero-overlap Mono, 19 coding ligatures, and Proportional UI-Sans masters (xh 1096, tabular 1140 digits, kern), font-synthesis: none, unhinted gasp 0x000A.</p>
 
 <section>
 <h2>0. Side-by-Side Readability Stress Test (12 / 13 / 14 / 16 px &mdash; Dark &amp; Light)</h2>
@@ -160,6 +161,37 @@ th, td { border-bottom: 1px solid #30363D; padding: 6px 8px; text-align: left; }
 <div class="row" style="font-size:16px;font-weight:700;">ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789</div>
 <div class="row" style="font-size:16px;font-weight:400;font-style:italic;">ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789</div>
 <div class="row" style="font-size:16px;font-weight:700;font-style:italic;">ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789</div>
+<div class="row" style="font-size:15px;font-weight:400;">!@#$%^&amp;*()_+-=[]{}|;:'&quot;,.&lt;&gt;/?~ &middot; Tabular: 1111111111 / 8888888888</div>
+<div class="cmp-grid">
+<div class="cmp-card cmp-dark">
+<div class="cmp-label">Sharbh UI-Sans &mdash; Dark (#0D1117)</div>
+<div class="cmp-sample" style="font-size:12px;">12px: AVATAR WAVE To Ty Va We Yo &middot; il1I0O &middot; 0123456789</div>
+<div class="cmp-sample" style="font-size:13px;">13px: Clean-room typography for Sharbh ADE documentation.</div>
+<div class="cmp-sample" style="font-size:14px;">14px: <strong>Bold heading:</strong> deterministic builds, <em>italic note</em></div>
+<div class="cmp-sample" style="font-size:16px;">16px: <strong><em>Bold Italic:</em></strong> @#$%&amp;*() &middot; 1140 tabular digits</div>
+</div>
+<div class="cmp-card cmp-dark">
+<div class="cmp-label">Benchmark (Inter / system-ui) &mdash; Dark (#0D1117)</div>
+<div class="cmp-sans-ref cmp-sample" style="font-size:12px;">12px: AVATAR WAVE To Ty Va We Yo &middot; il1I0O &middot; 0123456789</div>
+<div class="cmp-sans-ref cmp-sample" style="font-size:13px;">13px: Clean-room typography for Sharbh ADE documentation.</div>
+<div class="cmp-sans-ref cmp-sample" style="font-size:14px;">14px: <strong>Bold heading:</strong> deterministic builds, <em>italic note</em></div>
+<div class="cmp-sans-ref cmp-sample" style="font-size:16px;">16px: <strong><em>Bold Italic:</em></strong> @#$%&amp;*() &middot; tabular digits</div>
+</div>
+<div class="cmp-card cmp-light">
+<div class="cmp-label">Sharbh UI-Sans &mdash; Light (#FFFFFF)</div>
+<div class="cmp-sample" style="font-size:12px;">12px: AVATAR WAVE To Ty Va We Yo &middot; il1I0O &middot; 0123456789</div>
+<div class="cmp-sample" style="font-size:13px;">13px: Clean-room typography for Sharbh ADE documentation.</div>
+<div class="cmp-sample" style="font-size:14px;">14px: <strong>Bold heading:</strong> deterministic builds, <em>italic note</em></div>
+<div class="cmp-sample" style="font-size:16px;">16px: <strong><em>Bold Italic:</em></strong> @#$%&amp;*() &middot; 1140 tabular digits</div>
+</div>
+<div class="cmp-card cmp-light">
+<div class="cmp-label">Benchmark (Inter / system-ui) &mdash; Light (#FFFFFF)</div>
+<div class="cmp-sans-ref cmp-sample" style="font-size:12px;">12px: AVATAR WAVE To Ty Va We Yo &middot; il1I0O &middot; 0123456789</div>
+<div class="cmp-sans-ref cmp-sample" style="font-size:13px;">13px: Clean-room typography for Sharbh ADE documentation.</div>
+<div class="cmp-sans-ref cmp-sample" style="font-size:14px;">14px: <strong>Bold heading:</strong> deterministic builds, <em>italic note</em></div>
+<div class="cmp-sans-ref cmp-sample" style="font-size:16px;">16px: <strong><em>Bold Italic:</em></strong> @#$%&amp;*() &middot; tabular digits</div>
+</div>
+</div>
 </section>
 
 <section>

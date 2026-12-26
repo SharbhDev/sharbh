@@ -5,7 +5,10 @@ pub mod geom;
 pub mod ligatures;
 pub mod lower;
 pub mod punct;
+pub mod sans;
 pub mod upper;
+
+pub use sans::SansMetrics;
 
 use crate::latin::{FontStyle, FontWeight};
 use crate::outline::{

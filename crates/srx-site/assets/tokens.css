@@ -283,7 +283,7 @@ img, svg, video, canvas { max-width: 100%; height: auto; }
   to { transform: scale(1) translate3d(0, -4px, 0); }
 }
 
-html { font-size: 16px; scroll-padding-top: 84px; background: var(--srx-bg); overflow-x: clip; }
+html { font-size: 16px; scroll-padding-top: 84px; background: var(--srx-bg); overflow-x: clip; font-synthesis: none; }
 [id] { scroll-margin-top: 84px; }
 body {
   margin: 0; min-height: 100vh; background: var(--srx-bg); color: var(--srx-ink);
@@ -1257,10 +1257,10 @@ code {
   font-variant-ligatures: none; font-feature-settings: "calt" 0, "liga" 0;
   background: var(--srx-elevated); border: 1px solid var(--srx-border); border-radius: 5px; padding: 0.08rem 0.34rem; color: var(--srx-ink);
 }
-pre code { background: none; border: 0; padding: 0; font-size: 0.84rem; line-height: 1.55; overflow-wrap: normal; }
+pre code { background: none; border: 0; padding: 0; font-size: 0.86rem; line-height: 1.58; overflow-wrap: normal; }
 .cli-line::before { content: "$ "; color: var(--srx-accent-hi); user-select: none; -webkit-user-select: none; }
 .cli-cmd { user-select: all; -webkit-user-select: all; cursor: pointer; }
-.syn-kw { color: var(--srx-syn-kw); font-weight: 600; }
+.syn-kw { color: var(--srx-syn-kw); font-weight: 700; }
 .syn-ty { color: var(--srx-syn-ty); }
 .syn-fn { color: var(--srx-syn-fn); }
 .syn-str { color: var(--srx-syn-str); }
