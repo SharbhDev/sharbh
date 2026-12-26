@@ -69,6 +69,7 @@ fn validate_doc_id(doc_id: &str) -> Result<(), CollabError> {
         .chars()
         .any(|c| c.is_control() || crate::is_invisible_format(c))
         || doc_id.trim().is_empty()
+        || doc_id.trim() != doc_id
         || doc_id.len() > MAX_DOC_ID_BYTES
     {
         return Err(CollabError::Transport("invalid doc_id".to_owned()));
@@ -214,13 +215,17 @@ impl DocState {
     }
 
     fn estimated_bytes(&self) -> usize {
-        let ops_bytes: usize = self
+        let ops_bytes = self
             .ops
             .values()
-            .map(|o| 96 + o.key.len() + o.value.as_ref().map_or(0, String::len))
-            .sum();
-        let barrier_bytes = self.blocked_ops.len() * 32;
-        ops_bytes + barrier_bytes
+            .map(|o| {
+                96usize
+                    .saturating_add(o.key.len())
+                    .saturating_add(o.value.as_ref().map_or(0, String::len))
+            })
+            .fold(0usize, usize::saturating_add);
+        let barrier_bytes = self.blocked_ops.len().saturating_mul(32);
+        ops_bytes.saturating_add(barrier_bytes)
     }
 
     fn apply_op(&mut self, op: CrdtOp) {
@@ -374,6 +379,7 @@ impl LocalCrdtStore {
     /// Moves or inserts a pinned thread ID inside `srx:pins:v1` (`LoroMovableList` semantics).
     pub fn move_pin(&self, thread_id: &str, index: usize) -> Result<Vec<String>, CollabError> {
         if thread_id.trim().is_empty()
+            || thread_id.trim() != thread_id
             || thread_id.len() > MAX_PIN_ID_BYTES
             || thread_id
                 .chars()
@@ -668,5 +674,36 @@ impl CrdtStore for LocalCrdtStore {
             });
         }
         Ok(after)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_undo_barrier_respects_max_crdt_docs_cap() {
+        let store = LocalCrdtStore::new();
+        for i in 0..MAX_CRDT_DOCS {
+            assert!(store.record_undo_barrier(&format!("doc-{i}"), 1).is_ok());
+        }
+        assert!(store.record_undo_barrier("doc-overflow", 1).is_err());
+    }
+
+    #[test]
+    fn move_pin_and_doc_id_reject_invisible_and_untrimmed_and_export_rejects_bad_version() {
+        let store = LocalCrdtStore::new();
+        for bad_pin in [" pin-1", "pin-1 ", "pin\u{202E}1", "pin\u{200B}1"] {
+            assert!(store.move_pin(bad_pin, 0).is_err());
+        }
+        assert!(store.doc_open(" doc ").is_err());
+        assert!(store.export_delta("doc-1", &[1, 2, 3]).is_err());
+
+        let unknown_field = br#"{"doc_id":"doc-1","change_id":"aa","entries":{},"extra":true}"#;
+        assert!(
+            store
+                .import_shallow_snapshot("doc-1", unknown_field)
+                .is_err()
+        );
     }
 }
