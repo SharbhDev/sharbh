@@ -542,24 +542,33 @@ impl OpenCodeDeskState {
         }
     }
 
-    /// Returns sessions matching `session_query`, respecting `show_archived`.
+    /// Returns sessions matching `session_query`, respecting `show_archived`, with pinned sessions first.
     pub fn filtered_sessions(&self) -> Vec<&ChatSessionRecord> {
         let q = self.session_query.trim().to_ascii_lowercase();
-        self.sessions
-            .iter()
-            .filter(|s| {
-                let archived = s.archived || self.archived_session_ids.contains(&s.session_id);
-                if q.is_empty() {
-                    self.show_archived || !archived
-                } else {
-                    s.session_id.to_ascii_lowercase().contains(&q)
-                        || s.title.to_ascii_lowercase().contains(&q)
-                        || s.repo_id.to_ascii_lowercase().contains(&q)
-                        || s.agent_mode.to_ascii_lowercase().contains(&q)
-                        || s.egress_tier.to_ascii_lowercase().contains(&q)
-                }
-            })
-            .collect()
+        let mut pinned = Vec::new();
+        let mut unpinned = Vec::new();
+        for s in &self.sessions {
+            let archived = s.archived || self.archived_session_ids.contains(&s.session_id);
+            let matches = if q.is_empty() {
+                self.show_archived || !archived
+            } else {
+                s.session_id.to_ascii_lowercase().contains(&q)
+                    || s.title.to_ascii_lowercase().contains(&q)
+                    || s.repo_id.to_ascii_lowercase().contains(&q)
+                    || s.agent_mode.to_ascii_lowercase().contains(&q)
+                    || s.egress_tier.to_ascii_lowercase().contains(&q)
+            };
+            if !matches {
+                continue;
+            }
+            if let Some(pin_pos) = self.pinned_ids.iter().position(|id| id == &s.session_id) {
+                pinned.push((pin_pos, s));
+            } else {
+                unpinned.push(s);
+            }
+        }
+        pinned.sort_by_key(|(pos, _)| *pos);
+        pinned.into_iter().map(|(_, s)| s).chain(unpinned).collect()
     }
 
     /// Toggles resolved state for one hash-anchored diff comment.

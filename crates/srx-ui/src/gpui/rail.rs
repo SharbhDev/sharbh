@@ -374,6 +374,105 @@ pub fn render_rail(
         }
     }
 
+    let mut sess_list = div().flex().flex_col().gap_1();
+    let visible_sessions = view.oc.filtered_sessions();
+    let total_sessions = visible_sessions.len();
+    if visible_sessions.is_empty() {
+        sess_list = sess_list.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(rgba8(chrome.fg_muted))
+                .child("No sessions"),
+        );
+    } else {
+        for (idx, sess) in visible_sessions.into_iter().take(32).enumerate() {
+            let sid = sess.session_id.clone();
+            let pin_sid = sid.clone();
+            let is_sel = view.oc.active_session_id.as_deref() == Some(sid.as_str());
+            let is_pinned = view.oc.pinned_ids.iter().any(|p| p == &sid);
+            let title = if sess.title.is_empty() {
+                sid.clone()
+            } else {
+                sess.title.clone()
+            };
+            let bg = if is_sel {
+                chrome.bg_selection
+            } else {
+                chrome.bg_recessed
+            };
+            sess_list = sess_list.child(
+                div()
+                    .id(SharedString::from(format!("rail-sess-{idx}")))
+                    .debug_selector(move || format!("rail-sess-{idx}"))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(item_gap))
+                    .px(px(row_px))
+                    .py(px(row_py))
+                    .rounded(px(morph_card_radius_px(intent).min(8.0)))
+                    .bg(rgba8(bg))
+                    .when(is_sel, |el| {
+                        el.border_l_2().border_color(rgba8(chrome.accent_primary))
+                    })
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.oc_switch_session(sid.clone());
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .when(is_sel, |el| el.font_weight(FontWeight::MEDIUM))
+                                    .text_color(rgba8(chrome.fg_primary))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgba8(chrome.fg_muted))
+                                    .child(sess.agent_mode.clone()),
+                            ),
+                    )
+                    .when(!kiosk, |el| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("rail-sess-pin-{idx}")))
+                                .debug_selector(move || format!("rail-sess-pin-{idx}"))
+                                .flex_shrink_0()
+                                .px_1()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .text_xs()
+                                .text_color(rgba8(if is_pinned {
+                                    chrome.accent_primary
+                                } else {
+                                    chrome.fg_muted
+                                }))
+                                .hover(|s| s.bg(rgba8(chrome.bg_selection)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.oc.toggle_pin_local(&pin_sid);
+                                    cx.notify();
+                                }))
+                                .child(if is_pinned { "Pinned" } else { "Pin" }),
+                        )
+                    }),
+            );
+        }
+    }
+
     let scroll_body = div()
         .id("rail-scroll-area")
         .flex()
@@ -384,6 +483,75 @@ pub fn render_rail(
         .p(px(item_gap))
         .overflow_y_scroll()
         .track_scroll(&view.rail_scroll)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .px_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgba8(chrome.fg_muted))
+                                .child(if total_sessions > 0 {
+                                    format!("SESSIONS ({total_sessions})")
+                                } else {
+                                    "SESSIONS".to_owned()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id("rail-toggle-archived")
+                                        .px_1()
+                                        .py_0p5()
+                                        .rounded(px(chip_r))
+                                        .text_xs()
+                                        .text_color(rgba8(if view.oc.show_archived {
+                                            chrome.accent_primary
+                                        } else {
+                                            chrome.fg_muted
+                                        }))
+                                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.oc_toggle_show_archived();
+                                            cx.notify();
+                                        }))
+                                        .child("Archived"),
+                                )
+                                .when(!kiosk, |el| {
+                                    el.child(
+                                        div()
+                                            .id("rail-new-session")
+                                            .debug_selector(|| "rail-new-session".to_owned())
+                                            .p_1()
+                                            .rounded(px(chip_r))
+                                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.oc_create_session();
+                                                cx.notify();
+                                            }))
+                                            .child(icon("plus", 12.0, chrome.fg_secondary)),
+                                    )
+                                }),
+                        ),
+                )
+                .child(sess_list),
+        )
         .child(
             div()
                 .flex()
@@ -523,21 +691,47 @@ pub fn render_rail(
         .border_color(rgba8(border))
         .child(
             div()
-                .id("rail-open-settings")
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap_2()
-                .text_xs()
-                .text_color(rgba8(chrome.fg_secondary))
-                .hover(|s| s.text_color(rgba8(chrome.fg_primary)))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_settings();
-                    cx.notify();
-                }))
-                .child(icon("settings", 13.0, chrome.fg_muted))
-                .child("Settings"),
+                .gap_3()
+                .child(
+                    div()
+                        .id("rail-open-settings")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .hover(|s| s.text_color(rgba8(chrome.fg_primary)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_settings();
+                            cx.notify();
+                        }))
+                        .child(icon("settings", 13.0, chrome.fg_muted))
+                        .child("Settings"),
+                )
+                .when(!kiosk, |el| {
+                    el.child(
+                        div()
+                            .id("rail-open-pair")
+                            .debug_selector(|| "rail-open-pair".to_owned())
+                            .px_1()
+                            .py_0p5()
+                            .rounded(px(chip_r))
+                            .text_xs()
+                            .text_color(rgba8(chrome.accent_primary))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.oc_create_pair_qr();
+                                cx.notify();
+                            }))
+                            .child("Pair"),
+                    )
+                }),
         )
         .child(
             div()

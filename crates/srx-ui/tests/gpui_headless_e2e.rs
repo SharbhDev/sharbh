@@ -1077,3 +1077,152 @@ fn wave3_browser_and_media_right_drawer_render_headless_e2e() {
         "opening Media tool in right drawer must not hijack active_tab"
     );
 }
+
+#[test]
+fn wave4_rail_sessions_frame0_lru_switch_pin_and_pair_headless_e2e() {
+    use srx_ui::{
+        SESSION_HEADERS_FILENAME, SessionHeaderEntryV1, SessionHeadersV1, save_session_headers_file,
+    };
+
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let state_dir =
+        std::env::temp_dir().join(format!("srx-ui-wave4-rail-{}-{seq}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&state_dir);
+    assert!(std::fs::create_dir_all(&state_dir).is_ok());
+    let save_res = save_session_headers_file(
+        &state_dir.join(SESSION_HEADERS_FILENAME),
+        &SessionHeadersV1 {
+            schema_ver: 1,
+            headers: vec![
+                SessionHeaderEntryV1 {
+                    session_id: "sess-alpha".to_owned(),
+                    title: "Alpha Plan".to_owned(),
+                    repo_id: Some("sharbh".to_owned()),
+                    agent_mode: "Plan".to_owned(),
+                    archived: false,
+                    updated_ns: 20,
+                    worktree_id: None,
+                },
+                SessionHeaderEntryV1 {
+                    session_id: "sess-beta".to_owned(),
+                    title: "Beta Build".to_owned(),
+                    repo_id: Some("sharbh".to_owned()),
+                    agent_mode: "Build".to_owned(),
+                    archived: false,
+                    updated_ns: 10,
+                    worktree_id: None,
+                },
+            ],
+        },
+    );
+    assert!(save_res.is_ok(), "seed session headers: {save_res:?}");
+
+    let mut cx = TestAppContext::single();
+    let sd_for_view = state_dir.clone();
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let handle = cx.focus_handle();
+        let mut v = SharbhDesktopView::with_workspace_deferred(
+            Some(sd_for_view),
+            None,
+            false,
+            ThemeId::SharbhDark,
+            false,
+        );
+        v.set_focus_handle(handle.clone());
+        window.focus(&handle, cx);
+        v
+    });
+    vcx.simulate_resize(size(px(1360.0), px(860.0)));
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    // Cold boot starts with left rail collapsed (VER-SURF-79), while Frame-0 sessions are already hydrated.
+    let (hydrated_len, started_collapsed) =
+        view.read_with(vcx, |v, _| (v.oc.sessions.len(), v.sidebar_collapsed));
+    assert_eq!(hydrated_len, 2);
+    assert!(started_collapsed);
+
+    // Open the left rail and verify sessions + New Session + Pair buttons render.
+    view.update(vcx, |v, cx| {
+        v.sidebar_collapsed = false;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let s0 = must_some(vcx.debug_bounds("rail-sess-0"), "rail-sess-0");
+    let _s1 = must_some(vcx.debug_bounds("rail-sess-1"), "rail-sess-1");
+    let _new_btn = must_some(vcx.debug_bounds("rail-new-session"), "rail-new-session");
+    let _pair_btn = must_some(vcx.debug_bounds("rail-open-pair"), "rail-open-pair");
+
+    // Clicking rail-sess-0 switches immediately and engages the stale-mutation lock.
+    vcx.simulate_click(bounds_center(s0), Modifiers::none());
+    vcx.run_until_parked();
+    let (active_after_click, can_mutate_locked) = view.read_with(vcx, |v, _| {
+        (
+            v.oc.active_session_id.clone(),
+            v.oc.can_mutate_active_session(None),
+        )
+    });
+    assert_eq!(active_after_click.as_deref(), Some("sess-alpha"));
+    assert!(!can_mutate_locked);
+
+    view.update(vcx, |v, cx| {
+        assert!(v.oc.complete_session_refresh("sess-alpha", "rev-a".to_owned(), Vec::new(), None));
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    // Clicking rail-sess-pin-1 pins sess-beta without switching away from sess-alpha.
+    let pin1 = must_some(vcx.debug_bounds("rail-sess-pin-1"), "rail-sess-pin-1");
+    vcx.simulate_click(bounds_center(pin1), Modifiers::none());
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let (active_after_pin, pinned, first_sid) = view.read_with(vcx, |v, _| {
+        let first =
+            v.oc.filtered_sessions()
+                .first()
+                .map(|s| s.session_id.clone());
+        (
+            v.oc.active_session_id.clone(),
+            v.oc.pinned_ids.clone(),
+            first,
+        )
+    });
+    assert_eq!(pinned, vec!["sess-beta".to_owned()]);
+    assert_eq!(active_after_pin.as_deref(), Some("sess-alpha"));
+    assert_eq!(first_sid.as_deref(), Some("sess-beta"));
+
+    // TvKiosk hides New Session, Pair, and Pin chips.
+    let mut kiosk_cx = TestAppContext::single();
+    let sd_for_kiosk = state_dir.clone();
+    let (_kview, kvcx) = kiosk_cx.add_window_view(|window, cx| {
+        let handle = cx.focus_handle();
+        let mut v = SharbhDesktopView::with_workspace_deferred(
+            Some(sd_for_kiosk),
+            None,
+            true,
+            ThemeId::SharbhDark,
+            false,
+        );
+        v.set_focus_handle(handle.clone());
+        window.focus(&handle, cx);
+        v
+    });
+    kvcx.simulate_resize(size(px(1360.0), px(860.0)));
+    kvcx.run_until_parked();
+    let _ = kvcx.refresh();
+    _kview.update(kvcx, |v, cx| {
+        v.sidebar_collapsed = false;
+        cx.notify();
+    });
+    kvcx.run_until_parked();
+    let _ = kvcx.refresh();
+    assert!(kvcx.debug_bounds("sharbh-tv-kiosk-root").is_some());
+    assert!(kvcx.debug_bounds("rail-new-session").is_none());
+    assert!(kvcx.debug_bounds("rail-open-pair").is_none());
+    assert!(kvcx.debug_bounds("rail-sess-pin-0").is_none());
+
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
