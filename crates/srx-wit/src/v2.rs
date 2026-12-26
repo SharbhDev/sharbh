@@ -99,6 +99,7 @@ pub enum WasiPluginWorldKind {
     ToolProvider,
     HookObserver,
     CodemodeRunner,
+    OutlinerExtension,
 }
 
 const UI_SLOT_PROVIDER_IFACES: &[&str] = &[
@@ -128,6 +129,14 @@ const CODEMODE_RUNNER_IFACES: &[&str] = &[
     "wasi:clocks/monotonic-clock@0.3.0",
 ];
 
+const OUTLINER_EXTENSION_IFACES: &[&str] = &[
+    "sharbh:core/cas-store@2.0.0",
+    "sharbh:core/policy-gate@2.0.0",
+    "sharbh:core/outliner-host@2.0.0",
+    "sharbh:core/event-stream@2.0.0",
+    "wasi:clocks/monotonic-clock@0.3.0",
+];
+
 impl WasiPluginWorldKind {
     /// Parses a canonical `sharbh:core/<world>@2.0.0` world identifier.
     pub fn parse(raw: &str) -> Result<Self, WitError> {
@@ -136,6 +145,7 @@ impl WasiPluginWorldKind {
             "sharbh:core/tool-provider@2.0.0" => Ok(Self::ToolProvider),
             "sharbh:core/hook-observer@2.0.0" => Ok(Self::HookObserver),
             "sharbh:core/codemode-runner@2.0.0" => Ok(Self::CodemodeRunner),
+            "sharbh:core/outliner-extension@2.0.0" => Ok(Self::OutlinerExtension),
             other => Err(WitError::InvalidInterfaceId(format!(
                 "unknown sharbh:core@2.0.0 plugin world '{other}'"
             ))),
@@ -149,6 +159,7 @@ impl WasiPluginWorldKind {
             Self::ToolProvider => "sharbh:core/tool-provider@2.0.0",
             Self::HookObserver => "sharbh:core/hook-observer@2.0.0",
             Self::CodemodeRunner => "sharbh:core/codemode-runner@2.0.0",
+            Self::OutlinerExtension => "sharbh:core/outliner-extension@2.0.0",
         }
     }
 
@@ -159,6 +170,7 @@ impl WasiPluginWorldKind {
             Self::ToolProvider => TOOL_PROVIDER_IFACES,
             Self::HookObserver => HOOK_OBSERVER_IFACES,
             Self::CodemodeRunner => CODEMODE_RUNNER_IFACES,
+            Self::OutlinerExtension => OUTLINER_EXTENSION_IFACES,
         }
     }
 }
@@ -278,6 +290,8 @@ mod tests {
             "world tool-provider",
             "world hook-observer",
             "world codemode-runner",
+            "interface outliner-host",
+            "world outliner-extension",
         ] {
             assert!(
                 SHARBH_CORE_V2_WIT.contains(needle),
@@ -325,6 +339,16 @@ mod tests {
                     "wasi:clocks/monotonic-clock@0.3.0",
                 ],
             ),
+            (
+                "sharbh:core/outliner-extension@2.0.0",
+                WasiPluginWorldKind::OutlinerExtension,
+                vec![
+                    "sharbh:core/cas-store@2.0.0",
+                    "sharbh:core/policy-gate@2.0.0",
+                    "sharbh:core/outliner-host@2.0.0",
+                    "sharbh:core/event-stream@2.0.0",
+                ],
+            ),
         ];
 
         for (world_str, expected_kind, caps) in cases {
@@ -346,6 +370,16 @@ mod tests {
         );
         assert!(matches!(
             validate_wasi_capability_proof(&esc),
+            Err(WitError::UndeclaredCapability(_))
+        ));
+
+        // Direct filesystem import is permanently denied inside outliner-extension.
+        let fs_esc = sample_proof(
+            "sharbh:core/outliner-extension@2.0.0",
+            vec!["wasi:filesystem/types@0.3.0"],
+        );
+        assert!(matches!(
+            validate_wasi_capability_proof(&fs_esc),
             Err(WitError::UndeclaredCapability(_))
         ));
 

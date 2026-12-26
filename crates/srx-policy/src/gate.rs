@@ -245,6 +245,64 @@ impl<'a> AgentPolicyGate<'a> {
     }
 }
 
+/// Hard ceiling on active live terminal or agent-thread embeds per workspace (`FF-236`).
+pub const MAX_ACTIVE_LIVE_EMBEDS: usize = 2;
+
+/// Kind of outliner embed requesting upgrade from static default card to live runtime (`FF-236`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveEmbedKind {
+    Terminal,
+    AgentThread,
+}
+
+/// Policy evaluation request for upgrading an outliner embed card to live mode (`FF-236`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveEmbedRequest {
+    pub surface: SurfaceKind,
+    pub kind: LiveEmbedKind,
+    pub user_global_opt_in: bool,
+    pub cedar_verdict: PolicyVerdict,
+    pub active_live_embeds: usize,
+}
+
+/// Fail-closed verdict emitted by [`evaluate_live_embed_policy`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveEmbedVerdict {
+    StaticDefault,
+    LivePermitted,
+    Denied(String),
+}
+
+/// Evaluates whether an outliner embed may upgrade from its static default card (`FF-236`).
+///
+/// `Web`, `Mobile`, `Tablet`, and `TvKiosk` remain permanently static. `Desktop`, `Tui`, and
+/// `Cli` require explicit `UserGlobal` opt-in, a `Cedar` `Permit` verdict, and fewer than
+/// [`MAX_ACTIVE_LIVE_EMBEDS`] active live embeds.
+pub fn evaluate_live_embed_policy(req: &LiveEmbedRequest) -> LiveEmbedVerdict {
+    if matches!(
+        req.surface,
+        SurfaceKind::Web | SurfaceKind::Mobile | SurfaceKind::Tablet | SurfaceKind::TvKiosk
+    ) {
+        return LiveEmbedVerdict::StaticDefault;
+    }
+    if !req.user_global_opt_in {
+        return LiveEmbedVerdict::StaticDefault;
+    }
+    if req.cedar_verdict != PolicyVerdict::Permit {
+        return LiveEmbedVerdict::Denied(format!(
+            "live {:?} embed denied by policy: {:?}",
+            req.kind, req.cedar_verdict
+        ));
+    }
+    if req.active_live_embeds >= MAX_ACTIVE_LIVE_EMBEDS {
+        return LiveEmbedVerdict::Denied(format!(
+            "live embed cap reached ({}/{MAX_ACTIVE_LIVE_EMBEDS})",
+            req.active_live_embeds
+        ));
+    }
+    LiveEmbedVerdict::LivePermitted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,6 +502,75 @@ mod tests {
         assert!(matches!(
             dec.verdict,
             PolicyVerdict::Forbid { ref rule_id } if rule_id == "ptc-mutation-forbidden"
+        ));
+    }
+
+    #[test]
+    fn live_embed_policy_enforces_static_default_surface_lock_cedar_and_cap() {
+        assert_eq!(
+            evaluate_live_embed_policy(&LiveEmbedRequest {
+                surface: SurfaceKind::DesktopGui,
+                kind: LiveEmbedKind::Terminal,
+                user_global_opt_in: false,
+                cedar_verdict: PolicyVerdict::Permit,
+                active_live_embeds: 0,
+            }),
+            LiveEmbedVerdict::StaticDefault
+        );
+
+        for locked in [
+            SurfaceKind::Web,
+            SurfaceKind::Mobile,
+            SurfaceKind::Tablet,
+            SurfaceKind::TvKiosk,
+        ] {
+            assert_eq!(
+                evaluate_live_embed_policy(&LiveEmbedRequest {
+                    surface: locked,
+                    kind: LiveEmbedKind::AgentThread,
+                    user_global_opt_in: true,
+                    cedar_verdict: PolicyVerdict::Permit,
+                    active_live_embeds: 0,
+                }),
+                LiveEmbedVerdict::StaticDefault
+            );
+        }
+
+        for allowed in [SurfaceKind::DesktopGui, SurfaceKind::Tui, SurfaceKind::Cli] {
+            assert_eq!(
+                evaluate_live_embed_policy(&LiveEmbedRequest {
+                    surface: allowed,
+                    kind: LiveEmbedKind::Terminal,
+                    user_global_opt_in: true,
+                    cedar_verdict: PolicyVerdict::Permit,
+                    active_live_embeds: 1,
+                }),
+                LiveEmbedVerdict::LivePermitted
+            );
+        }
+
+        assert!(matches!(
+            evaluate_live_embed_policy(&LiveEmbedRequest {
+                surface: SurfaceKind::DesktopGui,
+                kind: LiveEmbedKind::Terminal,
+                user_global_opt_in: true,
+                cedar_verdict: PolicyVerdict::Permit,
+                active_live_embeds: MAX_ACTIVE_LIVE_EMBEDS,
+            }),
+            LiveEmbedVerdict::Denied(_)
+        ));
+
+        assert!(matches!(
+            evaluate_live_embed_policy(&LiveEmbedRequest {
+                surface: SurfaceKind::Tui,
+                kind: LiveEmbedKind::AgentThread,
+                user_global_opt_in: true,
+                cedar_verdict: PolicyVerdict::RequireApproval {
+                    advice_reason: "needs approval".to_owned(),
+                },
+                active_live_embeds: 0,
+            }),
+            LiveEmbedVerdict::Denied(_)
         ));
     }
 }

@@ -109,19 +109,21 @@ pub use srx_proto::{
     CMD_MCP_CALL, CMD_MCP_GRANT, CMD_MCP_GRANTS_LIST, CMD_MCP_PROBE, CMD_MCP_REVOKE,
     CMD_MCP_STATUS, CMD_MEDIA_STAT_RANGE, CMD_ORG_FREEZE, CMD_ORG_FREEZE_CLEAR, CMD_ORG_MDM_RELOAD,
     CMD_ORG_QUORUM_ROTATE, CMD_OUTLINER_PATCH_FILE, CMD_PAIR_APPROVE, CMD_PAIR_CREATE,
-    CMD_PAIR_EXCHANGE, CMD_PAIR_LIST, CMD_PAIR_REVOKE, CMD_PIN_SYNC, CMD_PING, CMD_PLAN_GRAPH,
-    CMD_POLICY_EVAL, CMD_PUSH_CLEAR, CMD_PUSH_REGISTER, CMD_RELAY_PROBE, CMD_RELAY_STATUS,
-    CMD_RUN_CREATE, CMD_RUN_LIST, CMD_RUN_UPDATE, CMD_SCHEDULE_CREATE, CMD_SCHEDULE_DELETE,
-    CMD_SCHEDULE_LIST, CMD_SCHEDULE_RUN_NOW, CMD_SCHEDULE_TOGGLE, CMD_SESSION_FORK,
-    CMD_SESSION_KILL, CMD_SESSION_LIST, CMD_SESSION_READ, CMD_SESSION_RESIZE, CMD_SESSION_SPAWN,
-    CMD_SESSION_WRITE, CMD_SETTINGS_GET, CMD_SETTINGS_UPDATE, CMD_SHUTDOWN, CMD_SRS_DUE_LIST,
-    CMD_SRS_RECORD_REVIEW, CMD_SUBAGENT_KILL, CMD_SUBAGENT_LIST, CMD_SUBAGENT_MESSAGE,
-    CMD_SUBAGENT_SPAWN, CMD_TASK_CREATE, CMD_TASK_LIST, CMD_TASK_UPDATE, CMD_THREAD_ARCHIVE,
+    CMD_PAIR_EXCHANGE, CMD_PAIR_LIST, CMD_PAIR_REVOKE, CMD_PDF_ANNOTATION_LIST,
+    CMD_PDF_ANNOTATION_UPSERT, CMD_PIN_SYNC, CMD_PING, CMD_PLAN_GRAPH, CMD_POLICY_EVAL,
+    CMD_PUSH_CLEAR, CMD_PUSH_REGISTER, CMD_RELAY_PROBE, CMD_RELAY_STATUS, CMD_RUN_CREATE,
+    CMD_RUN_LIST, CMD_RUN_UPDATE, CMD_SCHEDULE_CREATE, CMD_SCHEDULE_DELETE, CMD_SCHEDULE_LIST,
+    CMD_SCHEDULE_RUN_NOW, CMD_SCHEDULE_TOGGLE, CMD_SESSION_FORK, CMD_SESSION_KILL,
+    CMD_SESSION_LIST, CMD_SESSION_READ, CMD_SESSION_RESIZE, CMD_SESSION_SPAWN, CMD_SESSION_WRITE,
+    CMD_SETTINGS_GET, CMD_SETTINGS_UPDATE, CMD_SHUTDOWN, CMD_SRS_DUE_LIST, CMD_SRS_RECORD_REVIEW,
+    CMD_SUBAGENT_KILL, CMD_SUBAGENT_LIST, CMD_SUBAGENT_MESSAGE, CMD_SUBAGENT_SPAWN,
+    CMD_TASK_CREATE, CMD_TASK_LIST, CMD_TASK_UPDATE, CMD_THREAD_ARCHIVE,
     CMD_THREAD_CHECKPOINT_CREATE, CMD_THREAD_CHECKPOINT_LIST, CMD_THREAD_CHECKPOINT_REVERT,
     CMD_THREAD_CREATE, CMD_THREAD_HANDOFF, CMD_THREAD_LIST, CMD_THREAD_QUEUE_LIST,
     CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SWITCH_MODEL, CMD_USAGE_SUMMARY, CMD_VERIFY_SELF_TEST,
-    CMD_VERIFY_STATUS, CMD_VOICE_SESSION, CMD_WEBVIEW_HEALTH, CMD_WEBVIEW_RESTART, CMD_WORKER_DONE,
-    CMD_WORKER_START, CMD_WORKSPACE_FILE_LIST, CMD_WORKSPACE_FILE_READ, CMD_WORKTREE_APPLY_PATCH,
+    CMD_VERIFY_STATUS, CMD_VOICE_SESSION, CMD_WEBVIEW_HEALTH, CMD_WEBVIEW_RESTART,
+    CMD_WHITEBOARD_LOAD, CMD_WHITEBOARD_PATCH, CMD_WORKER_DONE, CMD_WORKER_START,
+    CMD_WORKSPACE_FILE_LIST, CMD_WORKSPACE_FILE_READ, CMD_WORKTREE_APPLY_PATCH,
     CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE, CMD_WORKTREE_DIFF, CMD_WORKTREE_DIFF_FILE,
     CMD_WORKTREE_DIFF_SUMMARY, CMD_WORKTREE_LIST, CMD_WORKTREE_PR_DRAFT, CMD_WORKTREE_PUSH,
     CMD_WORKTREE_REMOVE, CMD_WORKTREE_STATUS, CMD_WORKTREE_UPDATE_CARD, ChatSessionListReq,
@@ -4149,6 +4151,34 @@ impl DaemonRuntime {
                 let req: srx_proto::OutlinerPatchFileReq = decode_json(&env.body_bytes)?;
                 encode_json(&self.handle_outliner_patch_file(req)?)
             }
+            CMD_WHITEBOARD_LOAD => {
+                if plane == SocketPlane::Worker {
+                    return Err(DaemonError::UnauthorizedPlane(CMD_WHITEBOARD_LOAD));
+                }
+                let req: srx_proto::WhiteboardLoadReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_whiteboard_load(req)?)
+            }
+            CMD_WHITEBOARD_PATCH => {
+                if plane == SocketPlane::Worker {
+                    return Err(DaemonError::UnauthorizedPlane(CMD_WHITEBOARD_PATCH));
+                }
+                let req: srx_proto::WhiteboardPatchReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_whiteboard_patch(req)?)
+            }
+            CMD_PDF_ANNOTATION_LIST => {
+                if plane == SocketPlane::Worker {
+                    return Err(DaemonError::UnauthorizedPlane(CMD_PDF_ANNOTATION_LIST));
+                }
+                let req: srx_proto::PdfAnnotationListReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_pdf_annotation_list(req)?)
+            }
+            CMD_PDF_ANNOTATION_UPSERT => {
+                if plane == SocketPlane::Worker {
+                    return Err(DaemonError::UnauthorizedPlane(CMD_PDF_ANNOTATION_UPSERT));
+                }
+                let req: srx_proto::PdfAnnotationUpsertReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_pdf_annotation_upsert(req)?)
+            }
             CMD_VERIFY_SELF_TEST => {
                 if plane == SocketPlane::Worker {
                     return Err(DaemonError::UnauthorizedPlane(CMD_VERIFY_SELF_TEST));
@@ -6680,6 +6710,315 @@ impl DaemonRuntime {
             bytes_written: patched.len() as u64,
             conflict: false,
             diagnostic: None,
+        })
+    }
+
+    fn validate_vault_sidecar_slug(raw: &str, label: &str) -> Result<(), DaemonError> {
+        let stem = raw.split('.').next().unwrap_or(raw);
+        let win_reserved = matches!(
+            stem.to_ascii_uppercase().as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        );
+        if raw.is_empty()
+            || raw.len() > 128
+            || raw.trim() != raw
+            || raw == "."
+            || raw.starts_with('.')
+            || raw.ends_with('.')
+            || raw.ends_with(' ')
+            || raw.contains("..")
+            || raw.contains('/')
+            || raw.contains('\\')
+            || raw.contains(':')
+            || raw.to_ascii_lowercase().ends_with(".svg")
+            || win_reserved
+            || has_control_or_bidi(raw)
+        {
+            return Err(DaemonError::BadRequest(format!("invalid {label}: {raw}")));
+        }
+        Ok(())
+    }
+
+    fn validate_and_count_sidecar_yaml(
+        yaml: &str,
+        max_bytes: usize,
+        max_items: usize,
+        label: &str,
+    ) -> Result<u32, DaemonError> {
+        if yaml.len() > max_bytes {
+            return Err(DaemonError::BadRequest(format!(
+                "{label} exceeds {max_bytes} byte cap"
+            )));
+        }
+        let lower = yaml.to_ascii_lowercase();
+        if lower.contains("<svg") || lower.contains("<script") || lower.contains("javascript:") {
+            return Err(DaemonError::BadRequest(format!(
+                "{label} forbids SVG or executable script payloads"
+            )));
+        }
+        let mut count = 0usize;
+        for line in yaml.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("<<:") || trimmed.starts_with('&') || trimmed.starts_with('*') {
+                return Err(DaemonError::BadRequest(format!(
+                    "{label} forbids YAML anchors, aliases, and merge keys"
+                )));
+            }
+            if trimmed.starts_with("- id:") {
+                count = count.saturating_add(1);
+                if count > max_items {
+                    return Err(DaemonError::BadRequest(format!(
+                        "{label} exceeds {max_items} item cap"
+                    )));
+                }
+            }
+        }
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
+    fn open_confined_vault(vault_root: &str) -> Result<ConfinedDir, DaemonError> {
+        if vault_root.trim().is_empty()
+            || has_control_or_bidi(vault_root)
+            || Path::new(vault_root)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(DaemonError::BadRequest(
+                "invalid vault_root path".to_owned(),
+            ));
+        }
+        let root_path = Path::new(vault_root);
+        let root_meta = std::fs::symlink_metadata(root_path)
+            .map_err(|e| DaemonError::BadRequest(format!("vault_root unavailable: {e}")))?;
+        if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+            return Err(DaemonError::BadRequest(
+                "vault_root must be a regular non-symlink directory".to_owned(),
+            ));
+        }
+        ConfinedDir::open(root_path)
+            .map_err(|e| DaemonError::BadRequest(format!("cannot confine vault_root: {e}")))
+    }
+
+    fn read_confined_sidecar(
+        confined: &ConfinedDir,
+        vault_root: &str,
+        rel_path: &str,
+        max_bytes: u64,
+    ) -> Result<(Vec<u8>, [u8; 32], bool), DaemonError> {
+        let target = Path::new(vault_root).join(rel_path);
+        match std::fs::symlink_metadata(&target) {
+            Ok(meta) => {
+                if !meta.file_type().is_file() {
+                    return Err(DaemonError::BadRequest(
+                        "sidecar target is not a regular file (symlink refused)".to_owned(),
+                    ));
+                }
+                let raw = NativeFs
+                    .read_capped_under(confined, rel_path, max_bytes.saturating_add(1))
+                    .map_err(|e| DaemonError::Io(e.to_string()))?;
+                if (raw.len() as u64) > max_bytes {
+                    return Err(DaemonError::BadRequest(format!(
+                        "sidecar exceeds {max_bytes} byte cap"
+                    )));
+                }
+                let hash = *blake3::hash(&raw).as_bytes();
+                Ok((raw, hash, true))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok((Vec::new(), *blake3::hash(b"").as_bytes(), false))
+            }
+            Err(e) => Err(DaemonError::Io(format!("stat sidecar failed: {e}"))),
+        }
+    }
+
+    /// Loads `whiteboards/<slug>.srx-board.yaml` with current BLAKE3 digest (`0x081C`).
+    pub fn handle_whiteboard_load(
+        &self,
+        req: srx_proto::WhiteboardLoadReq,
+    ) -> Result<srx_proto::WhiteboardLoadResp, DaemonError> {
+        const MAX_BOARD_BYTES: u64 = 2 * 1024 * 1024;
+        Self::validate_vault_sidecar_slug(&req.slug, "whiteboard slug")?;
+        let rel_path = format!("whiteboards/{}.srx-board.yaml", req.slug);
+        if !srx_policy::is_safe_vault_rel_path(&rel_path) {
+            return Err(DaemonError::BadRequest("unsafe whiteboard path".to_owned()));
+        }
+        let confined = Self::open_confined_vault(&req.vault_root)?;
+        let (raw, hash, exists) =
+            Self::read_confined_sidecar(&confined, &req.vault_root, &rel_path, MAX_BOARD_BYTES)?;
+        let yaml_body = String::from_utf8(raw)
+            .map_err(|_| DaemonError::BadRequest("whiteboard YAML must be UTF-8".to_owned()))?;
+        Ok(srx_proto::WhiteboardLoadResp {
+            rel_path,
+            blake3: hash,
+            yaml_body,
+            exists,
+        })
+    }
+
+    /// Writes `whiteboards/<slug>.srx-board.yaml` under `expected_blake3` CAS + secret scan (`0x081D`).
+    pub fn handle_whiteboard_patch(
+        &self,
+        req: srx_proto::WhiteboardPatchReq,
+    ) -> Result<srx_proto::WhiteboardPatchResp, DaemonError> {
+        const MAX_BOARD_BYTES: usize = 2 * 1024 * 1024;
+        const MAX_BOARD_SHAPES: usize = 2_000;
+        Self::validate_vault_sidecar_slug(&req.slug, "whiteboard slug")?;
+        let rel_path = format!("whiteboards/{}.srx-board.yaml", req.slug);
+        if !srx_policy::is_safe_vault_rel_path(&rel_path) {
+            return Err(DaemonError::BadRequest("unsafe whiteboard path".to_owned()));
+        }
+        let shape_count = Self::validate_and_count_sidecar_yaml(
+            &req.yaml_body,
+            MAX_BOARD_BYTES,
+            MAX_BOARD_SHAPES,
+            "whiteboard",
+        )?;
+        let confined = Self::open_confined_vault(&req.vault_root)?;
+        let (_, actual_hash, _) = Self::read_confined_sidecar(
+            &confined,
+            &req.vault_root,
+            &rel_path,
+            MAX_BOARD_BYTES as u64,
+        )?;
+        if actual_hash != req.expected_blake3 {
+            return Ok(srx_proto::WhiteboardPatchResp {
+                rel_path,
+                new_blake3: actual_hash,
+                conflict: true,
+                secret_blocked: false,
+                shape_count: 0,
+            });
+        }
+        if matches!(
+            LinearSecretMatcher::default().scan(req.yaml_body.as_bytes()),
+            ScrubStatus::SecretFound { .. }
+        ) {
+            return Ok(srx_proto::WhiteboardPatchResp {
+                rel_path,
+                new_blake3: actual_hash,
+                conflict: false,
+                secret_blocked: true,
+                shape_count: 0,
+            });
+        }
+        NativeFs
+            .write_atomic_under(&confined, &rel_path, req.yaml_body.as_bytes())
+            .map_err(|e| DaemonError::Io(e.to_string()))?;
+        let new_blake3 = *blake3::hash(req.yaml_body.as_bytes()).as_bytes();
+        Ok(srx_proto::WhiteboardPatchResp {
+            rel_path,
+            new_blake3,
+            conflict: false,
+            secret_blocked: false,
+            shape_count,
+        })
+    }
+
+    /// Reads sidecar `assets/<stem>.pdf.annot.yaml` without modifying the source PDF (`0x081E`).
+    pub fn handle_pdf_annotation_list(
+        &self,
+        req: srx_proto::PdfAnnotationListReq,
+    ) -> Result<srx_proto::PdfAnnotationListResp, DaemonError> {
+        const MAX_ANNOT_BYTES: u64 = 1024 * 1024;
+        Self::validate_vault_sidecar_slug(&req.pdf_stem, "pdf stem")?;
+        let rel_path = format!("assets/{}.pdf.annot.yaml", req.pdf_stem);
+        if !srx_policy::is_safe_vault_rel_path(&rel_path) {
+            return Err(DaemonError::BadRequest(
+                "unsafe pdf annotation path".to_owned(),
+            ));
+        }
+        let confined = Self::open_confined_vault(&req.vault_root)?;
+        let (raw, hash, exists) =
+            Self::read_confined_sidecar(&confined, &req.vault_root, &rel_path, MAX_ANNOT_BYTES)?;
+        let yaml_body = String::from_utf8(raw)
+            .map_err(|_| DaemonError::BadRequest("pdf annotation YAML must be UTF-8".to_owned()))?;
+        Ok(srx_proto::PdfAnnotationListResp {
+            rel_path,
+            blake3: hash,
+            yaml_body,
+            exists,
+        })
+    }
+
+    /// Writes sidecar `assets/<stem>.pdf.annot.yaml` via CAS + secret scan; PDF stays untouched (`0x081F`).
+    pub fn handle_pdf_annotation_upsert(
+        &self,
+        req: srx_proto::PdfAnnotationUpsertReq,
+    ) -> Result<srx_proto::PdfAnnotationUpsertResp, DaemonError> {
+        const MAX_ANNOT_BYTES: usize = 1024 * 1024;
+        const MAX_ANNOT_ITEMS: usize = 1_000;
+        Self::validate_vault_sidecar_slug(&req.pdf_stem, "pdf stem")?;
+        let rel_path = format!("assets/{}.pdf.annot.yaml", req.pdf_stem);
+        if !srx_policy::is_safe_vault_rel_path(&rel_path) {
+            return Err(DaemonError::BadRequest(
+                "unsafe pdf annotation path".to_owned(),
+            ));
+        }
+        let annotation_count = Self::validate_and_count_sidecar_yaml(
+            &req.yaml_body,
+            MAX_ANNOT_BYTES,
+            MAX_ANNOT_ITEMS,
+            "pdf annotation sidecar",
+        )?;
+        let confined = Self::open_confined_vault(&req.vault_root)?;
+        let (_, actual_hash, _) = Self::read_confined_sidecar(
+            &confined,
+            &req.vault_root,
+            &rel_path,
+            MAX_ANNOT_BYTES as u64,
+        )?;
+        if actual_hash != req.expected_blake3 {
+            return Ok(srx_proto::PdfAnnotationUpsertResp {
+                rel_path,
+                new_blake3: actual_hash,
+                conflict: true,
+                secret_blocked: false,
+                annotation_count: 0,
+            });
+        }
+        if matches!(
+            LinearSecretMatcher::default().scan(req.yaml_body.as_bytes()),
+            ScrubStatus::SecretFound { .. }
+        ) {
+            return Ok(srx_proto::PdfAnnotationUpsertResp {
+                rel_path,
+                new_blake3: actual_hash,
+                conflict: false,
+                secret_blocked: true,
+                annotation_count: 0,
+            });
+        }
+        NativeFs
+            .write_atomic_under(&confined, &rel_path, req.yaml_body.as_bytes())
+            .map_err(|e| DaemonError::Io(e.to_string()))?;
+        let new_blake3 = *blake3::hash(req.yaml_body.as_bytes()).as_bytes();
+        Ok(srx_proto::PdfAnnotationUpsertResp {
+            rel_path,
+            new_blake3,
+            conflict: false,
+            secret_blocked: false,
+            annotation_count,
         })
     }
 
@@ -10751,6 +11090,124 @@ mod editor_broker_tests {
                 .unwrap_or_else(|e| panic!("lock: {e}"))
                 .is_active()
         );
+
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn handle_whiteboard_and_pdf_annotation_enforce_cas_secrets_caps_and_pdf_immutability() {
+        let root = std::env::temp_dir().join(format!(
+            "srxd-sidecar-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let state = root.join("state");
+        let vault = root.join("vault");
+        let assets = vault.join("assets");
+        std::fs::create_dir_all(&assets).unwrap_or_else(|e| panic!("mkdir assets: {e}"));
+        let pdf_bytes = b"%PDF-1.7 immutable test bytes\n";
+        let pdf_path = assets.join("paper.pdf");
+        std::fs::write(&pdf_path, pdf_bytes).unwrap_or_else(|e| panic!("write pdf: {e}"));
+        let orig_pdf_hash = *blake3::hash(pdf_bytes).as_bytes();
+
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(state, vault.clone()))
+            .unwrap_or_else(|e| panic!("open daemon: {e}"));
+        let vault_str = vault.to_string_lossy().into_owned();
+        let empty_hash = *blake3::hash(b"").as_bytes();
+
+        // Missing whiteboard returns exists=false and empty digest.
+        let loaded = rt
+            .handle_whiteboard_load(srx_proto::WhiteboardLoadReq {
+                vault_root: vault_str.clone(),
+                slug: "arch".to_owned(),
+            })
+            .unwrap_or_else(|e| panic!("load missing wb: {e}"));
+        assert!(!loaded.exists);
+        assert_eq!(loaded.blake3, empty_hash);
+
+        let board_yaml = "version: 1\ntitle: \"Arch\"\nshapes:\n  - id: \"s1\"\n    kind: rect\n";
+        let patched = rt
+            .handle_whiteboard_patch(srx_proto::WhiteboardPatchReq {
+                vault_root: vault_str.clone(),
+                slug: "arch".to_owned(),
+                expected_blake3: empty_hash,
+                yaml_body: board_yaml.to_owned(),
+            })
+            .unwrap_or_else(|e| panic!("patch wb: {e}"));
+        assert!(!patched.conflict);
+        assert!(!patched.secret_blocked);
+        assert_eq!(patched.shape_count, 1);
+
+        // Stale CAS conflicts without overwriting.
+        let conflict = rt
+            .handle_whiteboard_patch(srx_proto::WhiteboardPatchReq {
+                vault_root: vault_str.clone(),
+                slug: "arch".to_owned(),
+                expected_blake3: empty_hash,
+                yaml_body: "version: 1\ntitle: \"Stale\"\nshapes: []\n".to_owned(),
+            })
+            .unwrap_or_else(|e| panic!("conflict wb: {e}"));
+        assert!(conflict.conflict);
+        assert_eq!(conflict.new_blake3, patched.new_blake3);
+
+        // Secret inside board YAML is blocked cleanly.
+        let secret = rt
+            .handle_whiteboard_patch(srx_proto::WhiteboardPatchReq {
+                vault_root: vault_str.clone(),
+                slug: "arch".to_owned(),
+                expected_blake3: patched.new_blake3,
+                yaml_body: "version: 1\ntitle: \"token ghp_1234567890abcdef1234567890abcdef1234\"\nshapes: []\n".to_owned(),
+            })
+            .unwrap_or_else(|e| panic!("secret wb: {e}"));
+        assert!(secret.secret_blocked);
+
+        // PDF annotation sidecar upsert succeeds while source PDF bytes remain immutable.
+        let annot_yaml = "version: 1\npdf_stem: \"paper\"\nannotations:\n  - id: \"a1\"\n    page: 1\n    kind: highlight\n";
+        let pdf_up = rt
+            .handle_pdf_annotation_upsert(srx_proto::PdfAnnotationUpsertReq {
+                vault_root: vault_str.clone(),
+                pdf_stem: "paper".to_owned(),
+                expected_blake3: empty_hash,
+                yaml_body: annot_yaml.to_owned(),
+            })
+            .unwrap_or_else(|e| panic!("pdf upsert: {e}"));
+        assert!(!pdf_up.conflict);
+        assert!(!pdf_up.secret_blocked);
+        assert_eq!(pdf_up.annotation_count, 1);
+
+        let pdf_list = rt
+            .handle_pdf_annotation_list(srx_proto::PdfAnnotationListReq {
+                vault_root: vault_str.clone(),
+                pdf_stem: "paper".to_owned(),
+            })
+            .unwrap_or_else(|e| panic!("pdf list: {e}"));
+        assert!(pdf_list.exists);
+        assert_eq!(pdf_list.blake3, pdf_up.new_blake3);
+
+        let after_pdf = std::fs::read(&pdf_path).unwrap_or_else(|e| panic!("read pdf: {e}"));
+        assert_eq!(*blake3::hash(&after_pdf).as_bytes(), orig_pdf_hash);
+
+        // Traversal, SVG, and oversized payloads are rejected.
+        assert!(matches!(
+            rt.handle_whiteboard_load(srx_proto::WhiteboardLoadReq {
+                vault_root: vault_str.clone(),
+                slug: "../escape".to_owned(),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
+        assert!(matches!(
+            rt.handle_whiteboard_patch(srx_proto::WhiteboardPatchReq {
+                vault_root: vault_str,
+                slug: "evil".to_owned(),
+                expected_blake3: empty_hash,
+                yaml_body: "version: 1\ntitle: \"<svg/>\"\nshapes: []\n".to_owned(),
+            }),
+            Err(DaemonError::BadRequest(_))
+        ));
 
         drop(rt);
         let _ = std::fs::remove_dir_all(&root);

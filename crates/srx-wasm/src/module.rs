@@ -259,6 +259,12 @@ pub fn map_import_to_capability(module: &str, name: &str) -> Result<WitCapabilit
             tool_name: tool.to_owned(),
         }),
         ("sharbh:core/event-stream@2.0.0", "emit-event") => Ok(WitCapability::EventEmit),
+        ("sharbh:core/outliner-host@2.0.0", "get-page" | "run-query" | "propose-patch") => {
+            Ok(WitCapability::Custom(
+                WitInterfaceId::parse("sharbh:core/outliner-host@2.0.0")
+                    .map_err(|e| WasmError::InvalidModule(e.to_string()))?,
+            ))
+        }
         ("wasi:clocks/monotonic-clock@0.3.0", "now") => Ok(WitCapability::ClockRead),
         (mod_name, _) => {
             if let Ok(id) = WitInterfaceId::parse(mod_name) {
@@ -1326,6 +1332,51 @@ pub mod asm_fixture {
     }
 }
 
+/// Mediated patch proposal emitted by a `WASI 0.3` `outliner-extension` plugin (`FF-236`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutlinerPatchProposal {
+    pub rel_path: String,
+    pub expected_blake3: [u8; 32],
+    pub actual_blake3: [u8; 32],
+    pub patch_bytes: Vec<u8>,
+    pub policy_verdict: srx_wit::WitPolicyGateVerdict,
+}
+
+/// Validates an `outliner-extension` patch proposal before any host write occurs (`FF-236`).
+///
+/// Fails closed unless `policy_verdict` is `Permit`, `rel_path` passes
+/// `srx_policy::is_safe_vault_rel_path`, `expected_blake3` matches `actual_blake3`, and
+/// `LinearSecretMatcher` reports zero secrets inside `patch_bytes`.
+pub fn mediate_outliner_plugin_patch(proposal: &OutlinerPatchProposal) -> Result<(), WasmError> {
+    if proposal.policy_verdict != srx_wit::WitPolicyGateVerdict::Permit {
+        return Err(WasmError::UndeclaredCapability(format!(
+            "outliner plugin patch denied by policy-gate: {:?}",
+            proposal.policy_verdict
+        )));
+    }
+    if !srx_policy::is_safe_vault_rel_path(&proposal.rel_path) {
+        return Err(WasmError::InvalidModule(format!(
+            "unsafe outliner plugin target path '{}'",
+            proposal.rel_path
+        )));
+    }
+    if proposal.expected_blake3 != proposal.actual_blake3 {
+        return Err(WasmError::InvalidModule(
+            "outliner plugin patch CAS conflict: expected_blake3 mismatch".to_owned(),
+        ));
+    }
+    use srx_policy::SecretMatcher;
+    if matches!(
+        srx_policy::LinearSecretMatcher::default().scan(&proposal.patch_bytes),
+        srx_policy::ScrubStatus::SecretFound { .. }
+    ) {
+        return Err(WasmError::InvalidModule(
+            "outliner plugin patch blocked: secret detected".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1384,7 +1435,44 @@ mod tests {
             map_import_to_capability("sharbh:core/ui-slot-host@2.0.0", "patch-slot")?,
             WitCapability::Custom(id) if id.as_str() == "sharbh:core/ui-slot-host@2.0.0"
         ));
+        for op in ["get-page", "run-query", "propose-patch"] {
+            assert!(matches!(
+                map_import_to_capability("sharbh:core/outliner-host@2.0.0", op)?,
+                WitCapability::Custom(id) if id.as_str() == "sharbh:core/outliner-host@2.0.0"
+            ));
+        }
         Ok(())
+    }
+
+    #[test]
+    fn mediate_outliner_plugin_patch_fails_closed_on_policy_path_cas_and_secret() {
+        let base = OutlinerPatchProposal {
+            rel_path: "pages/notes.md".to_owned(),
+            expected_blake3: [3u8; 32],
+            actual_blake3: [3u8; 32],
+            patch_bytes: b"- Safe update\n".to_vec(),
+            policy_verdict: srx_wit::WitPolicyGateVerdict::Permit,
+        };
+        assert!(mediate_outliner_plugin_patch(&base).is_ok());
+
+        let mut denied = base.clone();
+        denied.policy_verdict = srx_wit::WitPolicyGateVerdict::RequireApproval;
+        assert!(matches!(
+            mediate_outliner_plugin_patch(&denied),
+            Err(WasmError::UndeclaredCapability(_))
+        ));
+
+        let mut bad_path = base.clone();
+        bad_path.rel_path = "../escape.md".to_owned();
+        assert!(mediate_outliner_plugin_patch(&bad_path).is_err());
+
+        let mut stale_cas = base.clone();
+        stale_cas.expected_blake3 = [4u8; 32];
+        assert!(mediate_outliner_plugin_patch(&stale_cas).is_err());
+
+        let mut secret = base;
+        secret.patch_bytes = b"OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz123456\n".to_vec();
+        assert!(mediate_outliner_plugin_patch(&secret).is_err());
     }
 
     #[test]

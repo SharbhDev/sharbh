@@ -59,7 +59,8 @@ pub use engine::{
     verify_declassification_receipt, verify_session_tier_override,
 };
 pub use gate::{
-    AgentPolicyGate, AgentToolPolicyInput, PTC_READ_ONLY_TOOLS, classify_agent_tool,
+    AgentPolicyGate, AgentToolPolicyInput, LiveEmbedKind, LiveEmbedRequest, LiveEmbedVerdict,
+    MAX_ACTIVE_LIVE_EMBEDS, PTC_READ_ONLY_TOOLS, classify_agent_tool, evaluate_live_embed_policy,
     is_ptc_readonly_tool,
 };
 pub use gateway::{

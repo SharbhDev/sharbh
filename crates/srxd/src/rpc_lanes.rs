@@ -221,6 +221,10 @@ mod tests {
             (CMD_SRS_RECORD_REVIEW, Lane::Index),
             (CMD_GRAPH_FORCE_LAYOUT, Lane::Index),
             (srx_proto::CMD_OUTLINER_PATCH_FILE, Lane::Serial),
+            (srx_proto::CMD_WHITEBOARD_LOAD, Lane::Serial),
+            (srx_proto::CMD_WHITEBOARD_PATCH, Lane::Serial),
+            (srx_proto::CMD_PDF_ANNOTATION_LIST, Lane::Serial),
+            (srx_proto::CMD_PDF_ANNOTATION_UPSERT, Lane::Serial),
             (srx_proto::CMD_WORKTREE_CREATE, Lane::Serial),
         ];
 

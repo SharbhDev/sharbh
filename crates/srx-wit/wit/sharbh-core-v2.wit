@@ -34,6 +34,12 @@ interface event-stream {
     emit-event: func(topic: string, payload-json: string) -> result<_, string>;
 }
 
+interface outliner-host {
+    get-page: func(slug: string) -> result<string, string>;
+    run-query: func(query-expr: string, limit: u32) -> result<string, string>;
+    propose-patch: func(rel-path: string, expected-blake3: list<u8>, patch-json: string) -> result<string, string>;
+}
+
 interface codemode {
     record step-outcome {
         step-id: string,
@@ -69,4 +75,12 @@ world codemode-runner {
     import policy-gate;
     import tool-host;
     export codemode;
+}
+
+world outliner-extension {
+    import cas-store;
+    import policy-gate;
+    import outliner-host;
+    import event-stream;
+    export on-outliner-command: func(command: string, payload-json: string) -> result<string, string>;
 }

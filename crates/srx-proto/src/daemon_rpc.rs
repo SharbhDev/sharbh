@@ -1138,6 +1138,84 @@ pub struct GraphForceLayoutResp {
     pub edges: Vec<GraphLayoutEdge>,
 }
 
+/// Request sent to `CMD_WHITEBOARD_LOAD` (`0x081C`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhiteboardLoadReq {
+    pub vault_root: String,
+    pub slug: String,
+}
+
+/// Response returned by `CMD_WHITEBOARD_LOAD` (`0x081C`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhiteboardLoadResp {
+    pub rel_path: String,
+    pub blake3: [u8; 32],
+    pub yaml_body: String,
+    pub exists: bool,
+}
+
+/// Request sent to `CMD_WHITEBOARD_PATCH` (`0x081D`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhiteboardPatchReq {
+    pub vault_root: String,
+    pub slug: String,
+    pub expected_blake3: [u8; 32],
+    pub yaml_body: String,
+}
+
+/// Response returned by `CMD_WHITEBOARD_PATCH` (`0x081D`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhiteboardPatchResp {
+    pub rel_path: String,
+    pub new_blake3: [u8; 32],
+    pub conflict: bool,
+    pub secret_blocked: bool,
+    pub shape_count: u32,
+}
+
+/// Request sent to `CMD_PDF_ANNOTATION_LIST` (`0x081E`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PdfAnnotationListReq {
+    pub vault_root: String,
+    pub pdf_stem: String,
+}
+
+/// Response returned by `CMD_PDF_ANNOTATION_LIST` (`0x081E`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PdfAnnotationListResp {
+    pub rel_path: String,
+    pub blake3: [u8; 32],
+    pub yaml_body: String,
+    pub exists: bool,
+}
+
+/// Request sent to `CMD_PDF_ANNOTATION_UPSERT` (`0x081F`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PdfAnnotationUpsertReq {
+    pub vault_root: String,
+    pub pdf_stem: String,
+    pub expected_blake3: [u8; 32],
+    pub yaml_body: String,
+}
+
+/// Response returned by `CMD_PDF_ANNOTATION_UPSERT` (`0x081F`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PdfAnnotationUpsertResp {
+    pub rel_path: String,
+    pub new_blake3: [u8; 32],
+    pub conflict: bool,
+    pub secret_blocked: bool,
+    pub annotation_count: u32,
+}
+
 /// One node in a 1–2 hop neighbor explorer tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -4985,6 +5063,65 @@ mod collab_live_v1_tests {
                 r#"{"vault_root":"/v","max_nodes":10,"max_edges":20,"iterations":5,"extra":1}"#
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn whiteboard_and_pdf_annotation_dtos_roundtrip_and_deny_unknown_fields() {
+        let wb_req = WhiteboardLoadReq {
+            vault_root: String::from("/vault"),
+            slug: String::from("arch"),
+        };
+        let wb_json = serde_json::to_string(&wb_req).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<WhiteboardLoadReq>(&wb_json).ok(),
+            Some(wb_req)
+        );
+        assert!(
+            serde_json::from_str::<WhiteboardPatchReq>(
+                r#"{"vault_root":"/v","slug":"a","expected_blake3":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"yaml_body":"version: 1\n","extra":1}"#
+            )
+            .is_err()
+        );
+        let wb_resp = WhiteboardPatchResp {
+            rel_path: String::from("whiteboards/arch.srx-board.yaml"),
+            new_blake3: [7u8; 32],
+            conflict: false,
+            secret_blocked: false,
+            shape_count: 3,
+        };
+        let wb_resp_json = serde_json::to_string(&wb_resp).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<WhiteboardPatchResp>(&wb_resp_json).ok(),
+            Some(wb_resp)
+        );
+
+        let pdf_req = PdfAnnotationListReq {
+            vault_root: String::from("/vault"),
+            pdf_stem: String::from("paper-2026"),
+        };
+        let pdf_json = serde_json::to_string(&pdf_req).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<PdfAnnotationListReq>(&pdf_json).ok(),
+            Some(pdf_req)
+        );
+        assert!(
+            serde_json::from_str::<PdfAnnotationUpsertReq>(
+                r#"{"vault_root":"/v","pdf_stem":"p","expected_blake3":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"yaml_body":"version: 1\n","extra":true}"#
+            )
+            .is_err()
+        );
+        let pdf_resp = PdfAnnotationUpsertResp {
+            rel_path: String::from("assets/paper-2026.pdf.annot.yaml"),
+            new_blake3: [9u8; 32],
+            conflict: false,
+            secret_blocked: false,
+            annotation_count: 2,
+        };
+        let pdf_resp_json = serde_json::to_string(&pdf_resp).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<PdfAnnotationUpsertResp>(&pdf_resp_json).ok(),
+            Some(pdf_resp)
         );
     }
 }

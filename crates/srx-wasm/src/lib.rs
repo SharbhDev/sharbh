@@ -56,8 +56,9 @@ pub use codemode::{
 pub use error::WasmError;
 pub use module::{
     FuncType, MAX_WASM_BLOCK_DEPTH, MAX_WASM_CALL_DEPTH, MAX_WASM_VALUE_STACK, NullHostDispatcher,
-    ParsedWasmModule, WASM_MAGIC, WASM_PAGE_BYTES, WasmExecResult, WasmHostDispatcher, WasmImport,
-    asm_fixture, map_import_to_capability,
+    OutlinerPatchProposal, ParsedWasmModule, WASM_MAGIC, WASM_PAGE_BYTES, WasmExecResult,
+    WasmHostDispatcher, WasmImport, asm_fixture, map_import_to_capability,
+    mediate_outliner_plugin_patch,
 };
 pub use ptc::PtcVmRunner;
 pub use ptc::ir::{PtcEffectHost, PtcHostError};

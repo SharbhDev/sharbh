@@ -38,6 +38,7 @@ pub mod tv;
 pub mod types;
 #[cfg(feature = "editor")]
 pub mod vscode_import;
+pub mod whiteboard;
 pub mod widgets;
 #[cfg(feature = "editor")]
 pub mod workbench;
@@ -230,6 +231,12 @@ pub use vscode_import::{
     MAX_IMPORTED_THEME_COLORS, MAX_VSCODE_IMPORT_BYTES, SettingSchemaItem, SettingScope,
     SettingValue, SettingsSearchModel, import_vscode_keybindings_jsonc,
     import_vscode_settings_jsonc, import_vscode_theme_jsonc,
+};
+pub use whiteboard::{
+    MAX_PDF_ANNOT_BYTES, MAX_PDF_ANNOTATIONS, MAX_WHITEBOARD_BYTES, MAX_WHITEBOARD_SHAPES,
+    PdfAnnotKind, PdfAnnotation, PdfAnnotationSidecar, WhiteboardDocument, WhiteboardShape,
+    WhiteboardShapeKind, import_logseq_edn_whiteboard, parse_pdf_annot_yaml, parse_whiteboard_yaml,
+    pdf_annot_rel_path, render_pdf_annot_yaml, render_whiteboard_yaml, whiteboard_rel_path,
 };
 pub use widgets::{
     MAX_TREE_INDENT_DEPTH, MAX_TREE_NODES, ModalLayoutModel, ModalRect, TextInputModel,
