@@ -55,6 +55,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_CLI_FILES: usize = 256;
 const MAX_CLI_FILE_BYTES: u64 = 256 * 1024;
+const MAX_SCAN_ALLOW_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CLI_DEPTH: usize = 8;
 const MAX_CLI_VISITED_ENTRIES: usize = 16_384;
 const MAX_CLI_SPDX: usize = 512;
@@ -3734,8 +3735,13 @@ fn run_cli_scan_allow(args: &[String]) -> Result<ExitCode, String> {
         i += 1;
     }
     let root_dir = root.ok_or_else(|| "missing required --root <path>".to_owned())?;
+    let crates_dir = root_dir.join("crates");
+    let scan_dir = match fs::symlink_metadata(&crates_dir) {
+        Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => crates_dir,
+        _ => root_dir.clone(),
+    };
     let mut files = Vec::new();
-    collect_rs_files_under(&root_dir, &mut files)?;
+    collect_rs_files_under(&scan_dir, &mut files)?;
     let mut violations = Vec::new();
     for path in files {
         let rel = path
@@ -3743,7 +3749,7 @@ fn run_cli_scan_allow(args: &[String]) -> Result<ExitCode, String> {
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        let text = read_regular_text_bounded(&path, &rel, MAX_CLI_FILE_BYTES)?;
+        let text = read_regular_text_bounded(&path, &rel, MAX_SCAN_ALLOW_FILE_BYTES)?;
         for (line_no, attr) in scan_disallowed_method_allows(&rel, &text) {
             violations.push(serde_json::json!({
                 "path": rel,
@@ -3829,6 +3835,12 @@ fn collect_rs_files_under_depth(
             continue;
         }
         if meta.file_type().is_dir() {
+            if matches!(
+                path.file_name().and_then(|n| n.to_str()),
+                Some("target" | ".git" | "vendor" | "node_modules")
+            ) {
+                continue;
+            }
             collect_rs_files_under_depth(&path, depth + 1, out)?;
         } else if meta.file_type().is_file()
             && path.extension().and_then(|s| s.to_str()) == Some("rs")
@@ -4110,6 +4122,38 @@ mod batch_af_tests {
         fs::create_dir_all(&deep).unwrap_or_else(|e| panic!("mkdir deep: {e}"));
         let mut deep_out = Vec::new();
         assert!(collect_rs_files_under(&dir.join("deep"), &mut deep_out).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_allow_skips_build_dirs_and_reads_large_rs_files() {
+        let dir = temp_dir("scan-allow-large");
+        let crates_src = dir.join("crates/demo/src");
+        fs::create_dir_all(&crates_src).unwrap_or_else(|e| panic!("mkdir crates_src: {e}"));
+        let target_dir = dir.join("crates/demo/target");
+        let git_dir = dir.join("crates/demo/.git");
+        fs::create_dir_all(&target_dir).unwrap_or_else(|e| panic!("mkdir target: {e}"));
+        fs::create_dir_all(&git_dir).unwrap_or_else(|e| panic!("mkdir .git: {e}"));
+        fs::write(target_dir.join("gen.rs"), b"pub fn gen() {}\n")
+            .unwrap_or_else(|e| panic!("write target: {e}"));
+        fs::write(git_dir.join("hook.rs"), b"pub fn hook() {}\n")
+            .unwrap_or_else(|e| panic!("write git: {e}"));
+
+        let mut large_body = String::from("pub fn pad() {}\n").repeat(20_000);
+        large_body.push_str("#[allow(clippy::disallowed_methods)]\npub fn bad() {}\n");
+        assert!(large_body.len() > 256 * 1024);
+        let large_rs = crates_src.join("big.rs");
+        fs::write(&large_rs, large_body.as_bytes()).unwrap_or_else(|e| panic!("write big: {e}"));
+
+        let mut found = Vec::new();
+        collect_rs_files_under(&dir.join("crates"), &mut found)
+            .unwrap_or_else(|e| panic!("collect_rs_files_under: {e}"));
+        assert_eq!(found, vec![large_rs]);
+
+        let code = run_cli_scan_allow(&["--root".to_owned(), dir.display().to_string()])
+            .unwrap_or_else(|e| panic!("run_cli_scan_allow: {e}"));
+        assert_eq!(code, ExitCode::from(2));
 
         let _ = fs::remove_dir_all(&dir);
     }

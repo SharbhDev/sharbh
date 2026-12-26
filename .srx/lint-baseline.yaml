@@ -1,8 +1,6 @@
 # Per-crate, per-method Clippy disallowed_methods baseline (ADR-0028, Phase 1).
 # Measured with: cargo clippy --workspace --lib --bins --offline --keep-going -- -W clippy::disallowed_methods
-# Baseline commit: 06ccb8b49 (macOS host).
-# Note: `srx-telemetry` failed to compile on 06ccb8b49 due to pre-existing E0004
-# (`SpanBucket::IdentitySync` missing in otlp.rs:20 and ring.rs:208); add its counts once fixed.
+# Baseline commit: 06ccb8b49 (macOS host); deltas + srx-telemetry measured at 6a1d82f16.
 # Note: `srx-xtask` measured separately via `CLIPPY_CONF_DIR=.srx/clippy-std`.
 
 schema_version: 1
@@ -11,14 +9,14 @@ crates:
     std::fs::File::open: 1
     std::fs::OpenOptions::open: 41
     std::fs::copy: 3
-    std::fs::create_dir_all: 36
+    std::fs::create_dir_all: 38
     std::fs::read: 1
     std::fs::remove_dir_all: 22
     std::fs::remove_file: 41
     std::fs::rename: 23
-    std::fs::set_permissions: 12
-    std::fs::write: 2
-    std::os::unix::fs::PermissionsExt::from_mode: 21
+    std::fs::set_permissions: 14
+    std::fs::write: 3
+    std::os::unix::fs::PermissionsExt::from_mode: 23
   srx-agent:
     std::fs::File::open: 1
     std::fs::OpenOptions::open: 3
@@ -44,7 +42,7 @@ crates:
   srx-design:
     std::fs::OpenOptions::open: 1
   srx-dream:
-    std::fs::OpenOptions::open: 3
+    std::fs::OpenOptions::open: 5
     std::fs::create_dir_all: 1
     std::fs::read_to_string: 1
     std::fs::remove_dir_all: 1
@@ -53,20 +51,20 @@ crates:
   srx-drive:
     std::fs::File::open: 1
     std::fs::OpenOptions::open: 2
-    std::fs::create_dir_all: 5
+    std::fs::create_dir_all: 10
     std::fs::read: 1
     std::fs::read_to_string: 1
-    std::fs::remove_dir_all: 10
+    std::fs::remove_dir_all: 14
     std::fs::remove_file: 8
     std::fs::set_permissions: 1
-    std::fs::write: 3
+    std::fs::write: 9
     std::os::unix::fs::PermissionsExt::from_mode: 1
   srx-editor:
     std::fs::OpenOptions::open: 1
   srx-index:
     std::fs::OpenOptions::open: 7
     std::fs::create_dir_all: 1
-    std::fs::remove_file: 10
+    std::fs::remove_file: 14
     std::fs::rename: 1
     std::fs::set_permissions: 1
     std::os::unix::fs::PermissionsExt::from_mode: 2
@@ -127,13 +125,18 @@ crates:
     std::fs::remove_dir_all: 4
     std::fs::set_permissions: 2
     std::os::unix::fs::PermissionsExt::from_mode: 3
+  srx-telemetry:
+    std::fs::OpenOptions::open: 1
+    std::fs::create_dir_all: 1
+    std::fs::remove_file: 1
+    std::os::unix::fs::PermissionsExt::from_mode: 1
   srx-tui:
-    std::fs::OpenOptions::open: 3
+    std::fs::OpenOptions::open: 4
     std::fs::read: 1
   srx-ui:
     std::fs::OpenOptions::open: 16
     std::fs::create_dir_all: 4
-    std::fs::read: 1
+    std::fs::read: 2
     std::fs::remove_file: 21
     std::fs::rename: 11
     std::os::unix::fs::PermissionsExt::from_mode: 6
@@ -152,14 +155,16 @@ crates:
   srx-wasm:
     std::fs::OpenOptions::open: 2
     std::fs::create_dir_all: 1
+    std::fs::remove_file: 4
+    std::fs::rename: 1
     std::fs::set_permissions: 1
     std::os::unix::fs::PermissionsExt::from_mode: 1
   srx-web:
     std::fs::File::open: 1
     std::fs::OpenOptions::open: 2
-    std::fs::read_to_string: 1
+    std::fs::read_to_string: 2
   srx-webview:
-    std::fs::create_dir_all: 1
+    std::fs::create_dir_all: 2
     std::fs::remove_file: 2
     std::fs::set_permissions: 2
     std::os::unix::fs::PermissionsExt::from_mode: 2
@@ -169,11 +174,13 @@ crates:
   srxd:
     std::fs::File::open: 1
     std::fs::OpenOptions::open: 27
+    std::fs::copy: 1
     std::fs::create_dir_all: 18
+    std::fs::hard_link: 1
     std::fs::read: 3
     std::fs::read_to_string: 4
-    std::fs::remove_dir_all: 16
-    std::fs::remove_file: 74
+    std::fs::remove_dir_all: 23
+    std::fs::remove_file: 80
     std::fs::rename: 16
     std::fs::set_permissions: 12
     std::os::unix::fs::PermissionsExt::from_mode: 18

@@ -904,12 +904,24 @@ pub fn run_cli(repo_root: &Path, args: &[String]) -> Result<u8, String> {
             let base_ref = base.ok_or_else(|| "Missing required --base <sha>.".to_owned())?;
             verify_range(repo_root, &base_ref, offline)
         }
+        Some("clippy-ratchet") => {
+            let mut offline = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--offline" => offline = true,
+                    other => return Err(format!("Unknown tdd clippy-ratchet argument '{other}'.")),
+                }
+            }
+            crate::ratchet::run_clippy_ratchet(repo_root, offline)
+        }
         Some("-h" | "--help" | "help") | None => {
-            println!("Usage: cargo xtask tdd verify-range --base <sha> [--offline]");
+            println!(
+                "Usage: cargo xtask tdd <verify-range --base <sha> [--offline] | clippy-ratchet [--offline]>"
+            );
             Ok(EXIT_PASS)
         }
         Some(other) => Err(format!(
-            "Unknown tdd subcommand '{other}'. Use verify-range."
+            "Unknown tdd subcommand '{other}'. Use verify-range or clippy-ratchet."
         )),
     }
 }
