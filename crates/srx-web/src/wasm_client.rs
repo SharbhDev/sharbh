@@ -169,6 +169,13 @@ impl GlyphGrid {
             let len = usize::from(copy_cols);
             next[dst_start..dst_start + len]
                 .clone_from_slice(&self.cells[src_start..src_start + len]);
+            // When the new right edge cuts a wide glyph, remove the glyph.
+            if copy_cols < self.cols
+                && let Some(last) = next.get_mut(dst_start + len - 1)
+                && srx_kit::text::char_display_width(last.ch) == 2
+            {
+                last.ch = ' ';
+            }
         }
         self.cols = new_cols;
         self.rows = new_rows;
@@ -188,7 +195,28 @@ impl GlyphGrid {
             if w == 0 {
                 continue;
             }
+            // The first cell can be the second cell of an old wide glyph. Remove that glyph,
+            // because it paints over the new cell. The next `set_cell` marks the row dirty.
+            if cur_col == col
+                && col > 0
+                && let Some(lead) = self
+                    .cells
+                    .get_mut(usize::from(row) * usize::from(self.cols) + usize::from(col - 1))
+                && srx_kit::text::char_display_width(lead.ch) == 2
+            {
+                lead.ch = ' ';
+            }
             if cur_col.saturating_add(w) > self.cols {
+                // A wide glyph does not fit in the last column. Clear that column, so no old
+                // glyph stays next to the new text.
+                self.set_cell(
+                    cur_col,
+                    row,
+                    GlyphCell {
+                        fg_rgba,
+                        ..GlyphCell::default()
+                    },
+                );
                 break;
             }
             let bg = GlyphCell::default().bg_rgba;
@@ -622,20 +650,13 @@ impl WebEditorIsland {
         if count > 0 {
             let ts = self.edit_ts_seq;
             self.edit_ts_seq = self.edit_ts_seq.saturating_add(1);
-            let after = self.session.cursors.clone();
+            // Undo history keeps `after`, so redo restores these mapped cursors.
+            let after =
+                map_cursors_through_edits(&self.session.buffer, &self.session.cursors, &edits);
             let _ = self
                 .session
                 .apply_edits("regex-replace-all", edits, after, ts, false)
                 .map_err(|e| FindError::InvalidRegex(e.to_string()))?;
-            let max_char = self.session.buffer.len_chars();
-            for sel in &mut self.session.cursors.selections {
-                if sel.anchor > max_char {
-                    sel.anchor = max_char;
-                }
-                if sel.head > max_char {
-                    sel.head = max_char;
-                }
-            }
             self.dirty = true;
         }
         Ok(count)
@@ -649,6 +670,66 @@ impl WebEditorIsland {
     ) -> CompoundGotoQuery {
         CompoundGotoQuery::parse(query, path_exists)
     }
+}
+
+/// Moves each cursor offset through a batch of edits on `buffer`. The edits must not overlap.
+///
+/// `buffer` holds the text before the edits. An offset at or before an edit start does not
+/// move. An offset inside the replaced range moves to the end of the replacement. An offset
+/// at or after the edit end moves by the length change. Each offset then clamps to the new
+/// text length, and [`MultiCursorState::normalize_with_cap`] merges duplicate cursors.
+fn map_cursors_through_edits(
+    buffer: &RopeBuffer,
+    cursors: &MultiCursorState,
+    edits: &[TextEdit],
+) -> MultiCursorState {
+    // Each span is (start, end, replacement length) in chars.
+    let mut spans: Vec<(u64, u64, u64)> = edits
+        .iter()
+        .map(|edit| {
+            let start = buffer.byte_to_char(edit.range.start).map_or(0, |c| c.0);
+            let end = buffer
+                .byte_to_char(edit.range.end)
+                .map_or(start, |c| c.0)
+                .max(start);
+            (start, end, edit.replacement.chars().count() as u64)
+        })
+        .collect();
+    spans.sort_unstable();
+    let new_len = spans
+        .iter()
+        .fold(buffer.len_chars().0, |len, &(start, end, repl)| {
+            len.saturating_sub(end - start).saturating_add(repl)
+        });
+    let map = |offset: CharOffset| -> CharOffset {
+        let mut delta: i128 = 0;
+        for &(start, end, repl) in &spans {
+            if offset.0 <= start {
+                break;
+            }
+            if offset.0 < end {
+                let moved = i128::from(start) + delta + i128::from(repl);
+                return CharOffset(u64::try_from(moved).unwrap_or(0).min(new_len));
+            }
+            delta += i128::from(repl) - i128::from(end - start);
+        }
+        let moved = i128::from(offset.0) + delta;
+        CharOffset(u64::try_from(moved).unwrap_or(0).min(new_len))
+    };
+    let mut after = MultiCursorState {
+        primary: cursors.primary,
+        selections: cursors
+            .selections
+            .iter()
+            .map(|sel| CursorSelection {
+                anchor: map(sel.anchor),
+                head: map(sel.head),
+                preferred_col: None,
+            })
+            .collect(),
+    };
+    after.normalize_with_cap(MAX_MULTI_CURSOR_LIMIT);
+    after
 }
 
 /// Headless `wasm32`-clean runtime coordinating responsive layout, `GlyphGrid`, WebGPU failover,
@@ -906,5 +987,173 @@ mod editor_island_tests {
             tv.set_morph_slider(false, 100, Some(FidelityProfile::Optical), 100),
             Err(SurfaceError::TvKioskReadOnly)
         );
+    }
+}
+
+#[cfg(test)]
+mod issue_1291_tests {
+    use super::*;
+
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+    fn cell_char(grid: &GlyphGrid, col: u16, row: u16) -> Option<char> {
+        let idx = usize::from(row) * usize::from(grid.cols()) + usize::from(col);
+        grid.cells.get(idx).map(|c| c.ch)
+    }
+
+    #[test]
+    fn wide_glyph_that_does_not_fit_clears_the_last_column() {
+        let mut grid = GlyphGrid::new(3, 1);
+        assert_eq!(grid.write_str_at(0, 0, "xyz", WHITE), 3);
+        assert_eq!(grid.write_str_at(0, 0, "ab中", WHITE), 2);
+        assert_eq!(cell_char(&grid, 2, 0), Some(' '));
+        assert_eq!(grid.render_dom_accessibility_lines(), vec!["ab".to_owned()]);
+    }
+
+    #[test]
+    fn write_over_second_cell_of_wide_glyph_removes_the_glyph() {
+        let mut grid = GlyphGrid::new(4, 1);
+        assert_eq!(grid.write_str_at(0, 0, "中x", WHITE), 3);
+        assert_eq!(grid.write_str_at(1, 0, "b", WHITE), 1);
+        assert_eq!(cell_char(&grid, 0, 0), Some(' '));
+        assert_eq!(cell_char(&grid, 1, 0), Some('b'));
+        assert_eq!(cell_char(&grid, 2, 0), Some('x'));
+
+        // A wide glyph at col 1 covers the second cell of the glyph at col 0 and the first
+        // cell of the glyph at col 2. No old glyph stays.
+        let mut grid = GlyphGrid::new(6, 1);
+        assert_eq!(grid.write_str_at(0, 0, "中中", WHITE), 4);
+        assert_eq!(grid.write_str_at(1, 0, "가", WHITE), 2);
+        assert_eq!(cell_char(&grid, 0, 0), Some(' '));
+        assert_eq!(cell_char(&grid, 1, 0), Some('가'));
+        assert_eq!(cell_char(&grid, 2, 0), Some(' '));
+        assert_eq!(cell_char(&grid, 3, 0), Some(' '));
+    }
+
+    #[test]
+    fn resize_removes_wide_glyph_cut_by_the_new_edge() {
+        let mut grid = GlyphGrid::new(6, 1);
+        assert_eq!(grid.write_str_at(0, 0, "ab中d", WHITE), 5);
+        grid.resize(3, 1);
+        assert_eq!(cell_char(&grid, 2, 0), Some(' '));
+        assert_eq!(grid.render_dom_accessibility_lines(), vec!["ab".to_owned()]);
+
+        // A wide glyph inside the new size stays.
+        let mut whole = GlyphGrid::new(6, 1);
+        assert_eq!(whole.write_str_at(0, 0, "a中", WHITE), 3);
+        whole.resize(3, 1);
+        assert_eq!(cell_char(&whole, 1, 0), Some('中'));
+    }
+
+    fn sel(anchor: u64, head: u64) -> CursorSelection {
+        CursorSelection {
+            anchor: CharOffset(anchor),
+            head: CharOffset(head),
+            preferred_col: None,
+        }
+    }
+
+    fn set_cursors(island: &mut WebEditorIsland, selections: Vec<CursorSelection>) {
+        island.session.cursors = MultiCursorState {
+            primary: 0,
+            selections,
+        };
+    }
+
+    fn anchors_and_heads(island: &WebEditorIsland) -> Vec<(u64, u64)> {
+        island
+            .session
+            .cursors
+            .selections
+            .iter()
+            .map(|s| (s.anchor.0, s.head.0))
+            .collect()
+    }
+
+    fn replace_all(island: &mut WebEditorIsland, pattern: &str, replacement: &str) -> usize {
+        match island.replace_regex_all(pattern, replacement, true) {
+            Ok(n) => n,
+            Err(err) => panic!("regex replace failed: {err}"),
+        }
+    }
+
+    #[test]
+    fn replace_regex_all_moves_cursor_after_an_earlier_edit() {
+        let mut island = WebEditorIsland::open_text("notes.txt", "aaaa bbbb");
+        set_cursors(&mut island, vec![sel(7, 7)]);
+        assert_eq!(replace_all(&mut island, "a+", ""), 1);
+        assert_eq!(island.text(), " bbbb");
+        assert_eq!(anchors_and_heads(&island), vec![(3, 3)]);
+    }
+
+    #[test]
+    fn replace_regex_all_keeps_carets_on_the_same_text() {
+        // Caret 2 is at the match start. Caret 7 is before "y".
+        let mut island = WebEditorIsland::open_text("notes.txt", "x aaaa y");
+        set_cursors(&mut island, vec![sel(2, 2), sel(7, 7)]);
+        assert_eq!(replace_all(&mut island, "a+", "QQ"), 1);
+        assert_eq!(island.text(), "x QQ y");
+        assert_eq!(anchors_and_heads(&island), vec![(2, 2), (5, 5)]);
+    }
+
+    #[test]
+    fn replace_regex_all_moves_selection_ends_and_inside_offsets() {
+        // The selection `5..9` covers "bbbb". After "a+" -> "" it is `1..5`.
+        let mut island = WebEditorIsland::open_text("notes.txt", "aaaa bbbb");
+        set_cursors(&mut island, vec![sel(5, 9)]);
+        assert_eq!(replace_all(&mut island, "a+", ""), 1);
+        assert_eq!(anchors_and_heads(&island), vec![(1, 5)]);
+
+        // A caret inside a match moves to the end of its replacement. A caret before the
+        // first match does not move. A caret after both matches moves by both changes.
+        let mut island = WebEditorIsland::open_text("notes.txt", "x aaaa y bb z");
+        set_cursors(&mut island, vec![sel(0, 0), sel(5, 5), sel(12, 12)]);
+        assert_eq!(replace_all(&mut island, "a+|b+", "QQ"), 2);
+        assert_eq!(island.text(), "x QQ y QQ z");
+        assert_eq!(anchors_and_heads(&island), vec![(0, 0), (4, 4), (10, 10)]);
+    }
+
+    #[test]
+    fn replace_regex_all_merges_cursors_at_the_same_offset() {
+        let mut island = WebEditorIsland::open_text("notes.txt", "aaaa bbbb");
+        set_cursors(&mut island, vec![sel(7, 7), sel(9, 9)]);
+        assert_eq!(replace_all(&mut island, "[a-z]+", "x"), 2);
+        assert_eq!(island.text(), "x x");
+        assert_eq!(anchors_and_heads(&island), vec![(3, 3)]);
+        assert_eq!(island.session.cursors.primary, 0);
+
+        // Unsorted carets 9 and 7 both move to 3. Caret 1 moves to 1.
+        let mut island = WebEditorIsland::open_text("notes.txt", "aaaa bbbb");
+        set_cursors(&mut island, vec![sel(9, 9), sel(1, 1), sel(7, 7)]);
+        assert_eq!(replace_all(&mut island, "[a-z]+", "x"), 2);
+        assert_eq!(anchors_and_heads(&island), vec![(1, 1), (3, 3)]);
+    }
+
+    #[test]
+    fn replace_regex_all_keeps_cursors_up_to_the_island_limit() {
+        // The island allows more cursors than the default limit of 1,024.
+        let text = "a\n".repeat(2_000);
+        let mut island = WebEditorIsland::open_text("notes.txt", &text);
+        let carets: Vec<CursorSelection> = (0..2_000u64).map(|i| sel(i * 2, i * 2)).collect();
+        set_cursors(&mut island, carets);
+        assert_eq!(replace_all(&mut island, "a", "bb"), 2_000);
+        assert_eq!(island.session.cursors.selections.len(), 2_000);
+    }
+
+    #[test]
+    fn replace_regex_all_undo_and_redo_restore_cursors_inside_the_text() {
+        let mut island = WebEditorIsland::open_text("notes.txt", "aaaa bbbb");
+        set_cursors(&mut island, vec![sel(7, 7)]);
+        assert_eq!(replace_all(&mut island, "a+", ""), 1);
+        assert_eq!(anchors_and_heads(&island), vec![(3, 3)]);
+
+        assert!(matches!(island.undo(), Ok(true)));
+        assert_eq!(island.text(), "aaaa bbbb");
+        assert_eq!(anchors_and_heads(&island), vec![(7, 7)]);
+
+        // Redo must not restore caret 7 in the 5-char text.
+        assert!(matches!(island.redo(), Ok(true)));
+        assert_eq!(island.text(), " bbbb");
+        assert_eq!(anchors_and_heads(&island), vec![(3, 3)]);
     }
 }

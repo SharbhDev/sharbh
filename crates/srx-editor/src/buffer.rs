@@ -370,7 +370,8 @@ impl MultiCursorState {
         self.normalize_with_cap(DEFAULT_MULTI_CURSOR_LIMIT);
     }
 
-    fn normalize_with_cap(&mut self, cap: usize) {
+    /// Runs [`Self::normalize`] with `cap` as the cursor limit in place of the default limit.
+    pub fn normalize_with_cap(&mut self, cap: usize) {
         if self.selections.is_empty() {
             self.primary = 0;
             return;

@@ -944,6 +944,9 @@ pub fn build_app_css() -> String {
         out.push_str(&format!(
             ":root:has(#fam-{slug}:checked) .fam-pill[for=\"fam-{slug}\"] {{ border-color: var(--border-hi); background: var(--elev); color: var(--ink); }}\n"
         ));
+        out.push_str(&format!(
+            ":root:has(#fam-{slug}:focus-visible) .fam-pill[for=\"fam-{slug}\"] {{ outline: 2px solid var(--border-hi); outline-offset: 2px; }}\n"
+        ));
     }
     out.push_str(":root:has(#fam-shunya:checked):not(:has(#mode-day:checked)) body { background: var(--bg); }\n");
 
@@ -1058,7 +1061,19 @@ pub fn build_app_css() -> String {
 :root:has(#plan-all:focus-visible) .plan-tab[for=\"plan-all\"],\n\
 :root:has(#plan-done:focus-visible) .plan-tab[for=\"plan-done\"],\n\
 :root:has(#plan-todo:focus-visible) .plan-tab[for=\"plan-todo\"],\n\
-:root:has(#plan-backlog:focus-visible) .plan-tab[for=\"plan-backlog\"] { outline: 2px solid var(--border-hi); outline-offset: 2px; }\n\
+:root:has(#plan-backlog:focus-visible) .plan-tab[for=\"plan-backlog\"],\n\
+:root:has(#morph-auto:focus-visible) .morph-opt[for=\"morph-auto\"],\n\
+:root:has(#morph-f0:focus-visible) .morph-opt[for=\"morph-f0\"],\n\
+:root:has(#morph-f1:focus-visible) .morph-opt[for=\"morph-f1\"],\n\
+:root:has(#morph-f2:focus-visible) .morph-opt[for=\"morph-f2\"],\n\
+:root:has(#morph-f3:focus-visible) .morph-opt[for=\"morph-f3\"],\n\
+:root:has(#morph-f4:focus-visible) .morph-opt[for=\"morph-f4\"],\n\
+:root:has(#morph-f5:focus-visible) .morph-opt[for=\"morph-f5\"],\n\
+:root:has(#t3-pf-all:focus-visible) .ws-tab[for=\"t3-pf-all\"],\n\
+:root:has(#t3-pf-claude:focus-visible) .ws-tab[for=\"t3-pf-claude\"],\n\
+:root:has(#t3-pf-codex:focus-visible) .ws-tab[for=\"t3-pf-codex\"],\n\
+:root:has(#t3-pf-opencode:focus-visible) .ws-tab[for=\"t3-pf-opencode\"],\n\
+:root:has(#t3-pf-local:focus-visible) .ws-tab[for=\"t3-pf-local\"] { outline: 2px solid var(--border-hi); outline-offset: 2px; }\n\
 .ws-pop { margin: 0; inset: auto 1rem auto auto; top: calc(var(--header-h) + 8px); width: min(360px, calc(100vw - 2rem)); padding: var(--sp-card-pad); border-radius: 12px; border: 1px solid var(--border-hi); background: var(--panel); color: var(--ink); box-shadow: 0 18px 42px rgba(0, 0, 0, 0.42); }\n\
 .ws-pop::backdrop { background: transparent; }\n\
 .card { padding: var(--sp-card-pad); }\n\
@@ -8385,4 +8400,104 @@ pub fn render_editor_island_page(egress: EgressTier, rel_path: Option<&str>) -> 
 <nav aria-label=\"Workspace navigation\"><a href=\"/\">Home</a> <a href=\"/delta\">Delta</a> <a href=\"/marketplace\">Marketplace</a> <a href=\"/?mode=tv\">TV Wallboard</a></nav>\
 </main></body></html>"
     )
+}
+
+#[cfg(test)]
+mod issue_1291_ui_tests {
+    use super::*;
+
+    fn workspace_html() -> String {
+        let sess = WebSessionSummary {
+            session_token: "tok-1".to_owned(),
+            sas_code: "123456".to_owned(),
+            role: "Operator".to_owned(),
+            expires_ns: 9_999_999_999,
+            gpu_backend: "CPU".to_owned(),
+            theme_family: "sharbh".to_owned(),
+            theme_slug: "sharbh-dark".to_owned(),
+            cvd_safe: false,
+            ui_density: UiDensity::Normal,
+            morph_profile: "f2".to_owned(),
+        };
+        let board = WorkspacePlanBoard::default();
+        let probe = PolicyProbeInput::default();
+        let daemon = DaemonSnapshot {
+            connected: true,
+            ..DaemonSnapshot::default()
+        };
+        render_workspace_page(&WorkspaceView {
+            egress: EgressTier::AirgapLocal,
+            session: &sess,
+            active_sessions: 1,
+            workspace_label: "sharbh",
+            current_dir: "",
+            entries: &[],
+            open_file: None,
+            highlight_line: None,
+            diff_view: None,
+            search_query: "",
+            search_scope_dir: false,
+            search_hits: &[],
+            plan_board: &board,
+            daemon: &daemon,
+            active_session_output: None,
+            worktree_diff: None,
+            audit_events: &[],
+            probe_form: &probe,
+            decision: None,
+            minted_invite: None,
+            notice: None,
+            browser_snapshot: None,
+        })
+    }
+
+    /// Returns the `id` of each visually hidden radio or checkbox input in `html`.
+    fn sr_only_control_ids(html: &str) -> Vec<String> {
+        let mut ids = Vec::new();
+        for chunk in html.split("<input class=\"sr-only\" type=\"").skip(1) {
+            let Some((_, after_id)) = chunk.split_once(" id=\"") else {
+                continue;
+            };
+            let Some((id, _)) = after_id.split_once('"') else {
+                continue;
+            };
+            ids.push(id.to_owned());
+        }
+        ids
+    }
+
+    #[test]
+    fn every_sr_only_control_label_has_a_focus_visible_ring() {
+        let css = build_app_css();
+        let daemon = DaemonSnapshot {
+            connected: true,
+            ..DaemonSnapshot::default()
+        };
+        let mut ids = sr_only_control_ids(&workspace_html());
+        ids.extend(sr_only_control_ids(&render_pairing_page(
+            EgressTier::AirgapLocal,
+            true,
+            "0011",
+            None,
+            0,
+        )));
+        ids.extend(sr_only_control_ids(&render_thread_hub_html(
+            &daemon,
+            EgressTier::AirgapLocal,
+            "tok-1",
+            "",
+            true,
+        )));
+        for expected in ["view-threads", "fam-sharbh", "morph-f2", "t3-pf-claude"] {
+            assert!(
+                ids.iter().any(|id| id == expected),
+                "no sr-only control {expected}"
+            );
+        }
+        let missing: Vec<&String> = ids
+            .iter()
+            .filter(|id| !css.contains(&format!(":root:has(#{id}:focus-visible) ")))
+            .collect();
+        assert!(missing.is_empty(), "no focus ring rule for {missing:?}");
+    }
 }
