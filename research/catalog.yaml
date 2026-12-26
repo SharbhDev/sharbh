@@ -779,6 +779,27 @@ swept:
     admitted: 12
     rejected: 0
     notes: "Batch 37: admitted 12 peer-reviewed T1 counterpoint DOIs across all 12 domains via OpenAlex+CrossRef (d29/pr14/rec15/cp5)."
+  - from: 2018-01-01
+    to: 2026-12-26
+    run: 2026-12-26
+    battery: targeted
+    domains:
+      - agents
+      - orchestration
+      - security
+      - verification
+      - memory
+      - decoding
+      - crdt
+      - fuzzing
+      - editor
+      - terminal
+      - transport
+      - voice
+    hits_evaluated: 254
+    admitted: 11
+    rejected: 0
+    notes: "Batch 38: admitted 11 peer-reviewed T1 validate DOIs across all non-agents domains via OpenAlex+CrossRef (507 claims, d30/pr15/rec16/val6)."
 papers:
   - canonical_id: arxiv:2310.06770
     pinned_id: "2310.06770"
@@ -17944,6 +17965,486 @@ papers:
         sharbh_implication: Require explicit push-to-talk or wake triggers inside multi-person srx-voice rooms rather than open floor-taking.
         target_artifact: specs/collab.md
     limitations: Structured four-party benchmark audio can differ from overlapping remote developer stand-up rooms.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3777470
+    pinned_id: 10.1145/3777470
+    channel: doi
+    title: "CrossFS: Improving Cross-Domain File System Performance with CRDT-Based Metadata Synchronization"
+    authors:
+      - Qiwen Ke
+      - Yina Lv
+      - Zhihao Zhang
+      - Zhirong Shen
+      - Yue Yu
+      - Hailiang Chen
+      - Zhenlong Song
+      - Xinbiao Gan
+      - Jiaxin Li
+      - Dongsheng Li
+      - Xin Yao
+      - Meiling Wang
+      - Yiming Zhang
+    published: 2026-05-31
+    venue: ACM Transactions on Storage
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3777470
+    pdf_url: null
+    doi: 10.1145/3777470
+    code_url: null
+    domain: crdt
+    subdomain: metadata-sync-validation
+    sharbh_components:
+      - srx-collab
+    target_artifacts:
+      - specs/collab.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: CrossFS applies conflict-free replicated metadata sync across distributed file system domains to raise throughput and cut latency over CephFS and GlusterFS.
+    claims:
+      - id: C1
+        claim: CRDT-based metadata sync raises cross-domain throughput and lowers metadata latency compared to centralized distributed file systems.
+        evidence: ACM TOS 2026 evaluation compares CrossFS against CephFS and GlusterFS across cross-domain metadata and data operations.
+        sharbh_implication: Validate `srx-collab` replica metadata sync with cross-domain throughput and latency suites against lock-based baselines.
+        target_artifact: specs/collab.md
+    limitations: Metadata focus does not measure byte-level source code merge conflicts inside IDE editors.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3832172
+    pinned_id: 10.1145/3832172
+    channel: doi
+    title: Efficient Grammar-Constrained Decoding via Parser Stack Classification
+    authors:
+      - Yongmin Li
+      - Yihong Dong
+      - Jia Li
+      - Ge Li
+    published: 2026-10-01
+    venue: Proceedings of the ACM on Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832172
+    pdf_url: null
+    doi: 10.1145/3832172
+    code_url: null
+    domain: decoding
+    subdomain: grammar-mask-speed
+    sharbh_components:
+      - srx-llm
+    target_artifacts:
+      - specs/agent.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: Parser Stack Classification compiles vocabulary token rules into one stack classifier and computes each full grammar mask in time independent of vocabulary size.
+    claims:
+      - id: C1
+        claim: One parser stack check per step computes full vocabulary masks up to 700x faster on code grammars and 30x faster on JSON schemas.
+        evidence: ISSTA 2026 PACMSE benchmarks report 700x to 770x mask speedup on code grammars and up to 30x speedup on schema-conformant JSON.
+        sharbh_implication: Benchmark `srx-agent` constrained decode masks across vocabulary sizes to confirm near-unconstrained token throughput.
+        target_artifact: specs/agent.md
+    limitations: Offline classifier compilation adds upfront build cost for dynamic per-request schemas.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3732771.3742716
+    pinned_id: 10.1145/3732771.3742716
+    channel: doi
+    title: "AnyText: Incremental, left-recursive Parsing and Pretty-Printing from a single Grammar Definition with first-class LSP support"
+    authors:
+      - Georg Hinkel
+      - Alexander Hert
+      - Niklas Hettler
+      - Kevin Weinert
+    published: 2025-06-12
+    venue: Proceedings of the 18th ACM SIGPLAN International Conference on Software Language Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3732771.3742716
+    pdf_url: null
+    doi: 10.1145/3732771.3742716
+    code_url: null
+    domain: editor
+    subdomain: incremental-grammar-lsp
+    sharbh_components:
+      - srx-editor
+    target_artifacts:
+      - specs/surfaces.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "AnyText derives incremental left-recursive parser rules, pretty-print format rules, and LSP services from one single grammar definition."
+    claims:
+      - id: C1
+        claim: "One unified grammar definition drives incremental left-recursive parse trees, bidirectional format output, and LSP editor features without drift."
+        evidence: ACM SLE 2025 evaluation demonstrates incremental left-recursive parse and format sync with built-in LSP integration.
+        sharbh_implication: Test `srx-surfaces` editor grammars for round-trip parse and format parity on every incremental edit.
+        target_artifact: specs/surfaces.md
+    limitations: Focuses on DSL grammar workbenches rather than full multi-language compiler type checkers.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1109/ase63991.2025.00051
+    pinned_id: 10.1109/ase63991.2025.00051
+    channel: doi
+    title: "RustAssure: Differential Symbolic Testing for LLM-Transpiled C-to-Rust Code"
+    authors:
+      - Yubo Bai
+      - Tapti Palit
+    published: 2025-11-16
+    venue: 2025 40th IEEE/ACM International Conference on Automated Software Engineering (ASE)
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1109/ase63991.2025.00051
+    pdf_url: null
+    doi: 10.1109/ase63991.2025.00051
+    code_url: null
+    domain: fuzzing
+    subdomain: differential-symbolic-checks
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: RustAssure pairs context-aware LLM C-to-Rust translation with differential symbolic path checks to detect subtle semantic mismatches missed by unit tests.
+    claims:
+      - id: C1
+        claim: Differential symbolic path checks expose semantic divergences in LLM-translated Rust code that pass standard unit test suites.
+        evidence: ASE 2025 study produces 89.8% compilable Rust functions and proves symbolic return equivalence for 69.9% of compilable outputs.
+        sharbh_implication: Pair `srx-verify` fuzz lanes with differential symbolic equivalence checks on translated or refactored Rust modules.
+        target_artifact: specs/verify.md
+    limitations: Path explosion constrains symbolic proof depth on large stateful loops and external syscalls.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.18653/v1/2025.findings-naacl.176
+    pinned_id: 10.18653/v1/2025.findings-naacl.176
+    channel: doi
+    title: "CodeRAG-Bench: Can Retrieval Augment Code Generation?"
+    authors:
+      - Zora Zhiruo Wang
+      - Akari Asai
+      - Xinyan Velocity Yu
+      - Frank F. Xu
+      - Yiqing Xie
+      - Graham Neubig
+      - Daniel Fried
+    published: 2025-01-01
+    venue: "Findings of the Association for Computational Linguistics: NAACL 2025"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/v1/2025.findings-naacl.176
+    pdf_url: null
+    doi: 10.18653/v1/2025.findings-naacl.176
+    code_url: null
+    domain: memory
+    subdomain: code-rag-benchmark
+    sharbh_components:
+      - srx-index
+    target_artifacts:
+      - specs/agent.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "CodeRAG-Bench evaluates 10 retrievers and 10 language models across basic, open-domain, and repository-level code tasks over five real-world code datastores."
+    claims:
+      - id: C1
+        claim: "Accurate context retrieval raises code generation quality, but low lexical overlap and noisy context chunks still bottleneck current pipelines."
+        evidence: NAACL 2025 Findings study tests 10 retrievers and 10 language models across five external code datastores and three task tiers.
+        sharbh_implication: Evaluate `srx-agent` hybrid memory indexes on repository-level low-overlap queries with strict noise-chunk budgets.
+        target_artifact: specs/agent.md
+    limitations: Static datastore snapshots omit live workspace symbol graphs and incremental edit histories.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1109/tcc.2026.3685862
+    pinned_id: 10.1109/tcc.2026.3685862
+    channel: doi
+    title: "HASE: Hardware-Aware Scheduling for Inference Tasks in Heterogeneous GPU Clusters"
+    authors:
+      - Yanqi Chen
+      - Congfeng Jiang
+      - Chunpeng Wu
+      - Yue Wang
+      - Qinghe Ye
+      - Longchuan Yan
+      - Jianing Niu
+      - Junming Liu
+      - Lingjia Lao
+    published: 2026-04-01
+    venue: IEEE Transactions on Cloud Computing
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1109/tcc.2026.3685862
+    pdf_url: null
+    doi: 10.1109/tcc.2026.3685862
+    code_url: null
+    domain: orchestration
+    subdomain: hardware-aware-dispatch
+    sharbh_components:
+      - srx-kernel
+    target_artifacts:
+      - specs/kernel.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: HASE matches concurrent inference tasks to heterogeneous GPU nodes through real-time hardware telemetry to cut co-location interference and total makespan.
+    claims:
+      - id: C1
+        claim: Hardware-aware placement with live telemetry predicts co-location interference and reduces inference makespan across heterogeneous GPU nodes.
+        evidence: IEEE TCC 2026 evaluation incorporates DCGM telemetry across mixed GPU profiles to minimize concurrent latency and makespan.
+        sharbh_implication: Feed local device memory bandwidth and load telemetry into `srx-kernel` task placement queues before concurrent model dispatch.
+        target_artifact: specs/kernel.md
+    limitations: Targets cloud GPU clusters rather than single-workstation unified-memory Apple Silicon or CPU fallbacks.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3731569.3764803
+    pinned_id: 10.1145/3731569.3764803
+    channel: doi
+    title: Unlocking True Elasticity for the Cloud-Native Era with Dandelion
+    authors:
+      - Tom Kuchler
+      - Pinghe Li
+      - Yazhuo Zhang
+      - Lazar Cvetković
+      - Boris Goranov
+      - Tobias Stocker
+      - Leon Thomm
+      - Simone Kalbermatter
+      - Tim Notter
+      - Andrea Lattuada
+      - Ana Klimovic
+    published: 2025-10-13
+    venue: Proceedings of the ACM SIGOPS 31st Symposium on Operating Systems Principles
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3731569.3764803
+    pdf_url: null
+    doi: 10.1145/3731569.3764803
+    code_url: null
+    domain: security
+    subdomain: microsecond-sandbox-isolation
+    sharbh_components:
+      - srx-sandbox
+    target_artifacts:
+      - specs/sandbox.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: Dandelion splits pure compute functions from HTTP communication nodes in DAGs to launch OS-free isolated sandboxes in hundreds of microseconds.
+    claims:
+      - id: C1
+        claim: OS-free pure compute sandboxes separated from network I/O achieve microsecond cold starts and cut latency variance by two to three orders of magnitude.
+        evidence: SOSP 2025 paper reports sub-millisecond cold starts and removes idle pre-provisioned sandbox capacity for request-scoped isolation.
+        sharbh_implication: Separate pure computation from capability-brokered I/O in `srx-sandbox` so ephemeral worker launches avoid full POSIX boot cost.
+        target_artifact: specs/sandbox.md
+    limitations: Legacy CLI binaries that require full POSIX filesystems and guest sockets cannot run inside pure compute nodes.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.18653/2026.emnlp-main.658
+    pinned_id: 10.18653/2026.emnlp-main.658
+    channel: doi
+    title: "WeaveBench: A Long-Horizon, Real-World Benchmark for Computer-Use Agents with Hybrid Interfaces"
+    authors:
+      - Wanli Li
+      - Bowen Zhou
+      - Yunyao Yu
+      - Zhou Xu
+      - Yifan Yang
+      - Dongsheng Li
+      - Caihua Shan
+    published: 2026-01-01
+    venue: Proceedings of the 2026 Conference on Empirical Methods in Natural Language Processing
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/2026.emnlp-main.658
+    pdf_url: null
+    doi: 10.18653/2026.emnlp-main.658
+    code_url: null
+    domain: terminal
+    subdomain: hybrid-interface-eval
+    sharbh_components:
+      - srx-pty
+    target_artifacts:
+      - specs/pty.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "WeaveBench measures long-horizon agent workflows across 114 hybrid CLI, editor, browser, and desktop tasks with a trajectory-aware anti-cheat judge."
+    claims:
+      - id: C1
+        claim: Trajectory-aware checks across hybrid CLI and GUI tasks expose shortcut behavior and cap best frontier pass rates near 41.2%.
+        evidence: "EMNLP 2026 benchmark spans 114 tasks in eight work domains on Ubuntu and scores artifacts, logs, screenshots, and full action traces."
+        sharbh_implication: Grade `srx-pty` hybrid CLI-and-GUI agent evals on full action trajectories and deliverables rather than final exit codes alone.
+        target_artifact: specs/pty.md
+    limitations: LLM-based trajectory judges add cost and require periodic calibration against deterministic state assertions.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3786293
+    pinned_id: 10.1145/3786293
+    channel: doi
+    title: "UniProxy: Breaking the Per-Flow Barrier in Multipath Proxy Design"
+    authors:
+      - Jinhao Liu
+      - Jiangping Han
+      - Kaiping Xue
+    published: 2026-03-25
+    venue: Proceedings of the ACM on Networking
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3786293
+    pdf_url: null
+    doi: 10.1145/3786293
+    code_url: null
+    domain: transport
+    subdomain: unified-multipath-proxy
+    sharbh_components:
+      - srx-relay
+    target_artifacts:
+      - specs/proto.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: UniProxy replaces isolated per-flow multipath tunnels with unified multi-flow management and packet dispatch to raise aggregate throughput and QoE.
+    claims:
+      - id: C1
+        claim: Unified multi-flow management across multipath transport links raises throughput by 12.9% to 17.5% over per-flow multipath proxies.
+        evidence: PACMNET 2026 and ACM CoNEXT 2026 Best Paper evaluations measure aggregate throughput and QoE across asymmetric multi-homed links.
+        sharbh_implication: Pool concurrent `srx-proto` relay streams under one unified multipath queue instead of independent per-stream tunnels.
+        target_artifact: specs/proto.md
+    limitations: Shared cross-flow state increases proxy head-of-line sensitivity if flow isolation weights fail.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3776690
+    pinned_id: 10.1145/3776690
+    channel: doi
+    title: "Miri: Practical Undefined Behavior Detection for Rust"
+    authors:
+      - Ralf Jung
+      - Benjamin Kimock
+      - Christian Poveda
+      - Eduardo Sánchez Muñoz
+      - Oli Scherer
+      - Qian Wang
+    published: 2026-01-08
+    venue: Proceedings of the ACM on Programming Languages
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3776690
+    pdf_url: null
+    doi: 10.1145/3776690
+    code_url: null
+    domain: verification
+    subdomain: abstract-machine-ub-checks
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "Miri interprets Rust MIR on an abstract machine with pointer provenance, type invariants, data-race checks, and OS shims to catch unsafe undefined behavior."
+    claims:
+      - id: C1
+        claim: "Abstract-machine MIR checks detect pointer provenance, invariant, and data-race UB across more than 70% of tests in over 100,000 Rust crates."
+        evidence: "POPL 2026 large-scale evaluation runs Miri across more than 100,000 ecosystem libraries and executes above 70% of combined test suites."
+        sharbh_implication: Include Miri abstract-machine lanes in `srx-verify` CI gates for all crates that contain unsafe blocks or FFI shims.
+        target_artifact: specs/verify.md
+    limitations: Dynamic checks cover only executed paths and cannot verify external opaque C libraries.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.18653/v1/2026.acl-short.4
+    pinned_id: 10.18653/v1/2026.acl-short.4
+    channel: doi
+    title: "Full-Duplex-Bench-v2: A Multi-Turn Evaluation Framework for Duplex Dialogue Systems with an Automated Examiner"
+    authors:
+      - Guan-Ting Lin
+      - Shih-Yun Shan Kuan
+      - Jiatong Shi
+      - Kai-Wei Chang
+      - Siddhant Arora
+      - Shinji Watanabe
+      - Hung-yi Lee
+    published: 2026-01-01
+    venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 2: Short Papers)"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/v1/2026.acl-short.4
+    pdf_url: null
+    doi: 10.18653/v1/2026.acl-short.4
+    code_url: null
+    domain: voice
+    subdomain: multi-turn-duplex-eval
+    sharbh_components:
+      - srx-voice
+    target_artifacts:
+      - specs/collab.md
+    relation: validate
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: Full-Duplex-Bench-v2 uses an automated spoken examiner over WebRTC or WebSocket audio to test multi-turn duplex dialogue under fast and slow pacing.
+    claims:
+      - id: C1
+        claim: "Multi-turn live audio tests with fast interruptions and slow pauses separate fluency, correction recovery, entity memory, and safety compliance."
+        evidence: ACL 2026 short paper evaluates four task families across fast and slow pacing modes with an automated spoken examiner.
+        sharbh_implication: Test `srx-collab` voice sessions under both fast barge-in interruptions and slow multi-turn correction scenarios.
+        target_artifact: specs/collab.md
+    limitations: Automated examiner models and LLM judges add variance across commercial realtime API endpoints.
     cache_pdf_sha256: null
     cache_text_sha256: null
     admitted_on: 2026-12-26
