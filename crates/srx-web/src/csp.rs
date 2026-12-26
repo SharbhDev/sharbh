@@ -7,6 +7,55 @@ use srx_proto::EgressTier;
 
 /// Maximum accepted Worker relay URL length in bytes.
 pub const MAX_RELAY_URL_BYTES: usize = 512;
+/// Maximum pinned relay URLs permitted inside one Dedicated Worker CSP header.
+pub const MAX_WORKER_CSP_RELAY_URLS: usize = 32;
+
+fn is_valid_port_str(port_str: &str) -> bool {
+    (1..=5).contains(&port_str.len())
+        && !(port_str.len() > 1 && port_str.starts_with('0'))
+        && port_str.bytes().all(|b| b.is_ascii_digit())
+        && port_str.parse::<u16>().is_ok_and(|p| p >= 1)
+}
+
+fn is_valid_dns_host(host: &str) -> bool {
+    if host.is_empty()
+        || host.len() > 253
+        || host.contains(':')
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
 
 /// Normative Document CSP for default `0 B` JS SSR HTML routes (`connect-src 'self'`; zero remote hosts).
 pub const DOCUMENT_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
@@ -108,10 +157,7 @@ pub fn validate_relay_url(raw: &str, egress: EgressTier) -> Result<String, WebEr
                     "Relay URL '{url}' has invalid trailing authority characters."
                 )));
             };
-            if !(1..=5).contains(&port_str.len())
-                || !port_str.bytes().all(|b| b.is_ascii_digit())
-                || !port_str.parse::<u16>().is_ok_and(|p| p >= 1)
-            {
+            if !is_valid_port_str(port_str) {
                 return Err(WebError::RelayConnectBlocked(format!(
                     "Relay URL '{url}' has an invalid port."
                 )));
@@ -120,11 +166,7 @@ pub fn validate_relay_url(raw: &str, egress: EgressTier) -> Result<String, WebEr
     } else {
         let host = match host_part.rsplit_once(':') {
             Some((h, port_str)) => {
-                if h.is_empty()
-                    || !(1..=5).contains(&port_str.len())
-                    || !port_str.bytes().all(|b| b.is_ascii_digit())
-                    || !port_str.parse::<u16>().is_ok_and(|p| p >= 1)
-                {
+                if h.is_empty() || !is_valid_port_str(port_str) {
                     return Err(WebError::RelayConnectBlocked(format!(
                         "Relay URL '{url}' has an invalid port."
                     )));
@@ -133,15 +175,7 @@ pub fn validate_relay_url(raw: &str, egress: EgressTier) -> Result<String, WebEr
             }
             None => host_part,
         };
-        if host.is_empty()
-            || host.contains(':')
-            || host.starts_with('.')
-            || host.ends_with('.')
-            || host.contains("..")
-            || !host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-        {
+        if !is_valid_dns_host(host) {
             return Err(WebError::RelayConnectBlocked(format!(
                 "Relay URL '{url}' has an invalid hostname."
             )));
@@ -152,11 +186,21 @@ pub fn validate_relay_url(raw: &str, egress: EgressTier) -> Result<String, WebEr
 
 /// Builds the Dedicated Worker CSP extending `connect-src` strictly with pinned relay URLs.
 pub fn build_worker_csp(relay_urls: &[String], egress: EgressTier) -> Result<String, WebError> {
+    if relay_urls.len() > MAX_WORKER_CSP_RELAY_URLS {
+        return Err(WebError::RelayConnectBlocked(format!(
+            "Relay URL count {} exceeds cap {MAX_WORKER_CSP_RELAY_URLS}.",
+            relay_urls.len()
+        )));
+    }
     let mut connect = String::from("'self'");
+    let mut seen = Vec::with_capacity(relay_urls.len());
     for raw in relay_urls {
         let safe = validate_relay_url(raw, egress)?;
-        connect.push(' ');
-        connect.push_str(&safe);
+        if !seen.contains(&safe) {
+            connect.push(' ');
+            connect.push_str(&safe);
+            seen.push(safe);
+        }
     }
     Ok(format!(
         "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src {connect}"
@@ -183,7 +227,11 @@ fn contains_word_token(haystack: &str, token: &str) -> bool {
 
 /// Verifies rendered client bundle text contains zero banned runtime or storage tokens.
 pub fn validate_bundle_hygiene(bundle_text: &str) -> Result<(), WebError> {
-    let lower = bundle_text.to_ascii_lowercase();
+    let stripped: String = bundle_text
+        .chars()
+        .filter(|&c| !is_invisible_format(c))
+        .collect();
+    let lower = stripped.to_ascii_lowercase();
     for &token in FORBIDDEN_WASM_RUNTIME_TOKENS {
         let matched = if token == "naga" {
             contains_word_token(&lower, token)
@@ -238,5 +286,37 @@ mod tests {
         assert!(validate_bundle_hygiene("crates/naga-0.24").is_err());
         assert!(validate_bundle_hygiene("Devanagari Nandinagari").is_ok());
         assert!(validate_bundle_hygiene("Devanagari naga::ir").is_err());
+        assert!(validate_bundle_hygiene("uses local\u{200B}Storage").is_err());
+        assert!(validate_bundle_hygiene("uses document.\u{E0041}cookie").is_err());
+
+        for bad_url in [
+            "https://relay.example.com:0443/ws",
+            "https://[::1]:0080/ws",
+            "https://-bad.example.com/ws",
+            "https://bad-.example.com/ws",
+            &format!("https://{}.example.com/ws", "a".repeat(64)),
+        ] {
+            assert!(
+                validate_relay_url(bad_url, EgressTier::InternetRelay).is_err(),
+                "expected rejection for {bad_url}"
+            );
+        }
+
+        let dedup = match build_worker_csp(
+            &[
+                "wss://relay.example.com/ws".to_owned(),
+                "wss://relay.example.com/ws".to_owned(),
+            ],
+            EgressTier::InternetRelay,
+        ) {
+            Ok(s) => s,
+            Err(err) => panic!("expected deduped worker CSP: {err}"),
+        };
+        assert_eq!(dedup.matches("wss://relay.example.com/ws").count(), 1);
+
+        let too_many: Vec<String> = (0..=MAX_WORKER_CSP_RELAY_URLS)
+            .map(|i| format!("https://r{i}.example.com"))
+            .collect();
+        assert!(build_worker_csp(&too_many, EgressTier::InternetRelay).is_err());
     }
 }
