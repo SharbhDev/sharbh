@@ -206,6 +206,12 @@ pub fn parse_and_check_host_with_policy(
         });
     }
     let norm = trimmed.trim_end_matches('.').to_ascii_lowercase();
+    if norm.is_empty() {
+        return Err(SandboxError::SsrfBlocked {
+            target_ip: host.to_owned(),
+            rule: "empty_host_denied".to_owned(),
+        });
+    }
     if norm == "localhost"
         || norm.ends_with(".localhost")
         || norm.ends_with(".local")
@@ -405,6 +411,12 @@ pub fn parse_and_check_host_ip(
         });
     }
     let norm = trimmed.trim_end_matches('.').to_ascii_lowercase();
+    if norm.is_empty() {
+        return Err(SandboxError::SsrfBlocked {
+            target_ip: host.to_owned(),
+            rule: "empty_host_denied".to_owned(),
+        });
+    }
     if norm == "localhost"
         || norm.ends_with(".localhost")
         || norm.ends_with(".local")
@@ -437,10 +449,13 @@ fn has_unsafe_path(path: &str) -> bool {
     {
         return true;
     }
+    let full_lower = path.to_ascii_lowercase();
+    if full_lower.contains("%00") || full_lower.contains("%0a") || full_lower.contains("%0d") {
+        return true;
+    }
     let clean = path.split(['?', '#']).next().unwrap_or(path);
     let lower = clean.to_ascii_lowercase();
-    if lower.contains("%00")
-        || lower.contains("%25")
+    if lower.contains("%25")
         || lower.contains("%2e")
         || lower.contains("%2f")
         || lower.contains("%5c")
@@ -776,5 +791,18 @@ mod thunderbolt_tests {
         assert!(check_thunderbolt_mesh_peer_ip(EgressTier::LanVpnMesh, loopback, &allow).is_err());
         assert!(check_thunderbolt_mesh_peer_ip(EgressTier::LanVpnMesh, global, &allow).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn host_and_path_guards_block_empty_hosts_and_encoded_crlf_queries() {
+        for empty_host in ["", ".", "...", "[]"] {
+            assert!(parse_and_check_host_ip(empty_host, EgressTier::InternetRelay, false).is_err());
+            assert!(
+                parse_and_check_host_with_policy(empty_host, &SsrfPolicy::InternetRelay).is_err()
+            );
+        }
+        assert!(has_unsafe_path("/v1/items?q=foo%0d%0aX-Injected:1"));
+        assert!(has_unsafe_path("/v1/items?q=foo%00bar"));
+        assert!(!has_unsafe_path("/v1/items?q=ok"));
     }
 }

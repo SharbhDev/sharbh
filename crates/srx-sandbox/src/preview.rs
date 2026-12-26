@@ -16,6 +16,20 @@ pub const PREVIEW_COOKIE_NAME: &str = "__Host-srx_preview";
 /// Maximum concurrent active routes retained in [`LoopbackPreviewProxy`].
 pub const MAX_PREVIEW_ROUTES: usize = 256;
 
+fn is_invalid_route_ident(raw: &str) -> bool {
+    raw.is_empty()
+        || raw.len() > 128
+        || raw.trim() != raw
+        || raw
+            .chars()
+            .any(|ch| is_bidi_or_invisible_control(ch) || ch.is_whitespace() || ch == ':')
+}
+
+fn update_len_prefixed(hasher: &mut blake3::Hasher, value: &str) {
+    hasher.update(&(value.len() as u64).to_le_bytes());
+    hasher.update(value.as_bytes());
+}
+
 /// Thread-safe in-memory route table enforcing flat `.localhost` hosts and lease TTLs.
 pub struct LoopbackPreviewProxy {
     routes: Mutex<BTreeMap<String, RegisteredRoute>>,
@@ -71,12 +85,17 @@ impl LoopbackPreviewProxy {
             }
         }
         let sanitized = sanitized.trim_matches('-');
-        let prefix = if sanitized.is_empty() {
+        let truncated = &sanitized[..sanitized.len().min(32)].trim_end_matches('-');
+        let prefix = if truncated.is_empty() {
             "wt"
         } else {
-            &sanitized[..sanitized.len().min(32)]
+            truncated
         };
-        let digest = blake3::hash(format!("{branch_slug}:{worktree_id}").as_bytes());
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"srx-preview-host-v1\0");
+        update_len_prefixed(&mut hasher, branch_slug);
+        update_len_prefixed(&mut hasher, worktree_id);
+        let digest = hasher.finalize();
         let short_hash = &digest.to_hex()[..8];
         format!("{prefix}-{short_hash}.localhost")
     }
@@ -172,20 +191,7 @@ impl LoopbackPreviewProxy {
 
 impl PreviewProxy for LoopbackPreviewProxy {
     fn register_route(&self, route: &PreviewRoute, now_ns: i64) -> Result<(), SandboxError> {
-        if route.branch_slug.is_empty()
-            || route.branch_slug.len() > 128
-            || route.branch_slug != route.branch_slug.trim()
-            || route
-                .branch_slug
-                .chars()
-                .any(|c| c.is_whitespace() || is_bidi_or_invisible_control(c))
-            || route.worktree_id.is_empty()
-            || route.worktree_id.len() > 128
-            || route.worktree_id != route.worktree_id.trim()
-            || route
-                .worktree_id
-                .chars()
-                .any(|c| c.is_whitespace() || is_bidi_or_invisible_control(c))
+        if is_invalid_route_ident(&route.branch_slug) || is_invalid_route_ident(&route.worktree_id)
         {
             return Err(SandboxError::PolicyDenied(
                 "invalid preview route branch_slug or worktree_id".to_owned(),
@@ -209,14 +215,13 @@ impl PreviewProxy for LoopbackPreviewProxy {
                 rule: "preview_host_not_flat_localhost".to_owned(),
             });
         }
-        let token_hash = blake3::keyed_hash(
-            &self.secret_key,
-            format!(
-                "{}:{}:{}:{}",
-                route.branch_slug, route.worktree_id, route.leased_port, route.expires_ns
-            )
-            .as_bytes(),
-        );
+        let mut mac_hasher = blake3::Hasher::new_keyed(&self.secret_key);
+        mac_hasher.update(b"srx-preview-cookie-v1\0");
+        update_len_prefixed(&mut mac_hasher, &route.branch_slug);
+        update_len_prefixed(&mut mac_hasher, &route.worktree_id);
+        mac_hasher.update(&route.leased_port.to_le_bytes());
+        mac_hasher.update(&route.expires_ns.to_le_bytes());
+        let token_hash = mac_hasher.finalize();
         let cookie_token = Zeroizing::new(token_hash.to_hex()[..32].to_owned());
         let mut guard = self
             .routes
@@ -281,5 +286,49 @@ impl PreviewProxy for LoopbackPreviewProxy {
             .filter(|e| e.route.expires_ns > now_ns)
             .map(|e| e.route.clone())
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_loopback_host_avoids_delimiter_collisions_and_trailing_hyphens() {
+        let h1 = LoopbackPreviewProxy::format_loopback_host("a:b", "c");
+        let h2 = LoopbackPreviewProxy::format_loopback_host("a", "b:c");
+        assert_ne!(h1, h2);
+        assert!(LoopbackPreviewProxy::is_valid_flat_localhost(&h1));
+        assert!(LoopbackPreviewProxy::is_valid_flat_localhost(&h2));
+
+        let slug = format!("{}-tail", "a".repeat(31));
+        let h3 = LoopbackPreviewProxy::format_loopback_host(&slug, "wt-1");
+        assert!(LoopbackPreviewProxy::is_valid_flat_localhost(&h3));
+        assert!(!h3.contains("--"));
+    }
+
+    #[test]
+    fn register_route_rejects_whitespace_colon_and_unicode_tag_identifiers() {
+        let proxy = LoopbackPreviewProxy::new();
+        let host = LoopbackPreviewProxy::format_loopback_host("feat", "wt-1");
+        for bad in [" feat", "feat ", "fe at", "a:b", "feat\u{E0041}"] {
+            let r_slug = PreviewRoute {
+                branch_slug: bad.to_owned(),
+                worktree_id: "wt-1".to_owned(),
+                leased_port: 4100,
+                loopback_host: host.clone(),
+                expires_ns: 2_000,
+            };
+            assert!(proxy.register_route(&r_slug, 1_000).is_err());
+
+            let r_wt = PreviewRoute {
+                branch_slug: "feat".to_owned(),
+                worktree_id: bad.to_owned(),
+                leased_port: 4100,
+                loopback_host: host.clone(),
+                expires_ns: 2_000,
+            };
+            assert!(proxy.register_route(&r_wt, 1_000).is_err());
+        }
     }
 }

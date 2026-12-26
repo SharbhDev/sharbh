@@ -33,6 +33,9 @@ pub const MAX_CONCURRENT_KDF: usize = 2;
 /// Maximum queued unlock calls before fast-failing with `KdfQueueFull`.
 pub const MAX_KDF_QUEUE: usize = 16;
 
+/// Maximum passphrase byte length accepted by `Argon2id` key derivation (`4 KiB`).
+pub const MAX_KDF_PASSPHRASE_BYTES: usize = 4_096;
+
 /// Concurrency-capped `Argon2id` key deriver executed outside `srxd`.
 pub struct BoundedArgon2id {
     permits: Arc<Semaphore>,
@@ -102,9 +105,10 @@ impl BoundedArgon2id {
         parallelism: u32,
     ) -> Result<Zeroizing<[u8; 32]>, SandboxError> {
         Self::validate_params(memory_kib, iterations, parallelism)?;
-        if passphrase.is_empty() || salt == [0u8; 32] {
+        if passphrase.is_empty() || passphrase.len() > MAX_KDF_PASSPHRASE_BYTES || salt == [0u8; 32]
+        {
             return Err(SandboxError::HelperSpawnFailed(
-                "Argon2id passphrase must be non-empty and salt must be non-zero".to_owned(),
+                "Argon2id passphrase must be 1..=4096 bytes and salt must be non-zero".to_owned(),
             ));
         }
 
@@ -136,9 +140,9 @@ pub fn derive_sync(
     parallelism: u32,
 ) -> Result<Zeroizing<[u8; 32]>, SandboxError> {
     BoundedArgon2id::validate_params(memory_kib, iterations, parallelism)?;
-    if passphrase.is_empty() || *salt == [0u8; 32] {
+    if passphrase.is_empty() || passphrase.len() > MAX_KDF_PASSPHRASE_BYTES || *salt == [0u8; 32] {
         return Err(SandboxError::HelperSpawnFailed(
-            "Argon2id passphrase must be non-empty and salt must be non-zero".to_owned(),
+            "Argon2id passphrase must be 1..=4096 bytes and salt must be non-zero".to_owned(),
         ));
     }
     let params = Params::new(memory_kib, iterations, parallelism, Some(32))
@@ -149,4 +153,22 @@ pub fn derive_sync(
         .hash_password_into(passphrase, salt, out.as_mut())
         .map_err(|e| SandboxError::HelperSpawnFailed(format!("Argon2id failed: {e}")))?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derive_sync_rejects_oversized_passphrase_before_kdf() {
+        let huge = vec![b'a'; MAX_KDF_PASSPHRASE_BYTES + 1];
+        let res = derive_sync(
+            &huge,
+            &[0x11u8; 32],
+            RECOVERY_KDF_MEMORY_KIB,
+            MIN_KDF_ITERATIONS,
+            MIN_KDF_PARALLELISM,
+        );
+        assert!(res.is_err());
+    }
 }

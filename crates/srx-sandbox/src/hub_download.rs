@@ -27,7 +27,7 @@ use srx_proto::EgressTier;
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -291,12 +291,43 @@ fn validate_parent_dir(dest_path: &Path) -> Result<PathBuf, SandboxError> {
     Ok(parent.to_path_buf())
 }
 
-fn part_path_for(dest_path: &Path) -> Result<PathBuf, SandboxError> {
-    let full = dest_path.to_string_lossy();
-    if full
-        .chars()
-        .any(|c| c.is_control() || is_bidi_or_invisible_control(c))
+fn is_unsafe_download_char(c: char) -> bool {
+    c.is_control() || is_bidi_or_invisible_control(c) || matches!(c, '\u{E0000}'..='\u{E007F}')
+}
+
+fn validate_auth_bearer(policy: &HubDownloadPolicy) -> Result<(), SandboxError> {
+    if let Some(ref token) = policy.auth_bearer
+        && (token.is_empty() || token.chars().any(is_unsafe_download_char))
     {
+        return Err(SandboxError::PolicyDenied(
+            "auth_bearer token is empty or contains invalid characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_dest_not_symlink_or_special(dest_path: &Path) -> Result<(), SandboxError> {
+    if let Ok(meta) = std::fs::symlink_metadata(dest_path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(SandboxError::PolicyDenied(
+            "dest_path must not be a symlink or special file".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn part_path_for(dest_path: &Path) -> Result<PathBuf, SandboxError> {
+    if dest_path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(SandboxError::PolicyDenied(
+            "dest_path must not contain '..' traversal components".into(),
+        ));
+    }
+    let full = dest_path.to_string_lossy();
+    if full.chars().any(is_unsafe_download_char) {
         return Err(SandboxError::PolicyDenied(
             "dest_path must not contain control or BiDi characters".into(),
         ));
@@ -305,11 +336,7 @@ fn part_path_for(dest_path: &Path) -> Result<PathBuf, SandboxError> {
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| SandboxError::PolicyDenied("dest_path must have UTF-8 filename".into()))?;
-    if name.is_empty()
-        || name
-            .chars()
-            .any(|c| c.is_control() || is_bidi_or_invisible_control(c))
-    {
+    if name.is_empty() || name.chars().any(is_unsafe_download_char) {
         return Err(SandboxError::PolicyDenied(
             "dest_path filename must not contain control or BiDi characters".into(),
         ));
@@ -467,6 +494,11 @@ fn prepare_part_file(
             if resume_chunks > 0 && resume_chunks <= target.chunk_sha256s.len() {
                 let mut file = open_part_file_rw_nofollow(part_path)?;
                 let opened_meta = ensure_regular_file(&file)?;
+                if opened_meta.len() != existing_len {
+                    return Err(SandboxError::PolicyDenied(
+                        "partial download file size changed during resume open".into(),
+                    ));
+                }
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::MetadataExt;
@@ -476,8 +508,6 @@ fn prepare_part_file(
                         ));
                     }
                 }
-                #[cfg(not(unix))]
-                let _ = opened_meta;
                 let mut full_hasher = Sha256::new();
                 let mut buf = vec![0u8; usize::try_from(chunk_size_u64).unwrap_or(65_536)];
                 let mut all_ok = true;
@@ -500,8 +530,11 @@ fn prepare_part_file(
                     full_hasher.update(&buf);
                 }
                 if all_ok {
-                    file.seek(SeekFrom::End(0)).map_err(|e| {
-                        SandboxError::HelperSpawnFailed(format!("seek part EOF: {e}"))
+                    file.set_len(existing_len).map_err(|e| {
+                        SandboxError::HelperSpawnFailed(format!("clamp part EOF: {e}"))
+                    })?;
+                    file.seek(SeekFrom::Start(existing_len)).map_err(|e| {
+                        SandboxError::HelperSpawnFailed(format!("seek part offset: {e}"))
                     })?;
                     return Ok((file, resume_chunks, existing_len, full_hasher));
                 }
@@ -647,26 +680,11 @@ async fn download_verified_inner(
     bep52_piece_mode: bool,
     expected_linear_sha256: Option<&str>,
 ) -> Result<HubDownloadResult, SandboxError> {
-    if let Some(ref token) = policy.auth_bearer
-        && (token.is_empty()
-            || token
-                .chars()
-                .any(|c| c.is_control() || is_bidi_or_invisible_control(c)))
-    {
-        return Err(SandboxError::PolicyDenied(
-            "auth_bearer token is empty or contains invalid characters".into(),
-        ));
-    }
+    validate_auth_bearer(policy)?;
     let (total_chunks, _) = validate_target(target, policy)?;
     let _ = validate_parent_dir(dest_path)?;
     let part_path = part_path_for(dest_path)?;
-    if let Ok(meta) = std::fs::symlink_metadata(dest_path)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
-    {
-        return Err(SandboxError::PolicyDenied(
-            "dest_path must not be a symlink or special file".into(),
-        ));
-    }
+    ensure_dest_not_symlink_or_special(dest_path)?;
 
     let tls_cfg = resolve_hub_tls_config(policy)?;
     let max_redirects = policy.max_redirects.min(MAX_MIRROR_REDIRECTS);
@@ -953,6 +971,7 @@ async fn download_verified_inner(
             .map_err(|e| SandboxError::HelperSpawnFailed(format!("fchmod part file: {e}")))?;
     }
     drop(part_file);
+    ensure_dest_not_symlink_or_special(dest_path)?;
     std::fs::rename(&part_path, dest_path)
         .map_err(|e| SandboxError::HelperSpawnFailed(format!("rename verified weight: {e}")))?;
 
@@ -996,6 +1015,7 @@ pub async fn download_hub_artifact(
             rule: "airgap_local_denied".to_owned(),
         });
     }
+    validate_auth_bearer(policy)?;
     if target.max_bytes == 0 {
         return Err(SandboxError::PolicyDenied(
             "max_bytes must be greater than zero".into(),
@@ -1014,13 +1034,7 @@ pub async fn download_hub_artifact(
     }
     let _ = validate_parent_dir(dest_path)?;
     let part_path = part_path_for(dest_path)?;
-    if let Ok(meta) = std::fs::symlink_metadata(dest_path)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
-    {
-        return Err(SandboxError::PolicyDenied(
-            "dest_path must not be a symlink or special file".into(),
-        ));
-    }
+    ensure_dest_not_symlink_or_special(dest_path)?;
     if let Ok(meta) = std::fs::symlink_metadata(&part_path)
         && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
@@ -1239,6 +1253,7 @@ pub async fn download_hub_artifact(
             .map_err(|e| SandboxError::HelperSpawnFailed(format!("fchmod hub part file: {e}")))?;
     }
     drop(part_file);
+    ensure_dest_not_symlink_or_special(dest_path)?;
     std::fs::rename(&part_path, dest_path)
         .map_err(|e| SandboxError::HelperSpawnFailed(format!("rename hub artifact: {e}")))?;
 
@@ -1272,5 +1287,54 @@ mod tests {
             resolve_hub_tls_config(&policy),
             Err(SandboxError::PolicyDenied(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod hub_download_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn part_path_for_rejects_parent_traversal_and_unicode_tags() {
+        let traversal = Path::new("/tmp/safe/../escape.bin");
+        assert!(matches!(
+            part_path_for(traversal),
+            Err(SandboxError::PolicyDenied(_))
+        ));
+        let tag_path = Path::new("/tmp/model\u{E0001}.bin");
+        assert!(matches!(
+            part_path_for(tag_path),
+            Err(SandboxError::PolicyDenied(_))
+        ));
+        assert!(part_path_for(Path::new("/tmp/model.bin")).is_ok());
+    }
+
+    #[test]
+    fn validate_auth_bearer_rejects_empty_control_and_unicode_tag_tokens() {
+        let base = HubDownloadPolicy {
+            egress_tier: EgressTier::Standard,
+            allow_lan_rfc1918: false,
+            allowlist: Vec::new(),
+            redirect_host_allowlist: Vec::new(),
+            max_redirects: 0,
+            auth_bearer: Some(Zeroizing::new(String::new())),
+            tls_config: None,
+            tls_addr_override: None,
+        };
+        assert!(matches!(
+            validate_auth_bearer(&base),
+            Err(SandboxError::PolicyDenied(_))
+        ));
+
+        let mut with_tag = base.clone();
+        with_tag.auth_bearer = Some(Zeroizing::new("tok\u{E0020}en".to_owned()));
+        assert!(matches!(
+            validate_auth_bearer(&with_tag),
+            Err(SandboxError::PolicyDenied(_))
+        ));
+
+        let mut valid = base;
+        valid.auth_bearer = Some(Zeroizing::new("valid-token-123".to_owned()));
+        assert!(validate_auth_bearer(&valid).is_ok());
     }
 }

@@ -347,15 +347,19 @@ pub fn validate_aggregator_request_body(
         ));
     }
 
-    let suffix_opt = model.rsplit_once(':').map(|(_, s)| s);
-    if let Some(suffix) = suffix_opt
-        && is_dynamic_suffix(suffix)
-        && !policy.allow_dynamic_routing
-    {
-        return Err(SandboxError::PolicyDenied(format!(
-            "dynamic aggregator routing suffix ':{suffix}' blocked by policy"
-        )));
+    if !policy.allow_dynamic_routing {
+        if model.eq_ignore_ascii_case("openrouter/auto") {
+            return Err(SandboxError::PolicyDenied(
+                "dynamic aggregator model 'openrouter/auto' blocked by policy".into(),
+            ));
+        }
+        if let Some(suffix) = model.split(':').skip(1).find(|seg| is_dynamic_suffix(seg)) {
+            return Err(SandboxError::PolicyDenied(format!(
+                "dynamic aggregator routing suffix ':{suffix}' blocked by policy"
+            )));
+        }
     }
+    let suffix_opt = model.rsplit_once(':').map(|(_, s)| s);
 
     let lower_host = host.trim().to_ascii_lowercase();
     let norm_host = lower_host.trim_end_matches('.');
@@ -1006,7 +1010,11 @@ async fn handle_proxy_request(
                 ));
             }
         };
-        if secret.is_empty() || secret.chars().any(is_bidi_or_invisible_control) {
+        if secret.is_empty()
+            || secret
+                .chars()
+                .any(|c| c.is_control() || is_bidi_or_invisible_control(c))
+        {
             return Ok(full_status_response(
                 StatusCode::FORBIDDEN,
                 "broker credential contains invalid characters",
@@ -2229,5 +2237,26 @@ mod scrub_tests {
             build_pqc_required_rustls_client_config(),
             Err(SandboxError::PolicyDenied(_))
         ));
+    }
+
+    #[test]
+    fn aggregator_blocks_openrouter_auto_and_multi_colon_dynamic_suffix() {
+        let policy = super::AggregatorGuardPolicy::default();
+        assert!(
+            super::validate_aggregator_request_body(
+                "openrouter.ai",
+                br#"{"model":"openrouter/auto"}"#,
+                &policy,
+            )
+            .is_err()
+        );
+        assert!(
+            super::validate_aggregator_request_body(
+                "router.huggingface.co",
+                br#"{"model":"deepseek-ai/DeepSeek-V3:fastest:together"}"#,
+                &policy,
+            )
+            .is_err()
+        );
     }
 }
