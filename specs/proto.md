@@ -2129,6 +2129,22 @@ CI executes every gate below before any commit lands on `main`.
 | `0x0816` | `CMD_GRAPH_REINDEX_PATH` | `client -> srxd -> srx-index` | Single-file reindex or removal inside a marked vault. |
 | `0x0817` | `CMD_OUTLINER_PATCH_FILE` | `client -> srxd` | Confined `expected_blake3` CAS patch write with `LinearSecretMatcher` auto-save pause. |
 
+### 5.5 Logseq Advanced Parity Extension Wire Contracts ([outliner.md](../design/outliner.md), `FF-237`–`FF-240`)
+
+* **Capability gate:** `CapFlags::OUTLINER_V4_EXT = 1 << 36` gates opcodes `0x0818..=0x081F` inside `INDEX_RANGE_START` (`0x0800..=0x08FF`). Opcodes `0x0820..=0x082F` remain reserved.
+* **Lane routing:** `srxd` routes `0x0818..=0x081B` over `Lane::Index` to `LazyIndexWorker` and executes `0x081C..=0x081F` on `Lane::Serial` with `ConfinedDir`, `NativeFs`, `expected_blake3` CAS, and `LinearSecretMatcher`. `srxd` keeps zero `srx-editor` and zero `srx-kit` linkage.
+
+| Opcode | Name | Direction | Notes |
+| :--- | :--- | :--- | :--- |
+| `0x0818` | `CMD_GRAPH_DATALOG_QUERY` | `client -> srxd -> srx-index` | Stratified `#+BEGIN_QUERY` (`<= 3` strata, `<= 6` joins, depth `<= 8`, `<= 1,000` rows). |
+| `0x0819` | `CMD_SRS_DUE_LIST` | `client -> srxd -> srx-index` | Paginated due `#card` queue scoped by `vault_id`. |
+| `0x081A` | `CMD_SRS_RECORD_REVIEW` | `client -> srxd -> srx-index` | Apply one integer `SM-2` transition (`again\|hard\|good\|easy`). |
+| `0x081B` | `CMD_GRAPH_FORCE_LAYOUT` | `client -> srxd -> srx-index` | Deterministic integer `x_bp`/`y_bp` graph layout (`<= 500` nodes, `<= 2,000` edges). |
+| `0x081C` | `CMD_WHITEBOARD_LOAD` | `client -> srxd` | Load `whiteboards/<slug>.srx-board.yaml` with current BLAKE3 digest. |
+| `0x081D` | `CMD_WHITEBOARD_PATCH` | `client -> srxd` | CAS and secret-checked whiteboard YAML write (`<= 2 MiB`, `<= 2,000` shapes). |
+| `0x081E` | `CMD_PDF_ANNOTATION_LIST` | `client -> srxd` | Read `assets/<stem>.pdf.annot.yaml` sidecar; source PDF stays read-only. |
+| `0x081F` | `CMD_PDF_ANNOTATION_UPSERT` | `client -> srxd` | CAS and secret-checked PDF sidecar write (`<= 1 MiB`, `<= 1,000` items). |
+
 ---
 
 ## Research Evidence Base

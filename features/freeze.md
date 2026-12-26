@@ -14,7 +14,7 @@ The repository stays at the current `VERSION` until Checkpoint `0A` starts.
 
 ```mermaid
 flowchart LR
-    O["ORCA (MIT, 1.4.214)"] --> F["features/freeze.md (FF-001..FF-236)"]
+    O["ORCA (MIT, 1.4.214)"] --> F["features/freeze.md (FF-001..FF-240)"]
     R["RSCode (Apache-2.0, 1.151.0.4)"] --> F
     C["OpenCode v2.6.4 (MIT)"] --> F
     Z["Zed (Clean-Room Apache-2.0 Spec)"] --> F
@@ -430,6 +430,15 @@ Rows `FF-204`–`FF-207` cover Zed and Zed Delta parity. All rows below land cle
 | `FF-234` | Confined workspace file, diff, and browser RPCs (`0x00C2..=0x00C8`), `AirgapLocal` zero-DNS enforcement, `WebviewSupervisor` 60 s reap plus 3-crash breaker, and `srx-webview` raster/metadata-only PDF worker | [design/opencode.md](../design/opencode.md), [specs/surfaces.md](../specs/surfaces.md) | `srxd`, `srx-webview`, `srx-store` | `v0.1.0` | Supersede. Enforce `O_NOFOLLOW`, `O_NONBLOCK`, `<= 10 MiB` file cap, and `<= 16 MiB` RGBA cap. |
 | `FF-235` | `srx-relay` `0x00CE` (`OPENCODE_SYNC_V1`) `DaemonEventBroker`, `/api/v1/events/sse?protocol=v2`, `Authorization: Bearer`, `Last-Event-ID`, `GET /api/v1/media/blob`, and `0 B JS` web/TUI/site parity | [design/opencode.md](../design/opencode.md), [specs/surfaces.md](../specs/surfaces.md) | `srx-relay`, `srx-web`, `srx-tui`, `srx-site` | `v0.1.0` | Supersede. Enforce `<= 10 MiB` blob cap, `nosniff`, `sandbox` CSP, and zero browser storage. |
 | `FF-236` | `0x00CF` P-256 device-signed approval check with atomic nonce replay denial, dual-lane `libsrx_mobile` (`64`-cap coalesced deltas plus non-droppable `ApprovalReady`, `OSC 52` strip), and native iOS/Android `0600` temp media cleanup | [design/opencode.md](../design/opencode.md), [specs/surfaces.md](../specs/surfaces.md) | `srxd`, `srx-mobile`, `srx-drive` | `v0.1.0` | Supersede. Keep frozen 8-symbol `srx_mobile.h`; wipe temp files on `SuspendNow` and `DeviceRevoked`. |
+
+### 10.17 Logseq Advanced Parity Extension (`FF-237`–`FF-240`)
+
+| ID | Capability | Source Lineage | Owner Crate(s) | Milestone | Reuse Posture & Security Rule |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `FF-237` | Stratified `#+BEGIN_QUERY` Datalog (`0x0818`) and lossless `OrgOutliner` grammar for `.org` files inside marked vaults | [design/outliner.md](../design/outliner.md) | `srx-proto`, `srx-editor`, `srx-index`, `srxd`, `srx` | `v0.4.0` | Supersede. Cap strata at `3`, joins at `6`, depth at `8`; reject `:view` with `VIEW_LAMBDA_FORBIDDEN`; zero Babel exec. |
+| `FF-238` | Integer `SM-2` SRS (`#card`) scheduler, `vault_id`-partitioned `graph_srs_cards` table (`INDEX_SCHEMA_VERSION = 3`), and six-surface review | [design/outliner.md](../design/outliner.md) | `srx-proto`, `srx-index`, `srxd`, `srx-kit`, `srx-ui`, `srx-tui`, `srx-web`, `srx-mobile`, `srx` | `v0.4.0` | Supersede. Clamp `ease_bp` to `1300..=3500` and `interval_days` to `0..=36500`; keep frozen 8-symbol `srx_mobile.h`. |
+| `FF-239` | Deterministic force Graph View (`0x081B`), bounded YAML Whiteboards (`0x081C..=0x081D`), passive `.edn` import, and PDF ink sidecars (`0x081E..=0x081F`) | [design/outliner.md](../design/outliner.md) | `srx-proto`, `srx-index`, `srxd`, `srx-kit`, `srx-ui`, `srx-tui`, `srx-web`, `srx-mobile`, `srx` | `v0.4.0` | Supersede. Zero YAML anchors or SVG scripts; `expected_blake3` CAS and `LinearSecretMatcher`; keep source PDF bytes untouched; keep `srxd` free of `srx-kit`. |
+| `FF-240` | Opt-in Cedar-gated live embeds (cap `2`), `WASI 0.3` `outliner-extension` WIT world, and `srx-drive` gates `VER-SURF-94`–`97` | [design/outliner.md](../design/outliner.md) | `srx-wit`, `srx-wasm`, `srx-policy`, `srx-ui`, `srx-drive`, `srx-site` | `v0.4.0` | Supersede. Static default; Web, Mobile, Tablet, and `TvKiosk` stay static; zero `wasi:filesystem/*` imports; `0 B` browser storage. |
 
 ---
 
