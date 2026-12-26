@@ -5,25 +5,57 @@ use serde_json::Value;
 
 /// Maximum nesting depth permitted by [`to_jcs`] and [`canonicalize_json_str`].
 pub const MAX_JCS_DEPTH: usize = 64;
+/// Maximum raw UTF-8 JSON input length accepted by [`canonicalize_json_str`] (`16 MiB`).
+pub const MAX_JCS_INPUT_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum canonical JSON output length emitted by [`to_jcs`] (`16 MiB`).
+pub const MAX_JCS_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum JSON value nodes traversed by [`to_jcs`] before failing closed.
+pub const MAX_JCS_NODES: usize = 1_000_000;
 
 /// Serializes `value` into deterministic RFC 8785 canonical JSON.
 pub fn to_jcs(value: &Value) -> Result<String, KernelError> {
     let mut out = String::new();
-    write_value(value, &mut out, 0)?;
+    let mut nodes = 0usize;
+    write_value(value, &mut out, 0, &mut nodes)?;
     Ok(out)
 }
 
 /// Parses and canonicalizes a JSON string according to RFC 8785.
 pub fn canonicalize_json_str(raw: &str) -> Result<String, KernelError> {
+    if raw.len() > MAX_JCS_INPUT_BYTES {
+        return Err(KernelError::Storage(format!(
+            "jcs input exceeds {MAX_JCS_INPUT_BYTES} bytes"
+        )));
+    }
     let val: Value = serde_json::from_str(raw)
         .map_err(|e| KernelError::Storage(format!("invalid json for jcs: {e}")))?;
     to_jcs(&val)
 }
 
-fn write_value(value: &Value, out: &mut String, depth: usize) -> Result<(), KernelError> {
+fn check_output_budget(out: &str) -> Result<(), KernelError> {
+    if out.len() > MAX_JCS_OUTPUT_BYTES {
+        return Err(KernelError::Storage(format!(
+            "jcs output exceeds {MAX_JCS_OUTPUT_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn write_value(
+    value: &Value,
+    out: &mut String,
+    depth: usize,
+    nodes: &mut usize,
+) -> Result<(), KernelError> {
     if depth > MAX_JCS_DEPTH {
         return Err(KernelError::Storage(format!(
             "jcs nesting depth exceeds {MAX_JCS_DEPTH}"
+        )));
+    }
+    *nodes = nodes.saturating_add(1);
+    if *nodes > MAX_JCS_NODES {
+        return Err(KernelError::Storage(format!(
+            "jcs node count exceeds {MAX_JCS_NODES}"
         )));
     }
     match value {
@@ -48,7 +80,7 @@ fn write_value(value: &Value, out: &mut String, depth: usize) -> Result<(), Kern
                 if idx > 0 {
                     out.push(',');
                 }
-                write_value(item, out, depth + 1)?;
+                write_value(item, out, depth + 1, nodes)?;
             }
             out.push(']');
         }
@@ -63,12 +95,13 @@ fn write_value(value: &Value, out: &mut String, depth: usize) -> Result<(), Kern
                 }
                 write_escaped_string(key, out);
                 out.push(':');
-                write_value(val, out, depth + 1)?;
+                check_output_budget(out)?;
+                write_value(val, out, depth + 1, nodes)?;
             }
             out.push('}');
         }
     }
-    Ok(())
+    check_output_budget(out)
 }
 
 fn format_es6_f64(f: f64, out: &mut String) -> Result<(), KernelError> {
@@ -151,4 +184,18 @@ fn write_escaped_string(s: &str, out: &mut String) {
         }
     }
     out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_oversized_jcs_input_and_output() {
+        let oversized_raw = " ".repeat(MAX_JCS_INPUT_BYTES + 1);
+        assert!(canonicalize_json_str(&oversized_raw).is_err());
+
+        let oversized_val = Value::String("a".repeat(MAX_JCS_OUTPUT_BYTES + 1));
+        assert!(to_jcs(&oversized_val).is_err());
+    }
 }
