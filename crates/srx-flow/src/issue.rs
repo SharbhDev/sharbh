@@ -89,6 +89,19 @@ pub struct IntakeReport {
     pub warnings: Vec<String>,
 }
 
+fn is_invisible_or_tag_char(c: char) -> bool {
+    is_bidi_override(c)
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+}
+
+fn contains_forbidden_text_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        c == '\0'
+            || is_invisible_or_tag_char(c)
+            || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    })
+}
+
 pub fn validate_repo_slug(slug: &str) -> Result<(), String> {
     if slug.is_empty() || slug.len() > 128 {
         return Err(format!("invalid GitHub repository slug '{slug}'"));
@@ -96,17 +109,17 @@ pub fn validate_repo_slug(slug: &str) -> Result<(), String> {
     let Some((owner, name)) = slug.split_once('/') else {
         return Err(format!("invalid GitHub repository slug '{slug}'"));
     };
-    if owner.is_empty()
-        || name.is_empty()
-        || name.contains('/')
-        || owner.starts_with('-')
-        || name.starts_with('-')
-        || slug.contains("..")
-        || slug.contains(['\\', '?', '#'])
-        || slug
-            .chars()
-            .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_bidi_override(c))
-    {
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && !part.starts_with('-')
+            && !part.contains("..")
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if !valid_part(owner) || !valid_part(name) {
         return Err(format!("invalid GitHub repository slug '{slug}'"));
     }
     Ok(())
@@ -119,14 +132,28 @@ pub fn validate_gh_label(label: &str) -> Result<(), String> {
                 .to_owned(),
         );
     }
-    if label.is_empty()
+    if label.trim().is_empty()
         || label.len() > 64
         || label.starts_with('-')
+        || label.contains(['"', '\\'])
         || label
             .chars()
-            .any(|c| c == '\0' || c.is_control() || is_bidi_override(c))
+            .any(|c| c == '\0' || c.is_control() || is_invisible_or_tag_char(c))
     {
         return Err(format!("invalid GitHub label '{label}'"));
+    }
+    Ok(())
+}
+
+pub fn validate_gh_issue_type(issue_type: &str) -> Result<(), String> {
+    if issue_type.is_empty()
+        || issue_type.len() > 64
+        || issue_type.starts_with('-')
+        || !issue_type
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(format!("invalid GitHub issue type '{issue_type}'"));
     }
     Ok(())
 }
@@ -207,6 +234,9 @@ pub(crate) fn run_gh_graphql(query: &str, vars: &[(&str, String)]) -> Result<Jso
         format!("query={query}"),
     ];
     for (k, v) in vars {
+        if v.starts_with('@') {
+            return Err(format!("invalid GraphQL variable value for '{k}'"));
+        }
         args.push("-F".to_owned());
         args.push(format!("{k}={v}"));
     }
@@ -344,8 +374,8 @@ pub fn prepare_comment_body(body: &str, mode: CommentMode) -> Result<String, Str
             "comment body exceeds {MAX_ISSUE_COMMENT_BYTES} byte limit."
         ));
     }
-    if trimmed.chars().any(|c| c == '\0' || is_bidi_override(c)) {
-        return Err("comment body contains forbidden NUL or BiDi characters.".to_owned());
+    if contains_forbidden_text_char(trimmed) {
+        return Err("comment body contains forbidden control or BiDi characters.".to_owned());
     }
     let formatted = match mode {
         CommentMode::Decision => {
@@ -375,8 +405,8 @@ pub fn prepare_review_body(body: &str) -> Result<String, String> {
             "review body exceeds {MAX_ISSUE_COMMENT_BYTES} byte limit."
         ));
     }
-    if trimmed.chars().any(|c| c == '\0' || is_bidi_override(c)) {
-        return Err("review body contains forbidden NUL or BiDi characters.".to_owned());
+    if contains_forbidden_text_char(trimmed) {
+        return Err("review body contains forbidden control or BiDi characters.".to_owned());
     }
     let hits = scan_credentials(trimmed);
     if !hits.is_empty() {
@@ -773,7 +803,10 @@ pub fn fetch_issues_with_opts(
             label_filters.push_str(&format!(" label:\"{lbl}\""));
         }
         let type_filter = match opts.issue_type.as_deref() {
-            Some(t) => format!(" type:{t}"),
+            Some(t) => {
+                validate_gh_issue_type(t)?;
+                format!(" type:{t}")
+            }
             None => String::new(),
         };
         // Query 1: open unclaimed and un-clarified issues (server-side exclusion avoids 50-item starvation).
@@ -1437,11 +1470,8 @@ pub fn close_issue(
             "--summary exceeds {MAX_ISSUE_COMMENT_BYTES} byte limit."
         ));
     }
-    if clean_summary
-        .chars()
-        .any(|c| c == '\0' || is_bidi_override(c))
-    {
-        return Err("--summary contains forbidden NUL or BiDi characters.".to_owned());
+    if contains_forbidden_text_char(clean_summary) {
+        return Err("--summary contains forbidden control or BiDi characters.".to_owned());
     }
     let hits = scan_secret_residue(clean_summary);
     if !hits.is_empty() {
@@ -1545,4 +1575,40 @@ pub fn close_issue(
     Ok(format!(
         "OK: closed #{issue_num} in {target} as {class} ({reason})"
     ))
+}
+
+#[cfg(test)]
+mod issue_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn slug_label_and_issue_type_reject_query_and_file_injection() {
+        assert!(validate_repo_slug("SharbhDev/sharbh").is_ok());
+        assert!(validate_repo_slug("@etc/passwd").is_err());
+        assert!(validate_repo_slug("owner/@secret").is_err());
+        assert!(validate_repo_slug("owner/repo\" is:closed").is_err());
+        assert!(validate_repo_slug("./repo").is_err());
+
+        assert!(validate_gh_label("bug").is_ok());
+        assert!(validate_gh_label("good first issue").is_ok());
+        assert!(validate_gh_label("   ").is_err());
+        assert!(validate_gh_label("bug\" -is:open").is_err());
+        assert!(validate_gh_label("bug\\slash").is_err());
+        assert!(validate_gh_label("bug\u{200B}").is_err());
+
+        assert!(validate_gh_issue_type("Bug").is_ok());
+        assert!(validate_gh_issue_type("Feature_Req-1").is_ok());
+        assert!(validate_gh_issue_type("Bug is:closed").is_err());
+        assert!(validate_gh_issue_type("-Bug").is_err());
+        assert!(validate_gh_issue_type("Bug\"or").is_err());
+    }
+
+    #[test]
+    fn comment_and_review_bodies_reject_control_and_invisible_chars() {
+        assert!(prepare_comment_body("valid\nline\ttab", CommentMode::Plain).is_ok());
+        assert!(prepare_comment_body("bad\u{001b}[31m", CommentMode::Plain).is_err());
+        assert!(prepare_comment_body("bad\u{E0001}", CommentMode::Plain).is_err());
+        assert!(prepare_review_body("bad\u{0007}bell").is_err());
+        assert!(prepare_review_body("bad\u{200B}zwsp").is_err());
+    }
 }

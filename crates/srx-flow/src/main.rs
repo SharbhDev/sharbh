@@ -519,6 +519,39 @@ const fn unix_o_nofollow() -> i32 {
     0o400000
 }
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const fn unix_o_nonblock() -> i32 {
+    0x0004
+}
+
+#[cfg(target_os = "linux")]
+const fn unix_o_nonblock() -> i32 {
+    0x0800
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const fn unix_o_nonblock() -> i32 {
+    0
+}
+
 fn read_capped_stdin(max_bytes: usize, label: &str) -> Result<String, String> {
     let mut buf = Vec::new();
     let cap = (max_bytes as u64).saturating_add(1);
@@ -547,7 +580,7 @@ fn read_input_json(file: Option<&PathBuf>) -> Result<String, String> {
             use std::os::unix::fs::OpenOptionsExt;
             OpenOptions::new()
                 .read(true)
-                .custom_flags(unix_o_nofollow())
+                .custom_flags(unix_o_nofollow() | unix_o_nonblock())
                 .open(path)
                 .map_err(|e| format!("failed to open {}: {e}", path.display()))?
         };
@@ -564,6 +597,16 @@ fn read_input_json(file: Option<&PathBuf>) -> Result<String, String> {
                 "input path {} must be a regular non-symlink file",
                 path.display()
             ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (opened_meta.dev(), opened_meta.ino()) != (meta.dev(), meta.ino()) {
+                return Err(format!(
+                    "input path {} changed between stat and open",
+                    path.display()
+                ));
+            }
         }
         if opened_meta.len() > MAX_INPUT_BYTES as u64 {
             return Err(format!(

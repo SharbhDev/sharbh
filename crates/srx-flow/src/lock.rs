@@ -176,7 +176,7 @@ impl FlowLock {
                 .write(true)
                 .truncate(false)
                 .mode(0o600)
-                .custom_flags(unix_o_nofollow())
+                .custom_flags(unix_o_nofollow() | unix_o_nonblock())
                 .open(&lock_path)
                 .map_err(|e| format!("failed to open {}: {e}", lock_path.display()))?
         };

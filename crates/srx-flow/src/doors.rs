@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_DOOR_SOURCE_FILE_BYTES: u64 = 256 * 1024;
 const MAX_AGENT_RULE_BYTES: u64 = 512 * 1024;
+const MAX_DOOR_DIR_ENTRIES: usize = 4_096;
 
 pub fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
     crate::lock::reject_if_symlink_or_nonfile(path)
@@ -350,7 +351,13 @@ fn load_sources(repo: &Path) -> Result<Vec<DoorSource>, String> {
     }
     let mut entries = Vec::new();
     let rd = fs::read_dir(&dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
-    for entry in rd {
+    for (idx, entry) in rd.enumerate() {
+        if idx >= MAX_DOOR_DIR_ENTRIES {
+            return Err(format!(
+                "door source directory {} exceeds {MAX_DOOR_DIR_ENTRIES} entries.",
+                dir.display()
+            ));
+        }
         let entry = entry.map_err(|e| format!("failed to read directory entry: {e}"))?;
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("md") {
@@ -562,7 +569,7 @@ fn render_all(sources: &[DoorSource]) -> BTreeMap<String, String> {
 
 fn detect_rule_profile(repo: &Path) -> &'static str {
     for profile in ["sharbh", "prangri", "shulni"] {
-        if repo.join(format!(".agents/rules/{profile}.md")).is_file() {
+        if is_real_file(&repo.join(format!(".agents/rules/{profile}.md"))) {
             return profile;
         }
     }
@@ -616,7 +623,13 @@ fn render_hand_authored_skills(
     }
     let rd = fs::read_dir(&skills_dir)
         .map_err(|e| format!("failed to read {}: {e}", skills_dir.display()))?;
-    for entry in rd {
+    for (idx, entry) in rd.enumerate() {
+        if idx >= MAX_DOOR_DIR_ENTRIES {
+            return Err(format!(
+                "skills directory {} exceeds {MAX_DOOR_DIR_ENTRIES} entries.",
+                skills_dir.display()
+            ));
+        }
         let entry = entry.map_err(|e| format!("failed to read directory entry: {e}"))?;
         let path = entry.path();
         if !is_real_dir(&path) {
@@ -723,9 +736,21 @@ fn render_expected(
     Ok(expected)
 }
 
-fn find_orphans(repo: &Path, expected: &BTreeMap<String, String>) -> Vec<String> {
+fn bump_dir_scan_count(visited: &mut usize, dir: &Path) -> Result<(), String> {
+    if *visited >= MAX_DOOR_DIR_ENTRIES {
+        return Err(format!(
+            "directory scan exceeded {MAX_DOOR_DIR_ENTRIES} entries at {}.",
+            dir.display()
+        ));
+    }
+    *visited += 1;
+    Ok(())
+}
+
+fn find_orphans(repo: &Path, expected: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
     let expected_keys: BTreeSet<&str> = expected.keys().map(String::as_str).collect();
     let mut found = Vec::new();
+    let mut visited = 0usize;
 
     for dir_rel in COMMAND_DIRS.iter().chain(RULE_DIRS.iter()) {
         let dir = repo.join(dir_rel);
@@ -736,6 +761,7 @@ fn find_orphans(repo: &Path, expected: &BTreeMap<String, String>) -> Vec<String>
             continue;
         };
         for entry in rd.flatten() {
+            bump_dir_scan_count(&mut visited, &dir)?;
             let path = entry.path();
             if !is_real_file(&path) {
                 continue;
@@ -753,6 +779,7 @@ fn find_orphans(repo: &Path, expected: &BTreeMap<String, String>) -> Vec<String>
         && let Ok(rd) = fs::read_dir(&skills_dir)
     {
         for entry in rd.flatten() {
+            bump_dir_scan_count(&mut visited, &skills_dir)?;
             let path = entry.path();
             if !is_real_dir(&path) {
                 continue;
@@ -789,6 +816,7 @@ fn find_orphans(repo: &Path, expected: &BTreeMap<String, String>) -> Vec<String>
         && let Ok(rd) = fs::read_dir(&claude_skills_dir)
     {
         for entry in rd.flatten() {
+            bump_dir_scan_count(&mut visited, &claude_skills_dir)?;
             let path = entry.path();
             if is_real_file(&path) {
                 let rel = format!(".claude/skills/{}", entry.file_name().to_string_lossy());
@@ -803,6 +831,7 @@ fn find_orphans(repo: &Path, expected: &BTreeMap<String, String>) -> Vec<String>
             let name = entry.file_name().to_string_lossy().into_owned();
             if let Ok(inner_rd) = fs::read_dir(&path) {
                 for inner in inner_rd.flatten() {
+                    bump_dir_scan_count(&mut visited, &path)?;
                     let inner_path = inner.path();
                     if is_real_file(&inner_path) {
                         let rel = format!(
@@ -819,7 +848,7 @@ fn find_orphans(repo: &Path, expected: &BTreeMap<String, String>) -> Vec<String>
     }
 
     found.sort();
-    found
+    Ok(found)
 }
 
 /// List canonical door templates sorted by stem.
@@ -871,7 +900,7 @@ pub fn render_doors(repo: &Path, dry_run: bool) -> Result<Vec<String>, String> {
         touched.push(rel.clone());
     }
 
-    for rel in find_orphans(repo, &expected) {
+    for rel in find_orphans(repo, &expected)? {
         if !dry_run {
             let abs = repo.join(&rel);
             if fs::symlink_metadata(&abs)
@@ -904,7 +933,7 @@ pub fn render_doors(repo: &Path, dry_run: bool) -> Result<Vec<String>, String> {
 /// Check canonical doors, rules, hooks, and rendered files for drift, orphans, size limits, and style violations.
 pub fn check_doors(repo: &Path) -> Result<Vec<String>, String> {
     let mut violations = Vec::new();
-    if repo.join(LEGACY_DOOR_SOURCES_DIR).exists() {
+    if fs::symlink_metadata(repo.join(LEGACY_DOOR_SOURCES_DIR)).is_ok() {
         violations.push(format!(
             "legacy directory '{LEGACY_DOOR_SOURCES_DIR}' exists. Move templates to '{DOOR_SOURCES_DIR}'."
         ));
@@ -947,7 +976,7 @@ pub fn check_doors(repo: &Path) -> Result<Vec<String>, String> {
         }
     }
 
-    for rel in find_orphans(repo, &expected) {
+    for rel in find_orphans(repo, &expected)? {
         violations.push(format!(
             "orphan rendered agent file: {rel} (no matching source under .agents/)."
         ));
@@ -989,5 +1018,13 @@ mod batch_ag_tests {
         }
 
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn bump_dir_scan_count_enforces_limit() {
+        let mut visited = MAX_DOOR_DIR_ENTRIES - 1;
+        assert!(bump_dir_scan_count(&mut visited, Path::new(".")).is_ok());
+        assert_eq!(visited, MAX_DOOR_DIR_ENTRIES);
+        assert!(bump_dir_scan_count(&mut visited, Path::new(".")).is_err());
     }
 }
