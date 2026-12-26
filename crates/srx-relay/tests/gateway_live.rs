@@ -1441,7 +1441,10 @@ mod unix_gateway_tests {
             act_body.len()
         );
         let act_resp = http_call(port, &act_req).await;
-        assert!(act_resp.starts_with("HTTP/1.1 200 OK"), "act_resp={act_resp}");
+        assert!(
+            act_resp.starts_with("HTTP/1.1 200 OK"),
+            "act_resp={act_resp}"
+        );
         assert!(act_resp.contains("\"ok\":true"), "act_resp={act_resp}");
 
         let kiosk_act = format!(
@@ -1479,7 +1482,8 @@ mod unix_gateway_tests {
             "kiosk_patch_resp={kiosk_patch_resp}"
         );
 
-        let bad_patch = r#"{"worktree_id":"wt-1","patch":"--- a/../escape.txt\n+++ b/../escape.txt\n"}"#;
+        let bad_patch =
+            r#"{"worktree_id":"wt-1","patch":"--- a/../escape.txt\n+++ b/../escape.txt\n"}"#;
         let bad_patch_req = format!(
             "POST /api/v1/worktrees/apply-patch HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer quota-tok\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{bad_patch}",
             bad_patch.len()

@@ -7,8 +7,8 @@ use srx_proto::rpc_kind::{
     CMD_LLM_POOL_HYDRATE, CMD_LLM_POOL_SYNC, CMD_POOL_ACTION, CMD_POOL_STATUS, CMD_QUOTA_SUMMARY,
 };
 use srx_proto::{
-    AuthProviderReq, CMD_AUTH_PROVIDER, CMD_SHUTDOWN, CapFlags, LlmPoolHydrateResp,
-    LocalRpcClient, PoolActionReq, PoolActionResp, PoolStatusResp, QuotaSummaryResp, SocketPlane,
+    AuthProviderReq, CMD_AUTH_PROVIDER, CMD_SHUTDOWN, CapFlags, LlmPoolHydrateResp, LocalRpcClient,
+    PoolActionReq, PoolActionResp, PoolStatusResp, QuotaSummaryResp, SocketPlane,
     account_fingerprint, canonical_account_id,
 };
 use srxd::{DaemonConfig, DaemonRuntime, server::serve_daemon};
@@ -135,8 +135,8 @@ async fn live_uds_quota_pool_plane_isolation_5d_window_cas_and_kiosk_denial() {
                 "header_parse_fallbacks": 0u32
             }
         });
-        let sync_body = serde_json::to_vec(&sync_payload)
-            .unwrap_or_else(|e| panic!("encode sync: {e}"));
+        let sync_body =
+            serde_json::to_vec(&sync_payload).unwrap_or_else(|e| panic!("encode sync: {e}"));
         let _ = admin
             .call_raw(CMD_LLM_POOL_SYNC, sync_body)
             .unwrap_or_else(|e| panic!("CMD_LLM_POOL_SYNC: {e}"));
@@ -145,8 +145,8 @@ async fn live_uds_quota_pool_plane_isolation_5d_window_cas_and_kiosk_denial() {
         let qsum_bytes = client
             .call_raw(CMD_QUOTA_SUMMARY, Vec::new())
             .unwrap_or_else(|e| panic!("CMD_QUOTA_SUMMARY: {e}"));
-        let qsum: QuotaSummaryResp = serde_json::from_slice(&qsum_bytes)
-            .unwrap_or_else(|e| panic!("decode qsum: {e}"));
+        let qsum: QuotaSummaryResp =
+            serde_json::from_slice(&qsum_bytes).unwrap_or_else(|e| panic!("decode qsum: {e}"));
         assert!(qsum.quota_revision >= 2);
         let w = qsum
             .windows
@@ -160,8 +160,8 @@ async fn live_uds_quota_pool_plane_isolation_5d_window_cas_and_kiosk_denial() {
         let pstat_bytes = client
             .call_raw(CMD_POOL_STATUS, Vec::new())
             .unwrap_or_else(|e| panic!("CMD_POOL_STATUS: {e}"));
-        let pstat: PoolStatusResp = serde_json::from_slice(&pstat_bytes)
-            .unwrap_or_else(|e| panic!("decode pstat: {e}"));
+        let pstat: PoolStatusResp =
+            serde_json::from_slice(&pstat_bytes).unwrap_or_else(|e| panic!("decode pstat: {e}"));
         assert_eq!(pstat.accounts.len(), 2);
 
         // Exercise drain -> undrain -> set_ring -> CAS conflict -> reset -> switch.
@@ -257,8 +257,8 @@ async fn live_uds_quota_pool_plane_isolation_5d_window_cas_and_kiosk_denial() {
         let pstat2_bytes = client
             .call_raw(CMD_POOL_STATUS, Vec::new())
             .unwrap_or_else(|e| panic!("CMD_POOL_STATUS post-reset: {e}"));
-        let pstat2: PoolStatusResp = serde_json::from_slice(&pstat2_bytes)
-            .unwrap_or_else(|e| panic!("decode pstat2: {e}"));
+        let pstat2: PoolStatusResp =
+            serde_json::from_slice(&pstat2_bytes).unwrap_or_else(|e| panic!("decode pstat2: {e}"));
         let work_after = pstat2
             .accounts
             .iter()

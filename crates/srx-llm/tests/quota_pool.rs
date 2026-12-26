@@ -856,7 +856,8 @@ async fn pool_telemetry_tracks_cache_miss_thrash_header_fallback_and_refresh_tim
     assert_eq!(picked1.handle(), &h1);
     drop(picked1);
     assert_eq!(
-        pool.telemetry_snapshot().cache_miss_on_account_rotation_total,
+        pool.telemetry_snapshot()
+            .cache_miss_on_account_rotation_total,
         0
     );
 
@@ -877,7 +878,8 @@ async fn pool_telemetry_tracks_cache_miss_thrash_header_fallback_and_refresh_tim
     assert_eq!(picked2.handle(), &h2);
     drop(picked2);
     assert_eq!(
-        pool.telemetry_snapshot().cache_miss_on_account_rotation_total,
+        pool.telemetry_snapshot()
+            .cache_miss_on_account_rotation_total,
         1
     );
     assert_eq!(pool.telemetry_snapshot().rotation_thrash_total, 0);

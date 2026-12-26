@@ -1138,9 +1138,10 @@ pub fn render_status_bar(
                         }))
                         .child(active_profile),
                 )
-                .when(!narrow_desktop && view.workspace.active_doc.is_none(), |el| {
-                    el.child(cursor_meta)
-                })
+                .when(
+                    !narrow_desktop && view.workspace.active_doc.is_none(),
+                    |el| el.child(cursor_meta),
+                )
                 .when(!narrow_desktop, |el| {
                     el.child("UTF-8 · LF · 4").child(locale_tag)
                 })
@@ -1225,8 +1226,7 @@ pub fn render_status_bar(
                             .text_color(rgba8(chrome.accent_primary))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let res =
-                                    this.execute_palette_action("zed: toggle layout style");
+                                let res = this.execute_palette_action("zed: toggle layout style");
                                 this.apply_action_status(res);
                                 cx.notify();
                             }))
