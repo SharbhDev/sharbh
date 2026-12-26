@@ -1266,4 +1266,232 @@ mod unix_gateway_tests {
         let _ = srv.await;
         let _ = std::fs::remove_dir_all(&state_dir);
     }
+
+    #[tokio::test]
+    async fn live_gateway_quota_pool_and_apply_patch_routes_and_kiosk_403() {
+        use srx_proto::rpc_kind::{CMD_POOL_ACTION, CMD_POOL_STATUS, CMD_QUOTA_SUMMARY};
+
+        let state_dir = temp_dir("qr");
+        let sock_path = state_dir.join("client.sock");
+        let _ = std::fs::remove_file(&sock_path);
+        let uds = std::os::unix::net::UnixListener::bind(&sock_path)
+            .unwrap_or_else(|e| panic!("bind uds: {e}"));
+        std::thread::spawn(move || {
+            for conn in uds.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut stream = conn;
+                    let mut recv_seq = StreamSeqTracker::new();
+                    let Ok((_hdr, hello_env)) = read_wire_frame(&mut stream, true, &mut recv_seq)
+                    else {
+                        return;
+                    };
+                    if hello_env.kind != KIND_CLIENT_HELLO {
+                        return;
+                    }
+                    let sh = ServerHello {
+                        negotiated: ProtoVersion::CURRENT,
+                        daemon_nonce: [9u8; 32],
+                        requires_reconnect_mac: false,
+                        session_caps: 0,
+                    };
+                    let Ok(sh_bytes) = postcard::to_allocvec(&sh) else {
+                        return;
+                    };
+                    let sh_env = RpcEnvelope {
+                        proto_version: ProtoVersion::CURRENT,
+                        kind: KIND_SERVER_HELLO,
+                        body_bytes: sh_bytes,
+                        ext_bytes: Vec::new(),
+                    };
+                    if write_wire_frame(
+                        &mut stream,
+                        SocketPlane::Client,
+                        FrameFlags::empty(),
+                        0,
+                        &sh_env,
+                        true,
+                    )
+                    .is_err()
+                    {
+                        return;
+                    }
+                    if read_wire_frame(&mut stream, true, &mut recv_seq).is_err() {
+                        return;
+                    }
+                    let mut send_seq = 1u64;
+                    while let Ok((_h, env)) = read_wire_frame(&mut stream, false, &mut recv_seq) {
+                        let body = match env.kind {
+                            CMD_QUOTA_SUMMARY => serde_json::json!({
+                                "quota_revision": 7,
+                                "active_provider": "openai",
+                                "active_account_fp": "a1b2c3d4e5f6",
+                                "quarantined_accounts": 0,
+                                "draining_accounts": 1,
+                                "windows": [{
+                                    "account_fp": "a1b2c3d4e5f6",
+                                    "provider": "openai",
+                                    "handle_label": "work",
+                                    "window_kind": "rolling_5h",
+                                    "billing_class": "quota_pack",
+                                    "trust_ring": "org_zdr",
+                                    "source": "official_header",
+                                    "draining": true,
+                                    "limit_requests": 100,
+                                    "remaining_requests": 25,
+                                    "limit_tokens": 1000,
+                                    "remaining_tokens": 250,
+                                    "reset_at_ns": null,
+                                    "staleness_ms": 10,
+                                    "updated_ns": 100
+                                }]
+                            })
+                            .to_string()
+                            .into_bytes(),
+                            CMD_POOL_STATUS => serde_json::json!({
+                                "quota_revision": 7,
+                                "accounts": [{
+                                    "account_fp": "a1b2c3d4e5f6",
+                                    "provider": "openai",
+                                    "handle_label": "work",
+                                    "auth_kind": "oauth",
+                                    "trust_ring": "org_zdr",
+                                    "status": "active",
+                                    "draining": true,
+                                    "reason_code": null,
+                                    "consecutive_faults": 0,
+                                    "weight": 100,
+                                    "token_epoch": 2,
+                                    "cooldown_until_ns": null,
+                                    "updated_ns": 100
+                                }]
+                            })
+                            .to_string()
+                            .into_bytes(),
+                            CMD_POOL_ACTION => serde_json::json!({
+                                "ok": true,
+                                "action": "drain",
+                                "account_fp": "a1b2c3d4e5f6",
+                                "token_epoch": 2,
+                                "quota_revision": 8,
+                                "detail": "account marked draining"
+                            })
+                            .to_string()
+                            .into_bytes(),
+                            CMD_WORKTREE_LIST => b"[]".to_vec(),
+                            _ => b"{}".to_vec(),
+                        };
+                        let resp = RpcEnvelope {
+                            proto_version: ProtoVersion::CURRENT,
+                            kind: env.kind,
+                            body_bytes: body,
+                            ext_bytes: Vec::new(),
+                        };
+                        if write_wire_frame(
+                            &mut stream,
+                            SocketPlane::Client,
+                            FrameFlags::empty(),
+                            send_seq,
+                            &resp,
+                            false,
+                        )
+                        .is_err()
+                        {
+                            break;
+                        }
+                        send_seq = send_seq.saturating_add(1);
+                    }
+                });
+            }
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|e| panic!("bind http: {e}"));
+        let port = listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("addr: {e}"))
+            .port();
+        let mut cfg = GatewayConfig::loopback(state_dir.clone());
+        cfg.listen_addr = format!("127.0.0.1:{port}");
+        cfg.bearer_token = Some("quota-tok".to_owned());
+        let shutdown = Arc::new(Notify::new());
+        let srv = tokio::spawn(serve_gateway(cfg, listener, Arc::clone(&shutdown)));
+
+        let qsum = http_call(
+            port,
+            "GET /api/v1/quota/summary HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer quota-tok\r\n\r\n",
+        )
+        .await;
+        assert!(qsum.starts_with("HTTP/1.1 200 OK"), "qsum={qsum}");
+        assert!(qsum.contains("\"quota_revision\":7"), "qsum={qsum}");
+        assert!(qsum.contains("\"official_header\""), "qsum={qsum}");
+
+        let pstat = http_call(
+            port,
+            "GET /api/v1/auth/pool HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer quota-tok\r\n\r\n",
+        )
+        .await;
+        assert!(pstat.starts_with("HTTP/1.1 200 OK"), "pstat={pstat}");
+        assert!(pstat.contains("a1b2c3d4e5f6"), "pstat={pstat}");
+        assert!(pstat.contains("org_zdr"), "pstat={pstat}");
+
+        let act_body = r#"{"action":"drain","provider":"openai","account_fp":"a1b2c3d4e5f6"}"#;
+        let act_req = format!(
+            "POST /api/v1/auth/pool/action HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer quota-tok\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{act_body}",
+            act_body.len()
+        );
+        let act_resp = http_call(port, &act_req).await;
+        assert!(act_resp.starts_with("HTTP/1.1 200 OK"), "act_resp={act_resp}");
+        assert!(act_resp.contains("\"ok\":true"), "act_resp={act_resp}");
+
+        let kiosk_act = format!(
+            "POST /api/v1/auth/pool/action HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer quota-tok\r\nX-Srx-Surface: tv_kiosk\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{act_body}",
+            act_body.len()
+        );
+        let kiosk_act_resp = http_call(port, &kiosk_act).await;
+        assert!(
+            kiosk_act_resp.starts_with("HTTP/1.1 403 Forbidden"),
+            "kiosk_act_resp={kiosk_act_resp}"
+        );
+
+        let big = format!(
+            "{{\"action\":\"drain\",\"provider\":\"openai\",\"account_fp\":\"{}\"}}",
+            "a".repeat(17 * 1024)
+        );
+        let big_req = format!(
+            "POST /api/v1/auth/pool/action HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer quota-tok\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{big}",
+            big.len()
+        );
+        let big_resp = http_call(port, &big_req).await;
+        assert!(
+            big_resp.starts_with("HTTP/1.1 413 Payload Too Large"),
+            "big_resp={big_resp}"
+        );
+
+        let patch_body = r#"{"worktree_id":"wt-1","patch":"--- a/x\n+++ b/x\n"}"#;
+        let kiosk_patch = format!(
+            "POST /api/v1/worktrees/apply-patch HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer quota-tok\r\nX-Srx-Surface: tv_kiosk\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{patch_body}",
+            patch_body.len()
+        );
+        let kiosk_patch_resp = http_call(port, &kiosk_patch).await;
+        assert!(
+            kiosk_patch_resp.starts_with("HTTP/1.1 403 Forbidden"),
+            "kiosk_patch_resp={kiosk_patch_resp}"
+        );
+
+        let bad_patch = r#"{"worktree_id":"wt-1","patch":"--- a/../escape.txt\n+++ b/../escape.txt\n"}"#;
+        let bad_patch_req = format!(
+            "POST /api/v1/worktrees/apply-patch HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer quota-tok\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{bad_patch}",
+            bad_patch.len()
+        );
+        let bad_patch_resp = http_call(port, &bad_patch_req).await;
+        assert!(
+            bad_patch_resp.starts_with("HTTP/1.1 400 Bad Request"),
+            "bad_patch_resp={bad_patch_resp}"
+        );
+
+        shutdown.notify_waiters();
+        let _ = srv.await;
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
 }

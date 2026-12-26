@@ -808,3 +808,110 @@ async fn hyper_client_honors_gateway_burst_reset_and_millisecond_retry_headers()
 
     let _ = server.await;
 }
+
+#[tokio::test]
+async fn pool_telemetry_tracks_cache_miss_thrash_header_fallback_and_refresh_timeout() {
+    use async_trait::async_trait;
+    use srx_llm::{PoolTelemetrySnapshot, RotationStrategy, StickyCredentialPool, TokenRefresher};
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    struct TimeoutRefresher;
+    #[async_trait]
+    impl TokenRefresher for TimeoutRefresher {
+        async fn refresh(&self, _account: &AccountHandle) -> Result<(), LlmError> {
+            Err(LlmError::TransportFailed {
+                detail: "token refresh timed out".to_owned(),
+            })
+        }
+    }
+
+    let clock = Arc::new(AtomicI64::new(100_000_000_000));
+    let clock_c = Arc::clone(&clock);
+    let pool = StickyCredentialPool::with_clock(
+        Arc::new(TimeoutRefresher),
+        Arc::new(move || clock_c.load(Ordering::SeqCst)),
+    );
+    assert_eq!(pool.telemetry_snapshot(), PoolTelemetrySnapshot::default());
+
+    let h1 = AccountHandle("acct-a".to_owned());
+    let h2 = AccountHandle("acct-b".to_owned());
+    pool.add_account_with_kind("openai", h1.clone(), 100, AuthKind::OAuth)
+        .await;
+    pool.add_account_with_kind("openai", h2.clone(), 100, AuthKind::OAuth)
+        .await;
+    let prefix = BlobDigest(ContentDigest([7u8; 32]));
+
+    // Initial pin for thread-1 -> acct-a (no cache miss yet).
+    let picked1 = pool
+        .select_for_thread(
+            "openai",
+            "thread-1",
+            RotationStrategy::StickyCache,
+            prefix,
+            None,
+            false,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("pick1: {e}"));
+    assert_eq!(picked1.handle(), &h1);
+    drop(picked1);
+    assert_eq!(
+        pool.telemetry_snapshot().cache_miss_on_account_rotation_total,
+        0
+    );
+
+    // First rotation inside 60 s -> acct-b (cache miss = 1, thrash = 0).
+    let _ = pool.report_status(&h1, 429, Some(60_000)).await;
+    clock.fetch_add(5_000_000_000, Ordering::SeqCst);
+    let picked2 = pool
+        .select_for_thread(
+            "openai",
+            "thread-1",
+            RotationStrategy::StickyCache,
+            prefix,
+            None,
+            false,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("pick2: {e}"));
+    assert_eq!(picked2.handle(), &h2);
+    drop(picked2);
+    assert_eq!(
+        pool.telemetry_snapshot().cache_miss_on_account_rotation_total,
+        1
+    );
+    assert_eq!(pool.telemetry_snapshot().rotation_thrash_total, 0);
+
+    // Second rotation on same thread inside 60 s -> acct-a (cache miss = 2, thrash = 1).
+    let _ = pool.reset_account(&h1).await;
+    let _ = pool.report_status(&h2, 429, Some(60_000)).await;
+    clock.fetch_add(5_000_000_000, Ordering::SeqCst);
+    let picked3 = pool
+        .select_for_thread(
+            "openai",
+            "thread-1",
+            RotationStrategy::StickyCache,
+            prefix,
+            None,
+            false,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("pick3: {e}"));
+    assert_eq!(picked3.handle(), &h1);
+    drop(picked3);
+    let snap = pool.telemetry_snapshot();
+    assert_eq!(snap.cache_miss_on_account_rotation_total, 2);
+    assert_eq!(snap.rotation_thrash_total, 1);
+
+    // Header parse fallback increments counter.
+    pool.record_quota_header_parse_fallback();
+    assert_eq!(
+        pool.telemetry_snapshot().quota_header_parse_fallback_total,
+        1
+    );
+
+    // Refresh timeout increments counter.
+    let _ = pool.report_status(&h1, 401, None).await;
+    assert!(pool.refresh_once(&h1).await.is_err());
+    assert_eq!(pool.telemetry_snapshot().oauth_refresh_timeout_total, 1);
+}

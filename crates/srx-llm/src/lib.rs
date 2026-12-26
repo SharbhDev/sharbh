@@ -101,8 +101,8 @@ pub use pipeline::{
 pub use pool::{
     ACCOUNT_ID_DOMAIN, DEFAULT_REFRESH_TIMEOUT_MS, MAX_ACCOUNTS_PER_PROVIDER,
     MAX_CONSECUTIVE_FAULTS, MAX_PROVIDERS, MAX_RETRY_ATTEMPTS, MAX_RETRY_WALL_MS,
-    MAX_ROTATION_LEDGER, MAX_STICKY_PINS, PoolSyncSink, PoolSyncUpdate, RotationDecisionRecord,
-    RotationTrigger, StickyCredentialPool, TokenRefresher, TrustRing, account_fingerprint,
+    MAX_ROTATION_LEDGER, MAX_STICKY_PINS, PoolSyncSink, PoolSyncUpdate, PoolTelemetrySnapshot,
+    RotationDecisionRecord, RotationTrigger, StickyCredentialPool, TokenRefresher, TrustRing, account_fingerprint,
     canonical_account_id, derive_account_id, scrub_handle_label,
 };
 pub use probe::{

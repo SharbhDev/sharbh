@@ -203,6 +203,15 @@ impl AccountSlot {
     }
 }
 
+/// Cumulative 3 AM telemetry counters for credential pool rotation and quota parsing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolTelemetrySnapshot {
+    pub rotation_thrash_total: u64,
+    pub quota_header_parse_fallback_total: u64,
+    pub oauth_refresh_timeout_total: u64,
+    pub cache_miss_on_account_rotation_total: u64,
+}
+
 struct PoolInner {
     providers: BTreeMap<String, Vec<AccountSlot>>,
     sticky_pins: BTreeMap<(String, BlobDigest), AccountHandle>,
@@ -210,11 +219,40 @@ struct PoolInner {
     thread_pins: BTreeMap<(String, String), AccountHandle>,
     thread_pin_order: VecDeque<(String, String)>,
     rotation_ledger: VecDeque<RotationDecisionRecord>,
+    telemetry: PoolTelemetrySnapshot,
     rr_cursor: usize,
 }
 
 impl PoolInner {
     fn record_rotation(&mut self, record: RotationDecisionRecord) {
+        if record
+            .from_account_fp
+            .as_deref()
+            .is_some_and(|from| from != record.to_account_fp)
+        {
+            self.telemetry.cache_miss_on_account_rotation_total = self
+                .telemetry
+                .cache_miss_on_account_rotation_total
+                .saturating_add(1);
+        }
+        if let Some(tid) = record.thread_id.as_deref()
+            && record.from_account_fp.is_some()
+        {
+            let recent_same_thread = self
+                .rotation_ledger
+                .iter()
+                .filter(|prev| {
+                    prev.provider == record.provider
+                        && prev.thread_id.as_deref() == Some(tid)
+                        && prev.from_account_fp.is_some()
+                        && record.timestamp_ns.saturating_sub(prev.timestamp_ns) <= 60_000_000_000
+                })
+                .count();
+            if recent_same_thread >= 1 {
+                self.telemetry.rotation_thrash_total =
+                    self.telemetry.rotation_thrash_total.saturating_add(1);
+            }
+        }
         while self.rotation_ledger.len() >= MAX_ROTATION_LEDGER {
             self.rotation_ledger.pop_front();
         }
@@ -310,6 +348,7 @@ impl StickyCredentialPool {
                 thread_pins: BTreeMap::new(),
                 thread_pin_order: VecDeque::new(),
                 rotation_ledger: VecDeque::new(),
+                telemetry: PoolTelemetrySnapshot::default(),
                 rr_cursor: 0,
             }),
             refresher,
@@ -762,6 +801,21 @@ impl StickyCredentialPool {
         inner.rotation_ledger.iter().cloned().collect()
     }
 
+    /// Increments `quota_header_parse_fallback_total` when a provider header falls back to local estimation.
+    pub fn record_quota_header_parse_fallback(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.telemetry.quota_header_parse_fallback_total = inner
+            .telemetry
+            .quota_header_parse_fallback_total
+            .saturating_add(1);
+    }
+
+    /// Returns a snapshot of the 3 AM rotation and quota telemetry counters.
+    pub fn telemetry_snapshot(&self) -> PoolTelemetrySnapshot {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.telemetry
+    }
+
     /// Returns the total number of completed single-flight refreshes.
     pub fn refresh_count(&self) -> u64 {
         self.total_refreshes.load(Ordering::SeqCst)
@@ -1079,20 +1133,35 @@ impl CredentialPool for StickyCredentialPool {
             account,
             armed: true,
         };
-        let result = tokio::time::timeout(
+        let mut timed_out = false;
+        let result = match tokio::time::timeout(
             Duration::from_millis(DEFAULT_REFRESH_TIMEOUT_MS),
             self.refresher.refresh(account),
         )
         .await
-        .unwrap_or_else(|_| {
-            Err(LlmError::TransportFailed {
-                detail: "token refresh timed out".to_owned(),
-            })
-        });
+        {
+            Ok(res) => res,
+            Err(_) => {
+                timed_out = true;
+                Err(LlmError::TransportFailed {
+                    detail: "token refresh timed out".to_owned(),
+                })
+            }
+        };
+        if matches!(&result, Err(LlmError::TransportFailed { detail }) if detail.contains("timed out"))
+        {
+            timed_out = true;
+        }
         guard.armed = false;
 
         let (final_res, sync_update) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if timed_out {
+                inner.telemetry.oauth_refresh_timeout_total = inner
+                    .telemetry
+                    .oauth_refresh_timeout_total
+                    .saturating_add(1);
+            }
             let mut sync = None;
             let mut early_err = None;
             for (provider, slots) in &mut inner.providers {

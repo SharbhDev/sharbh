@@ -2900,6 +2900,42 @@ struct QuotaScreen: View {
     }
 }
 
+/// Touch quick-command palette sheet filtering destinations case-insensitively.
+struct QuickCommandPaletteSheet: View {
+    @ObservedObject var store: SharbhStore
+    let palette: SrxThemeColors
+    let onSelect: (String) -> Void
+    @State private var query = ""
+
+    var body: some View {
+        let minTarget = CGFloat(max(44, Int(store.appearance.touchTargetIosPt)))
+        List {
+            Section {
+                TextField("Filter commands", text: $query)
+                    .textFieldStyle(.roundedBorder)
+            }
+            Section("Commands") {
+                ForEach(QuickCommandPalette.filter(query)) { item in
+                    Button {
+                        onSelect(item.destination)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .font(.subheadline.bold())
+                            Text(item.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: minTarget, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .navigationTitle("Command Palette")
+    }
+}
+
 /// Minimal 7-tool launcher sheet (`Open File`, `Review`, `Terminal`, `Browser`, `Media`, `Plugins`, `Background Tasks`).
 struct ShellToolsSheetView: View {
     @ObservedObject var store: SharbhStore

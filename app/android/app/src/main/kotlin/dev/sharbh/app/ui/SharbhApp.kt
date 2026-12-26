@@ -449,6 +449,23 @@ fun SharbhApp(
                         "Tools" -> ShellToolsSheetScreen(sheetMod, client) { next ->
                             workspaceSheetRoute = next
                         }
+                        "Palette", "Command Palette" -> QuickCommandPaletteSheet(sheetMod) { dest ->
+                            when (dest) {
+                                "files" -> workspaceSheetRoute = "Files"
+                                "diff" -> workspaceSheetRoute = "Diff"
+                                "terminal" -> workspaceSheetRoute = "Terminal"
+                                "quota" -> workspaceSheetRoute = "Quota"
+                                "approvals" -> {
+                                    workspaceSheetRoute = null
+                                    selectedTab = 1
+                                }
+                                "refresh" -> {
+                                    workspaceSheetRoute = null
+                                    onRefresh()
+                                }
+                                else -> workspaceSheetRoute = null
+                            }
+                        }
                         "Board" -> BoardScreen(sheetMod, client, worktrees, runs, onRefresh)
                         "Diff", "Review" -> DiffScreen(sheetMod, client, worktrees, morphIntent)
                         "Terminal" -> TerminalScreen(sheetMod, client, sessions, morphIntent, onRefresh, lifecyclePhase)
@@ -511,6 +528,7 @@ private fun WorkspaceScreen(
 ) {
     val items = listOf(
         "Tools" to "Open File, Review, Terminal, Browser, Media, Plugins, Tasks",
+        "Command Palette" to "Jump to Files, Diff, Terminal, Quota, or Approvals",
         "Board" to "Worktrees, runs, and MCP diagnostics",
         "Diff" to "Unified diffs and inline review",
         "Browser" to "Sandboxed @eN preview browser",
@@ -605,6 +623,42 @@ private fun TvWallboardScreen(
                     "Failed: ${bgTasksSummary?.failedCount ?: 0}",
                 ) + (bgTasksSummary?.entries?.take(4)?.map { "${it.label} [${it.state}]" } ?: emptyList())
                 WallboardCard(Modifier.weight(1f), "Tasks & Health (${bgTasksSummary?.activeCount ?: 0})", taskLines, morphIntent)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickCommandPaletteSheet(
+    modifier: Modifier,
+    onSelect: (String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val matches = dev.sharbh.app.net.QuickCommandPalette.filter(query)
+    Column(
+        modifier = modifier.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("Filter commands") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(matches) { item ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clickable { onSelect(item.destination) },
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(item.title, style = MaterialTheme.typography.titleSmall)
+                        Text(item.subtitle, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
         }
     }

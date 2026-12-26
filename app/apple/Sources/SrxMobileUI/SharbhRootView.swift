@@ -63,6 +63,7 @@ public enum ChatToolSheet: String, CaseIterable, Identifiable {
 /// Secondary views opened inside the compact Workspace sheet.
 public enum WorkspaceDestination: String, CaseIterable, Identifiable {
     case tools
+    case palette
     case board
     case diff
     case terminal
@@ -79,6 +80,7 @@ public enum WorkspaceDestination: String, CaseIterable, Identifiable {
     public var title: String {
         switch self {
         case .tools: return "Tools"
+        case .palette: return "Command Palette"
         case .board: return "Board"
         case .diff: return "Diff"
         case .terminal: return "Terminal"
@@ -95,6 +97,7 @@ public enum WorkspaceDestination: String, CaseIterable, Identifiable {
     public var subtitle: String {
         switch self {
         case .tools: return "Open File, Review, Terminal, Browser, Media, Plugins, Tasks"
+        case .palette: return "Jump to Files, Diff, Terminal, Quota, or Approvals"
         case .board: return "Worktrees, runs, and MCP diagnostics"
         case .diff: return "Unified diffs and inline review"
         case .terminal: return "Live PTY sessions"
@@ -111,6 +114,7 @@ public enum WorkspaceDestination: String, CaseIterable, Identifiable {
     public var systemImage: String {
         switch self {
         case .tools: return "wrench.and.screwdriver"
+        case .palette: return "command"
         case .board: return "rectangle.split.3x1"
         case .diff: return "doc.text.magnifyingglass"
         case .terminal: return "terminal"
@@ -413,6 +417,23 @@ public struct SharbhRootView: View {
         case .tools:
             ShellToolsSheetView(store: store, palette: palette) { next in
                 workspaceSheet = next
+            }
+        case .palette:
+            QuickCommandPaletteSheet(store: store, palette: palette) { dest in
+                switch dest {
+                case "files": workspaceSheet = .files
+                case "diff": workspaceSheet = .diff
+                case "terminal": workspaceSheet = .terminal
+                case "quota": workspaceSheet = .quota
+                case "approvals":
+                    workspaceSheet = nil
+                    selectedTab = .approvals
+                case "refresh":
+                    workspaceSheet = nil
+                    Task { await store.refresh() }
+                default:
+                    workspaceSheet = nil
+                }
             }
         case .board:
             BoardScreen(store: store, palette: palette) { id in
