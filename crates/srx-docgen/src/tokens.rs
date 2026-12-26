@@ -292,6 +292,181 @@ const MACHADO_TRITAN: [[f64; 3]; 3] = [
 
 const MIN_CAMOUFLAGE_DELTA_E_OK: f64 = 0.08;
 const MIN_CANVAS_PAIRWISE_DELTA_E_OK: f64 = 0.020;
+const MIN_DIFF_CANVAS_DELTA_E_OK: f64 = 0.035;
+const MIN_DIFF_ELEVATED_DELTA_E_OK: f64 = 0.025;
+const MIN_DIFF_WORD_DELTA_E_OK: f64 = 0.035;
+
+fn min_all_delta_e_ok(a: Rgb8, b: Rgb8) -> f64 {
+    delta_e_ok(a, b)
+        .min(cvd_delta_e_ok(a, b, CvdKind::Protan))
+        .min(cvd_delta_e_ok(a, b, CvdKind::Deutan))
+        .min(cvd_delta_e_ok(a, b, CvdKind::Tritan))
+}
+
+/// Checks blended diff line/word background separation for the given theme slugs (`TOKEN_DIFF_WASHOUT`).
+pub fn audit_diff_washout(tokens: &BrandTokens, slugs: &[&str]) -> Vec<TokenDiagnostic> {
+    let mut diags = Vec::new();
+    for slug in slugs {
+        let Some(t) = tokens.themes.get(*slug) else {
+            continue;
+        };
+        let (Some(bg_c), Some(bg_e)) = (t.chrome.get("bg_canvas"), t.chrome.get("bg_elevated"))
+        else {
+            continue;
+        };
+        let bg_c_565 = quantize_rgb565(bg_c.rgb);
+        let bg_e_565 = quantize_rgb565(bg_e.rgb);
+        let eff_add_bg = t
+            .cvd_overrides
+            .get("diff_add_bg")
+            .or_else(|| t.diff.get("add_bg"));
+        type WashoutEntry<'a> = (&'a str, Option<&'a ResolvedColor>, &'a str, Option<&'a ResolvedColor>, &'a str);
+        let checks: [WashoutEntry<'_>; 4] = [
+            (
+                "diff.add_bg",
+                t.diff.get("add_bg"),
+                "add_bg_alpha",
+                t.diff.get("add_word_bg"),
+                "add_word_bg_alpha",
+            ),
+            (
+                "diff.del_bg",
+                t.diff.get("del_bg"),
+                "del_bg_alpha",
+                t.diff.get("del_word_bg"),
+                "del_word_bg_alpha",
+            ),
+            (
+                "diff.change_bg",
+                t.diff.get("change_bg"),
+                "change_bg_alpha",
+                t.diff.get("change_word_bg"),
+                "change_word_bg_alpha",
+            ),
+            (
+                "cvd_overrides.diff_add_bg",
+                eff_add_bg,
+                "add_bg_alpha",
+                None,
+                "",
+            ),
+        ];
+        for (name, bg_opt, alpha_k, word_opt, word_alpha_k) in checks {
+            let (Some(dbg), Some(alpha)) = (bg_opt, t.diff_alpha.get(alpha_k)) else {
+                continue;
+            };
+            let bc = blend_srgb(dbg.rgb, *alpha, bg_c.rgb);
+            let be = blend_srgb(dbg.rgb, *alpha, bg_e.rgb);
+            let bc_565 = quantize_rgb565(bc);
+            let be_565 = quantize_rgb565(be);
+            let de_c = min_all_delta_e_ok(bc, bg_c.rgb);
+            let de_c_565 = min_all_delta_e_ok(bc_565, bg_c_565);
+            let de_e = min_all_delta_e_ok(be, bg_e.rgb);
+            let de_e_565 = min_all_delta_e_ok(be_565, bg_e_565);
+            if de_c + 1e-6 < MIN_DIFF_CANVAS_DELTA_E_OK {
+                diags.push(TokenDiagnostic {
+                    file: dbg.file.clone(),
+                    line: dbg.line,
+                    severity: Severity::Error,
+                    code: "TOKEN_DIFF_WASHOUT",
+                    message: format!(
+                        "theme={slug} {name} sRGB8 vs bg_canvas min_cvd_de={de_c:.4} < {MIN_DIFF_CANVAS_DELTA_E_OK:.3}"
+                    ),
+                });
+            }
+            if de_c_565 + 1e-6 < MIN_DIFF_CANVAS_DELTA_E_OK {
+                diags.push(TokenDiagnostic {
+                    file: dbg.file.clone(),
+                    line: dbg.line,
+                    severity: Severity::Error,
+                    code: "TOKEN_DIFF_WASHOUT",
+                    message: format!(
+                        "theme={slug} {name} RGB565 vs bg_canvas min_cvd_de={de_c_565:.4} < {MIN_DIFF_CANVAS_DELTA_E_OK:.3}"
+                    ),
+                });
+            }
+            if de_e + 1e-6 < MIN_DIFF_ELEVATED_DELTA_E_OK {
+                diags.push(TokenDiagnostic {
+                    file: dbg.file.clone(),
+                    line: dbg.line,
+                    severity: Severity::Error,
+                    code: "TOKEN_DIFF_WASHOUT",
+                    message: format!(
+                        "theme={slug} {name} sRGB8 vs bg_elevated min_cvd_de={de_e:.4} < {MIN_DIFF_ELEVATED_DELTA_E_OK:.3}"
+                    ),
+                });
+            }
+            if de_e_565 + 1e-6 < MIN_DIFF_ELEVATED_DELTA_E_OK {
+                diags.push(TokenDiagnostic {
+                    file: dbg.file.clone(),
+                    line: dbg.line,
+                    severity: Severity::Error,
+                    code: "TOKEN_DIFF_WASHOUT",
+                    message: format!(
+                        "theme={slug} {name} RGB565 vs bg_elevated min_cvd_de={de_e_565:.4} < {MIN_DIFF_ELEVATED_DELTA_E_OK:.3}"
+                    ),
+                });
+            }
+            if let (Some(wbg), Some(walpha)) = (word_opt, t.diff_alpha.get(word_alpha_k)) {
+                let wc = blend_srgb(wbg.rgb, *walpha, bg_c.rgb);
+                let de_w = min_all_delta_e_ok(wc, bc);
+                if de_w + 1e-6 < MIN_DIFF_WORD_DELTA_E_OK {
+                    diags.push(TokenDiagnostic {
+                        file: wbg.file.clone(),
+                        line: wbg.line,
+                        severity: Severity::Error,
+                        code: "TOKEN_DIFF_WASHOUT",
+                        message: format!(
+                            "theme={slug} {name} word_bg vs line_bg min_cvd_de={de_w:.4} < {MIN_DIFF_WORD_DELTA_E_OK:.3}"
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    diags
+}
+
+/// Checks `accent_primary` vs `status_warn` and `status_warn` vs `safety.cedar_border` (`TOKEN_ACCENT_WARN_COLLISION`).
+pub fn audit_accent_warn_collision(tokens: &BrandTokens, slugs: &[&str]) -> Vec<TokenDiagnostic> {
+    let mut diags = Vec::new();
+    for slug in slugs {
+        let Some(t) = tokens.themes.get(*slug) else {
+            continue;
+        };
+        let (Some(acc), Some(warn)) = (t.chrome.get("accent_primary"), t.chrome.get("status_warn"))
+        else {
+            continue;
+        };
+        let de_aw = min_all_delta_e_ok(acc.rgb, warn.rgb);
+        if de_aw + 1e-6 < MIN_CAMOUFLAGE_DELTA_E_OK {
+            diags.push(TokenDiagnostic {
+                file: warn.file.clone(),
+                line: warn.line,
+                severity: Severity::Error,
+                code: "TOKEN_ACCENT_WARN_COLLISION",
+                message: format!(
+                    "theme={slug} (accent_primary, status_warn) min_cvd_de={de_aw:.4} < {MIN_CAMOUFLAGE_DELTA_E_OK:.2}"
+                ),
+            });
+        }
+        if let Some(cedar_br) = t.safety.get("cedar_border") {
+            let de_wc = min_all_delta_e_ok(warn.rgb, cedar_br.rgb);
+            if de_wc + 1e-6 < MIN_CAMOUFLAGE_DELTA_E_OK {
+                diags.push(TokenDiagnostic {
+                    file: warn.file.clone(),
+                    line: warn.line,
+                    severity: Severity::Error,
+                    code: "TOKEN_ACCENT_WARN_COLLISION",
+                    message: format!(
+                        "theme={slug} (status_warn, safety.cedar_border) min_cvd_de={de_wc:.4} < {MIN_CAMOUFLAGE_DELTA_E_OK:.2}"
+                    ),
+                });
+            }
+        }
+    }
+    diags
+}
 
 static XTERM_OKLAB_CACHE: OnceLock<[(f64, f64, f64); 240]> = OnceLock::new();
 
@@ -440,6 +615,7 @@ pub struct BrandTokens {
     pub default_theme: String,
     pub system_resolver: String,
     pub cvd_preset_alias: String,
+    pub brand_register_mode: Option<String>,
     pub family_slugs: Vec<String>,
     pub hc_baselines: Vec<String>,
     pub families: BTreeMap<String, FamilySpec>,
@@ -1944,6 +2120,7 @@ pub fn parse_brand_tokens(
     let mut default_theme = String::new();
     let mut system_resolver = String::new();
     let mut cvd_preset_alias = String::new();
+    let mut brand_register_mode = None;
     let mut family_slugs = Vec::new();
     let mut hc_baselines = Vec::new();
     if let Some(meta) = require_table(mfile, &tables, "meta", &mut errors) {
@@ -1956,6 +2133,7 @@ pub fn parse_brand_tokens(
                 "default_theme",
                 "system_resolver",
                 "cvd_preset_alias",
+                "brand_register_mode",
                 "families",
                 "hc_baselines",
             ],
@@ -1972,6 +2150,11 @@ pub fn parse_brand_tokens(
         }
         if let Some((v, _)) = get_str(mfile, "meta", meta, "cvd_preset_alias", &mut errors) {
             cvd_preset_alias = v;
+        }
+        if meta.contains_key("brand_register_mode")
+            && let Some((v, _)) = get_str(mfile, "meta", meta, "brand_register_mode", &mut errors)
+        {
+            brand_register_mode = Some(v);
         }
         if let Some(arr) = get_str_array(mfile, "meta", meta, "families", &mut errors) {
             family_slugs = arr;
@@ -2859,6 +3042,7 @@ pub fn parse_brand_tokens(
         default_theme,
         system_resolver,
         cvd_preset_alias,
+        brand_register_mode,
         family_slugs,
         hc_baselines,
         families,
@@ -3841,6 +4025,9 @@ impl BrandTokens {
         let _ = writeln!(out, "theme_count: {}", self.themes.len());
         let _ = writeln!(out, "system_resolver: \"{}\"", self.system_resolver);
         let _ = writeln!(out, "cvd_preset_alias: \"{}\"", self.cvd_preset_alias);
+        if let Some(ref mode) = self.brand_register_mode {
+            let _ = writeln!(out, "brand_register_mode: \"{mode}\"");
+        }
         out.push_str("families:\n");
         for slug in &self.family_slugs {
             let _ = writeln!(out, "  - \"{slug}\"");
@@ -4025,11 +4212,12 @@ impl BrandTokens {
                     .unwrap_or_else(|| "#000000".to_owned())
             };
             let rendered = format!(
-                "\n      :root {{ --srx-bg: {}; --srx-recessed: {}; --srx-elevated: {}; --srx-border: {}; --srx-fg: {}; --srx-muted: {}; --srx-accent: {}; --srx-pass: {}; --srx-warn: {}; --srx-fail: {}; --srx-info: {}; }}\n      ",
+                "\n      :root {{ --srx-bg: {}; --srx-recessed: {}; --srx-elevated: {}; --srx-border: {}; --srx-border-subtle: {}; --srx-fg: {}; --srx-muted: {}; --srx-accent: {}; --srx-pass: {}; --srx-warn: {}; --srx-fail: {}; --srx-info: {}; --srx-focus: {}; }}\n      ",
                 get_hex("bg_canvas"),
                 get_hex("bg_recessed"),
                 get_hex("bg_elevated"),
                 get_hex("border_default"),
+                get_hex("border_subtle"),
                 get_hex("fg_primary"),
                 get_hex("fg_muted"),
                 get_hex("accent_primary"),
@@ -4037,6 +4225,7 @@ impl BrandTokens {
                 get_hex("status_warn"),
                 get_hex("status_fail"),
                 get_hex("status_info"),
+                get_hex("focus_ring"),
             );
             if out[after_start..end_pos] != rendered {
                 out.replace_range(after_start..end_pos, &rendered);

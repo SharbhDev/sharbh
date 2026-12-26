@@ -880,4 +880,29 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         Ok(())
     }
+
+    #[test]
+    fn sharbh_canvas_matches_brand_tokens_recessed() -> Result<(), String> {
+        let sharbh_toml = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../brand/themes/sharbh.toml");
+        let text = fs::read_to_string(&sharbh_toml)
+            .map_err(|e| format!("Failed to read {}: {e}", sharbh_toml.display()))?;
+        let mut in_dark_chrome = false;
+        let mut found = None;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') {
+                in_dark_chrome = trimmed == "[themes.sharbh-dark.chrome]";
+                continue;
+            }
+            if in_dark_chrome && let Some(rest) = trimmed.strip_prefix("bg_recessed = ") {
+                found = Some(rest.trim().trim_matches('"').to_ascii_uppercase());
+                break;
+            }
+        }
+        let hex = found.ok_or_else(|| "Missing bg_recessed in [themes.sharbh-dark.chrome]".to_owned())?;
+        let spec = PillarKind::Sharbh.spec();
+        let expected = format!("#{:02X}{:02X}{:02X}", spec.canvas.0, spec.canvas.1, spec.canvas.2);
+        assert_eq!(expected, hex, "PillarKind::Sharbh.canvas drifted from sharbh-dark bg_recessed");
+        Ok(())
+    }
 }

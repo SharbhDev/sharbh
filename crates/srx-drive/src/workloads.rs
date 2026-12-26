@@ -3486,7 +3486,25 @@ impl DriveRunner {
         })
     }
 
-    /// Runs `VER-SURF-66`: terminal color capability fallback, ANSI SGR formatting, static table budget, and swatch contrast.
+    /// Quantizes an RGBA8 image onto the 16-bit `RGB565` display grid, keeping alpha intact.
+    pub fn quantize_rgb565(img: &RgbaImage) -> RgbaImage {
+        let mut pixels = img.pixels.clone();
+        for chunk in pixels.as_chunks_mut::<4>().0 {
+            let r5 = chunk[0] >> 3;
+            let g6 = chunk[1] >> 2;
+            let b5 = chunk[2] >> 3;
+            chunk[0] = (r5 << 3) | (r5 >> 2);
+            chunk[1] = (g6 << 2) | (g6 >> 4);
+            chunk[2] = (b5 << 3) | (b5 >> 2);
+        }
+        RgbaImage {
+            width: img.width,
+            height: img.height,
+            pixels,
+        }
+    }
+
+/// Runs `VER-SURF-66`: terminal color capability fallback, ANSI SGR formatting, static table budget, and swatch contrast.
     pub fn run_ver_surf_66(&self) -> Result<VerSurf66Report, DriveError> {
         let terminal_fallback_matrix_ok =
             detect_output_capability(true, Some("xterm-256color"), Some("truecolor"))
@@ -3510,8 +3528,8 @@ impl DriveRunner {
             })) == "\x1b[38;2;1;2;3m";
 
         let static_table_under_20kib = STATIC_TABLE_BYTES < 20_480;
-        let dark = render_swatch_sheet(spec_for(ThemeId::SharbhDark, false));
-        let light = render_swatch_sheet(spec_for(ThemeId::SharbhLight, false));
+        let dark = Self::quantize_rgb565(&render_swatch_sheet(spec_for(ThemeId::SharbhDark, false)));
+        let light = Self::quantize_rgb565(&render_swatch_sheet(spec_for(ThemeId::SharbhLight, false)));
         let swatch_dark_light_distinct =
             diff_images(&dark, &light, PixelDiffConfig::default())?.changed_pixels > 0;
 
@@ -9012,5 +9030,33 @@ mod ver_plug_01_tests {
         assert!(count_font_binaries_in_dir(&dir, MAX_FONT_SCAN_DEPTH + 1).is_err());
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn quantize_rgb565_preserves_grid_stops_and_snaps_off_grid() {
+        let img = RgbaImage {
+            width: 6,
+            height: 1,
+            pixels: vec![
+                0x10, 0x04, 0x08, 255, // exact dark recessed
+                0x18, 0x0C, 0x10, 255, // exact dark canvas
+                0x21, 0x10, 0x18, 255, // exact dark elevated
+                0x31, 0x14, 0x21, 255, // exact dark overlay
+                0xFF, 0xF3, 0xF7, 255, // exact light canvas
+                0x1C, 0x08, 0x0E, 128, // snaps to #180808, alpha preserved
+            ],
+        };
+        let q = DriveRunner::quantize_rgb565(&img);
+        assert_eq!(
+            q.pixels,
+            vec![
+                0x10, 0x04, 0x08, 255,
+                0x18, 0x0C, 0x10, 255,
+                0x21, 0x10, 0x18, 255,
+                0x31, 0x14, 0x21, 255,
+                0xFF, 0xF3, 0xF7, 255,
+                0x18, 0x08, 0x08, 128,
+            ]
+        );
     }
 }

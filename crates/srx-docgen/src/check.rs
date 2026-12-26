@@ -436,7 +436,9 @@ fn scan_line_hex_drift(
             let after_ok = i + 7 == bytes.len() || !bytes[i + 7].is_ascii_alphanumeric();
             if all_hex && prev_ok && after_ok {
                 let candidate = format!("#{}", line[i + 1..i + 7].to_ascii_uppercase());
-                if !known.contains(&candidate) {
+                let is_diecut_contour =
+                    rel.ends_with("sticker-diecut.svg") && candidate == "#EC008C";
+                if !known.contains(&candidate) && !is_diecut_contour {
                     out.push(Violation::error(
                         rel.to_owned(),
                         line_no,

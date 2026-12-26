@@ -13,7 +13,7 @@ pub const ARCADE_CSS: &str = include_str!("../assets/arcade.css");
 pub const FLAGSHIP_CSS: &str = include_str!("../assets/flagship.css");
 pub const PITCH_CSS: &str = include_str!("../assets/pitch.css");
 pub const PREFS_JS_REL: &str = "assets/prefs.js";
-pub const PREFS_JS: &str = "(()=>{try{const s=localStorage,g=[[\"srx-morph\",\"srx_morph\"],[\"srx-theme\",\"srx_theme\"],[\"srx-density\",\"srx_density\"]];g.forEach(([n,k])=>{const v=s.getItem(k),e=v&&document.getElementById(v);if(e&&e.name===n)e.checked=true;});const c=document.getElementById(\"cvd-safe\");if(c&&s.getItem(\"srx_cvd\")===\"1\")c.checked=true;document.addEventListener(\"change\",ev=>{const t=ev.target;if(!t||!t.id)return;for(const[n,k]of g){if(t.name===n&&t.checked){s.setItem(k,t.id);return;}}if(t.id===\"cvd-safe\")s.setItem(\"srx_cvd\",t.checked?\"1\":\"0\");});}catch(_){}})();";
+pub const PREFS_JS: &str = "(()=>{try{const s=localStorage,g=[[\"srx-morph\",\"srx_morph\"],[\"srx-theme\",\"srx_theme\"],[\"srx-density\",\"srx_density\"]];g.forEach(([n,k])=>{const r=s.getItem(k),v=k===\"srx_theme\"&&r===\"fam-nalanda\"?\"theme-parchment\":r,e=v&&document.getElementById(v);if(e&&e.name===n)e.checked=true;});const c=document.getElementById(\"cvd-safe\");if(c&&s.getItem(\"srx_cvd\")===\"1\")c.checked=true;document.addEventListener(\"change\",ev=>{const t=ev.target;if(!t||!t.id)return;for(const[n,k]of g){if(t.name===n&&t.checked){s.setItem(k,t.id);return;}}if(t.id===\"cvd-safe\")s.setItem(\"srx_cvd\",t.checked?\"1\":\"0\");});}catch(_){}})();";
 
 /// Returns the deterministic SHA-256 SRI hash for `assets/prefs.js`.
 pub fn prefs_js_sri() -> String {
@@ -373,11 +373,14 @@ pub fn write_theme_and_assets(
     let mut studio_css = String::from(
         "/* --- /brand/ 10-Family Trinity Studio + High Contrast + 44 CVD States --- */\n",
     );
-    if let Some(bt) = tokens {
-        core_css.push('\n');
-        core_css.push_str(&emit_core_token_css(bt));
-        studio_css.push_str(&emit_studio_token_css(bt));
-    }
+    let bt = tokens.ok_or_else(|| {
+        SiteError::InvalidManifest(
+            "write_theme_and_assets requires parsed BrandTokens (fail-closed).".to_owned(),
+        )
+    })?;
+    core_css.push('\n');
+    core_css.push_str(&emit_core_token_css(bt));
+    studio_css.push_str(&emit_studio_token_css(bt));
     let compacted = strip_css_comments_and_blank_lines(&core_css);
     fs::write(assets_dir.join("site.css"), compacted)?;
     fs::write(assets_dir.join("studio.css"), studio_css)?;
@@ -640,29 +643,41 @@ fn rgba(rgb: Rgb8, alpha: &str) -> String {
 
 fn emit_core_token_css(bt: &BrandTokens) -> String {
     let mut out = String::from(
-        "/* --- Default Sharbh Precision Foundry syntax, diff & CVD tokens from brand/tokens.toml --- */\n",
+        "/* --- Default Sharbh Precision Foundry chrome, syntax, diff & CVD tokens from brand/tokens.toml --- */\n",
     );
     let mut auto_light_body = String::new();
+    let mut swatch_dot = String::new();
 
     if let Some(theme) = bt.themes.get("sharbh-dark") {
-        emit_syntax_block(&mut out, ":root", theme);
+        emit_chrome_block(&mut out, ":root", theme, false, false);
+        emit_sharbh_extras(&mut out, ":root", theme, false);
         emit_cvd_block(&mut out, ":root:has(#cvd-safe:checked)", theme);
+        if let (Some(canvas), Some(accent)) = (
+            theme.chrome.get("bg_canvas"),
+            theme.chrome.get("accent_primary"),
+        ) {
+            swatch_dot = format!(
+                ".theme-dot--sharbh {{ background: linear-gradient(135deg, {} 50%, {} 50%); }}\n",
+                canvas.rgb.to_hex(),
+                accent.rgb.to_hex()
+            );
+        }
     }
     if let Some(theme) = bt.themes.get("sharbh-light") {
-        emit_syntax_block(&mut out, ":root:has(#theme-light:checked)", theme);
-        emit_syntax_block(
-            &mut auto_light_body,
-            "  :root:has(#theme-auto:checked), :root:not(:has(.theme-radio))",
-            theme,
-        );
-        emit_cvd_block(
-            &mut out,
-            ":root:has(#theme-light:checked):has(#cvd-safe:checked)",
-            theme,
-        );
+        let auto_sel = "  :root:has(#theme-auto:checked), :root:not(:has(.theme-radio))";
+        emit_chrome_block(&mut auto_light_body, auto_sel, theme, false, false);
+        emit_sharbh_extras(&mut auto_light_body, auto_sel, theme, true);
         emit_cvd_block(
             &mut auto_light_body,
             "  :root:has(#theme-auto:checked):has(#cvd-safe:checked)",
+            theme,
+        );
+        let light_sel = ":root:has(#theme-light:checked)";
+        emit_chrome_block(&mut out, light_sel, theme, false, false);
+        emit_sharbh_extras(&mut out, light_sel, theme, true);
+        emit_cvd_block(
+            &mut out,
+            ":root:has(#theme-light:checked):has(#cvd-safe:checked)",
             theme,
         );
     }
@@ -672,7 +687,30 @@ fn emit_core_token_css(bt: &BrandTokens) -> String {
         out.push_str(&auto_light_body);
         out.push_str("}\n");
     }
+    if !swatch_dot.is_empty() {
+        out.push_str(&swatch_dot);
+    }
     out
+}
+
+fn emit_sharbh_extras(out: &mut String, selector: &str, theme: &ThemeResolved, is_light: bool) {
+    let mut body = String::new();
+    if let Some(v) = theme.chrome.get("bg_overlay") {
+        body.push_str(&format!("  --srx-overlay: {};\n", v.rgb.to_hex()));
+    }
+    if let Some(v) = theme.chrome.get("fg_inverse") {
+        body.push_str(&format!("  --srx-info-ink: {};\n", v.rgb.to_hex()));
+    }
+    if is_light {
+        body.push_str(
+            "  --srx-aura-1: transparent;\n  --srx-aura-2: transparent;\n  --srx-accent-hi: #9A3412;\n  --srx-accent-gold: #92400E;\n  --srx-accent-deep: #7C2D12;\n  --srx-specular: rgba(255, 255, 255, 0.9);\n  --srx-grid: rgba(15, 23, 42, 0.04);\n  --srx-grid-major: rgba(194, 65, 12, 0.055);\n",
+        );
+    } else {
+        body.push_str(
+            "  --srx-accent-hi: #F59E0B;\n  --srx-accent-gold: #FDE68A;\n  --srx-accent-deep: #C2410C;\n  --srx-specular: rgba(248, 250, 252, 0.08);\n  --srx-grid: rgba(148, 163, 184, 0.045);\n  --srx-grid-major: rgba(253, 230, 138, 0.06);\n",
+        );
+    }
+    out.push_str(&format!("{selector} {{\n{body}}}\n"));
 }
 
 fn emit_studio_token_css(bt: &BrandTokens) -> String {
@@ -887,14 +925,6 @@ fn emit_chrome_block(
     }
     emit_syntax_vars(&mut body, theme);
     out.push_str(&format!("{selector} {{\n{body}}}\n"));
-}
-
-fn emit_syntax_block(out: &mut String, selector: &str, theme: &ThemeResolved) {
-    let mut body = String::new();
-    emit_syntax_vars(&mut body, theme);
-    if !body.is_empty() {
-        out.push_str(&format!("{selector} {{\n{body}}}\n"));
-    }
 }
 
 fn emit_syntax_vars(body: &mut String, theme: &ThemeResolved) {

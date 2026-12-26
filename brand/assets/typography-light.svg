@@ -2,7 +2,7 @@
   <defs>
     <style>
       /* srx:sync:start:svg_palette_light */
-      :root { --srx-bg: #FFFFFF; --srx-recessed: #F6F8FA; --srx-elevated: #EEF2F6; --srx-border: #475569; --srx-fg: #0F172A; --srx-muted: #475569; --srx-accent: #C2410C; --srx-pass: #166534; --srx-warn: #92400E; --srx-fail: #B91C1C; --srx-info: #0369A1; }
+      :root { --srx-bg: #FFFFFF; --srx-recessed: #F6F8FA; --srx-elevated: #EEF2F6; --srx-border: #475569; --srx-border-subtle: #64748B; --srx-fg: #0F172A; --srx-muted: #475569; --srx-accent: #C2410C; --srx-pass: #166534; --srx-warn: #92400E; --srx-fail: #B91C1C; --srx-info: #0369A1; --srx-focus: #0369A1; }
       /* srx:sync:end:svg_palette_light */
       .sans { font-family: "Sharbh Nerd Font", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
       .mono { font-family: "Sharbh Mono Nerd Font", "Sharbh Mono Nerd Font Mono", "Sharbh Symbols Nerd Font", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }

@@ -9,7 +9,8 @@ use crate::state::{SrxCapWriteReport, flush_srxcap_to_dir};
 use srx_editor::KeymapMode;
 use srx_icons::DefaultIconRegistry;
 use srx_icons::theme::{
-    ResolveInput, ResolvedTheme, Rgba8, ThemeFamily, ThemeId, ThemeResolver, ThemeSpec, spec_for,
+    ResolveInput, ResolvedTheme, Rgba8, TOKENS_SCHEMA_SHA256, ThemeFamily, ThemeId, ThemeResolver,
+    ThemeSpec, spec_for,
 };
 use srx_kit::{
     A11yAdapter, AdaptiveFramePacer, BackdropMode, DEFAULT_REFRESH_MHZ, DefaultMcpAppHost,
@@ -1537,6 +1538,21 @@ impl DesktopShell {
     pub fn apply_resolved_theme(&mut self, input: ResolveInput<'_>) -> ResolvedTheme {
         let resolved = ThemeResolver::resolve(input);
         self.set_theme(resolved.selection.id, resolved.selection.cvd_safe);
+        let fam = resolved
+            .selection
+            .id
+            .family()
+            .map_or("hc", |f| f.slug());
+        let alias_target = resolved.alias_resolved_from.unwrap_or("none");
+        self.telemetry.record(UiTelemetryEvent {
+            timestamp_sec: 0,
+            category: "theme".to_owned(),
+            detail: format!(
+                "theme_slug={};theme_family={fam};schema_sha256={TOKENS_SCHEMA_SHA256};alias_target={alias_target}",
+                resolved.selection.id.slug()
+            ),
+            pinned_startup: false,
+        });
         resolved
     }
 
@@ -1547,6 +1563,21 @@ impl DesktopShell {
     ) -> srx_icons::community::ResolvedThemeRef {
         let resolved = srx_icons::community::resolve_ref(input);
         self.set_theme_ref(resolved.theme_ref, resolved.cvd_safe);
+        let fam = resolved
+            .family
+            .map(|f| f.slug())
+            .or(resolved.community_family)
+            .unwrap_or("hc");
+        let alias_target = resolved.alias_resolved_from.unwrap_or("none");
+        self.telemetry.record(UiTelemetryEvent {
+            timestamp_sec: 0,
+            category: "theme".to_owned(),
+            detail: format!(
+                "theme_slug={};theme_family={fam};schema_sha256={TOKENS_SCHEMA_SHA256};alias_target={alias_target}",
+                resolved.theme_ref.slug()
+            ),
+            pinned_startup: false,
+        });
         resolved
     }
 
@@ -2585,6 +2616,30 @@ mod sublime_shell_tests {
         assert!(diag.os_reduced_motion);
         assert!(diag.os_reduced_transparency);
         assert_eq!(diag.ui_pressure_dropped_total, 1);
+    }
+
+    #[test]
+    fn apply_resolved_theme_records_theme_telemetry_event() {
+        let mut shell = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            false,
+            ThemeId::SharbhDark,
+        );
+        let _ = shell.apply_resolved_theme(ResolveInput {
+            user_global: Some("parchment"),
+            ..ResolveInput::default()
+        });
+        let lines = shell
+            .telemetry
+            .export_lines()
+            .unwrap_or_else(|e| panic!("export: {e}"));
+        assert!(
+            lines.iter().any(|l| {
+                l.contains("] theme theme_slug=patra-light;theme_family=patra;schema_sha256=")
+                    && l.contains(";alias_target=patra-light")
+            }),
+            "expected theme telemetry line, got: {lines:?}"
+        );
     }
 }
 

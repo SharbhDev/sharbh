@@ -1887,6 +1887,7 @@ pub(crate) fn guide_eyebrow(slug: &str) -> Option<&'static str> {
         "fix" => Some("Guide &middot; Fix Pipeline"),
         "roadmap" => Some("Guide &middot; Release Roadmap"),
         "brand" => Some("Guide &middot; Brand Spec"),
+        "manikya" => Some("Guide &middot; Manikya Brand Identity"),
         "design-system" => Some("Guide &middot; Visual Design System"),
         "iconography" => Some("Guide &middot; Brand Iconography"),
         "voice-kit" => Some("Guide &middot; Verbal Identity Kit"),

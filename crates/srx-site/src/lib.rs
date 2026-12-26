@@ -456,8 +456,13 @@ pub fn build_site_with_replay(
         opts.pitch_media_dir.as_deref(),
         opts.fonts_dir.as_deref(),
     )?;
-    crate::contain_og::write_contain_og_cards(&data.contain_catalog, &opts.out)?;
-    crate::contain_og::write_route_og_cards(&opts.out)?;
+    let tokens_required = tokens_ref.ok_or_else(|| {
+        SiteError::InvalidManifest(
+            "build_site requires parsed BrandTokens for contain_og (fail-closed).".to_owned(),
+        )
+    })?;
+    crate::contain_og::write_contain_og_cards(&data.contain_catalog, &opts.out, tokens_required)?;
+    crate::contain_og::write_route_og_cards(&opts.out, tokens_required)?;
     let replay_sri = if enable_replay && opts.target == crate::cli::SiteTarget::Website {
         Some(crate::replay::write_replay_asset(&opts.out)?)
     } else {

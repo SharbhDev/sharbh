@@ -2,13 +2,14 @@
 # GENERATED FROM brand/tokens.toml + brand/themes/*.toml
 schema_version: 2
 version: "0.0.1"
-tokens_schema_sha256: "8ebe15522069a4e4e5ca1ba492aea334457fcbea13dbbe016de94104f59a92bc"
+tokens_schema_sha256: "dfd3a1a431bd013520a1a3d5315cc19b0f0cd5baf03532431daee434217ea831"
 default_family: "sharbh"
 default_theme: "sharbh-dark"
 family_count: 10
 theme_count: 22
 system_resolver: "system"
 cvd_preset_alias: "cvd-safe"
+brand_register_mode: "dual-register"
 families:
   - "sharbh"
   - "patra"

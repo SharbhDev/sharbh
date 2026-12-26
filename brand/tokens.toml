@@ -7,6 +7,7 @@ default_family = "sharbh"
 default_theme = "sharbh-dark"
 system_resolver = "system"
 cvd_preset_alias = "cvd-safe"
+brand_register_mode = "dual-register"
 families = ["sharbh", "patra", "sandhya", "shunya", "sutra", "aranya", "nalanda", "yantra", "shulni", "prangri"]
 hc_baselines = ["hc-dark", "hc-light"]
 

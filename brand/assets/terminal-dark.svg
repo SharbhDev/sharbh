@@ -5,7 +5,7 @@
     </clipPath>
     <style>
       /* srx:sync:start:svg_palette_dark */
-      :root { --srx-bg: #0D1117; --srx-recessed: #070A0F; --srx-elevated: #161D29; --srx-border: #7E8C9E; --srx-fg: #F8FAFC; --srx-muted: #94A3B8; --srx-accent: #EA580C; --srx-pass: #4ADE80; --srx-warn: #F59E0B; --srx-fail: #F87171; --srx-info: #38BDF8; }
+      :root { --srx-bg: #0D1117; --srx-recessed: #070A0F; --srx-elevated: #161D29; --srx-border: #7E8C9E; --srx-border-subtle: #64748B; --srx-fg: #F8FAFC; --srx-muted: #94A3B8; --srx-accent: #EA580C; --srx-pass: #4ADE80; --srx-warn: #F59E0B; --srx-fail: #F87171; --srx-info: #38BDF8; --srx-focus: #FDE68A; }
       /* srx:sync:end:svg_palette_dark */
       .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
       .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }

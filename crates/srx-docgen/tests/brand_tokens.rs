@@ -691,3 +691,143 @@ fn cli_check_summarizes_advisory_warnings_unless_flag_passed()
     );
     Ok(())
 }
+
+#[test]
+fn manikya_commit_1a_validators_and_frontmatter_work() -> Result<(), Box<dyn std::error::Error>> {
+    use srx_docgen::tokens::{Rgb8, audit_accent_warn_collision, audit_diff_washout};
+
+    const fn hex(v: u32) -> Rgb8 {
+        Rgb8 {
+            r: ((v >> 16) & 0xff) as u8,
+            g: ((v >> 8) & 0xff) as u8,
+            b: (v & 0xff) as u8,
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (manifest, entries) = load_live_brand_sources(&root);
+    let refs: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    let base = parse_brand_tokens(&manifest, &refs).map_err(|errs| format!("{errs:?}"))?;
+    let fm = base.render_design_frontmatter("0.0.1");
+    assert!(
+        fm.contains("brand_register_mode: \"dual-register\""),
+        "expected brand_register_mode in frontmatter, got:\n{fm}"
+    );
+
+    let mut manikya = base.clone();
+    let set_chrome = |t: &mut srx_docgen::tokens::ThemeResolved, k: &str, v: u32| {
+        if let Some(e) = t.chrome.get_mut(k) {
+            e.rgb = hex(v);
+        }
+    };
+    let set_diff = |t: &mut srx_docgen::tokens::ThemeResolved, k: &str, v: u32| {
+        if let Some(e) = t.diff.get_mut(k) {
+            e.rgb = hex(v);
+        }
+    };
+    if let Some(dark) = manikya.themes.get_mut("sharbh-dark") {
+        set_chrome(dark, "bg_recessed", 0x100408);
+        set_chrome(dark, "bg_canvas", 0x180C10);
+        set_chrome(dark, "bg_elevated", 0x211018);
+        set_chrome(dark, "bg_overlay", 0x311421);
+        set_chrome(dark, "accent_primary", 0xDC820A);
+        set_chrome(dark, "status_warn", 0xEAB308);
+        set_diff(dark, "add_bg", 0x16A34A);
+        set_diff(dark, "add_word_bg", 0x22C55E);
+        set_diff(dark, "del_bg", 0xE11D48);
+        set_diff(dark, "del_word_bg", 0xF43F5E);
+        set_diff(dark, "change_bg", 0xD97706);
+        set_diff(dark, "change_word_bg", 0xF59E0B);
+        dark.diff_alpha.insert("add_bg_alpha".to_owned(), 0.26);
+        dark.diff_alpha.insert("add_word_bg_alpha".to_owned(), 0.44);
+        dark.diff_alpha.insert("del_bg_alpha".to_owned(), 0.26);
+        dark.diff_alpha.insert("del_word_bg_alpha".to_owned(), 0.42);
+        dark.diff_alpha.insert("change_bg_alpha".to_owned(), 0.24);
+        dark.diff_alpha
+            .insert("change_word_bg_alpha".to_owned(), 0.42);
+        if let Some(e) = dark.cvd_overrides.get_mut("diff_add_bg") {
+            e.rgb = hex(0x0369A1);
+        }
+    }
+    if let Some(light) = manikya.themes.get_mut("sharbh-light") {
+        set_chrome(light, "bg_recessed", 0xF7E7ED);
+        set_chrome(light, "bg_canvas", 0xFFF3F7);
+        set_chrome(light, "bg_elevated", 0xEFE0E6);
+        set_chrome(light, "bg_overlay", 0xE5D2DA);
+        set_chrome(light, "accent_primary", 0x8C4B00);
+        set_chrome(light, "status_warn", 0x3B2F00);
+        set_diff(light, "add_bg", 0x16A34A);
+        set_diff(light, "add_word_bg", 0x15803D);
+        set_diff(light, "del_bg", 0xE11D48);
+        set_diff(light, "del_word_bg", 0xBE123C);
+        set_diff(light, "change_bg", 0xD97706);
+        set_diff(light, "change_word_bg", 0xB45309);
+        light.diff_alpha.insert("add_bg_alpha".to_owned(), 0.18);
+        light
+            .diff_alpha
+            .insert("add_word_bg_alpha".to_owned(), 0.36);
+        light.diff_alpha.insert("del_bg_alpha".to_owned(), 0.18);
+        light
+            .diff_alpha
+            .insert("del_word_bg_alpha".to_owned(), 0.34);
+        light.diff_alpha.insert("change_bg_alpha".to_owned(), 0.18);
+        light
+            .diff_alpha
+            .insert("change_word_bg_alpha".to_owned(), 0.34);
+        if let Some(e) = light.cvd_overrides.get_mut("diff_add_bg") {
+            e.rgb = hex(0x0284C7);
+        }
+    }
+
+    assert!(
+        audit_diff_washout(&manikya, &["sharbh-dark", "sharbh-light"]).is_empty(),
+        "expected Manikya diff washout audit to pass: {:?}",
+        audit_diff_washout(&manikya, &["sharbh-dark", "sharbh-light"])
+    );
+    assert!(
+        audit_accent_warn_collision(&manikya, &["sharbh-dark", "sharbh-light"]).is_empty(),
+        "expected Manikya accent/warn audit to pass: {:?}",
+        audit_accent_warn_collision(&manikya, &["sharbh-dark", "sharbh-light"])
+    );
+
+    let legacy_washout = audit_diff_washout(&base, &["sharbh-light"]);
+    assert!(
+        legacy_washout.iter().any(|d| d.code == "TOKEN_DIFF_WASHOUT"),
+        "expected TOKEN_DIFF_WASHOUT on legacy sharbh-light"
+    );
+
+    let mut collapsed_word = manikya.clone();
+    if let Some(dark) = collapsed_word.themes.get_mut("sharbh-dark") {
+        dark.diff_alpha.insert("del_word_bg_alpha".to_owned(), 0.28);
+        set_diff(dark, "del_word_bg", 0xE11D48);
+    }
+    assert!(
+        audit_diff_washout(&collapsed_word, &["sharbh-dark"])
+            .iter()
+            .any(|d| d.code == "TOKEN_DIFF_WASHOUT" && d.message.contains("word_bg"))
+    );
+
+    let mut cedar_collide = manikya.clone();
+    if let Some(dark) = cedar_collide.themes.get_mut("sharbh-dark") {
+        set_chrome(dark, "status_warn", 0xFDE68A);
+    }
+    assert!(
+        audit_accent_warn_collision(&cedar_collide, &["sharbh-dark"])
+            .iter()
+            .any(|d| d.code == "TOKEN_ACCENT_WARN_COLLISION" && d.message.contains("cedar_border"))
+    );
+
+    let mut accent_collide = manikya;
+    if let Some(dark) = accent_collide.themes.get_mut("sharbh-dark") {
+        set_chrome(dark, "status_warn", 0xF59E0B);
+    }
+    assert!(
+        audit_accent_warn_collision(&accent_collide, &["sharbh-dark"])
+            .iter()
+            .any(|d| d.code == "TOKEN_ACCENT_WARN_COLLISION" && d.message.contains("accent_primary"))
+    );
+    Ok(())
+}

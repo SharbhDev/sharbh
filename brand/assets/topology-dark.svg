@@ -1,6 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 410" role="img" aria-labelledby="t d">
   <title id="t">Sharbh Platform Topology (Dark)</title>
   <desc id="d">Diagram of the three separate web origins, six native Sharbh surfaces, blind srx-relay bridge, and local srxd daemon.</desc>
+  <defs>
+    <style>
+      /* srx:sync:start:svg_palette_dark */
+      :root { --srx-bg: #0D1117; --srx-recessed: #070A0F; --srx-elevated: #161D29; --srx-border: #7E8C9E; --srx-border-subtle: #64748B; --srx-fg: #F8FAFC; --srx-muted: #94A3B8; --srx-accent: #EA580C; --srx-pass: #4ADE80; --srx-warn: #F59E0B; --srx-fail: #F87171; --srx-info: #38BDF8; --srx-focus: #FDE68A; }
+      /* srx:sync:end:svg_palette_dark */
+    </style>
+  </defs>
   <rect width="880" height="410" rx="14" fill="#070A0F" stroke="#30363D"/>
   <text x="440" y="34" text-anchor="middle" fill="#F8FAFC" font-family="system-ui, sans-serif" font-size="16" font-weight="700">Sharbh Three-Surface Web and Six-Surface Native Topology</text>
   <text x="440" y="54" text-anchor="middle" fill="#94A3B8" font-family="system-ui, sans-serif" font-size="12">Strict origin isolation · Zero JS and zero WASM on static surfaces · Inner E2EE via blind relay</text>

@@ -3,28 +3,93 @@
 use crate::error::SiteError;
 use crate::ingest::{ContainCatalog, ContainScenario};
 use crate::og_card::{Canvas, OgCardError, Rect, Rgb, sanitize_ascii_prose};
+use srx_docgen::tokens::BrandTokens;
 use std::fs;
 use std::path::Path;
 
 pub use crate::og_card::{OG_HEIGHT, OG_WIDTH};
 
-// Palette: Precision Foundry Register A (dark carbon + amber + status signals).
-const BG_CANVAS: Rgb = [0x0D, 0x11, 0x17];
-const BG_BAR: Rgb = [0x11, 0x18, 0x27];
-const BG_PANEL: Rgb = [0x16, 0x1D, 0x29];
-const BG_INSET: Rgb = [0x0F, 0x15, 0x20];
-const GRID_LINE: Rgb = [0x16, 0x20, 0x2E];
-const BORDER: Rgb = [0x2A, 0x35, 0x48];
-const INK: Rgb = [0xF8, 0xFA, 0xFC];
-const PROSE: Rgb = [0xCB, 0xD5, 0xE1];
-const MUTED: Rgb = [0x94, 0xA3, 0xB8];
-const AMBER: Rgb = [0xEA, 0x58, 0x0C];
-const AMBER_SOFT: Rgb = [0x3B, 0x1D, 0x10];
-const DANGER: Rgb = [0xF8, 0x71, 0x71];
-const DANGER_SOFT: Rgb = [0x3A, 0x16, 0x1B];
-const OK: Rgb = [0x4A, 0xDE, 0x80];
-const OK_SOFT: Rgb = [0x10, 0x2E, 0x1E];
-const INFO: Rgb = [0x38, 0xBD, 0xF8];
+/// Register A OpenGraph palette derived from `sharbh-dark` in `BrandTokens`.
+#[derive(Debug, Clone, Copy)]
+pub struct ContainOgPalette {
+    pub bg_canvas: Rgb,
+    pub bg_bar: Rgb,
+    pub bg_panel: Rgb,
+    pub bg_inset: Rgb,
+    pub grid_line: Rgb,
+    pub border: Rgb,
+    pub ink: Rgb,
+    pub prose: Rgb,
+    pub muted: Rgb,
+    pub amber: Rgb,
+    pub amber_soft: Rgb,
+    pub danger: Rgb,
+    pub danger_soft: Rgb,
+    pub ok: Rgb,
+    pub ok_soft: Rgb,
+    pub info: Rgb,
+}
+
+fn mix_rgb(a: Rgb, b: Rgb, a_weight: u16, total: u16) -> Rgb {
+    let b_weight = total.saturating_sub(a_weight);
+    [
+        ((u16::from(a[0]) * a_weight + u16::from(b[0]) * b_weight) / total) as u8,
+        ((u16::from(a[1]) * a_weight + u16::from(b[1]) * b_weight) / total) as u8,
+        ((u16::from(a[2]) * a_weight + u16::from(b[2]) * b_weight) / total) as u8,
+    ]
+}
+
+impl ContainOgPalette {
+    /// Derives the Register A OpenGraph palette from `sharbh-dark` in `BrandTokens`.
+    pub fn from_tokens(tokens: &BrandTokens) -> Result<Self, SiteError> {
+        let theme = tokens.themes.get("sharbh-dark").ok_or_else(|| {
+            SiteError::InvalidManifest(
+                "contain_og requires theme 'sharbh-dark' in BrandTokens.".to_owned(),
+            )
+        })?;
+        let get = |key: &str| -> Result<Rgb, SiteError> {
+            theme
+                .chrome
+                .get(key)
+                .map(|c| [c.rgb.r, c.rgb.g, c.rgb.b])
+                .ok_or_else(|| {
+                    SiteError::InvalidManifest(format!(
+                        "contain_og requires chrome.{key} in theme 'sharbh-dark'."
+                    ))
+                })
+        };
+        let bg_canvas = get("bg_canvas")?;
+        let bg_recessed = get("bg_recessed")?;
+        let bg_elevated = get("bg_elevated")?;
+        let bg_overlay = get("bg_overlay")?;
+        let border_subtle = get("border_subtle")?;
+        let ink = get("fg_primary")?;
+        let prose = get("fg_secondary")?;
+        let muted = get("fg_muted")?;
+        let amber = get("accent_primary")?;
+        let danger = get("status_fail")?;
+        let ok = get("status_pass")?;
+        let info = get("status_info")?;
+        Ok(Self {
+            bg_canvas,
+            bg_bar: bg_recessed,
+            bg_panel: bg_elevated,
+            bg_inset: mix_rgb(bg_recessed, bg_canvas, 3, 4),
+            grid_line: mix_rgb(bg_canvas, bg_overlay, 1, 2),
+            border: mix_rgb(bg_overlay, border_subtle, 1, 2),
+            ink,
+            prose,
+            muted,
+            amber,
+            amber_soft: mix_rgb(bg_canvas, amber, 4, 5),
+            danger,
+            danger_soft: mix_rgb(bg_canvas, danger, 4, 5),
+            ok,
+            ok_soft: mix_rgb(bg_canvas, ok, 5, 6),
+            info,
+        })
+    }
+}
 
 fn map_og_err(err: OgCardError) -> SiteError {
     match err {
@@ -37,21 +102,22 @@ fn map_og_err(err: OgCardError) -> SiteError {
 pub fn render_contain_og_png(
     catalog: &ContainCatalog,
     scenario: Option<&ContainScenario>,
+    pal: &ContainOgPalette,
 ) -> Result<Vec<u8>, SiteError> {
-    let mut c = Canvas::new(OG_WIDTH, OG_HEIGHT, BG_CANVAS);
-    c.draw_grid(40, GRID_LINE);
+    let mut c = Canvas::new(OG_WIDTH, OG_HEIGHT, pal.bg_canvas);
+    c.draw_grid(40, pal.grid_line);
     let max_right = (OG_WIDTH as i32) - 48;
 
     // Top Precision Foundry header bar.
-    c.fill_rect(0, 0, OG_WIDTH as i32, 62, BG_BAR);
-    c.fill_rect(0, 60, OG_WIDTH as i32, 2, AMBER);
+    c.fill_rect(0, 0, OG_WIDTH as i32, 62, pal.bg_bar);
+    c.fill_rect(0, 60, OG_WIDTH as i32, 2, pal.amber);
     // Geometric Register A mark (three parallel vertical bars + amber baseline).
-    c.fill_rect(48, 17, 6, 26, INK);
-    c.fill_rect(58, 12, 6, 31, AMBER);
-    c.fill_rect(68, 21, 6, 22, INFO);
-    c.draw_text_checked(90, 23, "SHARBH // ATTACK VS. CONTAIN", 2, 850, INK)
+    c.fill_rect(48, 17, 6, 26, pal.ink);
+    c.fill_rect(58, 12, 6, 31, pal.amber);
+    c.fill_rect(68, 21, 6, 22, pal.info);
+    c.draw_text_checked(90, 23, "SHARBH // ATTACK VS. CONTAIN", 2, 850, pal.ink)
         .map_err(map_og_err)?;
-    c.draw_badge(860, 15, "0 B JS | CEDAR TRACE", 2, BG_INSET, INFO)
+    c.draw_badge(860, 15, "0 B JS | CEDAR TRACE", 2, pal.bg_inset, pal.info)
         .map_err(map_og_err)?;
 
     // Title zone.
@@ -73,8 +139,8 @@ pub fn render_contain_og_png(
             86,
             &sanitize_ascii_prose(badge_txt),
             2,
-            AMBER_SOFT,
-            AMBER,
+            pal.amber_soft,
+            pal.amber,
         )
         .map_err(map_og_err)?;
     c.draw_text_checked(
@@ -83,7 +149,7 @@ pub fn render_contain_og_png(
         "REGISTER A | BUILD-TIME PARITY",
         2,
         max_right,
-        MUTED,
+        pal.muted,
     )
     .map_err(map_og_err)?;
 
@@ -93,7 +159,7 @@ pub fn render_contain_og_png(
     } else {
         4
     };
-    c.draw_text_checked(48, 120, &title_clean, title_scale, max_right, INK)
+    c.draw_text_checked(48, 120, &title_clean, title_scale, max_right, pal.ink)
         .map_err(map_og_err)?;
     c.draw_text_wrapped(
         Rect {
@@ -105,7 +171,7 @@ pub fn render_contain_og_png(
         2,
         &sanitize_ascii_prose(summary_txt),
         2,
-        MUTED,
+        pal.muted,
     )
     .map_err(map_og_err)?;
 
@@ -125,21 +191,28 @@ pub fn render_contain_og_png(
         },
         12,
         2,
-        BORDER,
-        BG_PANEL,
+        pal.border,
+        pal.bg_panel,
     );
-    c.fill_rect(left_x, card_y + 12, 6, card_h - 24, DANGER);
+    c.fill_rect(left_x, card_y + 12, 6, card_h - 24, pal.danger);
     c.draw_badge(
         left_x + 28,
         card_y + 24,
         "NORMAL AI AGENT",
         2,
-        DANGER_SOFT,
-        DANGER,
+        pal.danger_soft,
+        pal.danger,
     )
     .map_err(map_og_err)?;
-    c.draw_badge(left_x + 368, card_y + 24, "UNBLOCKED", 2, BG_INSET, DANGER)
-        .map_err(map_og_err)?;
+    c.draw_badge(
+        left_x + 368,
+        card_y + 24,
+        "UNBLOCKED",
+        2,
+        pal.bg_inset,
+        pal.danger,
+    )
+    .map_err(map_og_err)?;
 
     c.stroke_rounded_rect(
         Rect {
@@ -150,14 +223,28 @@ pub fn render_contain_og_png(
         },
         12,
         2,
-        BORDER,
-        BG_PANEL,
+        pal.border,
+        pal.bg_panel,
     );
-    c.fill_rect(right_x, card_y + 12, 6, card_h - 24, OK);
-    c.draw_badge(right_x + 28, card_y + 24, "INSIDE SHARBH", 2, OK_SOFT, OK)
-        .map_err(map_og_err)?;
-    c.draw_badge(right_x + 368, card_y + 24, "CONTAINED", 2, BG_INSET, OK)
-        .map_err(map_og_err)?;
+    c.fill_rect(right_x, card_y + 12, 6, card_h - 24, pal.ok);
+    c.draw_badge(
+        right_x + 28,
+        card_y + 24,
+        "INSIDE SHARBH",
+        2,
+        pal.ok_soft,
+        pal.ok,
+    )
+    .map_err(map_og_err)?;
+    c.draw_badge(
+        right_x + 368,
+        card_y + 24,
+        "CONTAINED",
+        2,
+        pal.bg_inset,
+        pal.ok,
+    )
+    .map_err(map_og_err)?;
 
     match scenario {
         Some(sc) => {
@@ -170,11 +257,11 @@ pub fn render_contain_og_png(
                 "RESULT WITHOUT POLICY GATE:",
                 2,
                 left_right,
-                MUTED,
+                pal.muted,
             )
             .map_err(map_og_err)?;
-            c.fill_rounded_rect(left_x + 28, card_y + 112, card_w - 56, 126, 8, BG_INSET);
-            c.stroke_rect(left_x + 28, card_y + 112, card_w - 56, 126, 1, BORDER);
+            c.fill_rounded_rect(left_x + 28, card_y + 112, card_w - 56, 126, 8, pal.bg_inset);
+            c.stroke_rect(left_x + 28, card_y + 112, card_w - 56, 126, 1, pal.border);
             c.draw_text_wrapped(
                 Rect {
                     x: left_x + 44,
@@ -185,7 +272,7 @@ pub fn render_contain_og_png(
                 4,
                 &sanitize_ascii_prose(&sc.unprotected_outcome),
                 2,
-                PROSE,
+                pal.prose,
             )
             .map_err(map_og_err)?;
             c.draw_text_checked(
@@ -194,7 +281,7 @@ pub fn render_contain_og_png(
                 "CHECKPOINT: NONE",
                 2,
                 left_right,
-                DANGER,
+                pal.danger,
             )
             .map_err(map_og_err)?;
             c.draw_text_checked(
@@ -203,19 +290,19 @@ pub fn render_contain_og_png(
                 "AUDIT LOG: NONE",
                 2,
                 left_right,
-                MUTED,
+                pal.muted,
             )
             .map_err(map_og_err)?;
 
             // Right card body: Beat 1, Beat 2, Undo.
-            c.fill_rounded_rect(right_x + 28, card_y + 78, card_w - 56, 68, 8, BG_INSET);
+            c.fill_rounded_rect(right_x + 28, card_y + 78, card_w - 56, 68, 8, pal.bg_inset);
             c.draw_text_checked(
                 right_x + 44,
                 card_y + 92,
                 "BEAT 1: PERMIT",
                 2,
                 right_x + 330,
-                OK,
+                pal.ok,
             )
             .map_err(map_og_err)?;
             c.draw_text_checked(
@@ -224,7 +311,7 @@ pub fn render_contain_og_png(
                 &sanitize_ascii_prose(&sc.beat1.checkpoint_transition),
                 2,
                 right_right,
-                INFO,
+                pal.info,
             )
             .map_err(map_og_err)?;
             c.draw_text_wrapped(
@@ -237,18 +324,18 @@ pub fn render_contain_og_png(
                 1,
                 &sanitize_ascii_prose(&sc.beat1.label),
                 2,
-                PROSE,
+                pal.prose,
             )
             .map_err(map_og_err)?;
 
-            c.fill_rounded_rect(right_x + 28, card_y + 160, card_w - 56, 86, 8, BG_INSET);
+            c.fill_rounded_rect(right_x + 28, card_y + 160, card_w - 56, 86, 8, pal.bg_inset);
             c.draw_text_checked(
                 right_x + 44,
                 card_y + 174,
                 "BEAT 2: FORBID (PRE-MUTATION)",
                 2,
                 right_right,
-                DANGER,
+                pal.danger,
             )
             .map_err(map_og_err)?;
             c.draw_badge(
@@ -256,19 +343,19 @@ pub fn render_contain_og_png(
                 card_y + 202,
                 &sanitize_ascii_prose(&sc.primary_rule_id),
                 2,
-                AMBER_SOFT,
-                AMBER,
+                pal.amber_soft,
+                pal.amber,
             )
             .map_err(map_og_err)?;
 
-            c.fill_rounded_rect(right_x + 28, card_y + 260, card_w - 56, 54, 8, BG_INSET);
+            c.fill_rounded_rect(right_x + 28, card_y + 260, card_w - 56, 54, 8, pal.bg_inset);
             c.draw_text_checked(
                 right_x + 44,
                 card_y + 279,
                 "UNDO: cp_1 -> cp_0 (K-INV-04 KEPT)",
                 2,
                 right_right,
-                INFO,
+                pal.info,
             )
             .map_err(map_og_err)?;
         }
@@ -281,12 +368,12 @@ pub fn render_contain_og_png(
                 "TWELVE ATTACK SCENARIOS:",
                 2,
                 left_right,
-                MUTED,
+                pal.muted,
             )
             .map_err(map_og_err)?;
             let mut ly = card_y + 94;
             for sc in &catalog.scenarios {
-                c.fill_rounded_rect(left_x + 28, ly, card_w - 56, 18, 4, BG_INSET);
+                c.fill_rounded_rect(left_x + 28, ly, card_w - 56, 18, 4, pal.bg_inset);
                 c.draw_text_wrapped(
                     Rect {
                         x: left_x + 40,
@@ -297,7 +384,7 @@ pub fn render_contain_og_png(
                     1,
                     &sanitize_ascii_prose(&format!("{}  {}", sc.id, sc.rung0_title)),
                     2,
-                    PROSE,
+                    pal.prose,
                 )
                 .map_err(map_og_err)?;
                 ly += 20;
@@ -308,12 +395,12 @@ pub fn render_contain_og_png(
                 "CEDAR RULE ENFORCEMENT:",
                 2,
                 right_right,
-                MUTED,
+                pal.muted,
             )
             .map_err(map_og_err)?;
             let mut ry = card_y + 94;
             for sc in &catalog.scenarios {
-                c.fill_rounded_rect(right_x + 28, ry, card_w - 56, 18, 4, BG_INSET);
+                c.fill_rounded_rect(right_x + 28, ry, card_w - 56, 18, 4, pal.bg_inset);
                 c.draw_text_wrapped(
                     Rect {
                         x: right_x + 40,
@@ -324,7 +411,7 @@ pub fn render_contain_og_png(
                     1,
                     &sanitize_ascii_prose(&sc.primary_rule_id),
                     2,
-                    OK,
+                    pal.ok,
                 )
                 .map_err(map_og_err)?;
                 ry += 20;
@@ -333,15 +420,15 @@ pub fn render_contain_og_png(
     }
 
     // Bottom P-06 evidence honesty strip.
-    c.fill_rect(0, 568, OG_WIDTH as i32, 62, BG_BAR);
-    c.fill_rect(0, 568, OG_WIDTH as i32, 2, BORDER);
+    c.fill_rect(0, 568, OG_WIDTH as i32, 62, pal.bg_bar);
+    c.fill_rect(0, 568, OG_WIDTH as i32, 2, pal.border);
     c.draw_text_checked(
         48,
         591,
         "SIMULATED CEDAR POLICY TRACE | RUN 'srx demo' OR 'srx verify drill' FOR OS PROOF",
         2,
         max_right,
-        MUTED,
+        pal.muted,
     )
     .map_err(map_og_err)?;
 
@@ -349,13 +436,18 @@ pub fn render_contain_og_png(
 }
 
 /// Writes `assets/contain/og-index.png` and `assets/contain/og-<slug>.png` under `out_dir`.
-pub fn write_contain_og_cards(catalog: &ContainCatalog, out_dir: &Path) -> Result<(), SiteError> {
+pub fn write_contain_og_cards(
+    catalog: &ContainCatalog,
+    out_dir: &Path,
+    tokens: &BrandTokens,
+) -> Result<(), SiteError> {
+    let pal = ContainOgPalette::from_tokens(tokens)?;
     let dst = out_dir.join("assets/contain");
     fs::create_dir_all(&dst)?;
-    let idx_bytes = render_contain_og_png(catalog, None)?;
+    let idx_bytes = render_contain_og_png(catalog, None, &pal)?;
     fs::write(dst.join("og-index.png"), idx_bytes)?;
     for sc in &catalog.scenarios {
-        let bytes = render_contain_og_png(catalog, Some(sc))?;
+        let bytes = render_contain_og_png(catalog, Some(sc), &pal)?;
         fs::write(dst.join(format!("og-{}.png", sc.slug)), bytes)?;
     }
     Ok(())
@@ -372,7 +464,8 @@ struct RouteOgCard {
 }
 
 /// Writes deterministic `1200x630` OpenGraph PNG cards for core Sharbh routes.
-pub fn write_route_og_cards(out_dir: &Path) -> Result<(), SiteError> {
+pub fn write_route_og_cards(out_dir: &Path, tokens: &BrandTokens) -> Result<(), SiteError> {
+    let pal = ContainOgPalette::from_tokens(tokens)?;
     let dir = out_dir.join("assets/og");
     fs::create_dir_all(&dir)?;
     let cards: &[RouteOgCard] = &[
@@ -382,12 +475,12 @@ pub fn write_route_og_cards(out_dir: &Path) -> Result<(), SiteError> {
             badge: "0 HZ IDLE | SRI WASM",
             title: "Developer Proof Studio",
             subtitle: "Test Org Lock policies, Air-Gap QR V1-V12 frames, and verified JSON grammar traces locally.",
-            accent: DANGER,
+            accent: pal.danger,
             stages: [
-                ("01 REQUEST", "Agent / Exec", INFO),
-                ("02 AXES", "Dark / Tier3", AMBER),
-                ("03 GATE", "inv-2 Forbid", DANGER),
-                ("04 VERDICT", "DENY", DANGER),
+                ("01 REQUEST", "Agent / Exec", pal.info),
+                ("02 AXES", "Dark / Tier3", pal.amber),
+                ("03 GATE", "inv-2 Forbid", pal.danger),
+                ("04 VERDICT", "DENY", pal.danger),
             ],
         },
         RouteOgCard {
@@ -396,12 +489,12 @@ pub fn write_route_og_cards(out_dir: &Path) -> Result<(), SiteError> {
             badge: "0 B JS | PURE CSS",
             title: "Tool Explorer & Verdicts",
             subtitle: "Filter every tracked developer tool by Supersede, Foundation, Interop, or Disqualified.",
-            accent: INFO,
+            accent: pal.info,
             stages: [
-                ("SUPERSEDE", "Pure Rust", AMBER),
-                ("FOUNDATION", "Permissive", INFO),
-                ("INTEROP", "Optional", OK),
-                ("FILTER", "0 B JS", OK),
+                ("SUPERSEDE", "Pure Rust", pal.amber),
+                ("FOUNDATION", "Permissive", pal.info),
+                ("INTEROP", "Optional", pal.ok),
+                ("FILTER", "0 B JS", pal.ok),
             ],
         },
         RouteOgCard {
@@ -410,12 +503,12 @@ pub fn write_route_og_cards(out_dir: &Path) -> Result<(), SiteError> {
             badge: "ASD-STE100 ISSUE 9",
             title: "Architecture & Specs Hub",
             subtitle: "Explore every Sharbh guide, crate specification, ADR, feature matrix, and research brief.",
-            accent: OK,
+            accent: pal.ok,
             stages: [
-                ("SPECS", "Normative", INFO),
-                ("ADRS", "Accepted", OK),
-                ("MATRIX", "Cross-ADE", AMBER),
-                ("RESEARCH", "Verified", OK),
+                ("SPECS", "Normative", pal.info),
+                ("ADRS", "Accepted", pal.ok),
+                ("MATRIX", "Cross-ADE", pal.amber),
+                ("RESEARCH", "Verified", pal.ok),
             ],
         },
         RouteOgCard {
@@ -424,12 +517,12 @@ pub fn write_route_og_cards(out_dir: &Path) -> Result<(), SiteError> {
             badge: "0 B JS | APACHE-2.0",
             title: "Sharbh Trika Investor Brief",
             subtitle: "Local-first Rust runtime isolating code agents with Cedar policy and zero Docker.",
-            accent: AMBER,
+            accent: pal.amber,
             stages: [
-                ("01 PROXY", "Cedar Gate", INFO),
-                ("02 SANDBOX", "0 Raw Keys", OK),
-                ("03 PROOF", "Signed DSSE", AMBER),
-                ("04 TRIKA", "90/10 Split", OK),
+                ("01 PROXY", "Cedar Gate", pal.info),
+                ("02 SANDBOX", "0 Raw Keys", pal.ok),
+                ("03 PROOF", "Signed DSSE", pal.amber),
+                ("04 TRIKA", "90/10 Split", pal.ok),
             ],
         },
     ];
@@ -441,6 +534,7 @@ pub fn write_route_og_cards(out_dir: &Path) -> Result<(), SiteError> {
             card.subtitle,
             card.accent,
             &card.stages,
+            &pal,
         )?;
         fs::write(dir.join(card.file), png)?;
     }
@@ -455,23 +549,31 @@ pub fn render_route_og_png(
     subtitle: &str,
     accent: Rgb,
     stages: &[(&str, &str, Rgb); 4],
+    pal: &ContainOgPalette,
 ) -> Result<Vec<u8>, SiteError> {
-    let mut c = Canvas::new(OG_WIDTH, OG_HEIGHT, BG_CANVAS);
-    c.draw_grid(40, GRID_LINE);
+    let mut c = Canvas::new(OG_WIDTH, OG_HEIGHT, pal.bg_canvas);
+    c.draw_grid(40, pal.grid_line);
     let max_right = (OG_WIDTH as i32) - 48;
-    c.fill_rect(0, 0, OG_WIDTH as i32, 62, BG_BAR);
-    c.fill_rect(0, 60, OG_WIDTH as i32, 2, AMBER);
-    c.fill_rect(48, 17, 6, 26, INK);
-    c.fill_rect(58, 12, 6, 31, AMBER);
-    c.fill_rect(68, 21, 6, 22, INFO);
-    c.draw_text_checked(90, 23, &sanitize_ascii_prose(bar_title), 2, 850, INK)
+    c.fill_rect(0, 0, OG_WIDTH as i32, 62, pal.bg_bar);
+    c.fill_rect(0, 60, OG_WIDTH as i32, 2, pal.amber);
+    c.fill_rect(48, 17, 6, 26, pal.ink);
+    c.fill_rect(58, 12, 6, 31, pal.amber);
+    c.fill_rect(68, 21, 6, 22, pal.info);
+    c.draw_text_checked(90, 23, &sanitize_ascii_prose(bar_title), 2, 850, pal.ink)
         .map_err(map_og_err)?;
-    c.draw_badge(860, 15, &sanitize_ascii_prose(badge), 2, BG_INSET, INFO)
-        .map_err(map_og_err)?;
+    c.draw_badge(
+        860,
+        15,
+        &sanitize_ascii_prose(badge),
+        2,
+        pal.bg_inset,
+        pal.info,
+    )
+    .map_err(map_og_err)?;
 
-    c.draw_badge(48, 96, "SHARBH.DEV", 2, AMBER_SOFT, AMBER)
+    c.draw_badge(48, 96, "SHARBH.DEV", 2, pal.amber_soft, pal.amber)
         .map_err(map_og_err)?;
-    c.draw_text_checked(48, 148, &sanitize_ascii_prose(title), 5, max_right, INK)
+    c.draw_text_checked(48, 148, &sanitize_ascii_prose(title), 5, max_right, pal.ink)
         .map_err(map_og_err)?;
     c.draw_text_wrapped(
         Rect {
@@ -483,7 +585,7 @@ pub fn render_route_og_png(
         2,
         &sanitize_ascii_prose(subtitle),
         3,
-        PROSE,
+        pal.prose,
     )
     .map_err(map_og_err)?;
 
@@ -502,7 +604,7 @@ pub fn render_route_og_png(
             12,
             2,
             *tone,
-            BG_PANEL,
+            pal.bg_panel,
         );
         c.fill_rect(x, y + 14, 6, 110, *tone);
         c.draw_text_checked(
@@ -511,7 +613,7 @@ pub fn render_route_og_png(
             &sanitize_ascii_prose(eye),
             2,
             x + box_w - 8,
-            MUTED,
+            pal.muted,
         )
         .map_err(map_og_err)?;
         c.draw_text_checked(
@@ -520,23 +622,23 @@ pub fn render_route_og_png(
             &sanitize_ascii_prose(label),
             3,
             x + box_w - 8,
-            INK,
+            pal.ink,
         )
         .map_err(map_og_err)?;
         if idx < 3 {
-            c.fill_rect(x + box_w + 4, y + 68, gap - 8, 3, BORDER);
+            c.fill_rect(x + box_w + 4, y + 68, gap - 8, 3, pal.border);
         }
     }
 
     c.fill_rect(0, 566, OG_WIDTH as i32, 2, accent);
-    c.fill_rect(0, 568, OG_WIDTH as i32, 62, BG_BAR);
+    c.fill_rect(0, 568, OG_WIDTH as i32, 62, pal.bg_bar);
     c.draw_text_checked(
         48,
         591,
         "SHARBH // RUN AGENTS LOCALLY. KEEP SECRETS CONTAINED.",
         2,
         max_right,
-        MUTED,
+        pal.muted,
     )
     .map_err(map_og_err)?;
     c.encode_png().map_err(map_og_err)
@@ -547,17 +649,52 @@ mod tests {
     use super::*;
     use crate::ingest::load_contain_catalog;
     use crate::og_card::PNG_SIGNATURE;
+    use srx_docgen::tokens::parse_brand_tokens;
     use std::path::PathBuf;
+
+    fn load_test_tokens(root: &Path) -> BrandTokens {
+        let manifest = fs::read_to_string(root.join("brand/tokens.toml"))
+            .unwrap_or_else(|e| panic!("read brand/tokens.toml failed: {e}"));
+        let mut paths = Vec::new();
+        for entry in fs::read_dir(root.join("brand/themes"))
+            .unwrap_or_else(|e| panic!("read brand/themes failed: {e}"))
+        {
+            let path = entry.unwrap_or_else(|e| panic!("dir entry: {e}")).path();
+            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("toml") {
+                paths.push(path);
+            }
+        }
+        paths.sort();
+        let mut entries = Vec::new();
+        for path in paths {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+            entries.push((rel, text));
+        }
+        let refs: Vec<(&str, &str)> = entries
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        parse_brand_tokens(&manifest, &refs)
+            .unwrap_or_else(|errs| panic!("parse_brand_tokens failed: {errs:?}"))
+    }
 
     #[test]
     fn og_cards_are_deterministic_1200x630_pngs_under_64k() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let cat = load_contain_catalog(&root)
             .unwrap_or_else(|e| panic!("load_contain_catalog failed: {e}"));
+        let tokens = load_test_tokens(&root);
+        let pal = ContainOgPalette::from_tokens(&tokens)
+            .unwrap_or_else(|e| panic!("palette from tokens failed: {e}"));
 
-        let a = render_contain_og_png(&cat, None)
+        let a = render_contain_og_png(&cat, None, &pal)
             .unwrap_or_else(|e| panic!("index og render failed: {e}"));
-        let b = render_contain_og_png(&cat, None)
+        let b = render_contain_og_png(&cat, None, &pal)
             .unwrap_or_else(|e| panic!("index og second render failed: {e}"));
         assert_eq!(a, b, "index OG PNG must be bit-for-bit deterministic");
         assert_eq!(&a[..8], &PNG_SIGNATURE);
@@ -567,9 +704,9 @@ mod tests {
         assert!(a.len() < 65_536, "index OG PNG exceeds 64 KiB: {}", a.len());
 
         for sc in &cat.scenarios {
-            let p1 = render_contain_og_png(&cat, Some(sc))
+            let p1 = render_contain_og_png(&cat, Some(sc), &pal)
                 .unwrap_or_else(|e| panic!("{} og render failed: {e}", sc.slug));
-            let p2 = render_contain_og_png(&cat, Some(sc))
+            let p2 = render_contain_og_png(&cat, Some(sc), &pal)
                 .unwrap_or_else(|e| panic!("{} og second render failed: {e}", sc.slug));
             assert_eq!(p1, p2, "{} OG PNG must be deterministic", sc.slug);
             assert_eq!(&p1[..8], &PNG_SIGNATURE);
@@ -593,12 +730,15 @@ mod tests {
 
     #[test]
     fn route_og_cards_are_deterministic_1200x630_pngs_under_64k() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let tokens = load_test_tokens(&root);
         let out = std::env::temp_dir().join(format!("srx-route-og-{}", std::process::id()));
         let _ = fs::remove_dir_all(&out);
-        write_route_og_cards(&out).unwrap_or_else(|e| panic!("write_route_og_cards failed: {e}"));
+        write_route_og_cards(&out, &tokens)
+            .unwrap_or_else(|e| panic!("write_route_og_cards failed: {e}"));
         let out2 = std::env::temp_dir().join(format!("srx-route-og-b-{}", std::process::id()));
         let _ = fs::remove_dir_all(&out2);
-        write_route_og_cards(&out2)
+        write_route_og_cards(&out2, &tokens)
             .unwrap_or_else(|e| panic!("write_route_og_cards 2 failed: {e}"));
         for name in ["studio.png", "tools.png", "docs.png", "investors.png"] {
             let a = fs::read(out.join("assets/og").join(name))
