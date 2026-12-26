@@ -16,11 +16,11 @@ use crate::terminal::{
     TerminalSpan,
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Element, ElementId, Entity, Font, FontStyle, FontWeight,
-    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, ScrollDelta, ScrollEvent, ShapedLine,
-    SharedString, StatefulInteractiveElement, Style, Styled, TextAlign, TextRun, UnderlineStyle,
-    Window, div, fill, font, point, prelude::FluentBuilder, px, relative, size,
+    App, Bounds, ClipboardItem, ContentMask, Context, Element, ElementId, Entity, Font, FontStyle,
+    FontWeight, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, ScrollDelta, ScrollEvent,
+    ShapedLine, SharedString, StatefulInteractiveElement, Style, Styled, TextAlign, TextRun,
+    UnderlineStyle, Window, div, fill, font, point, prelude::FluentBuilder, px, relative, size,
 };
 use srx_icons::theme::{AnsiTokens, Rgba8, ThemeId};
 use std::cell::{Cell, RefCell};
@@ -48,9 +48,22 @@ pub struct TerminalCacheKey {
     pub generation: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct WideGlyphKey {
+    text: String,
+    weight_u16: u16,
+    italic: bool,
+    color_bits: [u32; 4],
+    underline_bits: Option<[u32; 4]>,
+}
+
+const MAX_WIDE_GLYPH_CACHE_ENTRIES: usize = 1_024;
+const MAX_IME_PREEDIT_BYTES: usize = 256;
+
 /// Cached shaped glyphs and merged background quads for a single terminal row.
 pub struct CachedTermRow {
     pub shaped: Option<ShapedLine>,
+    pub wide_segments: Vec<(usize, Rc<ShapedLine>)>,
     pub bg_quads: Vec<(usize, usize, Rgba8)>,
 }
 
@@ -61,9 +74,12 @@ pub struct TerminalRenderCache {
     metrics: (f32, f32),
     row_key: Option<TerminalCacheKey>,
     rows: Vec<CachedTermRow>,
+    wide_glyph_cache: std::collections::HashMap<WideGlyphKey, Rc<ShapedLine>>,
     hits: u64,
     misses: u64,
     last_epoch: u64,
+    last_painted_rows: usize,
+    last_painted_ime_preedit: Option<String>,
 }
 
 impl TerminalRenderCache {
@@ -97,6 +113,18 @@ impl TerminalRenderCache {
         self.rows.len()
     }
 
+    /// Returns the number of rows rendered inside the element bounds on the last frame.
+    #[must_use]
+    pub const fn last_painted_rows(&self) -> usize {
+        self.last_painted_rows
+    }
+
+    /// Returns the inline IME preedit text from the last frame, if any.
+    #[must_use]
+    pub fn last_painted_ime_preedit(&self) -> Option<&str> {
+        self.last_painted_ime_preedit.as_deref()
+    }
+
     /// Clears cached metrics and shaped rows when `font_profile_epoch` advances.
     pub fn invalidate_if_epoch_changed(&mut self, epoch: u64) -> bool {
         if self.last_epoch != epoch {
@@ -104,6 +132,7 @@ impl TerminalRenderCache {
             self.metrics_key = None;
             self.row_key = None;
             self.rows.clear();
+            self.wide_glyph_cache.clear();
             return true;
         }
         false
@@ -277,6 +306,175 @@ impl<'a> RowRunBuilder<'a> {
     }
 }
 
+/// Returns the display width (`0`, `1`, or `2`) for a Unicode scalar value.
+#[must_use]
+pub fn terminal_char_display_width(ch: char) -> usize {
+    let cp = ch as u32;
+    // Fast path for printable ASCII.
+    if (0x20..=0x7E).contains(&cp) {
+        return 1;
+    }
+    // Control codes, non-spacing marks, zero-width joiners, variation selectors, and BiDi marks.
+    if cp <= 0x1F
+        || (0x7F..=0x9F).contains(&cp)
+        || (0x0300..=0x036F).contains(&cp)
+        || (0x0483..=0x0489).contains(&cp)
+        || (0x0591..=0x05BD).contains(&cp)
+        || cp == 0x05BF
+        || (0x05C1..=0x05C2).contains(&cp)
+        || (0x05C4..=0x05C5).contains(&cp)
+        || cp == 0x05C7
+        || (0x0610..=0x061A).contains(&cp)
+        || (0x064B..=0x065F).contains(&cp)
+        || cp == 0x0670
+        || (0x06D6..=0x06DC).contains(&cp)
+        || (0x06DF..=0x06E4).contains(&cp)
+        || (0x06E7..=0x06E8).contains(&cp)
+        || (0x06EA..=0x06ED).contains(&cp)
+        || (0x0730..=0x074A).contains(&cp)
+        || (0x0900..=0x0902).contains(&cp)
+        || matches!(cp, 0x093A | 0x093C | 0x094D)
+        || (0x0941..=0x0948).contains(&cp)
+        || (0x0951..=0x0957).contains(&cp)
+        || (0x0962..=0x0963).contains(&cp)
+        || cp == 0x0E31
+        || (0x0E34..=0x0E3A).contains(&cp)
+        || (0x0E47..=0x0E4E).contains(&cp)
+        || (0x1160..=0x11FF).contains(&cp)
+        || (0x1AB0..=0x1AFF).contains(&cp)
+        || (0x1DC0..=0x1DFF).contains(&cp)
+        || (0x200B..=0x200F).contains(&cp)
+        || (0x2028..=0x202E).contains(&cp)
+        || (0x2060..=0x206F).contains(&cp)
+        || (0x20D0..=0x20FF).contains(&cp)
+        || (0x3099..=0x309A).contains(&cp)
+        || (0xFE00..=0xFE0F).contains(&cp)
+        || (0xFE20..=0xFE2F).contains(&cp)
+        || cp == 0xFEFF
+        || (0x1F3FB..=0x1F3FF).contains(&cp)
+        || (0xE0001..=0xE007F).contains(&cp)
+        || (0xE0100..=0xE01EF).contains(&cp)
+    {
+        return 0;
+    }
+    // East Asian Wide CJK ideographs, Hangul, Kana, and wide emoji blocks.
+    if (0x1100..=0x115F).contains(&cp)
+        || matches!(
+            cp,
+            0x231A..=0x231B
+                | 0x2329..=0x232A
+                | 0x23E9..=0x23EC
+                | 0x23F0
+                | 0x23F3
+                | 0x25FD..=0x25FE
+                | 0x2614..=0x2615
+                | 0x2648..=0x2653
+                | 0x267F
+                | 0x2693
+                | 0x26A1
+                | 0x26AA..=0x26AB
+                | 0x26BD..=0x26BE
+                | 0x26C4..=0x26C5
+                | 0x26CE
+                | 0x26D4
+                | 0x26EA
+                | 0x26F2..=0x26F3
+                | 0x26F5
+                | 0x26FA
+                | 0x26FD
+                | 0x2705
+                | 0x270A..=0x270B
+                | 0x2728
+                | 0x274C
+                | 0x274E
+                | 0x2753..=0x2755
+                | 0x2757
+                | 0x2795..=0x2797
+                | 0x27B0
+                | 0x27BF
+                | 0x2B1B..=0x2B1C
+                | 0x2B50
+                | 0x2B55
+        )
+        || (0x2E80..=0x303E).contains(&cp)
+        || (0x3041..=0x33FF).contains(&cp)
+        || (0x3400..=0x4DBF).contains(&cp)
+        || (0x4E00..=0xA4CF).contains(&cp)
+        || (0xA960..=0xA97F).contains(&cp)
+        || (0xAC00..=0xD7A3).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0xFE10..=0xFE19).contains(&cp)
+        || (0xFE30..=0xFE6F).contains(&cp)
+        || (0xFF01..=0xFF60).contains(&cp)
+        || (0xFFE0..=0xFFE6).contains(&cp)
+        || matches!(
+            cp,
+            0x1F004 | 0x1F0CF | 0x1F18E | 0x1F191..=0x1F19A | 0x1F1E6..=0x1F1FF
+        )
+        || (0x1F200..=0x1F2FF).contains(&cp)
+        || (0x1F300..=0x1F64F).contains(&cp)
+        || (0x1F680..=0x1F6FF).contains(&cp)
+        || (0x1F900..=0x1F9FF).contains(&cp)
+        || (0x1FA00..=0x1FAFF).contains(&cp)
+        || (0x20000..=0x2FFFD).contains(&cp)
+        || (0x30000..=0x3FFFD).contains(&cp)
+    {
+        return 2;
+    }
+    1
+}
+
+/// Returns the display width in terminal columns for `text`.
+#[must_use]
+pub fn terminal_str_display_width(text: &str) -> usize {
+    text.chars().map(terminal_char_display_width).sum()
+}
+
+/// Authoritative cell cluster `(byte_len, col_start, col_width)` in a built row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RowCellCluster {
+    byte_len: usize,
+    col_start: usize,
+    col_width: u8,
+}
+
+fn span_clusters(span: &TerminalSpan) -> Vec<(usize, usize, u8)> {
+    let total_len = span.text.len();
+    if !span.cell_clusters.is_empty() {
+        let mut off = 0usize;
+        let mut out = Vec::with_capacity(span.cell_clusters.len());
+        let mut valid = true;
+        for &(blen, w) in &span.cell_clusters {
+            let next = off.saturating_add(usize::from(blen));
+            if next > total_len || !span.text.is_char_boundary(next) {
+                valid = false;
+                break;
+            }
+            out.push((off, next, w.max(1)));
+            off = next;
+        }
+        if valid && off == total_len {
+            return out;
+        }
+    }
+    let mut out = Vec::new();
+    let mut iter = span.text.char_indices().peekable();
+    while let Some((b_start, ch)) = iter.next() {
+        let w = u8::try_from(terminal_char_display_width(ch)).unwrap_or(1);
+        let mut b_end = b_start + ch.len_utf8();
+        while let Some(&(nb, nch)) = iter.peek() {
+            if terminal_char_display_width(nch) == 0 {
+                b_end = nb + nch.len_utf8();
+                let _ = iter.next();
+            } else {
+                break;
+            }
+        }
+        out.push((b_start, b_end, w));
+    }
+    out
+}
+
 fn build_row_runs_and_bg(
     row: &TerminalRenderRow,
     row_idx: usize,
@@ -284,9 +482,15 @@ fn build_row_runs_and_bg(
     is_focused: bool,
     sel_norm: Option<((usize, usize), (usize, usize))>,
     base_font: &Font,
-) -> (String, Vec<TextRun>, Vec<(usize, usize, Rgba8)>) {
+) -> (
+    String,
+    Vec<TextRun>,
+    Vec<(usize, usize, Rgba8)>,
+    Vec<RowCellCluster>,
+) {
     let mut line_text = String::new();
     let mut builder = RowRunBuilder::new(ansi, is_focused, base_font);
+    let mut clusters: Vec<RowCellCluster> = Vec::new();
     let mut col_cursor = 0usize;
     let boundary_row = sel_norm.is_some_and(|((r0, _), (r1, _))| row_idx == r0 || row_idx == r1);
 
@@ -294,8 +498,18 @@ fn build_row_runs_and_bg(
         if span.text.is_empty() {
             continue;
         }
+        let span_cells = span_clusters(span);
         if !boundary_row {
-            let span_cols = span.text.chars().count();
+            let mut span_cols = 0usize;
+            for &(bs, be, w) in &span_cells {
+                let w_usize = usize::from(w);
+                clusters.push(RowCellCluster {
+                    byte_len: be.saturating_sub(bs),
+                    col_start: col_cursor.saturating_add(span_cols),
+                    col_width: w,
+                });
+                span_cols = span_cols.saturating_add(w_usize);
+            }
             let in_sel = is_col_selected(row_idx, col_cursor, sel_norm);
             line_text.push_str(&span.text);
             builder.push_segment(span, span.text.len(), col_cursor, span_cols, in_sel);
@@ -308,8 +522,16 @@ fn build_row_runs_and_bg(
         let mut seg_bytes = 0usize;
         let mut seg_cols = 0usize;
         let mut seg_sel: Option<bool> = None;
-        for ch in span.text.chars() {
-            let in_sel = is_col_selected(row_idx, col_cursor, sel_norm);
+        for &(bs, be, w) in &span_cells {
+            let w_usize = usize::from(w);
+            let in_sel = if w_usize == 0 {
+                seg_sel.unwrap_or_else(|| {
+                    is_col_selected(row_idx, col_cursor.saturating_sub(1), sel_norm)
+                })
+            } else {
+                (0..w_usize)
+                    .any(|o| is_col_selected(row_idx, col_cursor.saturating_add(o), sel_norm))
+            };
             if let Some(prev_sel) = seg_sel
                 && prev_sel != in_sel
             {
@@ -319,10 +541,16 @@ fn build_row_runs_and_bg(
                 seg_cols = 0;
             }
             seg_sel = Some(in_sel);
-            line_text.push(ch);
-            seg_bytes = seg_bytes.saturating_add(ch.len_utf8());
-            seg_cols = seg_cols.saturating_add(1);
-            col_cursor = col_cursor.saturating_add(1);
+            let slice = &span.text[bs..be];
+            line_text.push_str(slice);
+            clusters.push(RowCellCluster {
+                byte_len: slice.len(),
+                col_start: col_cursor,
+                col_width: w,
+            });
+            seg_bytes = seg_bytes.saturating_add(slice.len());
+            seg_cols = seg_cols.saturating_add(w_usize);
+            col_cursor = col_cursor.saturating_add(w_usize);
         }
         if let Some(final_sel) = seg_sel {
             builder.push_segment(span, seg_bytes, seg_start_col, seg_cols, final_sel);
@@ -330,7 +558,95 @@ fn build_row_runs_and_bg(
     }
 
     let bg_quads = coalesce_bg_quads(&builder.bg_cells);
-    (line_text, builder.runs, bg_quads)
+    (line_text, builder.runs, bg_quads, clusters)
+}
+
+/// Splits a wide-glyph row into column-anchored `(col_start, text, runs)` chunks
+/// so fallback font advances do not shift later columns off the cell grid.
+fn split_wide_row_segments(
+    line_text: &str,
+    runs: &[TextRun],
+    clusters: &[RowCellCluster],
+) -> Vec<(usize, String, Vec<TextRun>)> {
+    let mut segments: Vec<(usize, String, Vec<TextRun>)> = Vec::new();
+    let mut seg_col = 0usize;
+    let mut seg_text = String::new();
+    let mut seg_runs: Vec<TextRun> = Vec::new();
+
+    let flush = |segments: &mut Vec<(usize, String, Vec<TextRun>)>,
+                 seg_col: usize,
+                 seg_text: &mut String,
+                 seg_runs: &mut Vec<TextRun>| {
+        if !seg_text.is_empty() && !seg_runs.is_empty() {
+            segments.push((seg_col, std::mem::take(seg_text), std::mem::take(seg_runs)));
+        } else {
+            seg_text.clear();
+            seg_runs.clear();
+        }
+    };
+
+    let mut run_idx = 0usize;
+    let mut run_rem = runs.first().map_or(0, |r| r.len);
+    let mut byte_pos = 0usize;
+
+    for cluster in clusters {
+        let end = byte_pos
+            .saturating_add(cluster.byte_len)
+            .min(line_text.len());
+        if end <= byte_pos
+            || !line_text.is_char_boundary(byte_pos)
+            || !line_text.is_char_boundary(end)
+        {
+            byte_pos = end;
+            continue;
+        }
+        while run_idx < runs.len() && run_rem == 0 {
+            run_idx += 1;
+            run_rem = runs.get(run_idx).map_or(0, |r| r.len);
+        }
+        let Some(run) = runs.get(run_idx) else {
+            break;
+        };
+        let slice = &line_text[byte_pos..end];
+        let slice_len = slice.len();
+        run_rem = run_rem.saturating_sub(slice_len);
+
+        if cluster.col_width > 1 {
+            flush(&mut segments, seg_col, &mut seg_text, &mut seg_runs);
+            let mut wide_run = run.clone();
+            wide_run.len = slice_len;
+            segments.push((cluster.col_start, slice.to_owned(), vec![wide_run]));
+        } else {
+            if seg_text.is_empty() {
+                seg_col = cluster.col_start;
+            }
+            seg_text.push_str(slice);
+            if let Some(last) = seg_runs.last_mut()
+                && last.font == run.font
+                && last.color == run.color
+                && last.background_color == run.background_color
+                && last.underline == run.underline
+                && last.strikethrough == run.strikethrough
+            {
+                last.len = last.len.saturating_add(slice_len);
+            } else {
+                let mut sub = run.clone();
+                sub.len = slice_len;
+                seg_runs.push(sub);
+            }
+        }
+        byte_pos = end;
+    }
+    flush(&mut segments, seg_col, &mut seg_text, &mut seg_runs);
+    segments
+}
+
+struct PrepaintImePreedit {
+    cur_row: usize,
+    cur_col: usize,
+    col_width: usize,
+    text: String,
+    shaped: ShapedLine,
 }
 
 struct TerminalGridElement {
@@ -344,6 +660,9 @@ struct TerminalGridElement {
     key: TerminalCacheKey,
     current_dims: Option<(u16, u16)>,
     pending_rows: Option<Vec<TerminalRenderRow>>,
+    ime_preedit: Option<String>,
+    cursor_pos: (usize, usize),
+    scroll_offset: usize,
     pad_x: f32,
     pad_y: f32,
     inset_w: f32,
@@ -353,6 +672,7 @@ struct TerminalGridElement {
 struct TerminalGridPrepaint {
     cell_w: f32,
     line_h: f32,
+    ime_preedit: Option<PrepaintImePreedit>,
 }
 
 impl Element for TerminalGridElement {
@@ -437,19 +757,23 @@ impl Element for TerminalGridElement {
 
         let w: f32 = bounds.size.width.into();
         let h: f32 = bounds.size.height.into();
-        let target_cols = ((w - self.inset_w).max(0.0) / cell_w)
-            .floor()
-            .clamp(MIN_TERM_COLS as f32, MAX_TERM_COLS as f32) as u16;
-        let target_rows = ((h - self.inset_h).max(0.0) / line_h)
-            .floor()
-            .clamp(MIN_TERM_ROWS as f32, MAX_TERM_ROWS as f32) as u16;
-        if !self.kiosk && self.current_dims != Some((target_cols, target_rows)) {
-            let entity = self.entity.clone();
-            window.defer(cx, move |_window, cx| {
-                entity.update(cx, |this, cx| {
-                    this.schedule_debounced_term_resize(target_cols, target_rows, cx);
+        if w.is_finite() && h.is_finite() && w > self.inset_w && h > self.inset_h {
+            let target_cols = ((w - self.inset_w) / cell_w)
+                .floor()
+                .clamp(MIN_TERM_COLS as f32, MAX_TERM_COLS as f32)
+                as u16;
+            let target_rows = ((h - self.inset_h) / line_h)
+                .floor()
+                .clamp(MIN_TERM_ROWS as f32, MAX_TERM_ROWS as f32)
+                as u16;
+            if !self.kiosk && self.current_dims != Some((target_cols, target_rows)) {
+                let entity = self.entity.clone();
+                window.defer(cx, move |_window, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.schedule_debounced_term_resize(target_cols, target_rows, cx);
+                    });
                 });
-            });
+            }
         }
 
         let cache_hit = {
@@ -462,19 +786,20 @@ impl Element for TerminalGridElement {
                 false
             }
         };
+        let spec = srx_icons::theme::spec_for(self.key.theme_id, self.key.cvd_safe);
+        let ansi = spec.ansi();
         if !cache_hit && let Some(raw_rows) = self.pending_rows.take() {
-            let spec = srx_icons::theme::spec_for(self.key.theme_id, self.key.cvd_safe);
-            let ansi = spec.ansi();
             let mut cached_rows = Vec::with_capacity(raw_rows.len());
             for (row_idx, row) in raw_rows.iter().enumerate() {
                 if row.spans.is_empty() {
                     cached_rows.push(CachedTermRow {
                         shaped: None,
+                        wide_segments: Vec::new(),
                         bg_quads: Vec::new(),
                     });
                     continue;
                 }
-                let (line_text, runs, bg_quads) = build_row_runs_and_bg(
+                let (line_text, runs, bg_quads, clusters) = build_row_runs_and_bg(
                     row,
                     row_idx,
                     ansi,
@@ -482,22 +807,138 @@ impl Element for TerminalGridElement {
                     self.key.sel_norm,
                     &base_font,
                 );
-                let shaped = (!line_text.is_empty() && !runs.is_empty()).then(|| {
-                    window.text_system().shape_line(
-                        SharedString::from(line_text),
-                        px(TERM_FONT_PX),
-                        &runs,
-                        None,
-                    )
-                });
-                cached_rows.push(CachedTermRow { shaped, bg_quads });
+                let has_wide = clusters.iter().any(|c| c.col_width > 1);
+                if has_wide && !line_text.is_empty() && !runs.is_empty() {
+                    let segs = split_wide_row_segments(&line_text, &runs, &clusters);
+                    let mut cache_ref = self.cache.borrow_mut();
+                    let wide_segments = segs
+                        .into_iter()
+                        .map(|(col_start, seg_text, seg_runs)| {
+                            let shaped_rc = if seg_runs.len() == 1 {
+                                let r = &seg_runs[0];
+                                let key = WideGlyphKey {
+                                    text: seg_text.clone(),
+                                    weight_u16: r.font.weight.0 as u16,
+                                    italic: r.font.style == FontStyle::Italic,
+                                    color_bits: [
+                                        r.color.h.to_bits(),
+                                        r.color.s.to_bits(),
+                                        r.color.l.to_bits(),
+                                        r.color.a.to_bits(),
+                                    ],
+                                    underline_bits: r.underline.and_then(|u| {
+                                        u.color.map(|c| {
+                                            [
+                                                c.h.to_bits(),
+                                                c.s.to_bits(),
+                                                c.l.to_bits(),
+                                                c.a.to_bits(),
+                                            ]
+                                        })
+                                    }),
+                                };
+                                if let Some(hit) = cache_ref.wide_glyph_cache.get(&key) {
+                                    Rc::clone(hit)
+                                } else {
+                                    let shaped = Rc::new(window.text_system().shape_line(
+                                        SharedString::from(seg_text),
+                                        px(TERM_FONT_PX),
+                                        &seg_runs,
+                                        None,
+                                    ));
+                                    if cache_ref.wide_glyph_cache.len()
+                                        >= MAX_WIDE_GLYPH_CACHE_ENTRIES
+                                    {
+                                        cache_ref.wide_glyph_cache.clear();
+                                    }
+                                    cache_ref.wide_glyph_cache.insert(key, Rc::clone(&shaped));
+                                    shaped
+                                }
+                            } else {
+                                Rc::new(window.text_system().shape_line(
+                                    SharedString::from(seg_text),
+                                    px(TERM_FONT_PX),
+                                    &seg_runs,
+                                    None,
+                                ))
+                            };
+                            (col_start, shaped_rc)
+                        })
+                        .collect();
+                    cached_rows.push(CachedTermRow {
+                        shaped: None,
+                        wide_segments,
+                        bg_quads,
+                    });
+                } else {
+                    let shaped = (!line_text.is_empty() && !runs.is_empty()).then(|| {
+                        window.text_system().shape_line(
+                            SharedString::from(line_text),
+                            px(TERM_FONT_PX),
+                            &runs,
+                            None,
+                        )
+                    });
+                    cached_rows.push(CachedTermRow {
+                        shaped,
+                        wide_segments: Vec::new(),
+                        bg_quads,
+                    });
+                }
             }
             self.cache
                 .borrow_mut()
                 .set_rows(self.key.clone(), cached_rows);
         }
 
-        TerminalGridPrepaint { cell_w, line_h }
+        let ime_preedit = if self.scroll_offset == 0
+            && let Some(raw_preedit) = self.ime_preedit.as_deref()
+        {
+            let first_line = raw_preedit.split(['\r', '\n']).next().unwrap_or("");
+            let mut cut = first_line.len().min(MAX_IME_PREEDIT_BYTES);
+            while cut > 0 && !first_line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let single_line = &first_line[..cut];
+            if single_line.is_empty() {
+                None
+            } else {
+                let pre_run = TextRun {
+                    len: single_line.len(),
+                    font: base_font,
+                    color: hsla8(ansi.terminal_fg),
+                    background_color: None,
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.5),
+                        color: Some(hsla8(ansi.cursor_bg)),
+                        wavy: false,
+                    }),
+                    strikethrough: None,
+                };
+                let pre_shaped = window.text_system().shape_line(
+                    SharedString::from(single_line.to_owned()),
+                    px(TERM_FONT_PX),
+                    &[pre_run],
+                    None,
+                );
+                let col_width = terminal_str_display_width(single_line).max(1);
+                Some(PrepaintImePreedit {
+                    cur_row: self.cursor_pos.0,
+                    cur_col: self.cursor_pos.1,
+                    col_width,
+                    text: single_line.to_owned(),
+                    shaped: pre_shaped,
+                })
+            }
+        } else {
+            None
+        };
+
+        TerminalGridPrepaint {
+            cell_w,
+            line_h,
+            ime_preedit,
+        }
     }
 
     fn paint(
@@ -510,39 +951,107 @@ impl Element for TerminalGridElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let bw = f32::from(bounds.size.width);
+        let bh = f32::from(bounds.size.height);
+        if !bw.is_finite() || !bh.is_finite() || bw <= 0.0 || bh <= 0.0 {
+            let mut cache = self.cache.borrow_mut();
+            cache.last_painted_rows = 0;
+            cache.last_painted_ime_preedit = None;
+            return;
+        }
         let spec = srx_icons::theme::spec_for(self.key.theme_id, self.key.cvd_safe);
         let ansi = spec.ansi();
         window.paint_quad(fill(bounds, rgba8(ansi.terminal_bg)));
 
         let origin_x = bounds.origin.x + px(self.pad_x);
         let origin_y = bounds.origin.y + px(self.pad_y);
-        let cache = self.cache.borrow();
         let line_h = prepaint.line_h;
         let cell_w = prepaint.cell_w;
+        let mut painted_rows = 0usize;
+        let mut painted_preedit: Option<String> = None;
 
-        for (row_idx, row) in cache.rows.iter().enumerate() {
-            let y = origin_y + px((row_idx as f32) * line_h);
-            for &(col_start, col_len, color) in &row.bg_quads {
-                let q_bounds = Bounds {
-                    origin: point(origin_x + px((col_start as f32) * cell_w), y),
-                    size: size(px((col_len as f32) * cell_w), px(line_h)),
-                };
-                window.paint_quad(fill(q_bounds, hsla8(color)));
-            }
+        {
+            let cache = self.cache.borrow();
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                for (row_idx, row) in cache.rows.iter().enumerate() {
+                    let y = origin_y + px((row_idx as f32) * line_h);
+                    if y >= bounds.bottom() {
+                        break;
+                    }
+                    painted_rows = painted_rows.saturating_add(1);
+                    for &(col_start, col_len, color) in &row.bg_quads {
+                        let q_x = origin_x + px((col_start as f32) * cell_w);
+                        if q_x >= bounds.right() {
+                            continue;
+                        }
+                        let q_bounds = Bounds {
+                            origin: point(q_x, y),
+                            size: size(px((col_len as f32) * cell_w), px(line_h)),
+                        };
+                        window.paint_quad(fill(q_bounds, hsla8(color)));
+                    }
+                }
+                for (row_idx, row) in cache.rows.iter().enumerate() {
+                    let y = origin_y + px((row_idx as f32) * line_h);
+                    if y >= bounds.bottom() {
+                        break;
+                    }
+                    if !row.wide_segments.is_empty() {
+                        for (col_start, seg) in &row.wide_segments {
+                            let seg_x = origin_x + px((*col_start as f32) * cell_w);
+                            if seg_x >= bounds.right() {
+                                continue;
+                            }
+                            let _ = seg.paint(
+                                point(seg_x, y),
+                                px(line_h),
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
+                        }
+                    } else if let Some(shaped) = &row.shaped {
+                        let _ = shaped.paint(
+                            point(origin_x, y),
+                            px(line_h),
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                if let Some(ref pre) = prepaint.ime_preedit {
+                    let pre_y = origin_y + px((pre.cur_row as f32) * line_h);
+                    let box_w = px((pre.col_width as f32) * cell_w).max(pre.shaped.width);
+                    let raw_x = origin_x + px((pre.cur_col as f32) * cell_w);
+                    let max_x = (bounds.right() - box_w).max(origin_x);
+                    let pre_x = raw_x.min(max_x);
+                    if pre_y < bounds.bottom() && pre_x < bounds.right() {
+                        let pre_bounds = Bounds {
+                            origin: point(pre_x, pre_y),
+                            size: size(box_w, px(line_h)),
+                        };
+                        window.paint_quad(fill(pre_bounds, rgba8(ansi.terminal_bg)));
+                        window.paint_quad(fill(pre_bounds, hsla8(ansi.selection_bg)));
+                        let _ = pre.shaped.paint(
+                            point(pre_x, pre_y),
+                            px(line_h),
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                        painted_preedit = Some(pre.text.clone());
+                    }
+                }
+            });
         }
-        for (row_idx, row) in cache.rows.iter().enumerate() {
-            if let Some(shaped) = &row.shaped {
-                let y = origin_y + px((row_idx as f32) * line_h);
-                let _ = shaped.paint(
-                    point(origin_x, y),
-                    px(line_h),
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
-            }
-        }
+
+        let mut cache = self.cache.borrow_mut();
+        cache.last_painted_rows = painted_rows;
+        cache.last_painted_ime_preedit = painted_preedit;
     }
 }
 
@@ -772,6 +1281,10 @@ pub fn render_terminal_pane(
             };
             let (pad_x, pad_y, inset_w, inset_h) =
                 pty_padding_insets_px(view.effective_density_metrics());
+            let ime_preedit = is_focused
+                .then(|| view.ime_state.preedit.as_ref().map(|p| p.text.clone()))
+                .flatten()
+                .filter(|t| !t.is_empty());
             div()
                 .flex_1()
                 .min_h_0()
@@ -788,6 +1301,9 @@ pub fn render_terminal_pane(
                     key,
                     current_dims: view.recorded_term_dims(sid),
                     pending_rows,
+                    ime_preedit,
+                    cursor_pos: term.cursor_position(),
+                    scroll_offset: term.scroll_offset(),
                     pad_x,
                     pad_y,
                     inset_w,
@@ -820,6 +1336,7 @@ pub fn render_terminal_pane(
                 el.child(
                     div()
                         .id("pty-empty-spawn")
+                        .debug_selector(|| "pty-empty-spawn".to_owned())
                         .px_3()
                         .py_2()
                         .rounded(px(card_r.min(10.0)))
@@ -827,7 +1344,11 @@ pub fn render_terminal_pane(
                         .text_xs()
                         .text_color(rgba8(chrome.accent_on_primary))
                         .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
                         .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
                             this.new_terminal_and_focus();
                             cx.notify();
                         }))
@@ -838,6 +1359,7 @@ pub fn render_terminal_pane(
 
     let viewport = div()
         .id("pty-live-viewport")
+        .debug_selector(|| "pty-live-viewport".to_owned())
         .relative()
         .flex()
         .flex_col()
@@ -850,7 +1372,12 @@ pub fn render_terminal_pane(
         .text_color(rgba8(ansi.terminal_fg))
         .cursor_text()
         .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-            let (_, line_h) = this.term_metrics_cell().get();
+            let (_, measured_h) = this.term_metrics_cell().get();
+            let line_h = if measured_h.is_finite() && measured_h >= 8.0 {
+                measured_h
+            } else {
+                TERM_LINE_H
+            };
             let dy_px: f32 = match ev.delta {
                 ScrollDelta::Lines(p) => p.y * line_h * 3.0,
                 ScrollDelta::Pixels(p) => p.y.into(),
@@ -869,7 +1396,13 @@ pub fn render_terminal_pane(
                 }
                 if let Some((r, c)) = this.pixel_to_term_cell(ev.position) {
                     if ev.click_count >= 3 {
-                        this.term_selection = Some(((r, 0), (r, 399)));
+                        let last_col = this
+                            .selected_session
+                            .as_deref()
+                            .and_then(|sid| this.terminal_emulators.get(sid))
+                            .map(|term| term.cols().saturating_sub(1))
+                            .unwrap_or(0);
+                        this.term_selection = Some(((r, 0), (r, last_col)));
                         this.term_dragging = false;
                     } else if ev.click_count == 2 {
                         if let Some(sid) = &this.selected_session
@@ -887,6 +1420,12 @@ pub fn render_terminal_pane(
             }),
         )
         .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            if this.term_dragging && ev.pressed_button != Some(MouseButton::Left) {
+                if this.finish_terminal_drag() {
+                    cx.notify();
+                }
+                return;
+            }
             if this.term_dragging
                 && let Some((anchor, _)) = this.term_selection
                 && let Some(cell) = this.pixel_to_term_cell(ev.position)
@@ -898,13 +1437,15 @@ pub fn render_terminal_pane(
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
-                if this.term_dragging {
-                    this.term_dragging = false;
-                    if let Some((a, b)) = this.term_selection
-                        && a == b
-                    {
-                        this.term_selection = None;
-                    }
+                if this.finish_terminal_drag() {
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                if this.finish_terminal_drag() {
                     cx.notify();
                 }
             }),
@@ -914,6 +1455,7 @@ pub fn render_terminal_pane(
             el.child(
                 div()
                     .id("pty-jump-bottom")
+                    .debug_selector(|| "pty-jump-bottom".to_owned())
                     .absolute()
                     .bottom_2()
                     .right_3()
@@ -928,7 +1470,11 @@ pub fn render_terminal_pane(
                     .text_xs()
                     .text_color(rgba8(chrome.accent_on_primary))
                     .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
                         this.snap_active_terminal_bottom();
                         cx.notify();
                     }))
@@ -1361,6 +1907,7 @@ mod tests {
             key0.clone(),
             vec![CachedTermRow {
                 shaped: None,
+                wide_segments: Vec::new(),
                 bg_quads: Vec::new(),
             }],
         );
@@ -1397,11 +1944,165 @@ mod tests {
             key_catppuccin.clone(),
             vec![CachedTermRow {
                 shaped: None,
+                wide_segments: Vec::new(),
                 bg_quads: Vec::new(),
             }],
         );
         assert!(cache.has_key(&key_catppuccin));
         assert!(!cache.has_key(&key_nord));
         assert_ne!(key_catppuccin, key_nord);
+    }
+
+    #[test]
+    fn build_row_runs_and_bg_preserves_wide_cjk_emoji_and_combining_column_spans() {
+        use crate::terminal::{TerminalColor, TerminalRenderRow, TerminalSpan};
+
+        let spec = srx_icons::theme::spec_for(ThemeId::SharbhDark, false);
+        let ansi = spec.ansi();
+        let base_font = font("Menlo");
+        // Row: "日本語 🚀 e\u{0301}X" where X is the cursor cell.
+        // Expected columns:
+        //   '日': 0..2, '本': 2..4, '語': 4..6, ' ': 6..7, '🚀': 7..9, ' ': 9..10,
+        //   'e' + '\u{0301}': 10..11 (combining mark width = 0), 'X' (cursor): 11..12.
+        let row = TerminalRenderRow {
+            spans: vec![
+                TerminalSpan {
+                    text: "日本語 🚀 e\u{0301}".to_owned(),
+                    cell_clusters: Vec::new(),
+                    fg: TerminalColor::Default,
+                    bg: TerminalColor::Default,
+                    bold: false,
+                    dim: false,
+                    italic: false,
+                    underline: false,
+                    inverse: false,
+                    is_cursor: false,
+                },
+                TerminalSpan {
+                    text: "X".to_owned(),
+                    cell_clusters: Vec::new(),
+                    fg: TerminalColor::Default,
+                    bg: TerminalColor::Default,
+                    bold: false,
+                    dim: false,
+                    italic: false,
+                    underline: false,
+                    inverse: false,
+                    is_cursor: true,
+                },
+            ],
+        };
+
+        let (text, runs, bg_quads, clusters) =
+            build_row_runs_and_bg(&row, 0, ansi, true, None, &base_font);
+        assert_eq!(text, "日本語 🚀 e\u{0301}X");
+        assert_eq!(runs.len(), 2);
+        // Cursor background quad starts at col 11 with width 1, not col 9.
+        assert_eq!(bg_quads, vec![(11, 1, ansi.cursor_bg)]);
+
+        let segs = split_wide_row_segments(&text, &runs, &clusters);
+        assert!(segs.iter().any(|(col, t, _)| *col == 0 && t == "日"));
+        assert!(segs.iter().any(|(col, t, _)| *col == 7 && t == "🚀"));
+        assert!(
+            segs.iter()
+                .any(|(col, t, _)| *col == 9 && t == " e\u{0301}X")
+        );
+
+        // Selection over '🚀' (cols 7..=8) and 'e'+'\u{0301}' (col 10) on a boundary row.
+        let (_, sel_runs, sel_quads, _) =
+            build_row_runs_and_bg(&row, 0, ansi, true, Some(((0, 7), (0, 10))), &base_font);
+        // Accent mark stays attached to 'e' inside the selected segment (no split).
+        assert!(sel_runs.iter().map(|r| r.len).sum::<usize>() == text.len());
+        assert_eq!(
+            sel_quads,
+            vec![(7, 4, ansi.selection_bg), (11, 1, ansi.cursor_bg)]
+        );
+        // Authoritative cell_clusters from alacritty_terminal preserve ZWJ emoji & Thai marks.
+        let zwj = "👨\u{200D}👩\u{200D}👧";
+        let thai = "ก\u{0E31}";
+        let auth_row = TerminalRenderRow {
+            spans: vec![
+                TerminalSpan {
+                    text: format!("{zwj}{thai}"),
+                    cell_clusters: vec![(zwj.len() as u16, 2), (thai.len() as u16, 1)],
+                    fg: TerminalColor::Default,
+                    bg: TerminalColor::Default,
+                    bold: false,
+                    dim: false,
+                    italic: false,
+                    underline: false,
+                    inverse: false,
+                    is_cursor: false,
+                },
+                TerminalSpan {
+                    text: "Z".to_owned(),
+                    cell_clusters: vec![(1, 1)],
+                    fg: TerminalColor::Default,
+                    bg: TerminalColor::Default,
+                    bold: false,
+                    dim: false,
+                    italic: false,
+                    underline: false,
+                    inverse: false,
+                    is_cursor: true,
+                },
+            ],
+        };
+        let (auth_text, auth_runs, auth_bg, auth_clusters) =
+            build_row_runs_and_bg(&auth_row, 0, ansi, true, None, &base_font);
+        assert_eq!(auth_bg, vec![(3, 1, ansi.cursor_bg)]);
+        let auth_segs = split_wide_row_segments(&auth_text, &auth_runs, &auth_clusters);
+        assert_eq!(auth_segs.len(), 2);
+        assert_eq!(auth_segs[0].0, 0);
+        assert_eq!(auth_segs[0].1, zwj);
+        assert_eq!(auth_segs[1].0, 2);
+        assert_eq!(auth_segs[1].1, format!("{thai}Z"));
+        assert_eq!(terminal_char_display_width('日'), 2);
+        assert_eq!(terminal_char_display_width('🚀'), 2);
+        assert_eq!(terminal_char_display_width('\u{0301}'), 0);
+        assert_eq!(terminal_char_display_width('\u{1F3FB}'), 0);
+        assert_eq!(terminal_char_display_width('\u{3099}'), 0);
+        assert_eq!(terminal_char_display_width('\u{0E31}'), 0);
+        assert_eq!(terminal_char_display_width('a'), 1);
+    }
+
+    #[test]
+    fn scroll_active_terminal_px_uses_measured_line_height() {
+        let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+        let mut term = TerminalScreen::new(80, 10);
+        for i in 0..40 {
+            term.feed(&format!("line-{i}\r\n"));
+        }
+        view.terminal_emulators.insert("s-scroll".to_owned(), term);
+        view.selected_session = Some("s-scroll".to_owned());
+
+        // Set measured line_h = 24.0 (larger than constant TERM_LINE_H = 18.0).
+        view.term_metrics_cell().set((8.0, 24.0));
+        // 20 px is less than one 24 px line, so scroll_offset must remain 0 (not 1).
+        view.scroll_active_terminal_px(20.0);
+        let off_20 = view
+            .terminal_emulators
+            .get("s-scroll")
+            .map(TerminalScreen::scroll_offset);
+        assert_eq!(off_20, Some(0));
+
+        // Additional 4 px reaches exact 24.0 px -> scrolls exactly 1 line.
+        view.scroll_active_terminal_px(4.0);
+        let off_24 = view
+            .terminal_emulators
+            .get("s-scroll")
+            .map(TerminalScreen::scroll_offset);
+        assert_eq!(off_24, Some(1));
+
+        // Extreme negative finite and NaN deltas do not panic or poison scroll state.
+        view.scroll_active_terminal_px(f32::MIN);
+        view.scroll_active_terminal_px(f32::NAN);
+        view.scroll_active_terminal_px(f32::INFINITY);
+        view.scroll_active_terminal_px(24.0);
+        let off_after = view
+            .terminal_emulators
+            .get("s-scroll")
+            .map(TerminalScreen::scroll_offset);
+        assert_eq!(off_after, Some(1));
     }
 }

@@ -4,8 +4,8 @@
 //! Red-First headless GPUI `VisualTestContext` integration tests (`design/testing.md`).
 
 use gpui::{
-    Bounds, EntityInputHandler, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point,
-    px, size,
+    Bounds, EntityInputHandler, Modifiers, MouseButton, MouseDownEvent, Pixels, Point,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use proptest::prelude::*;
 use srx_icons::theme::ThemeId;
@@ -1075,5 +1075,495 @@ fn wave3_browser_and_media_right_drawer_render_headless_e2e() {
     assert_eq!(
         after_media_tab, initial_tab,
         "opening Media tool in right drawer must not hijack active_tab"
+    );
+}
+
+#[test]
+fn issue_1288_terminal_bounds_clipping_drag_release_jump_bottom_and_ime_preedit() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+
+    // Seed a live terminal emulator with 60 rows (1080 px > 860 px window height) and scrollback.
+    view.update(vcx, |v, cx| {
+        let mut term = srx_ui::terminal::TerminalScreen::new(80, 60);
+        for i in 0..100 {
+            term.feed(&format!("row-{i:02} 日本語 🚀 hello\r\n"));
+        }
+        term.scroll_up(10);
+        v.terminal_emulators.insert("s-e2e".to_owned(), term);
+        v.selected_session = Some("s-e2e".to_owned());
+        v.terminal_drawer_open = true;
+        v.set_workspace_mode(WorkspaceMode::IdeFull);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    // 1. Terminal grid paint must clip and stop past bounds.bottom() (fewer painted rows than 60).
+    let painted_rows = view.read_with(vcx, |v, _| v.last_term_painted_rows());
+    assert!(
+        painted_rows > 0 && painted_rows < 60,
+        "terminal grid paint must stop at bounds.bottom() during debounce (painted {painted_rows} of 60 rows)"
+    );
+
+    // 2. Clicking pty-jump-bottom must snap to bottom WITHOUT starting a drag selection.
+    let jump_bounds = must_some(
+        vcx.debug_bounds("pty-jump-bottom"),
+        "pty-jump-bottom bounds recorded when scrolled up",
+    );
+    vcx.simulate_click(bounds_center(jump_bounds), Modifiers::none());
+    vcx.run_until_parked();
+    let (scroll_off, dragging, sel) = view.read_with(vcx, |v, _| {
+        let off = v
+            .terminal_emulators
+            .get("s-e2e")
+            .map(srx_ui::terminal::TerminalScreen::scroll_offset)
+            .unwrap_or(999);
+        (off, v.term_dragging, v.term_selection)
+    });
+    assert_eq!(
+        scroll_off, 0,
+        "clicking pty-jump-bottom must snap to live bottom"
+    );
+    assert!(
+        !dragging,
+        "clicking pty-jump-bottom must not leak mouse-down to pty-live-viewport"
+    );
+    assert!(
+        sel.is_none(),
+        "clicking pty-jump-bottom must not start a terminal selection"
+    );
+
+    // 3. Click-drag inside pty-live-viewport and release mouse OUTSIDE viewport -> clears term_dragging.
+    let vp_bounds = must_some(
+        vcx.debug_bounds("pty-live-viewport"),
+        "pty-live-viewport bounds recorded",
+    );
+    let inside_pt = bounds_center(vp_bounds);
+    let outside_pt = point(px(20.0), px(20.0));
+    vcx.simulate_mouse_down(inside_pt, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        view.read_with(vcx, |v, _| v.term_dragging),
+        "mouse down inside pty-live-viewport must start drag selection"
+    );
+    vcx.simulate_mouse_move(outside_pt, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(outside_pt, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        !view.read_with(vcx, |v, _| v.term_dragging),
+        "releasing mouse outside pty-live-viewport must clear term_dragging via root on_mouse_up"
+    );
+
+    // 4. Triple-click inside pty-live-viewport must clamp selection to term.cols() - 1 (79, not 399).
+    vcx.simulate_event(MouseDownEvent {
+        position: inside_pt,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 3,
+        first_mouse: false,
+    });
+    vcx.run_until_parked();
+    let (triple_sel, cols) = view.read_with(vcx, |v, _| {
+        let c = v
+            .terminal_emulators
+            .get("s-e2e")
+            .map(srx_ui::terminal::TerminalScreen::cols)
+            .unwrap_or(0);
+        (v.term_selection, c)
+    });
+    let ((r0, c0), (r1, c1)) = must_some(triple_sel, "triple-click selection");
+    assert_eq!(r0, r1);
+    assert_eq!(c0, 0);
+    assert_eq!(
+        c1,
+        cols.saturating_sub(1),
+        "triple-click must end at term.cols().saturating_sub(1), not hardcoded 399"
+    );
+
+    // 5. Active IME preedit renders inline in TerminalGridElement when focused on TerminalLive.
+    view.update(vcx, |v, cx| {
+        // Place cursor on row 0 so preedit is guaranteed visible inside the clipped drawer bounds.
+        if let Some(term) = v.terminal_emulators.get_mut("s-e2e") {
+            term.feed("\x1b[2J\x1b[Hprompt> ");
+        }
+        assert!(v.focus_input(InputTarget::TerminalLive).is_ok());
+        v.ime_state.preedit = Some(srx_editor::ImePreedit {
+            anchor: srx_proto::CharOffset(0),
+            text: "にほんご".to_owned(),
+            cursor_range: Some((0, 4)),
+        });
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let painted_pre = view.read_with(vcx, |v, _| v.last_term_painted_ime_preedit());
+    assert_eq!(
+        painted_pre.as_deref(),
+        Some("にほんご"),
+        "TerminalGridElement must paint active ime_state.preedit when TerminalLive is focused"
+    );
+
+    // When focus leaves TerminalLive, IME preedit is no longer painted in the terminal grid.
+    view.update(vcx, |v, cx| {
+        v.active_input = InputTarget::None;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.last_term_painted_ime_preedit()),
+        None,
+        "TerminalGridElement must not paint preedit when TerminalLive is unfocused"
+    );
+}
+
+#[test]
+fn issue_1286_code_click_bubbling_focus_border_stability_and_cua_navigation() {
+    let ws = make_temp_workspace("issue-1286");
+    let mut long_file = String::new();
+    long_file.push_str("fn alpha_long_line() {\n");
+    long_file.push_str(&format!("    let msg = \"{}\";\n", "x".repeat(160)));
+    for i in 3..=120 {
+        long_file.push_str(&format!("    let v_{i} = {i};\n"));
+    }
+    long_file.push_str("}\n");
+    assert!(
+        std::fs::write(ws.join("long.rs"), &long_file).is_ok(),
+        "write long.rs"
+    );
+
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, Some(ws.clone()));
+
+    view.update(vcx, |v, cx| {
+        assert!(v.open_workspace_file("long.rs").is_ok(), "open long.rs");
+        v.set_workspace_mode(WorkspaceMode::IdeFull);
+        v.close_stage_overlay();
+        v.active_input = InputTarget::None;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    // 1. Focus border stability on code-scroll-container: 0 px content shift across focus changes.
+    let ln1_unfocused = must_some(vcx.debug_bounds("code-ln-1"), "code-ln-1 unfocused");
+    view.update(vcx, |v, cx| {
+        assert!(v.focus_input(InputTarget::EditorCanvas).is_ok());
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let ln1_focused = must_some(vcx.debug_bounds("code-ln-1"), "code-ln-1 focused");
+    assert_eq!(
+        ln1_unfocused.origin, ln1_focused.origin,
+        "focusing EditorCanvas must not shift code-scroll-container content (0 px border delta)"
+    );
+    assert_eq!(
+        ln1_unfocused.size, ln1_focused.size,
+        "focusing EditorCanvas must keep code-ln-1 size identical"
+    );
+
+    // 2. Clicking code-ln-2 must retain EditorLine focus (must not bubble to code-scroll-container).
+    let ln2_bounds = must_some(vcx.debug_bounds("code-ln-2"), "code-ln-2 bounds");
+    let ln2_code_pt = point(
+        ln2_bounds.origin.x + px(140.0),
+        ln2_bounds.origin.y + ln2_bounds.size.height * 0.5,
+    );
+    vcx.simulate_click(ln2_code_pt, Modifiers::none());
+    vcx.run_until_parked();
+    let (active_after_ln, cur_after_ln) = view.read_with(vcx, |v, _| {
+        (
+            v.active_input,
+            v.workspace.active_doc.as_ref().map(|d| d.cursor_line),
+        )
+    });
+    assert_eq!(
+        active_after_ln,
+        InputTarget::EditorLine,
+        "clicking code-ln-2 must stop propagation and retain InputTarget::EditorLine"
+    );
+    assert_eq!(cur_after_ln, Some(1));
+
+    // 3. Clicking code-bp-1 must toggle breakpoint WITHOUT changing cursor_line or active_input.
+    let bp1_bounds = must_some(vcx.debug_bounds("code-bp-1"), "code-bp-1 bounds");
+    vcx.simulate_click(bounds_center(bp1_bounds), Modifiers::none());
+    vcx.run_until_parked();
+    let (active_after_bp, cur_after_bp, bp_count) = view.read_with(vcx, |v, _| {
+        (
+            v.active_input,
+            v.workspace.active_doc.as_ref().map(|d| d.cursor_line),
+            v.zed_dap
+                .breakpoints()
+                .iter()
+                .filter(|b| b.rel_path == "long.rs" && b.line_1based == 1)
+                .count(),
+        )
+    });
+    assert_eq!(
+        bp_count, 1,
+        "clicking code-bp-1 must toggle breakpoint on line 1"
+    );
+    assert_eq!(
+        cur_after_bp,
+        Some(1),
+        "clicking code-bp-1 must not bubble to code-ln-1 and change cursor_line"
+    );
+    assert_eq!(
+        active_after_bp,
+        InputTarget::EditorLine,
+        "clicking code-bp-1 must not bubble and change active_input"
+    );
+
+    // 3b. Clicking code-fold-1 must toggle fold WITHOUT changing cursor_line or active_input.
+    let vis_before_fold = view.read_with(vcx, |v, _| {
+        v.workspace
+            .active_doc
+            .as_ref()
+            .map(srx_ui::workspace::EditorDocument::visible_line_count)
+            .unwrap_or(0)
+    });
+    let fold1_bounds = must_some(vcx.debug_bounds("code-fold-1"), "code-fold-1 bounds");
+    vcx.simulate_click(bounds_center(fold1_bounds), Modifiers::none());
+    vcx.run_until_parked();
+    let (active_after_fold, cur_after_fold, vis_after_fold) = view.read_with(vcx, |v, _| {
+        (
+            v.active_input,
+            v.workspace.active_doc.as_ref().map(|d| d.cursor_line),
+            v.workspace
+                .active_doc
+                .as_ref()
+                .map(srx_ui::workspace::EditorDocument::visible_line_count)
+                .unwrap_or(0),
+        )
+    });
+    assert!(
+        vis_after_fold < vis_before_fold,
+        "clicking code-fold-1 must collapse fold ({vis_after_fold} < {vis_before_fold})"
+    );
+    assert_eq!(
+        cur_after_fold,
+        Some(1),
+        "clicking code-fold-1 must not bubble or mutate cursor_line"
+    );
+    assert_eq!(
+        active_after_fold,
+        InputTarget::EditorLine,
+        "clicking code-fold-1 must not bubble or overwrite active_input"
+    );
+    // Unfold line 1 so subsequent CUA line navigation sees all lines.
+    vcx.simulate_click(bounds_center(fold1_bounds), Modifiers::none());
+    vcx.run_until_parked();
+
+    // 4. CUA character, word, line, and document navigation, selection, delete, and atomic undo.
+    view.update(vcx, |v, cx| {
+        assert!(v.focus_input(InputTarget::EditorCanvas).is_ok());
+        if let Some(d) = v.workspace.active_doc.as_mut() {
+            d.cursor_line = 1;
+            d.cursor_col = 0;
+            d.sync_cursor_state_from_line_col();
+        }
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let caret_start = must_some(
+        vcx.debug_bounds("code-editor-caret"),
+        "code-editor-caret must render when EditorCanvas has focus",
+    );
+
+    view.update(vcx, |v, cx| {
+        assert!(v.handle_key_input_full("end", None, false, false, false, false));
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let col_at_end = view.read_with(vcx, |v, _| {
+        v.workspace.active_doc.as_ref().map(|d| d.cursor_col)
+    });
+    assert!(
+        col_at_end.unwrap_or(0) > 160,
+        "CUA End on 160-char line must move caret to line end, got {col_at_end:?}"
+    );
+    let caret_end = must_some(
+        vcx.debug_bounds("code-editor-caret"),
+        "code-editor-caret after End",
+    );
+    assert!(
+        caret_end.origin.x > caret_start.origin.x,
+        "visible caret must advance horizontally on CUA End"
+    );
+
+    view.update(vcx, |v, cx| {
+        assert!(v.handle_key_input_full("home", None, false, false, false, false));
+        assert!(v.handle_key_input_full("right", None, false, false, false, false));
+        assert!(v.handle_key_input_full("right", None, false, false, false, false));
+        assert!(v.handle_key_input_full("left", None, false, false, false, false));
+        cx.notify();
+    });
+    let col_after_lr = view.read_with(vcx, |v, _| {
+        v.workspace.active_doc.as_ref().map(|d| d.cursor_col)
+    });
+    assert_eq!(
+        col_after_lr,
+        Some(1),
+        "Home + Right + Right + Left must land on col 1"
+    );
+
+    // Navigate down 80 lines so code_scroll.scroll_to_item tracks cursor_line into view.
+    let (cur_line_after_down, queued_scroll_target) = view.update(vcx, |v, cx| {
+        for _ in 0..80 {
+            assert!(v.handle_key_input_full("down", None, false, false, false, false));
+        }
+        assert!(v.handle_key_input_full("up", None, false, false, false, false));
+        cx.notify();
+        (
+            v.workspace.active_doc.as_ref().map(|d| d.cursor_line),
+            v.code_scroll.logical_scroll_top_index(),
+        )
+    });
+    assert_eq!(cur_line_after_down, Some(80));
+    assert_eq!(
+        queued_scroll_target, 80,
+        "code_scroll.scroll_to_item must queue cursor_line=80 on CUA navigation"
+    );
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    assert!(
+        vcx.debug_bounds("code-ln-81").is_some(),
+        "code-ln-81 must scroll into the virtualized viewport after CUA Down"
+    );
+    assert!(
+        vcx.debug_bounds("code-ln-1").is_none(),
+        "code-ln-1 must scroll out of the virtualized viewport after jump to line 81"
+    );
+
+    // Verify horizontal scroll for the 160-char line (max_offset.x > 0).
+    let max_h_scroll: f32 = view.read_with(vcx, |v, _| {
+        v.code_scroll.0.borrow().base_handle.max_offset().x.into()
+    });
+    assert!(
+        max_h_scroll > 0.0,
+        "code-scroll-viewport must allow horizontal scroll for 160-char lines (max_offset.x={max_h_scroll})"
+    );
+
+    // Cmd+A selects the entire document buffer and copy_editor_selection returns full text.
+    view.update(vcx, |v, cx| {
+        assert!(v.handle_key_input_full("a", Some("a"), false, true, false, false));
+        cx.notify();
+    });
+    let copied = view.update(vcx, |v, _| v.copy_editor_selection());
+    assert_eq!(
+        copied.as_deref(),
+        Some(long_file.as_str()),
+        "Cmd+A in CUA mode must select the entire document"
+    );
+
+    // Word navigation, document navigation, Delete, atomic selection replace + undo, and CRLF.
+    use srx_editor::TextBuffer as _;
+    let crlf_path = ws.join("crlf.rs");
+    let _ = std::fs::write(&crlf_path, "alpha beta\r\ngamma delta\r\n");
+    view.update(vcx, |v, cx| {
+        assert!(v.open_workspace_file("crlf.rs").is_ok());
+        assert!(v.focus_input(InputTarget::EditorCanvas).is_ok());
+        // Alt+Shift+Right selects "alpha " (word + trailing space); typing "X" replaces atomically.
+        assert!(v.handle_key_input_full("right", None, false, false, true, true));
+        let sel = v
+            .workspace
+            .active_doc
+            .as_ref()
+            .and_then(|d| d.selected_text());
+        assert_eq!(sel.as_deref(), Some("alpha "));
+        assert!(v.handle_key_input_full("x", Some("X"), false, false, false, false));
+        // Single Cmd+Z must restore "alpha " atomically.
+        assert!(v.handle_key_input_full("z", Some("z"), false, true, false, false));
+        let restored = v.workspace.active_doc.as_ref().and_then(|d| {
+            d.buffer
+                .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                .ok()
+        });
+        assert_eq!(restored.as_deref(), Some("alpha beta\r\ngamma delta\r\n"));
+
+        // Pasting "(" must insert literal "(" without auto-close pair "()".
+        assert!(v.handle_key_input_full("home", None, true, false, false, false));
+        assert!(v.paste_into_editor("(").is_ok());
+        let after_paste = v.workspace.active_doc.as_ref().and_then(|d| {
+            d.buffer
+                .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                .ok()
+        });
+        assert_eq!(
+            after_paste.as_deref(),
+            Some("(alpha beta\r\ngamma delta\r\n")
+        );
+        // Delete removes the next char ('a'); Ctrl+End jumps to document end.
+        assert!(v.handle_key_input_full("delete", None, false, false, false, false));
+        assert!(v.handle_key_input_full("end", None, true, false, false, false));
+        let end_line = v.workspace.active_doc.as_ref().map(|d| d.cursor_line);
+        assert_eq!(end_line, Some(2));
+
+        // CRLF: Right from end of line 0 crosses "\r\n" in one keypress to line 1 col 0.
+        assert!(v.handle_key_input_full("home", None, true, false, false, false));
+        assert!(v.handle_key_input_full("end", None, false, false, false, false));
+        assert!(v.handle_key_input_full("right", None, false, false, false, false));
+        let pos = v
+            .workspace
+            .active_doc
+            .as_ref()
+            .map(|d| (d.cursor_line, d.cursor_col));
+        assert_eq!(pos, Some((1, 0)));
+        cx.notify();
+    });
+
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn issue_1286_tv_kiosk_tile_focus_causes_zero_layout_shift() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let handle = cx.focus_handle();
+        let mut view = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
+        view.set_focus_handle(handle.clone());
+        window.focus(&handle, cx);
+        view
+    });
+    vcx.simulate_resize(size(px(1920.0), px(1080.0)));
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let inner1_before = must_some(
+        vcx.debug_bounds("tv-tile-inner-1"),
+        "tv-tile-inner-1 focused",
+    );
+    let inner2_before = must_some(
+        vcx.debug_bounds("tv-tile-inner-2"),
+        "tv-tile-inner-2 unfocused",
+    );
+
+    // Move TV D-pad focus from tile 1 to tile 2.
+    view.update(vcx, |v, cx| {
+        assert!(v.handle_key_input_full("right", None, false, false, false, false));
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let inner1_after = must_some(
+        vcx.debug_bounds("tv-tile-inner-1"),
+        "tv-tile-inner-1 unfocused",
+    );
+    let inner2_after = must_some(
+        vcx.debug_bounds("tv-tile-inner-2"),
+        "tv-tile-inner-2 focused",
+    );
+
+    assert_eq!(
+        inner1_before, inner1_after,
+        "unfocusing tv-tile-1 must cause 0 px content shift"
+    );
+    assert_eq!(
+        inner2_before, inner2_after,
+        "focusing tv-tile-2 must cause 0 px content shift"
     );
 }

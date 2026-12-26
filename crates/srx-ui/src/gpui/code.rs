@@ -9,9 +9,9 @@ use crate::gpui::tokens::{
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
 use crate::workspace::GutterMarkKind;
 use gpui::{
-    Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledText, div, prelude::FluentBuilder, px,
-    uniform_list,
+    Context, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement,
+    ListHorizontalSizingBehavior, MouseButton, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, div, prelude::FluentBuilder, px, uniform_list,
 };
 use srx_editor::{BufferRev, KeymapMode, ModalEngine, TextBuffer};
 use std::collections::{BTreeMap, VecDeque};
@@ -666,6 +666,40 @@ pub fn render_code_pane(
             };
 
             let visible_count = doc.visible_line_count();
+            // Find the widest visible line so horizontal scroll fits long lines.
+            let widest_vis_idx = {
+                let scan_limit = doc.line_count().min(2_048);
+                let mut best_vis = 0usize;
+                let mut best_len = 0u64;
+                for buf_ln in 0..scan_limit {
+                    if let Some(vis) = doc.folds.buffer_to_visible_line(buf_ln as u64)
+                        && let Some(r) = doc.buffer.line_byte_range(buf_ln as u64)
+                    {
+                        let len = r.end.0.saturating_sub(r.start.0);
+                        if len > best_len {
+                            best_len = len;
+                            best_vis = vis as usize;
+                        }
+                    }
+                }
+                // Also inspect a local window around cursor_line for files beyond 2,048 lines.
+                if doc.cursor_line >= scan_limit {
+                    let win_start = doc.cursor_line.saturating_sub(64);
+                    let win_end = (doc.cursor_line + 64).min(doc.line_count());
+                    for buf_ln in win_start..win_end {
+                        if let Some(vis) = doc.folds.buffer_to_visible_line(buf_ln as u64)
+                            && let Some(r) = doc.buffer.line_byte_range(buf_ln as u64)
+                        {
+                            let len = r.end.0.saturating_sub(r.start.0);
+                            if len > best_len {
+                                best_len = len;
+                                best_vis = vis as usize;
+                            }
+                        }
+                    }
+                }
+                (visible_count > 0).then_some(best_vis.min(visible_count.saturating_sub(1)))
+            };
             let list_el = uniform_list(
                 "code-scroll-viewport",
                 visible_count,
@@ -679,6 +713,9 @@ pub fn render_code_pane(
                     let peer_chip_r = morph_chip_radius_px(this.shell.active_effect_intent());
                     let rel_path = doc.rel_path.clone();
                     let cursor_line = doc.cursor_line;
+                    let cursor_col = doc.cursor_col;
+                    let show_caret = this.active_input == InputTarget::EditorCanvas;
+                    let sel_bg = hsla8(chrome.accent_primary).opacity(0.30);
                     let row_kiosk = this.shell.is_kiosk_tv();
                     let rel_nums = this.zed_delta.settings.relative_line_numbers;
                     let show_git_gutter = this.zed_delta.settings.git_gutter;
@@ -805,7 +842,7 @@ pub fn render_code_pane(
                             " "
                         };
                         let spans = doc.cached_syntax_highlights_for_line(line_idx, &text);
-                        let highlights: Vec<_> = spans
+                        let syntax_highlights: Vec<_> = spans
                             .into_iter()
                             .map(|(r, role)| {
                                 (
@@ -817,9 +854,58 @@ pub fn render_code_pane(
                                 )
                             })
                             .collect();
+                        let sel_ranges = line_selection_byte_ranges(doc, line_idx, &text);
+                        let highlights = merge_syntax_and_selection_highlights(
+                            &text,
+                            syntax_highlights,
+                            &sel_ranges,
+                            sel_bg,
+                        );
+                        let code_content = if is_cursor && show_caret {
+                            let caret_byte = text
+                                .char_indices()
+                                .nth(cursor_col)
+                                .map(|(b, _)| b)
+                                .unwrap_or(text.len());
+                            let (before_hl, after_hl) =
+                                split_highlights_at(&highlights, caret_byte, text.len());
+                            let before_text = text[..caret_byte].to_owned();
+                            let after_text = text[caret_byte..].to_owned();
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .when(!before_text.is_empty(), |el| {
+                                    el.child(
+                                        StyledText::new(before_text).with_highlights(before_hl),
+                                    )
+                                })
+                                .child(
+                                    div().relative().w(px(0.0)).h(px(TERM_LINE_H - 2.0)).child(
+                                        div()
+                                            .id("code-editor-caret")
+                                            .debug_selector(|| "code-editor-caret".to_owned())
+                                            .absolute()
+                                            .left_0()
+                                            .top_0()
+                                            .w(px(2.0))
+                                            .h_full()
+                                            .bg(rgba8(chrome.accent_primary)),
+                                    ),
+                                )
+                                .when(!after_text.is_empty(), |el| {
+                                    el.child(StyledText::new(after_text).with_highlights(after_hl))
+                                })
+                                .into_any_element()
+                        } else {
+                            StyledText::new(text)
+                                .with_highlights(highlights)
+                                .into_any_element()
+                        };
                         rows.push(
                             div()
                                 .id(SharedString::from(format!("code-ln-{line_no}")))
+                                .debug_selector(move || format!("code-ln-{line_no}"))
                                 .flex()
                                 .flex_row()
                                 .h(px(TERM_LINE_H))
@@ -833,6 +919,7 @@ pub fn render_code_pane(
                                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
                                     let res = this.select_editor_line(line_idx);
                                     this.apply_action_status(res);
                                     cx.notify();
@@ -841,36 +928,46 @@ pub fn render_code_pane(
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("code-bp-{line_no}")))
+                                        .debug_selector(move || format!("code-bp-{line_no}"))
                                         .w(px(12.0))
                                         .text_color(rgba8(bp_color))
                                         .when(!row_kiosk, |el| {
-                                            el.cursor_pointer().on_click(cx.listener(
-                                                move |this, _, _, cx| {
+                                            el.cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
                                                     let res = this
                                                         .toggle_breakpoint_at_line(&rel_bp, line_no)
                                                         .map(|_| ());
                                                     this.apply_action_status(res);
                                                     cx.notify();
-                                                },
-                                            ))
+                                                }))
                                         })
                                         .child(bp_glyph),
                                 )
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("code-fold-{line_no}")))
+                                        .debug_selector(move || format!("code-fold-{line_no}"))
                                         .w(px(14.0))
                                         .text_color(rgba8(chrome.fg_muted))
-                                        .cursor_pointer()
                                         .when(is_fold_start, |el| {
-                                            el.on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(d) = this.workspace.active_doc.as_mut()
-                                                {
-                                                    d.cursor_line = line_idx;
-                                                    let _ = d.toggle_fold_at_cursor();
-                                                }
-                                                cx.notify();
-                                            }))
+                                            el.cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some(d) =
+                                                        this.workspace.active_doc.as_mut()
+                                                    {
+                                                        let _ =
+                                                            d.folds.toggle_fold(line_idx as u64);
+                                                    }
+                                                    cx.notify();
+                                                }))
                                         })
                                         .child(fold_glyph),
                                 )
@@ -899,7 +996,7 @@ pub fn render_code_pane(
                                         .flex_1()
                                         .gap_2()
                                         .text_color(rgba8(chrome.fg_primary))
-                                        .child(StyledText::new(text).with_highlights(highlights))
+                                        .child(code_content)
                                         .when_some(ghost_here, |el, ghost| {
                                             el.child(
                                                 div()
@@ -932,23 +1029,30 @@ pub fn render_code_pane(
                     rows
                 }),
             )
+            .with_width_from_item(widest_vis_idx)
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
             .flex_1()
             .h_full()
             .track_scroll(&view.code_scroll);
 
             let lines_el = div()
                 .id("code-scroll-container")
+                .debug_selector(|| "code-scroll-container".to_owned())
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
+                .min_w_0()
                 .overflow_hidden()
                 .py_2()
                 .font_family(mono)
                 .text_size(px(TERM_FONT_PX))
-                .when(canvas_focused, |el| {
-                    el.border_1().border_color(rgba8(chrome.accent_primary))
-                })
+                .border_1()
+                .border_color(rgba8(if canvas_focused {
+                    chrome.accent_primary
+                } else {
+                    chrome.bg_canvas
+                }))
                 .on_click(cx.listener(|this, _, _, cx| {
                     let res = this.focus_input(InputTarget::EditorCanvas);
                     this.apply_action_status(res);
@@ -1476,6 +1580,148 @@ pub fn render_code_pane(
         .child(body)
 }
 
+fn line_selection_byte_ranges(
+    doc: &crate::workspace::EditorDocument,
+    line_idx: usize,
+    line_text: &str,
+) -> Vec<Range<usize>> {
+    let Some(line_range) = doc.buffer.line_byte_range(line_idx as u64) else {
+        return Vec::new();
+    };
+    let line_start = line_range.start.0;
+    let line_end = line_start.saturating_add(line_text.len() as u64);
+    let mut out = Vec::new();
+    for sel in &doc.cursors.selections {
+        if sel.is_empty() {
+            continue;
+        }
+        let (start_c, end_c) = sel.ordered();
+        let Ok(start_b) = doc.buffer.char_to_byte(start_c) else {
+            continue;
+        };
+        let Ok(end_b) = doc.buffer.char_to_byte(end_c) else {
+            continue;
+        };
+        let overlap_start = start_b.0.max(line_start);
+        let overlap_end = end_b.0.min(line_end);
+        if overlap_start < overlap_end {
+            let mut rel_s = (overlap_start - line_start) as usize;
+            let mut rel_e = (overlap_end - line_start) as usize;
+            rel_s = rel_s.min(line_text.len());
+            rel_e = rel_e.min(line_text.len());
+            while rel_s > 0 && !line_text.is_char_boundary(rel_s) {
+                rel_s -= 1;
+            }
+            while rel_e < line_text.len() && !line_text.is_char_boundary(rel_e) {
+                rel_e += 1;
+            }
+            if rel_s < rel_e {
+                out.push(rel_s..rel_e);
+            }
+        }
+    }
+    out
+}
+
+fn merge_syntax_and_selection_highlights(
+    text: &str,
+    mut syntax: Vec<(Range<usize>, HighlightStyle)>,
+    selection_ranges: &[Range<usize>],
+    sel_bg: Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if selection_ranges.is_empty() {
+        return syntax;
+    }
+    let len = text.len();
+    syntax.sort_unstable_by_key(|(r, _)| (r.start, r.end));
+    let mut sels: Vec<Range<usize>> = selection_ranges
+        .iter()
+        .filter(|r| r.start < r.end && r.end <= len)
+        .cloned()
+        .collect();
+    sels.sort_unstable_by_key(|r| (r.start, r.end));
+
+    let mut cuts: Vec<usize> = Vec::with_capacity(syntax.len() * 2 + sels.len() * 2);
+    for (r, _) in &syntax {
+        if r.start <= len && text.is_char_boundary(r.start) {
+            cuts.push(r.start);
+        }
+        if r.end <= len && text.is_char_boundary(r.end) {
+            cuts.push(r.end);
+        }
+    }
+    for r in &sels {
+        if r.start <= len && text.is_char_boundary(r.start) {
+            cuts.push(r.start);
+        }
+        if r.end <= len && text.is_char_boundary(r.end) {
+            cuts.push(r.end);
+        }
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut merged = Vec::with_capacity(cuts.len());
+    let mut syn_idx = 0usize;
+    let mut sel_idx = 0usize;
+    for pair in cuts.windows(2) {
+        let s = pair[0];
+        let e = pair[1];
+        if s >= e {
+            continue;
+        }
+        while syn_idx < syntax.len() && syntax[syn_idx].0.end <= s {
+            syn_idx += 1;
+        }
+        while sel_idx < sels.len() && sels[sel_idx].end <= s {
+            sel_idx += 1;
+        }
+        let mut style = syntax
+            .get(syn_idx)
+            .filter(|(r, _)| r.start <= s && r.end >= e)
+            .map(|(_, st)| *st)
+            .unwrap_or_default();
+        let selected = sels
+            .get(sel_idx)
+            .is_some_and(|r| r.start <= s && r.end >= e);
+        if selected {
+            style.background_color = Some(sel_bg);
+        }
+        if style != HighlightStyle::default() {
+            merged.push((s..e, style));
+        }
+    }
+    merged
+}
+
+fn split_highlights_at(
+    highlights: &[(Range<usize>, HighlightStyle)],
+    split_byte: usize,
+    total_len: usize,
+) -> (
+    Vec<(Range<usize>, HighlightStyle)>,
+    Vec<(Range<usize>, HighlightStyle)>,
+) {
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    let split = split_byte.min(total_len);
+    for (r, st) in highlights {
+        if r.start < split {
+            let b_end = r.end.min(split);
+            if r.start < b_end {
+                before.push((r.start..b_end, *st));
+            }
+        }
+        if r.end > split {
+            let a_start = r.start.max(split) - split;
+            let a_end = r.end.min(total_len) - split;
+            if a_start < a_end {
+                after.push((a_start..a_end, *st));
+            }
+        }
+    }
+    (before, after)
+}
+
 pub(crate) fn parse_hex_rgba8(hex: &str) -> Option<[u8; 4]> {
     let raw = hex.strip_prefix('#')?;
     match raw.len() {
@@ -1559,5 +1805,47 @@ mod tests {
             let _ = cache.get_or_insert_with(key, LineDecorationMap::default);
         }
         assert_eq!(cache.len(), MAX_DECORATION_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn merge_and_split_highlights_remain_sorted_non_overlapping_and_boundary_safe() {
+        use super::{merge_syntax_and_selection_highlights, split_highlights_at};
+        use gpui::{HighlightStyle, hsla};
+
+        let text = "fn αβ() {}";
+        let kw = HighlightStyle {
+            color: Some(hsla(0.6, 0.8, 0.6, 1.0)),
+            ..HighlightStyle::default()
+        };
+        let sel_bg = hsla(0.55, 0.7, 0.5, 0.3);
+        let merged = merge_syntax_and_selection_highlights(
+            text,
+            vec![(0..2, kw)],
+            &[1..5], // overlaps end of "fn" and start of " α"
+            sel_bg,
+        );
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].0, 0..1);
+        assert_eq!(merged[0].1.background_color, None);
+        assert_eq!(merged[1].0, 1..2);
+        assert_eq!(merged[1].1.color, kw.color);
+        assert_eq!(merged[1].1.background_color, Some(sel_bg));
+        assert_eq!(merged[2].0, 2..5);
+        assert_eq!(merged[2].1.background_color, Some(sel_bg));
+
+        // Verify merged ranges stay strictly sorted, disjoint, and on char boundaries.
+        let mut prev_end = 0usize;
+        for (r, _) in &merged {
+            assert!(r.start >= prev_end);
+            assert!(r.start < r.end);
+            assert!(text.is_char_boundary(r.start));
+            assert!(text.is_char_boundary(r.end));
+            prev_end = r.end;
+        }
+
+        // Split at char boundary 3 ("fn " | "αβ() {}").
+        let (before, after) = split_highlights_at(&merged, 3, text.len());
+        assert_eq!(before.last().map(|(r, _)| r.end), Some(3));
+        assert_eq!(after.first().map(|(r, _)| r.clone()), Some(0..2));
     }
 }
