@@ -197,23 +197,55 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (&str, bool) {
 
 #[cfg(unix)]
 fn sanitize_inline_label(raw: &str, max_bytes: usize) -> String {
-    let stripped: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let stripped: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !srx_policy::is_invisible_format(*c))
+        .collect();
     let (redacted, _) = LinearSecretMatcher::new().redact(&stripped);
     truncate_utf8_bytes(&redacted, max_bytes).0.to_owned()
 }
 
 fn validate_identifier(val: &str, label: &str) -> Result<(), WebError> {
-    if val.trim().is_empty() || val.len() > MAX_ID_BYTES || val.chars().any(char::is_control) {
+    if val.trim().is_empty()
+        || val.len() > MAX_ID_BYTES
+        || val
+            .chars()
+            .any(|c| c.is_control() || srx_policy::is_invisible_format(c))
+    {
         return Err(WebError::BadRequest(format!(
-            "Invalid {label}: must be 1..={MAX_ID_BYTES} bytes with no control characters."
+            "Invalid {label}: must be 1..={MAX_ID_BYTES} bytes with no control or invisible characters."
         )));
     }
     Ok(())
 }
 
-#[cfg(unix)]
+fn validate_text_payload(
+    val: &str,
+    label: &str,
+    max_bytes: usize,
+    require_nonempty: bool,
+) -> Result<(), WebError> {
+    if (require_nonempty && val.trim().is_empty())
+        || val.len() > max_bytes
+        || val.chars().any(|c| {
+            srx_policy::is_invisible_format(c)
+                || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        })
+    {
+        return Err(WebError::BadRequest(format!(
+            "Invalid {label}: exceeds {max_bytes} bytes or contains forbidden characters."
+        )));
+    }
+    Ok(())
+}
+
 const MAX_GATE_OPTIONS: usize = 8;
 const MAX_REF_BYTES: usize = 256;
+const MAX_TASK_SPEC_BYTES: usize = 16_384;
+const MAX_WORKER_CMD_ARGS: usize = 64;
+const MAX_WORKER_CMD_ARG_BYTES: usize = 4_096;
+const MAX_INJECT_PROMPT_BYTES: usize = 16_384;
+const MAX_MAILBOX_BODY_BYTES: usize = 256 * 1024;
 
 #[cfg(unix)]
 fn sanitize_gate_record(gate: &mut GateRecord) {
@@ -5091,11 +5123,22 @@ pub fn create_daemon_gate(state_dir: &Path, req: &GateCreateReq) -> Result<GateR
     }
     if req.question.trim().is_empty()
         || req.question.len() > MAX_NOTE_BYTES
-        || req.question.chars().any(char::is_control)
+        || req
+            .question
+            .chars()
+            .any(|c| c.is_control() || srx_policy::is_invisible_format(c))
     {
         return Err(WebError::BadRequest(format!(
-            "Invalid question: must be 1..={MAX_NOTE_BYTES} bytes with no control characters."
+            "Invalid question: must be 1..={MAX_NOTE_BYTES} bytes with no control or invisible characters."
         )));
+    }
+    if req.options.len() > MAX_GATE_OPTIONS {
+        return Err(WebError::BadRequest(format!(
+            "Invalid options: at most {MAX_GATE_OPTIONS} options permitted."
+        )));
+    }
+    for opt in &req.options {
+        validate_identifier(opt, "gate option")?;
     }
     #[cfg(unix)]
     {
@@ -5130,6 +5173,15 @@ pub fn list_daemon_tasks(state_dir: &Path, run_id: &str) -> Result<Vec<TaskRecor
 pub fn create_daemon_task(state_dir: &Path, req: &TaskCreateReq) -> Result<TaskRecord, WebError> {
     validate_identifier(&req.run_id, "run_id")?;
     validate_identifier(&req.title, "title")?;
+    validate_text_payload(&req.spec, "spec", MAX_TASK_SPEC_BYTES, false)?;
+    if req.depends_on.len() > MAX_DAEMON_ITEMS {
+        return Err(WebError::BadRequest(format!(
+            "Invalid depends_on: at most {MAX_DAEMON_ITEMS} entries permitted."
+        )));
+    }
+    for dep in &req.depends_on {
+        validate_identifier(dep, "depends_on")?;
+    }
     #[cfg(unix)]
     {
         unix::create_task(state_dir, req)
@@ -5147,10 +5199,13 @@ pub fn create_daemon_task(state_dir: &Path, req: &TaskCreateReq) -> Result<TaskR
 pub fn update_daemon_task(state_dir: &Path, req: &TaskUpdateReq) -> Result<TaskRecord, WebError> {
     validate_identifier(&req.task_id, "task_id")?;
     if let Some(note) = req.note.as_deref()
-        && (note.len() > MAX_NOTE_BYTES || note.chars().any(char::is_control))
+        && (note.len() > MAX_NOTE_BYTES
+            || note
+                .chars()
+                .any(|c| c.is_control() || srx_policy::is_invisible_format(c)))
     {
         return Err(WebError::BadRequest(format!(
-            "Invalid note: must be <= {MAX_NOTE_BYTES} bytes with no control characters."
+            "Invalid note: must be <= {MAX_NOTE_BYTES} bytes with no control or invisible characters."
         )));
     }
     #[cfg(unix)]
@@ -5179,6 +5234,37 @@ pub fn start_daemon_worker(
     }
     if let Some(srv) = req.target_server.as_deref() {
         validate_identifier(srv, "target_server")?;
+        if srv.chars().any(char::is_whitespace) {
+            return Err(WebError::BadRequest(
+                "Invalid target_server: whitespace is not permitted.".to_owned(),
+            ));
+        }
+    }
+    if req.command.len() > MAX_WORKER_CMD_ARGS {
+        return Err(WebError::BadRequest(format!(
+            "Invalid command: at most {MAX_WORKER_CMD_ARGS} arguments permitted."
+        )));
+    }
+    if let Some(first) = req.command.first()
+        && first.trim().is_empty()
+    {
+        return Err(WebError::BadRequest(
+            "Invalid command: executable name must be non-empty.".to_owned(),
+        ));
+    }
+    for arg in &req.command {
+        if arg.len() > MAX_WORKER_CMD_ARG_BYTES
+            || arg
+                .chars()
+                .any(|c| c.is_control() || srx_policy::is_invisible_format(c))
+        {
+            return Err(WebError::BadRequest(format!(
+                "Invalid command argument: exceeds {MAX_WORKER_CMD_ARG_BYTES} bytes or contains forbidden characters."
+            )));
+        }
+    }
+    if let Some(raw) = req.inject_prompt.as_deref() {
+        validate_text_payload(raw, "inject_prompt", MAX_INJECT_PROMPT_BYTES, true)?;
     }
     #[cfg(unix)]
     {
@@ -5200,6 +5286,7 @@ pub fn finish_daemon_worker(
 ) -> Result<DispatchRecord, WebError> {
     validate_identifier(&req.task_id, "task_id")?;
     validate_identifier(&req.dispatch_id, "dispatch_id")?;
+    validate_text_payload(&req.summary, "summary", MAX_INJECT_PROMPT_BYTES, false)?;
     #[cfg(unix)]
     {
         unix::finish_worker(state_dir, req)
@@ -5221,6 +5308,7 @@ pub fn send_daemon_mailbox(
     validate_identifier(&req.run_id, "run_id")?;
     validate_identifier(&req.sender, "sender")?;
     validate_identifier(&req.recipient, "recipient")?;
+    validate_text_payload(&req.body, "body", MAX_MAILBOX_BODY_BYTES, true)?;
     #[cfg(unix)]
     {
         unix::send_mailbox(state_dir, req)
@@ -6835,5 +6923,149 @@ mod tests {
         );
         assert_eq!(clean.ttl_remaining_secs, 120);
         assert_eq!(clean.transport_mode.as_deref(), Some("gatt"));
+    }
+
+    #[test]
+    fn batch_ax_orca_ipc_validation_and_invisible_sanitization() {
+        use super::{
+            GateCreateReq, MAX_DAEMON_ITEMS, MAX_GATE_OPTIONS, MailboxSendReq, Path, TaskCreateReq,
+            WebError, WorkerDoneReq, WorkerStartReq, create_daemon_gate, create_daemon_task,
+            finish_daemon_worker, send_daemon_mailbox, start_daemon_worker,
+        };
+        use srx_proto::OrchTaskStatus;
+
+        #[cfg(unix)]
+        {
+            let scrubbed = super::sanitize_inline_label(
+                "ok\u{202E} ghp\u{200B}_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
+                128,
+            );
+            assert!(!scrubbed.contains('\u{202E}'));
+            assert!(!scrubbed.contains('\u{200B}'));
+            assert!(!scrubbed.contains("ghp_a1b2"));
+        }
+
+        let missing = Path::new("/nonexistent-srx-orca-test-dir");
+        let too_many_opts = vec!["opt".to_owned(); MAX_GATE_OPTIONS + 1];
+        assert!(matches!(
+            create_daemon_gate(
+                missing,
+                &GateCreateReq {
+                    run_id: "r1".to_owned(),
+                    task_id: None,
+                    question: "ok?".to_owned(),
+                    options: too_many_opts,
+                },
+            ),
+            Err(WebError::BadRequest(_))
+        ));
+        assert!(matches!(
+            create_daemon_gate(
+                missing,
+                &GateCreateReq {
+                    run_id: "r1".to_owned(),
+                    task_id: None,
+                    question: "ok?".to_owned(),
+                    options: vec!["bad\u{202E}".to_owned()],
+                },
+            ),
+            Err(WebError::BadRequest(_))
+        ));
+        assert!(matches!(
+            create_daemon_task(
+                missing,
+                &TaskCreateReq {
+                    run_id: "r1".to_owned(),
+                    title: "t1".to_owned(),
+                    spec: "ok\u{E0041}".to_owned(),
+                    depends_on: Vec::new(),
+                },
+            ),
+            Err(WebError::BadRequest(_))
+        ));
+        assert!(matches!(
+            create_daemon_task(
+                missing,
+                &TaskCreateReq {
+                    run_id: "r1".to_owned(),
+                    title: "t1".to_owned(),
+                    spec: "ok".to_owned(),
+                    depends_on: vec!["d".to_owned(); MAX_DAEMON_ITEMS + 1],
+                },
+            ),
+            Err(WebError::BadRequest(_))
+        ));
+        assert!(matches!(
+            start_daemon_worker(
+                missing,
+                &WorkerStartReq {
+                    run_id: "r1".to_owned(),
+                    task_id: "t1".to_owned(),
+                    worktree_id: None,
+                    agent: "a1".to_owned(),
+                    command: vec!["echo".to_owned()],
+                    parent_depth: 0,
+                    target_server: Some("srv 1".to_owned()),
+                    inject_prompt: None,
+                },
+            ),
+            Err(WebError::BadRequest(_))
+        ));
+        assert!(matches!(
+            start_daemon_worker(
+                missing,
+                &WorkerStartReq {
+                    run_id: "r1".to_owned(),
+                    task_id: "t1".to_owned(),
+                    worktree_id: None,
+                    agent: "a1".to_owned(),
+                    command: vec!["   ".to_owned()],
+                    parent_depth: 0,
+                    target_server: None,
+                    inject_prompt: None,
+                },
+            ),
+            Err(WebError::BadRequest(_))
+        ));
+        assert!(matches!(
+            start_daemon_worker(
+                missing,
+                &WorkerStartReq {
+                    run_id: "r1".to_owned(),
+                    task_id: "t1".to_owned(),
+                    worktree_id: None,
+                    agent: "a1".to_owned(),
+                    command: vec!["echo".to_owned()],
+                    parent_depth: 0,
+                    target_server: None,
+                    inject_prompt: Some("bad\x1b[31m".to_owned()),
+                },
+            ),
+            Err(WebError::BadRequest(_))
+        ));
+        assert!(matches!(
+            finish_daemon_worker(
+                missing,
+                &WorkerDoneReq {
+                    task_id: "t1".to_owned(),
+                    dispatch_id: "d1".to_owned(),
+                    outcome: OrchTaskStatus::Completed,
+                    summary: "bad\u{202E}".to_owned(),
+                },
+            ),
+            Err(WebError::BadRequest(_))
+        ));
+        assert!(matches!(
+            send_daemon_mailbox(
+                missing,
+                &MailboxSendReq {
+                    run_id: "r1".to_owned(),
+                    sender: "s1".to_owned(),
+                    recipient: "s2".to_owned(),
+                    body: "   ".to_owned(),
+                },
+            ),
+            Err(WebError::BadRequest(_))
+        ));
     }
 }
