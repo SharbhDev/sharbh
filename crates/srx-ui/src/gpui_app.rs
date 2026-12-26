@@ -35,15 +35,13 @@ use crate::zed_runtime::{
     DapBreakpointKind, DapStepAction, DapWorkbenchModel, ExtensionWorkbenchModel,
     RemoteWorkbenchModel, ReplWorkbenchModel,
 };
-#[cfg(any(feature = "gpui-native", test))]
-use gpui::point;
 #[cfg(feature = "gpui-native")]
 use gpui::{App, TitlebarOptions, WindowBounds, WindowOptions, size};
 use gpui::{
-    AsyncApp, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, PowerMode, Rgba, ScrollHandle, ScrollStrategy,
-    SharedString, Subscription, Task, ThermalState, UniformListScrollHandle, WeakEntity, Window,
-    WindowBackgroundAppearance, canvas, div, prelude::*, relative,
+    AsyncApp, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, ListAlignment, ListState,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, PowerMode, Rgba, ScrollHandle,
+    ScrollStrategy, SharedString, Subscription, Task, ThermalState, UniformListScrollHandle,
+    WeakEntity, Window, WindowBackgroundAppearance, canvas, div, point, prelude::*, px, relative,
 };
 use sha2::{Digest, Sha256};
 use srx_editor::{KeymapMode, ModalEngine, ModalKey, TextBuffer};
@@ -795,6 +793,23 @@ impl DesktopSettingsDeskState {
     }
 }
 
+/// Overdraw height in pixels for the virtualized `ThreadFirst` card list.
+const THREAD_FEED_OVERDRAW_PX: f32 = 160.0;
+
+/// Tracked card fingerprint and density used to synchronize `thread_list_state`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ThreadListSyncState {
+    pub(crate) cards: Vec<(u64, usize, usize)>,
+    pub(crate) density_metrics: Option<(u16, u16)>,
+}
+
+/// Pending scroll destination for the virtualized `ThreadFirst` card list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ThreadScrollTarget {
+    End,
+    Turn(u64),
+}
+
 pub struct SharbhDesktopView {
     pub shell: DesktopShell,
     pub active_stage_overlay: Option<MainStageOverlay>,
@@ -881,7 +896,16 @@ pub struct SharbhDesktopView {
     pub diff_scroll: UniformListScrollHandle,
     pub diff_truncated: bool,
     pub inspector_scroll: ScrollHandle,
-    pub thread_scroll: ScrollHandle,
+    pub drawer_scroll: ScrollHandle,
+    pub overlay_scroll: ScrollHandle,
+    pub outliner_scroll: ScrollHandle,
+    pub thread_list_state: ListState,
+    pub(crate) thread_list_sync: RefCell<ThreadListSyncState>,
+    pub(crate) pending_thread_scroll: Cell<Option<ThreadScrollTarget>>,
+    pub(crate) last_rendered_inspector_tab: Cell<InspectorTab>,
+    pub(crate) last_rendered_drawer_tab: Cell<BottomDrawerTab>,
+    pub(crate) last_rendered_outliner_key: RefCell<(String, bool)>,
+    pub(crate) thread_feed_rendered_items: Rc<Cell<usize>>,
     pub collapsed_dirs: BTreeSet<String>,
     pub last_part_flush: PartFlushReport,
     pub window_dormant: bool,
@@ -1285,7 +1309,16 @@ impl SharbhDesktopView {
             diff_scroll: UniformListScrollHandle::new(),
             diff_truncated: false,
             inspector_scroll: ScrollHandle::new(),
-            thread_scroll: ScrollHandle::new(),
+            drawer_scroll: ScrollHandle::new(),
+            overlay_scroll: ScrollHandle::new(),
+            outliner_scroll: ScrollHandle::new(),
+            thread_list_state: ListState::new(0, ListAlignment::Top, px(THREAD_FEED_OVERDRAW_PX)),
+            thread_list_sync: RefCell::new(ThreadListSyncState::default()),
+            pending_thread_scroll: Cell::new(None),
+            last_rendered_inspector_tab: Cell::new(InspectorTab::Approvals),
+            last_rendered_drawer_tab: Cell::new(BottomDrawerTab::Terminal),
+            last_rendered_outliner_key: RefCell::new((String::new(), false)),
+            thread_feed_rendered_items: Rc::new(Cell::new(0)),
             collapsed_dirs: BTreeSet::new(),
             last_part_flush: PartFlushReport::default(),
             window_dormant: false,
@@ -1657,8 +1690,16 @@ impl SharbhDesktopView {
         fp.effective
     }
 
+    /// Returns the item count that the virtualized `ThreadFirst` feed rendered on the last frame.
+    pub fn last_thread_feed_rendered_items(&self) -> usize {
+        self.thread_feed_rendered_items.get()
+    }
+
     /// Opens a `MainStage` overlay (`> Board`, `> Roadmap`, `> Proposals`, `> Report`, `> Eval`).
     pub fn open_stage_overlay(&mut self, overlay: MainStageOverlay) {
+        if self.active_stage_overlay != Some(overlay) {
+            self.overlay_scroll.set_offset(point(px(0.0), px(0.0)));
+        }
         self.active_stage_overlay = Some(overlay);
         self.mark_region_dirty(PartRegion::MainStage);
         self.mark_region_dirty(PartRegion::TopBar);
@@ -1710,7 +1751,10 @@ impl SharbhDesktopView {
                 self.outliner.active = false;
                 self.set_workspace_mode(WorkspaceMode::ThreadFirst);
                 if let Some(t) = turn {
-                    self.oc.selected_turn_id = Some(u64::from(*t));
+                    let tid = u64::from(*t);
+                    self.oc.selected_turn_id = Some(tid);
+                    self.pending_thread_scroll
+                        .set(Some(ThreadScrollTarget::Turn(tid)));
                 }
             }
         }
@@ -2054,6 +2098,8 @@ impl SharbhDesktopView {
             (prov.turn_id, prov.prompt_title.clone())
         };
         self.oc.selected_turn_id = Some(turn_id);
+        self.pending_thread_scroll
+            .set(Some(ThreadScrollTarget::Turn(turn_id)));
         self.active_stage_overlay = None;
         if !self.shell.is_kiosk_tv() {
             self.set_workspace_mode(WorkspaceMode::ThreadFirst);
@@ -2522,6 +2568,8 @@ impl SharbhDesktopView {
     pub(crate) fn submit_chat_composer_live(&mut self) {
         let raw = self.oc.chat_composer.input.trim().to_owned();
         let local_status = self.oc.submit_chat_composer();
+        self.pending_thread_scroll
+            .set(Some(ThreadScrollTarget::End));
         if self.shell.daemon_state_dir().is_some() && !raw.is_empty() {
             if let Some(t) = raw.strip_prefix("/rename ").map(str::trim)
                 && !t.is_empty()
@@ -11461,7 +11509,14 @@ impl SharbhDesktopView {
                             .child(line.to_owned()),
                     );
                 }
-                let mut wrap = div().flex().flex_col().flex_1().gap_2().child(text_panel);
+                let mut wrap = div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(text_panel);
                 for (idx, block) in mermaid_blocks.iter().enumerate() {
                     wrap = wrap.child(
                         div()
@@ -11566,7 +11621,9 @@ impl SharbhDesktopView {
         div()
             .flex()
             .flex_col()
-            .flex_1()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
             .gap_3()
             .child(header)
             .child(content)
@@ -11585,13 +11642,20 @@ impl SharbhDesktopView {
             ("Done", WorktreeCardState::Completed),
         ];
 
-        let mut row = div().flex().flex_row().flex_1().gap_3();
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .gap_3();
         for (title, state) in columns {
             let matching: Vec<_> = worktrees.iter().filter(|w| w.card_state == state).collect();
             let mut col = div()
                 .flex()
                 .flex_col()
                 .flex_1()
+                .min_w_0()
                 .gap_2()
                 .p_3()
                 .rounded_sm()
@@ -12030,8 +12094,10 @@ impl SharbhDesktopView {
         div()
             .flex()
             .flex_col()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
             .gap_2()
-            .flex_1()
             .debug_selector(|| "eval-gate-panel".to_owned())
             .child(
                 div()
@@ -12596,7 +12662,14 @@ impl SharbhDesktopView {
             );
         }
 
-        let mut root = div().flex().flex_col().flex_1().gap_3().child(toolbar);
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .gap_3()
+            .child(toolbar);
         if !kiosk && self.selected_plan_key.is_some() {
             root = root.child(inspector);
         }
@@ -13032,7 +13105,9 @@ impl SharbhDesktopView {
         div()
             .flex()
             .flex_col()
-            .flex_1()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
             .gap_3()
             .child(controls)
             .child(proposal_panel)
@@ -13542,7 +13617,9 @@ impl SharbhDesktopView {
         div()
             .flex()
             .flex_col()
-            .flex_1()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
             .gap_3()
             .child(controls)
             .child(preview)
@@ -13820,7 +13897,19 @@ impl Render for SharbhDesktopView {
                                 )
                             }),
                     )
-                    .child(div().flex().flex_col().flex_1().min_h_0().child(secondary))
+                    .child(
+                        div()
+                            .id("stage-overlay-scroll")
+                            .debug_selector(|| "stage-overlay-scroll".to_owned())
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.overlay_scroll)
+                            .child(secondary),
+                    )
                     .into_any_element()
             }
         };

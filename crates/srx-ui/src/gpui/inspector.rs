@@ -9,7 +9,7 @@ use crate::gpui::tokens::{
 use crate::gpui_app::{InspectorTab, SharbhDesktopView};
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, uniform_list,
+    StatefulInteractiveElement, Styled, div, point, prelude::FluentBuilder, px, uniform_list,
 };
 use srx_icons::IconStyle;
 use srx_kit::{
@@ -49,10 +49,14 @@ pub fn render_inspector(
         (InspectorTab::Media, "image", "Media"),
     ];
 
+    if view.last_rendered_inspector_tab.replace(view.inspector_tab) != view.inspector_tab {
+        view.inspector_scroll.set_offset(point(px(0.0), px(0.0)));
+    }
     let mut seg = div()
         .flex()
         .flex_row()
         .flex_wrap()
+        .flex_shrink_0()
         .items_center()
         .gap(px(item_gap))
         .p(px(item_gap))
@@ -85,6 +89,9 @@ pub fn render_inspector(
                 }))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.inspector_tab != tab {
+                        this.inspector_scroll.set_offset(point(px(0.0), px(0.0)));
+                    }
                     this.inspector_tab = tab;
                     cx.notify();
                 }))
@@ -119,19 +126,51 @@ pub fn render_inspector(
         InspectorTab::Browser => div()
             .flex()
             .flex_col()
-            .flex_1()
+            .w_full()
             .min_w_0()
+            .flex_shrink_0()
             .debug_selector(|| "insp-browser-body".to_owned())
             .child(view.render_browser_panel(cx))
             .into_any_element(),
         InspectorTab::Media => div()
             .flex()
             .flex_col()
-            .flex_1()
+            .w_full()
             .min_w_0()
+            .flex_shrink_0()
             .debug_selector(|| "insp-media-body".to_owned())
             .child(view.render_preview_panel(cx))
             .into_any_element(),
+    };
+
+    let content_pane = if view.inspector_tab == InspectorTab::Diff {
+        // Diff owns one virtualized `uniform_list` container without outer scroll.
+        div()
+            .id("inspector-diff-pane")
+            .debug_selector(|| "inspector-diff-pane".to_owned())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .p(px(card_pad))
+            .gap(px(item_gap))
+            .child(body)
+            .into_any_element()
+    } else {
+        div()
+            .id("inspector-scroll")
+            .debug_selector(|| "inspector-scroll".to_owned())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .p(px(card_pad))
+            .gap(px(item_gap))
+            .overflow_y_scroll()
+            .track_scroll(&view.inspector_scroll)
+            .child(body)
+            .into_any_element()
     };
 
     div()
@@ -142,19 +181,7 @@ pub fn render_inspector(
         .min_h_0()
         .bg(morph_chrome_bg_palette(spec, intent))
         .child(seg)
-        .child(
-            div()
-                .id("inspector-scroll")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .p(px(card_pad))
-                .gap(px(item_gap))
-                .overflow_y_scroll()
-                .track_scroll(&view.inspector_scroll)
-                .child(body),
-        )
+        .child(content_pane)
 }
 
 fn render_approvals_body(
@@ -323,13 +350,14 @@ fn render_diff_body(
     let high_cnt = projection.high_risk_count();
     let boil_cnt = projection.boilerplate_count();
     let hunks = &view.shell.diff_review.hunks;
-    let mut col = div().flex().flex_col().gap_2();
+    let mut col = div().flex().flex_col().flex_1().min_h_0().gap_2();
     col = col.child(
         div()
             .flex()
             .flex_row()
             .items_center()
             .flex_wrap()
+            .flex_shrink_0()
             .gap_2()
             .child(
                 div()
@@ -413,6 +441,7 @@ fn render_diff_body(
             div()
                 .flex()
                 .flex_row()
+                .flex_shrink_0()
                 .items_center()
                 .gap_1()
                 .px_2()
@@ -436,6 +465,9 @@ fn render_diff_body(
             .id("insp-ptc-trace-card")
             .flex()
             .flex_col()
+            .flex_shrink_0()
+            .max_h(px(110.0))
+            .overflow_y_scroll()
             .gap_1()
             .px_2()
             .py_1()
@@ -498,6 +530,7 @@ fn render_diff_body(
                 .id("insp-diff-undo-toast")
                 .flex()
                 .flex_row()
+                .flex_shrink_0()
                 .items_center()
                 .justify_between()
                 .gap_2()
@@ -776,13 +809,19 @@ fn render_diff_body(
                 .collect()
         }),
     )
-    .track_scroll(&view.diff_scroll)
-    .h(px(360.0));
+    .flex_1()
+    .h_full()
+    .debug_selector(|| "insp-diff-virtual-list".to_owned())
+    .track_scroll(&view.diff_scroll);
 
     col = col.child(
         div()
+            .id("insp-diff-list-container")
+            .debug_selector(|| "insp-diff-list-container".to_owned())
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h(px(120.0))
             .rounded(px(card_r))
             .border_1()
             .border_color(rgba8(border))
@@ -794,8 +833,12 @@ fn render_diff_body(
     if !scm_commits.is_empty() || !timeline_entries.is_empty() {
         col = col.child(
             div()
+                .id("insp-diff-scm-footer")
                 .flex()
                 .flex_col()
+                .flex_shrink_0()
+                .max_h(px(96.0))
+                .overflow_y_scroll()
                 .gap_1()
                 .p_2()
                 .rounded(px(card_r))
