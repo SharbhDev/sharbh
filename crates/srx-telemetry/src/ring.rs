@@ -480,3 +480,13 @@ impl TelemetrySink for LocalTelemetryStore {
         self.dropped_total.load(Ordering::Acquire)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bucket_label_handles_identity_sync() {
+        assert_eq!(bucket_label(SpanBucket::IdentitySync), "identity_sync");
+    }
+}

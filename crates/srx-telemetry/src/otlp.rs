@@ -245,7 +245,7 @@ pub fn export_otlp_batch(
 
 #[cfg(test)]
 mod tests {
-    use super::map_semconv_key;
+    use super::{SpanBucket, bucket_name, map_semconv_key};
 
     #[test]
     fn maps_cache_usage_keys_to_genai_semconv() {
@@ -257,5 +257,10 @@ mod tests {
             map_semconv_key("cache_creation_input_tokens"),
             "gen_ai.usage.cache_creation.input_tokens"
         );
+    }
+
+    #[test]
+    fn bucket_name_handles_identity_sync() {
+        assert_eq!(bucket_name(SpanBucket::IdentitySync), "identity_sync");
     }
 }
