@@ -36,6 +36,13 @@ const FLAG_HUMAN_APPROVED: u32 = 8;
 const FLAG_BIOMETRIC: u32 = 16;
 const FLAG_PINNED_ALLOWLIST: u32 = 32;
 const FLAG_DECLASSIFIED: u32 = 64;
+const ALL_KNOWN_FLAGS: u32 = FLAG_TAINTED
+    | FLAG_PROTECTED_PATH
+    | FLAG_VOICE_CONFIRMED
+    | FLAG_HUMAN_APPROVED
+    | FLAG_BIOMETRIC
+    | FLAG_PINNED_ALLOWLIST
+    | FLAG_DECLASSIFIED;
 
 pub const ORG_FLAG_ACTIVE: u32 = 1;
 pub const ORG_FLAG_REPO_LLM_BASE_URL: u32 = 2;
@@ -50,7 +57,8 @@ fn principal_name(principal: u32) -> &'static str {
         2 => "Plugin",
         3 => "Peer",
         4 => "TvKioskPeer",
-        _ => "HumanUser",
+        5 => "HumanUser",
+        _ => "Unknown",
     }
 }
 
@@ -65,7 +73,8 @@ fn action_name(action: u32) -> &'static str {
         6 => "MutatePlan",
         7 => "DispatchPlanTask",
         8 => "ConfirmDestructive",
-        _ => "ReadWallboard",
+        9 => "ReadWallboard",
+        _ => "Unknown",
     }
 }
 
@@ -82,7 +91,8 @@ fn tier_name(tier: u32) -> &'static str {
     match tier {
         0 => "Tier1MicroVm",
         1 => "Tier2OsSandbox",
-        _ => "Tier3WorktreeOnly",
+        2 => "Tier3WorktreeOnly",
+        _ => "Unknown",
     }
 }
 
@@ -90,7 +100,8 @@ fn egress_name(egress: u32) -> &'static str {
     match egress {
         0 => "AirgapLocal",
         1 => "LanVpnMesh",
-        _ => "InternetRelay",
+        2 => "InternetRelay",
+        _ => "Unknown",
     }
 }
 
@@ -248,15 +259,55 @@ impl PolicyStudio {
         let p_name = principal_name(principal);
         let a_name = action_name(action);
         let au_name = match autonomy {
+            0 => "Supervised",
             1 => "DarkFactory",
             2 => "PlanReadOnly",
-            _ => "Supervised",
+            _ => "Unknown",
         };
         let t_name = tier_name(tier);
         let eg_name = egress_name(egress);
 
         let mut forbids: Vec<(&'static str, &'static str)> = Vec::new();
         let mut advice: Vec<&'static str> = Vec::new();
+
+        // Fail closed on unknown enum discriminants or undocumented flag bits.
+        if principal > 5 {
+            forbids.push((
+                "inv-0-invalid-principal",
+                "Unknown principal discriminant denied fail-closed.",
+            ));
+        }
+        if action > 9 {
+            forbids.push((
+                "inv-0-invalid-action",
+                "Unknown action discriminant denied fail-closed.",
+            ));
+        }
+        if autonomy > 2 {
+            forbids.push((
+                "inv-0-invalid-autonomy",
+                "Unknown autonomy mode discriminant denied fail-closed.",
+            ));
+        }
+        if tier > 2 {
+            forbids.push((
+                "inv-0-invalid-tier",
+                "Unknown sandbox tier discriminant denied fail-closed.",
+            ));
+        }
+        if egress > 2 {
+            forbids.push((
+                "inv-0-invalid-egress",
+                "Unknown egress tier discriminant denied fail-closed.",
+            ));
+        }
+        if (flags & !ALL_KNOWN_FLAGS) != 0 {
+            forbids.push((
+                "inv-0-unknown-flags",
+                "Unknown policy flag bits denied fail-closed.",
+            ));
+        }
+
         eval_baseline_invariants(
             principal,
             action,
@@ -821,5 +872,35 @@ mod tests {
                 "fetch() in boot.js must pin SRI integrity"
             );
         }
+    }
+
+    #[test]
+    fn unknown_discriminants_and_flags_deny_fail_closed() {
+        let (rc, out, _) = eval_text(99, 2, 0, 1, 1, 0);
+        assert_eq!(rc, 2);
+        assert!(out.contains(r#""principal": "Unknown""#));
+        assert!(out.contains("inv-0-invalid-principal"));
+
+        let (rc, out, _) = eval_text(5, 99, 0, 1, 1, 0);
+        assert_eq!(rc, 2);
+        assert!(out.contains(r#""action": "Unknown""#));
+        assert!(out.contains("inv-0-invalid-action"));
+
+        let (rc, out, _) = eval_text(0, 1, 99, 1, 1, 0);
+        assert_eq!(rc, 2);
+        assert!(out.contains("inv-0-invalid-autonomy"));
+
+        let (rc, out, _) = eval_text(0, 1, 1, 99, 1, 0);
+        assert_eq!(rc, 2);
+        assert!(out.contains(r#""sandboxTier": "Unknown""#));
+        assert!(out.contains("inv-0-invalid-tier"));
+
+        let (rc, out, _) = eval_text(0, 1, 0, 1, 99, 0);
+        assert_eq!(rc, 2);
+        assert!(out.contains("inv-0-invalid-egress"));
+
+        let (rc, out, _) = eval_text(0, 1, 0, 1, 1, FLAG_PINNED_ALLOWLIST | 0x8000);
+        assert_eq!(rc, 2);
+        assert!(out.contains("inv-0-unknown-flags"));
     }
 }
