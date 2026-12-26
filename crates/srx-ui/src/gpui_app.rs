@@ -795,6 +795,17 @@ impl DesktopSettingsDeskState {
     }
 }
 
+/// Memoized explorer row projection avoiding per-frame tree rebuilds.
+#[derive(Default)]
+pub(crate) struct ExplorerRowsCache {
+    pub(crate) files_len: usize,
+    pub(crate) first_path: String,
+    pub(crate) last_path: String,
+    pub(crate) query: String,
+    pub(crate) collapsed_dirs: BTreeSet<String>,
+    pub(crate) rows: Rc<Vec<crate::gpui::rail::ExplorerTreeRow>>,
+}
+
 pub struct SharbhDesktopView {
     pub shell: DesktopShell,
     pub active_stage_overlay: Option<MainStageOverlay>,
@@ -877,10 +888,18 @@ pub struct SharbhDesktopView {
     pub raster_cache: crate::media::RasterLruCache,
     raster_decode_task: Option<Task<()>>,
     pub rail_scroll: ScrollHandle,
+    pub rail_tree_scroll: UniformListScrollHandle,
+    pub(crate) explorer_rows_cache: RefCell<ExplorerRowsCache>,
+    pub code_tab_scroll: ScrollHandle,
+    pub code_toolbar_scroll: ScrollHandle,
+    pub code_preview_tab_scroll: ScrollHandle,
     pub code_scroll: UniformListScrollHandle,
     pub diff_scroll: UniformListScrollHandle,
     pub diff_truncated: bool,
+    pub inspector_tab_scroll: ScrollHandle,
     pub inspector_scroll: ScrollHandle,
+    pub pty_tab_scroll: ScrollHandle,
+    pub drawer_tab_scroll: ScrollHandle,
     pub thread_scroll: ScrollHandle,
     pub collapsed_dirs: BTreeSet<String>,
     pub last_part_flush: PartFlushReport,
@@ -1281,10 +1300,18 @@ impl SharbhDesktopView {
             raster_cache: crate::media::RasterLruCache::new(),
             raster_decode_task: None,
             rail_scroll: ScrollHandle::new(),
+            rail_tree_scroll: UniformListScrollHandle::new(),
+            explorer_rows_cache: RefCell::new(ExplorerRowsCache::default()),
+            code_tab_scroll: ScrollHandle::new(),
+            code_toolbar_scroll: ScrollHandle::new(),
+            code_preview_tab_scroll: ScrollHandle::new(),
             code_scroll: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
             diff_truncated: false,
+            inspector_tab_scroll: ScrollHandle::new(),
             inspector_scroll: ScrollHandle::new(),
+            pty_tab_scroll: ScrollHandle::new(),
+            drawer_tab_scroll: ScrollHandle::new(),
             thread_scroll: ScrollHandle::new(),
             collapsed_dirs: BTreeSet::new(),
             last_part_flush: PartFlushReport::default(),

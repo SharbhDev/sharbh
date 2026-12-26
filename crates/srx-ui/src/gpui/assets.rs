@@ -162,6 +162,7 @@ pub fn icon_id_styled(
     )
     .w(px(size_px))
     .h(px(size_px))
+    .flex_shrink_0()
 }
 
 /// Renders a crisp cached outline vector IR [`IconId`] via Metal `PathBuilder` tinted with `color`.

@@ -1077,3 +1077,405 @@ fn wave3_browser_and_media_right_drawer_render_headless_e2e() {
         "opening Media tool in right drawer must not hijack active_tab"
     );
 }
+
+#[test]
+fn issue_1285_explorer_virtualizes_large_repos_clamps_indent_and_truncates() {
+    let eps = px(1.0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ws = std::env::temp_dir().join(format!(
+        "srx-ui-issue-1285-explorer-{}-{seq}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&ws);
+    assert!(std::fs::create_dir_all(&ws).is_ok(), "create explorer ws");
+
+    for i in 0..260usize {
+        let dir = ws.join(format!("dir_{:02}", i / 20));
+        assert!(std::fs::create_dir_all(&dir).is_ok(), "create subdir");
+        let file = dir.join(format!("file_{i:03}.rs"));
+        assert!(
+            std::fs::write(&file, "fn item() {}\n").is_ok(),
+            "write file"
+        );
+    }
+    let deep_dir = ws.join("a/b/c/d/e/f/g/h/i");
+    assert!(
+        std::fs::create_dir_all(&deep_dir).is_ok(),
+        "create deep dir"
+    );
+    let deep_rel = "a/b/c/d/e/f/g/h/i/very_long_filename_for_ellipsis_truncation_in_narrow_rail.rs";
+    assert!(
+        std::fs::write(ws.join(deep_rel), "fn deep() {}\n").is_ok(),
+        "write deep file"
+    );
+
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, Some(ws.clone()));
+
+    view.update(vcx, |v, cx| {
+        v.sidebar_collapsed = false;
+        v.rail_width_px = 180.0;
+        v.set_workspace_mode(WorkspaceMode::IdeFull);
+        v.close_stage_overlay();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let (file_count, rows) = view.read_with(vcx, |v, _| {
+        let paths: Vec<String> = v
+            .workspace
+            .files
+            .iter()
+            .map(|e| e.rel_path.clone())
+            .collect();
+        let tree = srx_ui::gpui::rail::build_explorer_tree_rows(&paths, &v.collapsed_dirs, false);
+        (v.workspace.files.len(), tree)
+    });
+    assert!(
+        file_count >= 261,
+        "must scan >= 261 files, got {file_count}"
+    );
+    let rendered_files = rows.iter().filter(|r| !r.is_dir).count();
+    assert_eq!(
+        rendered_files, file_count,
+        "explorer tree must not silently truncate past 128 or 256 files"
+    );
+
+    let rail_pane = must_some(vcx.debug_bounds("workbench-rail"), "workbench-rail");
+    assert_non_zero_bounds(rail_pane, "workbench-rail");
+    for id in [
+        "rail-filter-All",
+        "rail-filter-.rs",
+        "rail-filter-.md",
+        "rail-filter-TOML",
+    ] {
+        let chip = must_some(vcx.debug_bounds(id), id);
+        assert_non_zero_bounds(chip, id);
+        assert_bounds_contained(chip, rail_pane, eps, id);
+    }
+
+    let tail_path = "dir_12/file_259.rs";
+    let tail_idx = must_some(
+        rows.iter().position(|r| r.path == tail_path),
+        "tail row index past 128",
+    );
+    assert!(tail_idx > 200, "tail row must sit past legacy 128 cap");
+    view.update(vcx, |v, cx| {
+        v.rail_tree_scroll
+            .scroll_to_item(tail_idx, gpui::ScrollStrategy::Center);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let tail_bounds = must_some(
+        vcx.debug_bounds("rail-file-dir_12/file_259.rs"),
+        "tail file row after virtual scroll",
+    );
+    assert_non_zero_bounds(tail_bounds, "tail file row");
+    assert_bounds_contained(tail_bounds, rail_pane, eps, "tail file row inside rail");
+
+    let deep_idx = must_some(
+        rows.iter().position(|r| r.path == deep_rel),
+        "deeply nested row index",
+    );
+    view.update(vcx, |v, cx| {
+        v.rail_tree_scroll
+            .scroll_to_item(deep_idx, gpui::ScrollStrategy::Center);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let deep_bounds = must_some(
+        vcx.debug_bounds(
+            "rail-file-a/b/c/d/e/f/g/h/i/very_long_filename_for_ellipsis_truncation_in_narrow_rail.rs",
+        ),
+        "deeply nested file row",
+    );
+    assert_non_zero_bounds(deep_bounds, "deeply nested file row");
+    assert_bounds_contained(
+        deep_bounds,
+        rail_pane,
+        eps,
+        "deeply nested row truncated inside 180 px rail",
+    );
+
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn issue_1285_code_pane_tabs_toolbar_and_five_digit_gutter() {
+    let eps = px(1.0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ws = std::env::temp_dir().join(format!(
+        "srx-ui-issue-1285-code-{}-{seq}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&ws);
+    assert!(std::fs::create_dir_all(&ws).is_ok(), "create code ws");
+
+    for i in 0..10usize {
+        let name = format!("module_tab_{i:02}.rs");
+        assert!(
+            std::fs::write(ws.join(&name), format!("fn tab_{i}() {{}}\n")).is_ok(),
+            "write tab file"
+        );
+    }
+    let mut big_src = String::with_capacity(10_050 * 16);
+    for line in 1..=10_050usize {
+        big_src.push_str(&format!("let v_{line} = {line};\n"));
+    }
+    assert!(
+        std::fs::write(ws.join("big_ten_thousand.rs"), &big_src).is_ok(),
+        "write 10k-line file"
+    );
+
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, Some(ws.clone()));
+    vcx.simulate_resize(size(px(1360.0), px(860.0)));
+
+    view.update(vcx, |v, cx| {
+        v.sidebar_collapsed = false;
+        v.inspector_open = true;
+        v.terminal_drawer_open = true;
+        v.terminal_split_axis = srx_kit::PaneSplitAxis::Horizontal;
+        v.set_workspace_mode(WorkspaceMode::IdeFull);
+        v.close_stage_overlay();
+        for i in 0..10usize {
+            assert!(
+                v.open_workspace_file(&format!("module_tab_{i:02}.rs"))
+                    .is_ok(),
+                "open tab {i}"
+            );
+        }
+        assert!(
+            v.open_workspace_file("big_ten_thousand.rs").is_ok(),
+            "open 10k-line file"
+        );
+        if let Some(doc) = v.workspace.active_doc.as_mut() {
+            doc.dirty = true;
+        }
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let code_pane = must_some(vcx.debug_bounds("code-pane"), "code-pane");
+    let tab_strip = must_some(vcx.debug_bounds("code-tab-strip"), "code-tab-strip");
+    let primary_bar = must_some(
+        vcx.debug_bounds("code-toolbar-primary"),
+        "code-toolbar-primary",
+    );
+    let btn_find = must_some(vcx.debug_bounds("code-btn-find"), "code-btn-find");
+    let btn_revert = must_some(vcx.debug_bounds("code-btn-revert"), "code-btn-revert");
+    let btn_save = must_some(vcx.debug_bounds("code-btn-save"), "code-btn-save");
+
+    assert_bounds_contained(tab_strip, code_pane, eps, "code-tab-strip inside code-pane");
+    assert_bounds_contained(
+        primary_bar,
+        code_pane,
+        eps,
+        "code-toolbar-primary inside code-pane",
+    );
+    for (label, b) in [
+        ("code-btn-find", btn_find),
+        ("code-btn-revert", btn_revert),
+        ("code-btn-save", btn_save),
+    ] {
+        assert_non_zero_bounds(b, label);
+        assert_bounds_contained(b, primary_bar, eps, label);
+        assert_bounds_contained(b, code_pane, eps, label);
+    }
+    assert_siblings_disjoint(btn_find, btn_revert, eps, "Find vs Revert");
+    assert_siblings_disjoint(btn_revert, btn_save, eps, "Revert vs Save");
+
+    let expected_gutter_w = srx_ui::gpui::code::line_number_gutter_width_px(10_050);
+    let gutter_1 = must_some(vcx.debug_bounds("code-gutter-1"), "code-gutter-1");
+    assert!(
+        gutter_1.size.width >= px(expected_gutter_w - 1.0),
+        "5-digit gutter must scale to >= {expected_gutter_w} px, got {:?}",
+        gutter_1.size.width
+    );
+
+    view.update(vcx, |v, cx| {
+        v.code_scroll
+            .scroll_to_item(9_999, gpui::ScrollStrategy::Center);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let gutter_10000 = must_some(vcx.debug_bounds("code-gutter-10000"), "code-gutter-10000");
+    assert!(
+        gutter_10000.size.width >= px(expected_gutter_w - 1.0),
+        "line 10000 gutter width must fit 5 digits, got {:?}",
+        gutter_10000.size.width
+    );
+    assert_bounds_contained(gutter_10000, code_pane, eps, "gutter 10000 in code-pane");
+
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn issue_1285_terminal_header_and_drawer_do_not_clip_actions_in_narrow_split() {
+    let eps = px(1.0);
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+    vcx.simulate_resize(size(px(1024.0), px(600.0)));
+
+    view.update(vcx, |v, cx| {
+        v.sidebar_collapsed = false;
+        v.inspector_open = false;
+        v.terminal_drawer_open = true;
+        v.terminal_split_axis = srx_kit::PaneSplitAxis::Horizontal;
+        v.set_workspace_mode(WorkspaceMode::IdeFull);
+        v.close_stage_overlay();
+
+        let mut live = v.shell.live_state().clone();
+        live.connected = true;
+        live.sessions = (1..=5usize)
+            .map(|i| srx_proto::LiveSessionInfo {
+                session_id: format!("sess-{i}"),
+                worktree_id: None,
+                cwd: "/tmp".to_owned(),
+                program: format!("/usr/local/bin/interactive_shell_{i}"),
+                pid: 1000 + i as u32,
+                cols: 80,
+                rows: 24,
+                last_seq: 1,
+                alive: true,
+                exit_code: None,
+                created_ns: i as i64,
+            })
+            .collect();
+        v.apply_daemon_snapshot(live);
+        v.term_selection = Some(((0, 0), (0, 6)));
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let pty_pane = must_some(vcx.debug_bounds("pty-pane"), "pty-pane");
+    let pty_header = must_some(vcx.debug_bounds("pty-header"), "pty-header");
+    let drawer_bar = must_some(vcx.debug_bounds("pty-drawer-bar"), "pty-drawer-bar");
+    let btn_new = must_some(vcx.debug_bounds("pty-btn-new"), "pty-btn-new");
+    let btn_copy = must_some(vcx.debug_bounds("pty-btn-copy"), "pty-btn-copy");
+    let btn_clear = must_some(vcx.debug_bounds("pty-btn-clear"), "pty-btn-clear");
+    let btn_kill = must_some(vcx.debug_bounds("pty-btn-kill"), "pty-btn-kill");
+
+    assert_bounds_contained(pty_header, pty_pane, eps, "pty-header in pty-pane");
+    assert_bounds_contained(drawer_bar, pty_pane, eps, "pty-drawer-bar in pty-pane");
+    for (label, b) in [
+        ("pty-btn-new", btn_new),
+        ("pty-btn-copy", btn_copy),
+        ("pty-btn-clear", btn_clear),
+        ("pty-btn-kill", btn_kill),
+    ] {
+        assert_non_zero_bounds(b, label);
+        assert_bounds_contained(b, pty_header, eps, label);
+        assert_bounds_contained(b, pty_pane, eps, label);
+    }
+    assert_siblings_disjoint(btn_copy, btn_clear, eps, "Copy vs Clear");
+    assert_siblings_disjoint(btn_clear, btn_kill, eps, "Clear vs Kill");
+}
+
+#[test]
+fn issue_1285_thread_first_wraps_and_inspector_diff_hunk_and_rows_stay_bounded() {
+    let eps = px(1.0);
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+    vcx.simulate_resize(size(px(880.0), px(560.0)));
+
+    view.update(vcx, |v, cx| {
+        v.sidebar_collapsed = false;
+        v.rail_width_px = 180.0;
+        v.inspector_open = true;
+        v.inspector_width_px = 328.0;
+        v.inspector_tab = InspectorTab::Diff;
+        v.set_workspace_mode(WorkspaceMode::ThreadFirst);
+        v.close_stage_overlay();
+
+        v.shell.diff_review.hunks = vec![srx_kit::ReviewHunkEntry {
+            path: "crates/srx-ui/src/deeply/nested/very_long_diff_path_that_must_truncate_with_ellipsis.rs"
+                .to_owned(),
+            change_id: srx_proto::ChangeId([0xAB; 16]),
+            is_human_edit: false,
+            text: format!(
+                "@@ -1,2 +1,3 @@\n+    let long_diff_line = \"{}\";\n-    let old_line = 0;\n",
+                "x".repeat(220)
+            ),
+        }];
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let thread_stage = must_some(vcx.debug_bounds("thread-stage"), "thread-stage");
+    let thread_header = must_some(vcx.debug_bounds("thread-header"), "thread-header");
+    let delta_bar = must_some(vcx.debug_bounds("thread-delta-bar"), "thread-delta-bar");
+    let btn_ide = must_some(
+        vcx.debug_bounds("thread-btn-ide-view"),
+        "thread-btn-ide-view",
+    );
+    let btn_preview = must_some(vcx.debug_bounds("delta-btn-preview"), "delta-btn-preview");
+    assert_bounds_contained(thread_header, thread_stage, eps, "thread-header in stage");
+    assert_bounds_contained(delta_bar, thread_stage, eps, "delta-bar in stage");
+    assert_bounds_contained(btn_ide, thread_stage, eps, "IDE View button in stage");
+    assert_bounds_contained(btn_preview, thread_stage, eps, "Preview button in stage");
+
+    let insp_pane = must_some(
+        vcx.debug_bounds("workbench-inspector"),
+        "workbench-inspector",
+    );
+    let insp_tabs = must_some(vcx.debug_bounds("insp-tab-strip"), "insp-tab-strip");
+    assert_bounds_contained(insp_tabs, insp_pane, eps, "insp-tab-strip in inspector");
+    assert!(
+        insp_tabs.size.height <= px(44.0),
+        "inspector tab strip must stay a compact single scrollable row (<= 44 px), got {:?}",
+        insp_tabs.size.height
+    );
+
+    let hunk_hdr = must_some(vcx.debug_bounds("insp-hunk-hdr-0"), "insp-hunk-hdr-0");
+    let btn_accept = must_some(vcx.debug_bounds("insp-hunk-accept-0"), "insp-hunk-accept-0");
+    let btn_reject = must_some(vcx.debug_bounds("insp-hunk-reject-0"), "insp-hunk-reject-0");
+    let diff_line = must_some(vcx.debug_bounds("insp-diff-line-2"), "insp-diff-line-2");
+
+    assert_bounds_contained(
+        hunk_hdr,
+        insp_pane,
+        eps,
+        "hunk header inside 328 px inspector",
+    );
+    assert_bounds_contained(
+        btn_accept,
+        hunk_hdr,
+        eps,
+        "Accept button inside hunk header",
+    );
+    assert_bounds_contained(
+        btn_reject,
+        hunk_hdr,
+        eps,
+        "Reject button inside hunk header",
+    );
+    assert_bounds_contained(btn_accept, insp_pane, eps, "Accept button inside inspector");
+    assert_bounds_contained(btn_reject, insp_pane, eps, "Reject button inside inspector");
+    assert_siblings_disjoint(btn_accept, btn_reject, eps, "Accept vs Reject");
+
+    let row_h = px(srx_ui::gpui::inspector::DIFF_ROW_H_PX);
+    assert!(
+        (hunk_hdr.size.height - row_h).abs() <= eps,
+        "hunk header must match uniform diff row height {row_h:?}, got {:?}",
+        hunk_hdr.size.height
+    );
+    assert!(
+        (diff_line.size.height - row_h).abs() <= eps,
+        "long diff line must stay single-line height {row_h:?}, got {:?}",
+        diff_line.size.height
+    );
+    assert_bounds_contained(
+        diff_line,
+        insp_pane,
+        eps,
+        "long diff line clipped inside 328 px inspector",
+    );
+}
