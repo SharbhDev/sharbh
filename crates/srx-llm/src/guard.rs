@@ -58,6 +58,27 @@ impl AirgapLlmGate {
 }
 
 const MAX_SCHEMA_DEPTH: usize = 16;
+const MAX_GRAMMAR_PAYLOAD_BYTES: usize = 256 * 1024;
+
+fn check_json_depth(value: &Value, depth: usize) -> Result<(), LlmError> {
+    if depth > MAX_SCHEMA_DEPTH {
+        return Err(LlmError::GrammarRejected);
+    }
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                check_json_depth(item, depth + 1)?;
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values() {
+                check_json_depth(val, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
 
 /// Validates model outputs against a [`GrammarConstraint`] (`V-LLM-07`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -69,8 +90,12 @@ impl GrammarValidator {
         match constraint {
             GrammarConstraint::None => Ok(()),
             GrammarConstraint::JsonObject => {
+                if payload.len() > MAX_GRAMMAR_PAYLOAD_BYTES {
+                    return Err(LlmError::GrammarRejected);
+                }
                 let parsed: Value =
                     serde_json::from_str(payload).map_err(|_| LlmError::GrammarRejected)?;
+                check_json_depth(&parsed, 0)?;
                 if parsed.is_object() {
                     Ok(())
                 } else {
@@ -78,10 +103,17 @@ impl GrammarValidator {
                 }
             }
             GrammarConstraint::JsonSchema(schema_str) => {
+                if schema_str.len() > srx_proto::MAX_GRAMMAR_BYTES
+                    || payload.len() > MAX_GRAMMAR_PAYLOAD_BYTES
+                {
+                    return Err(LlmError::GrammarRejected);
+                }
                 let schema: Value =
                     serde_json::from_str(schema_str).map_err(|_| LlmError::GrammarRejected)?;
+                check_json_depth(&schema, 0)?;
                 let parsed: Value =
                     serde_json::from_str(payload).map_err(|_| LlmError::GrammarRejected)?;
+                check_json_depth(&parsed, 0)?;
                 validate_json_schema(&schema, &parsed, 0)
             }
             GrammarConstraint::Ebnf(_) => {
@@ -247,8 +279,20 @@ impl VramLeaseGuard {
         available_mib: u32,
         now_ns: i64,
     ) -> Result<(), LlmError> {
-        let usable_mb = available_mib.saturating_sub(SPIKE_RESERVE_MIB);
-        let required_mb = req.weights_mb.saturating_add(req.kv_cache_q8_mb);
+        let effective_avail = available_mib.min(self.host_memory_mb);
+        let usable_mb = effective_avail.saturating_sub(SPIKE_RESERVE_MIB);
+        if req.weights_mb == 0 {
+            return Err(LlmError::InsufficientMemory {
+                required_mb: 0,
+                budget_mb: usable_mb,
+            });
+        }
+        let Some(required_mb) = req.weights_mb.checked_add(req.kv_cache_q8_mb) else {
+            return Err(LlmError::InsufficientMemory {
+                required_mb: u32::MAX,
+                budget_mb: usable_mb,
+            });
+        };
         if required_mb > usable_mb {
             return Err(LlmError::InsufficientMemory {
                 required_mb,
@@ -303,5 +347,73 @@ impl VramLeaseGuard {
     /// Returns `true` when the last lease revocation used a forced stop.
     pub fn was_force_killed(&self) -> bool {
         self.force_killed
+    }
+}
+
+#[cfg(test)]
+mod guard_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn grammar_validator_bounds_schema_size_and_payload_nesting_depth() {
+        let oversized_schema = format!(
+            "{{\"title\":\"{}\"}}",
+            "a".repeat(srx_proto::MAX_GRAMMAR_BYTES)
+        );
+        assert!(matches!(
+            GrammarValidator::validate(&GrammarConstraint::JsonSchema(oversized_schema), "{}"),
+            Err(LlmError::GrammarRejected)
+        ));
+
+        let mut deep = String::new();
+        for _ in 0..20 {
+            deep.push_str("{\"a\":");
+        }
+        deep.push('1');
+        for _ in 0..20 {
+            deep.push('}');
+        }
+        assert!(matches!(
+            GrammarValidator::validate(&GrammarConstraint::JsonObject, &deep),
+            Err(LlmError::GrammarRejected)
+        ));
+    }
+
+    #[test]
+    fn vram_lease_guard_enforces_host_memory_cap_nonzero_weights_and_overflow() {
+        let mut guard = VramLeaseGuard::new(UNIFIED_16GB_MB);
+        let huge = ModelResidencyRequest {
+            model_label: "huge".to_owned(),
+            weights_mb: 15_000,
+            kv_cache_q8_mb: 500,
+            kv_quant: "Q8_0".to_owned(),
+        };
+        // Even if probe reports > host_memory_mb, host_memory_mb cap must hold.
+        assert!(matches!(
+            guard.admit_model(&huge, 65_536, 100),
+            Err(LlmError::InsufficientMemory { .. })
+        ));
+
+        let zero_w = ModelResidencyRequest {
+            model_label: "zero".to_owned(),
+            weights_mb: 0,
+            kv_cache_q8_mb: 512,
+            kv_quant: "Q8_0".to_owned(),
+        };
+        assert!(matches!(
+            guard.admit_model(&zero_w, 12_000, 100),
+            Err(LlmError::InsufficientMemory { .. })
+        ));
+
+        let overflow = ModelResidencyRequest {
+            model_label: "ovf".to_owned(),
+            weights_mb: u32::MAX,
+            kv_cache_q8_mb: 1,
+            kv_quant: "Q8_0".to_owned(),
+        };
+        assert!(matches!(
+            guard.admit_model(&overflow, 12_000, 100),
+            Err(LlmError::InsufficientMemory { .. })
+        ));
     }
 }
