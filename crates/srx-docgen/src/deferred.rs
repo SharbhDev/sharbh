@@ -189,8 +189,10 @@ pub fn parse_deferred_md(text: &str) -> (DeferredReport, Vec<DeferredIssue>) {
         }
 
         total_rows += 1;
-        let enforced_by = cells[2].trim();
-        if enforced_by.is_empty() {
+        let enforced_by_has_visible = cells[2]
+            .chars()
+            .any(|c| !c.is_whitespace() && !c.is_control() && !is_invisible_format(c));
+        if !enforced_by_has_visible {
             open_rows += 1;
             open_ids.push(id.to_owned());
         } else {
@@ -209,10 +211,24 @@ pub fn parse_deferred_md(text: &str) -> (DeferredReport, Vec<DeferredIssue>) {
     )
 }
 
-fn is_bidi_override(c: char) -> bool {
+fn is_invisible_format(c: char) -> bool {
     matches!(
         c,
-        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -220,12 +236,22 @@ pub fn validate_git_ref(git_ref: &str) -> Result<(), String> {
     if git_ref.is_empty()
         || git_ref.len() > 256
         || git_ref.starts_with('-')
+        || git_ref.starts_with('/')
+        || git_ref.ends_with('/')
+        || git_ref.ends_with('.')
+        || git_ref.ends_with(".lock")
         || git_ref.contains("..")
+        || git_ref.contains("//")
+        || git_ref.contains("@{")
         || git_ref.contains(':')
         || git_ref.contains('\\')
-        || git_ref
-            .chars()
-            .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_bidi_override(c))
+        || git_ref.chars().any(|c| {
+            c == '\0'
+                || c.is_control()
+                || c.is_whitespace()
+                || is_invisible_format(c)
+                || matches!(c, '*' | '?' | '[')
+        })
     {
         return Err(format!("invalid git ref '{git_ref}'"));
     }
@@ -316,7 +342,11 @@ fn update_fence(
     fence_char: &mut char,
     fence_len: &mut usize,
 ) -> bool {
-    let trimmed = line.trim_start();
+    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 || line.as_bytes().get(leading_spaces) == Some(&b'\t') {
+        return false;
+    }
+    let trimmed = &line[leading_spaces..];
     let mut chars = trimmed.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -329,6 +359,9 @@ fn update_fence(
         return false;
     }
     if !*in_fence {
+        if first == '`' && trimmed[count..].contains('`') {
+            return false;
+        }
         *in_fence = true;
         *fence_char = first;
         *fence_len = count;
@@ -379,7 +412,14 @@ fn has_adr_change(root: &Path, base_ref: &str) -> bool {
     }
     let mut changed = Vec::new();
     let mut diff_cmd = hardened_git_cmd(root);
-    diff_cmd.args(["diff", "--name-only", base_ref, "--", "adr/"]);
+    diff_cmd.args([
+        "diff",
+        "--diff-filter=AM",
+        "--name-only",
+        base_ref,
+        "--",
+        "adr/",
+    ]);
     if let Some(out) = run_command_bounded(
         &mut diff_cmd,
         GIT_CMD_TIMEOUT,
@@ -446,5 +486,34 @@ mod tests {
             elapsed < Duration::from_secs(5),
             "bounded command timeout took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn parse_deferred_blocks_invisible_enforced_by_and_inline_backtick_fence_spoof() {
+        let doc = "```inline`code\n                   | `DEF-001` | `specs/a.md` | \u{200B}\u{E0001} | Open despite ZWSP |\n                   | `DEF-002` | `specs/b.md` | `tests/b.rs` | Closed |\n";
+        let (report, issues) = parse_deferred_md(doc);
+        assert!(issues.is_empty());
+        assert_eq!(report.total_rows, 2);
+        assert_eq!(report.open_rows, 1);
+        assert_eq!(report.open_ids, vec!["DEF-001".to_owned()]);
+    }
+
+    #[test]
+    fn validate_git_ref_rejects_reflog_globs_invisibles_and_slashes() {
+        assert!(validate_git_ref("HEAD~1").is_ok());
+        assert!(validate_git_ref("origin/main").is_ok());
+        for bad in [
+            "HEAD@{1}",
+            "refs/heads/main.lock",
+            "main//other",
+            "/main",
+            "main/",
+            "main.",
+            "feat/*",
+            "main\u{200B}",
+            "main\u{E0001}",
+        ] {
+            assert!(validate_git_ref(bad).is_err(), "expected err for {bad:?}");
+        }
     }
 }
