@@ -14,6 +14,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Sparkline, Wrap};
+use srx_editor::TextBuffer;
 use srx_icons::theme::OutputCapability;
 use srx_icons::{DefaultIconRegistry, IconRegistry};
 
@@ -119,6 +120,12 @@ pub fn render_app(frame: &mut Frame<'_>, app: &TuiApp) {
         render_hint_bar(frame, vertical[4], app);
     }
 
+    let has_open_modal = app.approval_modal.as_ref().is_some_and(|m| m.is_open())
+        || app.report_modal.is_some()
+        || app.picker.is_some()
+        || app.context_overlay.visible
+        || app.leader_hud.active
+        || app.overlay != crate::app::TuiOverlay::None;
     if let Some(modal) = app.approval_modal.as_ref().filter(|m| m.is_open()) {
         render_approval_modal(frame, area, app, modal);
     } else if let Some(report) = &app.report_modal {
@@ -132,11 +139,13 @@ pub fn render_app(frame: &mut Frame<'_>, app: &TuiApp) {
     } else if app.overlay != crate::app::TuiOverlay::None {
         render_antigravity_overlay(frame, area, app);
     }
-    render_typeahead_popup(frame, area, app);
+    if !has_open_modal {
+        render_typeahead_popup(frame, area, app);
+    }
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    text.chars().take(max_chars).collect()
+fn truncate_chars(text: &str, max_cols: usize) -> String {
+    srx_kit::text::truncate_to_display_width(text, max_cols)
 }
 
 fn push_header_segment<'a>(
@@ -151,7 +160,7 @@ fn push_header_segment<'a>(
         return false;
     }
     let sep_len = if spans.is_empty() { 0 } else { 3 };
-    let text_len = text.chars().count();
+    let text_len = srx_kit::text::display_cell_width(&text);
     let needed = sep_len + text_len;
     if *used + needed <= inner_width {
         if sep_len > 0 {
@@ -170,7 +179,7 @@ fn push_header_segment<'a>(
                 *used += sep_len;
             }
             let clipped = truncate_chars(&text, avail);
-            *used += clipped.chars().count();
+            *used += srx_kit::text::display_cell_width(&clipped);
             spans.push(Span::styled(clipped, style));
             return true;
         }
@@ -435,7 +444,7 @@ fn render_composer_box(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         " Enter: Queue | Alt+Enter: Steer | {} ",
         composer_newline_hint(app.kkp_enabled)
     );
-    let scrubbed = app.scrub_text(&app.composer.buffer);
+    let scrubbed = srx_kit::text::expand_tabs(&app.scrub_text(&app.composer.buffer), 4);
     let lines: Vec<Line<'_>> = scrubbed
         .split('\n')
         .enumerate()
@@ -447,6 +456,16 @@ fn render_composer_box(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             }
         })
         .collect();
+    let inner_w = usize::from(area.width.saturating_sub(2)).max(1);
+    let inner_h = usize::from(area.height.saturating_sub(2)).max(1);
+    let wrapped_rows: usize = lines
+        .iter()
+        .map(|l| {
+            let w = srx_kit::text::display_cell_width(&l.to_string());
+            w.max(1).div_ceil(inner_w)
+        })
+        .sum();
+    let scroll_y = u16::try_from(wrapped_rows.saturating_sub(inner_h)).unwrap_or(u16::MAX);
     let block = Block::default()
         .title(title)
         .title_bottom(Line::from(Span::styled(bottom_hint, hint_style)))
@@ -457,7 +476,13 @@ fn render_composer_box(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             app.output_cap == OutputCapability::NoColor,
         ))
         .border_style(border_style);
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll_y, 0)),
+        area,
+    );
 }
 
 fn render_minimal_layout(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
@@ -541,12 +566,8 @@ fn render_minimal_layout(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
 }
 
 fn render_mini_layout(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
-    let spacing = srx_kit::effective_tui_density(
-        app.requested_density,
-        area.width,
-        area.height,
-        app.layout_mode == LayoutMode::Mini,
-    );
+    let spacing =
+        srx_kit::effective_tui_density(app.requested_density, area.width, area.height, true);
     let clamp_notice =
         density_clamp_notice(app.requested_density, spacing, area.width, area.height);
     let clamp_h = u16::from(clamp_notice.is_some());
@@ -647,10 +668,15 @@ fn theme_header_label(app: &TuiApp) -> String {
 }
 
 fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(20), Constraint::Length(24)])
-        .split(area);
+    let (header_area, spark_area) = if app.sparkline.is_some() {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Min(20), Constraint::Length(24)])
+            .split(area);
+        (cols[0], Some(cols[1]))
+    } else {
+        (area, None)
+    };
 
     let diag = app.worker_diag.summary_badge().map(|b| app.scrub_text(&b));
     let base = format!(
@@ -676,8 +702,8 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     candidates.push("Sharbh".to_owned());
     let header_line = build_header_line(
         app,
-        usize::from(cols[0].width.saturating_sub(2)),
-        cols[0].width >= 68,
+        usize::from(header_area.width.saturating_sub(2)),
+        header_area.width >= 68,
         candidates,
         true,
     );
@@ -689,9 +715,9 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
                 app.output_cap == OutputCapability::NoColor,
             ),
         ));
-    frame.render_widget(bar, cols[0]);
+    frame.render_widget(bar, header_area);
 
-    if let Some(sp) = &app.sparkline {
+    if let (Some(sp), Some(sp_rect)) = (&app.sparkline, spark_area) {
         let spec = app.active_palette();
         let spec = &spec;
         let role = spec.ansi().role_pass;
@@ -715,7 +741,7 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             )
             .data(&sp.samples[start..])
             .style(spark_style);
-        frame.render_widget(spark, cols[1]);
+        frame.render_widget(spark, sp_rect);
     }
 }
 
@@ -757,14 +783,25 @@ fn render_sessions(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
 }
 
 fn render_chat(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
+    let inner_w = usize::from(area.width.saturating_sub(2)).max(1);
+    let inner_h = usize::from(area.height.saturating_sub(2)).max(1);
     let lines: Vec<Line<'_>> = app
         .chat_lines
         .iter()
-        .map(|s| Line::from(app.scrub_text(s)))
+        .map(|s| Line::from(srx_kit::text::expand_tabs(&app.scrub_text(s), 4)))
         .collect();
+    let wrapped_rows: usize = lines
+        .iter()
+        .map(|l| {
+            let w = srx_kit::text::display_cell_width(&l.to_string());
+            w.max(1).div_ceil(inner_w)
+        })
+        .sum();
+    let scroll_y = u16::try_from(wrapped_rows.saturating_sub(inner_h)).unwrap_or(u16::MAX);
     let widget = Paragraph::new(lines)
         .block(pane_block(TuiPane::ChatPty, app))
-        .wrap(Wrap { trim: true });
+        .wrap(Wrap { trim: true })
+        .scroll((scroll_y, 0));
     frame.render_widget(widget, area);
 }
 
@@ -995,11 +1032,20 @@ fn render_diff(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         ));
     }
 
-    let mut lines: Vec<Line<'_>> =
-        Vec::with_capacity(1 + (end - start) + usize::from(pinned_toast));
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(1 + (end - start));
     lines.push(Line::from(header_line_text));
     lines.extend(body_lines.into_iter().skip(start).take(end - start));
+    if app.ptc_trace.is_some() {
+        lines.extend(render_ptc_trace_lines(app));
+    }
     if let Some(toast) = &app.diff_review.active_toast {
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(1), Constraint::Length(1)])
+            .split(inner);
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), chunks[0]);
         let role = spec.ansi().role_warn;
         let toast_style = fg_style(
             role,
@@ -1008,16 +1054,17 @@ fn render_diff(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             app.output_cap,
         )
         .add_modifier(Modifier::BOLD);
-        lines.push(Line::from(Span::styled(
-            format!("UndoToast ({} ms): press u to restore", toast.ttl_ms),
-            toast_style,
-        )));
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("UndoToast ({} ms): press u to restore", toast.ttl_ms),
+                toast_style,
+            ))),
+            chunks[1],
+        );
+    } else {
+        let widget = Paragraph::new(lines).block(block).wrap(Wrap { trim: true });
+        frame.render_widget(widget, area);
     }
-    if app.ptc_trace.is_some() {
-        lines.extend(render_ptc_trace_lines(app));
-    }
-    let widget = Paragraph::new(lines).block(block).wrap(Wrap { trim: true });
-    frame.render_widget(widget, area);
 }
 
 fn render_mcp_app(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
@@ -1060,21 +1107,34 @@ fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let mut lines = vec![Line::from(header)];
     if !ed.is_large_file_mode() {
         let content = ed.text();
-        for (idx, line) in content
-            .lines()
-            .take(area.height.saturating_sub(3) as usize)
+        let all_lines: Vec<&str> = content.lines().collect();
+        let visible_rows = usize::from(area.height.saturating_sub(3)).max(1);
+        let cursor_line = ed
+            .session
+            .cursors
+            .selections
+            .first()
+            .and_then(|s| ed.session.buffer.char_to_byte(s.head).ok())
+            .and_then(|b| ed.session.buffer.byte_to_line(b).ok())
+            .and_then(|ln| usize::try_from(ln).ok())
+            .unwrap_or(0);
+        let scroll_top = cursor_line
+            .saturating_add(1)
+            .saturating_sub(visible_rows)
+            .min(all_lines.len().saturating_sub(visible_rows));
+        for (idx, line) in all_lines
+            .iter()
             .enumerate()
+            .skip(scroll_top)
+            .take(visible_rows)
         {
             let mark = if bookmarked.binary_search(&(idx as u32)).is_ok() {
                 "◆"
             } else {
                 " "
             };
-            lines.push(Line::from(format!(
-                "{mark}{:>4} | {}",
-                idx + 1,
-                app.scrub_text(line)
-            )));
+            let expanded = srx_kit::text::expand_tabs(&app.scrub_text(line), 4);
+            lines.push(Line::from(format!("{mark}{:>4} | {expanded}", idx + 1)));
         }
     } else {
         lines.push(Line::from("Read-only viewport pager active (> 4 MiB)."));
@@ -1149,9 +1209,13 @@ fn render_typeahead_popup(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     if area.height < 6 {
         return;
     }
+    let composer_h = composer_height_for_buffer(area.height, &app.composer.buffer, 3);
+    let composer_y = area
+        .y
+        .saturating_add(area.height.saturating_sub(composer_h + 1));
     let popup_area = Rect {
         x: area.x,
-        y: area.y.saturating_add(area.height.saturating_sub(6)),
+        y: composer_y.saturating_sub(2).max(area.y),
         width: area.width,
         height: 2,
     };
@@ -1213,10 +1277,42 @@ fn render_picker_modal(
             && let Some(slug) = it.label.strip_prefix("[■■■] ")
         {
             let swatch_style = |rgb: (u8, u8, u8)| -> Style {
-                if app.output_cap == OutputCapability::NoColor {
-                    Style::default()
-                } else {
-                    Style::default().fg(Color::Rgb(rgb.0, rgb.1, rgb.2))
+                match app.output_cap {
+                    OutputCapability::NoColor => Style::default(),
+                    OutputCapability::TrueColor => {
+                        Style::default().fg(Color::Rgb(rgb.0, rgb.1, rgb.2))
+                    }
+                    OutputCapability::Ansi256 => {
+                        let r6 = (u16::from(rgb.0) * 5 + 127) / 255;
+                        let g6 = (u16::from(rgb.1) * 5 + 127) / 255;
+                        let b6 = (u16::from(rgb.2) * 5 + 127) / 255;
+                        Style::default().fg(Color::Indexed((16 + 36 * r6 + 6 * g6 + b6) as u8))
+                    }
+                    OutputCapability::Ansi16 => {
+                        let lum = u32::from(rgb.0) * 299
+                            + u32::from(rgb.1) * 587
+                            + u32::from(rgb.2) * 114;
+                        let idx = if lum >= 180_000 {
+                            15
+                        } else if rgb.0 > rgb.1.saturating_add(40)
+                            && rgb.0 > rgb.2.saturating_add(40)
+                        {
+                            9
+                        } else if rgb.1 > rgb.0.saturating_add(40)
+                            && rgb.1 > rgb.2.saturating_add(40)
+                        {
+                            10
+                        } else if rgb.2 > rgb.0.saturating_add(40)
+                            && rgb.2 > rgb.1.saturating_add(40)
+                        {
+                            12
+                        } else if lum >= 90_000 {
+                            7
+                        } else {
+                            8
+                        };
+                        Style::default().fg(Color::Indexed(idx))
+                    }
                 }
             };
             lines.push(Line::from(vec![
@@ -1253,6 +1349,8 @@ fn render_picker_modal(
 fn render_antigravity_overlay(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let popup = if app.overlay == crate::app::TuiOverlay::Identity {
         centered_rect(72, 72, area)
+    } else if app.overlay == crate::app::TuiOverlay::Settings {
+        modal_rect_for_lines(area, 76, 16)
     } else {
         centered_rect(64, 52, area)
     };
@@ -1465,7 +1563,14 @@ fn render_approval_modal(
     app: &TuiApp,
     modal: &crate::ApprovalModal,
 ) {
-    let popup = centered_rect(64, 48, area);
+    let needed_base = 7
+        + ApprovalDecisionOption::ALL.len()
+        + usize::from(!modal.card.reversible)
+        + usize::from(modal.card.tainted)
+        + usize::from(modal.esc_hint_visible)
+        + usize::from(modal.dwell_hint_visible);
+    let popup = modal_rect_for_lines(area, 64, needed_base);
+    let compact_modal = popup.height <= 22;
     frame.render_widget(Clear, popup);
 
     let spec = app.active_palette();
@@ -1499,8 +1604,10 @@ fn render_approval_modal(
             "Impact: {} files, {} symbols",
             modal.card.impacted_file_count, modal.card.impacted_symbol_count
         )),
-        Line::from(""),
     ]);
+    if !compact_modal {
+        lines.push(Line::from(""));
+    }
 
     for (idx, opt) in ApprovalDecisionOption::ALL.iter().enumerate() {
         let marker = if idx == modal.selected_index {
@@ -1510,7 +1617,9 @@ fn render_approval_modal(
         };
         lines.push(Line::from(format!("{marker} {}", opt.label())));
     }
-    lines.push(Line::from(""));
+    if !compact_modal {
+        lines.push(Line::from(""));
+    }
     lines.push(Line::from("[Enter=Confirm  Alt+A=Minimize]"));
     if modal.esc_hint_visible {
         lines.push(Line::from(Span::styled(
@@ -1667,6 +1776,29 @@ fn render_context_overlay(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             )),
     );
     frame.render_widget(widget, popup);
+}
+
+fn modal_rect_for_lines(area: Rect, min_w_pct: u16, needed_lines: usize) -> Rect {
+    let max_h = area.height.saturating_sub(2).max(1);
+    let max_w = area.width.saturating_sub(2).max(1);
+    let base = centered_rect(min_w_pct, 48, area);
+    let wanted_h = u16::try_from(needed_lines.saturating_add(2)).unwrap_or(max_h);
+    let h = wanted_h.max(base.height).min(max_h);
+    let w = if area.width <= 90 {
+        base.width
+            .max((area.width.saturating_mul(88)) / 100)
+            .min(max_w)
+    } else {
+        base.width.min(max_w)
+    };
+    let x = area.x.saturating_add(area.width.saturating_sub(w) / 2);
+    let y = area.y.saturating_add(area.height.saturating_sub(h) / 2);
+    Rect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {

@@ -408,22 +408,37 @@ impl TuiEditorState {
         let trimmed = query.trim();
         let parsed = self.parse_goto_anything(trimmed, |_| false);
         if let Some(line_1based) = parsed.line {
-            let target_line = line_1based.saturating_sub(1);
-            let byte = self
-                .session
-                .buffer
-                .line_byte_range(u64::from(target_line))
-                .map(|r| r.start)
-                .unwrap_or(ByteOffset(0));
-            let col_chars = parsed.col.unwrap_or(1).saturating_sub(1);
+            let line_count = self.session.buffer.len_lines().max(1);
+            let target_line =
+                u64::from(line_1based.saturating_sub(1)).min(line_count.saturating_sub(1));
+            let range = self.session.buffer.line_byte_range(target_line);
+            let byte = range.as_ref().map_or(ByteOffset(0), |r| r.start);
+            let line_end_byte = range
+                .as_ref()
+                .map_or(self.session.buffer.len_bytes(), |r| r.end);
             let base_char = self
                 .session
                 .buffer
                 .byte_to_char(byte)
                 .unwrap_or(CharOffset(0));
-            self.session.cursors = MultiCursorState::new(CursorSelection::caret(CharOffset(
-                base_char.0.saturating_add(u64::from(col_chars)),
-            )));
+            let mut line_end_char = self
+                .session
+                .buffer
+                .byte_to_char(line_end_byte)
+                .unwrap_or_else(|_| self.session.buffer.len_chars());
+            if target_line + 1 < line_count && line_end_char.0 > base_char.0 {
+                line_end_char = CharOffset(line_end_char.0.saturating_sub(1));
+            }
+            let max_char = self.session.buffer.len_chars();
+            let col_chars = parsed.col.unwrap_or(1).saturating_sub(1);
+            let clamped = CharOffset(
+                base_char
+                    .0
+                    .saturating_add(u64::from(col_chars))
+                    .min(line_end_char.0)
+                    .min(max_char.0),
+            );
+            self.session.cursors = MultiCursorState::new(CursorSelection::caret(clamped));
             let msg = format!("Goto line {line_1based}");
             self.status_message = msg.clone();
             return Ok(msg);
@@ -513,6 +528,15 @@ impl TuiEditorState {
                 .session
                 .apply_edits("regex-replace-all", edits, after, ts, false)
                 .map_err(|e| FindError::InvalidRegex(e.to_string()))?;
+            let max_char = self.session.buffer.len_chars();
+            for sel in &mut self.session.cursors.selections {
+                if sel.anchor > max_char {
+                    sel.anchor = max_char;
+                }
+                if sel.head > max_char {
+                    sel.head = max_char;
+                }
+            }
             self.dirty = true;
         }
         Ok(count)

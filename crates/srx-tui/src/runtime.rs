@@ -507,19 +507,23 @@ pub fn handle_key_event(
                 return TuiLoopAction::Continue;
             }
             KeyCode::Char('j') | KeyCode::Down => {
-                app.diff_scroll_offset = app.diff_scroll_offset.saturating_add(1);
+                let total = app.diff_total_rows();
+                app.scroll_diff(1, total, 1);
                 return TuiLoopAction::Continue;
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                app.diff_scroll_offset = app.diff_scroll_offset.saturating_sub(1);
+                let total = app.diff_total_rows();
+                app.scroll_diff(-1, total, 1);
                 return TuiLoopAction::Continue;
             }
             KeyCode::PageDown => {
-                app.diff_scroll_offset = app.diff_scroll_offset.saturating_add(12);
+                let total = app.diff_total_rows();
+                app.scroll_diff(12, total, 1);
                 return TuiLoopAction::Continue;
             }
             KeyCode::PageUp => {
-                app.diff_scroll_offset = app.diff_scroll_offset.saturating_sub(12);
+                let total = app.diff_total_rows();
+                app.scroll_diff(-12, total, 1);
                 return TuiLoopAction::Continue;
             }
             KeyCode::Char('g') | KeyCode::Home => {
@@ -527,7 +531,7 @@ pub fn handle_key_event(
                 return TuiLoopAction::Continue;
             }
             KeyCode::Char('G') | KeyCode::End => {
-                app.diff_scroll_offset = usize::MAX;
+                app.diff_scroll_offset = app.diff_total_rows().saturating_sub(1);
                 return TuiLoopAction::Continue;
             }
             _ => {}

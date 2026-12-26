@@ -1621,6 +1621,7 @@ impl TuiApp {
         output_cap: OutputCapability,
         icon_mode: IconMode,
     ) -> Self {
+        self.theme_ref = srx_icons::community::ThemeRef::Builtin(resolved.selection.id);
         self.theme = resolved;
         self.output_cap = output_cap;
         self.icon_mode = icon_mode;
@@ -1680,6 +1681,29 @@ impl TuiApp {
     #[must_use]
     pub fn active_palette(&self) -> srx_icons::community::ThemePalette {
         srx_icons::community::palette_for(self.theme_ref, self.theme.selection.cvd_safe)
+    }
+
+    /// Returns the total rendered diff line count matching `render_diff`.
+    #[must_use]
+    pub fn diff_total_rows(&self) -> usize {
+        let sections = self.diff_review.prioritized_sections();
+        if sections.is_empty() {
+            return 1;
+        }
+        let mut count = usize::from(self.diff_truncated);
+        for section in &sections {
+            let show_header = sections.len() > 1 || section.risk != srx_kit::DiffHunkRisk::Normal;
+            if show_header {
+                count = count.saturating_add(1);
+            }
+            if section.risk == srx_kit::DiffHunkRisk::Boilerplate
+                && !self.diff_review.show_boilerplate_hunks
+            {
+                continue;
+            }
+            count = count.saturating_add(section.lines.len());
+        }
+        count
     }
 
     /// Scrolls the diff pane viewport by `delta`, clamping safely within `[0, max_scroll]`.

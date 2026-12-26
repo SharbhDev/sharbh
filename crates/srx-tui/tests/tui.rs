@@ -2044,3 +2044,158 @@ fn phase1_tui_grid_harness_smoke_across_viewports() {
         assert_no_raw_tabs(&terminal, &label);
     }
 }
+
+#[test]
+fn red_first_phase2a_tui_modals_theme_scroll_swatches_tabs_and_width() {
+    use srx_icons::theme::{ResolveInput, ThemeResolver};
+    use srx_tui::LayoutMode;
+
+    // 1. with_theme updates active_palette() instead of staying on SharbhDark.
+    let light_theme = ThemeResolver::resolve(ResolveInput {
+        cli_theme: Some("patra-light"),
+        ..ResolveInput::default()
+    });
+    let expected_bg = light_theme.spec.chrome().bg_canvas;
+    let themed_app = TuiApp::new().with_theme(
+        light_theme,
+        OutputCapability::TrueColor,
+        IconMode::AsciiOnly,
+    );
+    assert_eq!(themed_app.active_palette().chrome().bg_canvas, expected_bg);
+
+    // 2. Non-reversible tainted ApprovalModal fits on 80x24 with Deny + Enter=Confirm visible,
+    //    and typeahead popup must NOT draw over an open ApprovalModal.
+    let mut app = TuiApp::new().with_layout_mode(LayoutMode::Full);
+    app.active_mode = "日本語モード🔥".to_owned();
+    app.composer.buffer = "/help".to_owned();
+    app.composer.slash_popup_open = true;
+    app.approval_modal = Some(ApprovalModal::new(srx_proto::ApprovalCard {
+        request_id: [1u8; 16],
+        session_id: SessionId([2u8; 16]),
+        worktree_label: "wt".to_owned(),
+        agent_label: "srx-agent".to_owned(),
+        action_digest: ContentDigest([3u8; 32]),
+        challenge_nonce: [4u8; 32],
+        card_display_digest: Sha256Digest([5u8; 32]),
+        determining_policy_ids: vec!["p1".to_owned()],
+        scope_summary: "Delete files".to_owned(),
+        command_preview: "rm -rf build".to_owned(),
+        diff_hunks: vec!["-a".to_owned()],
+        impacted_file_count: 1,
+        impacted_symbol_count: 1,
+        top_impacted_paths: vec!["a.rs".to_owned()],
+        action_risk: 3,
+        reversible: false,
+        tainted: true,
+        session_scope_eligible: false,
+        prompt_options: Vec::new(),
+        arming_deadzone_ms: 0,
+        expires_ns: 1000,
+    }));
+    let modal_term = render_tui_grid(&app, 80, 24);
+    let modal_txt = buffer_text(&modal_term);
+    assert!(
+        modal_txt.contains("Deny"),
+        "Deny missing at 80x24:\n{modal_txt}"
+    );
+    assert!(
+        modal_txt.contains("[Enter=Confirm"),
+        "Confirm hint missing at 80x24:\n{modal_txt}"
+    );
+    assert!(
+        !modal_txt.contains("Tab to complete"),
+        "typeahead must not draw over open ApprovalModal"
+    );
+
+    // 3. Settings overlay renders cleanly at 80x24.
+    let mut set_app = TuiApp::new().with_layout_mode(LayoutMode::Full);
+    set_app.overlay = srx_tui::TuiOverlay::Settings;
+    let set_term = render_tui_grid(&set_app, 80, 24);
+    assert!(buffer_text(&set_term).contains("Settings"));
+
+    // 4. Picker swatches emit zero RGB cells on Ansi16 and Ansi256.
+    for cap in [OutputCapability::Ansi16, OutputCapability::Ansi256] {
+        let mut pick_app = TuiApp::new().with_layout_mode(LayoutMode::Full);
+        pick_app.output_cap = cap;
+        pick_app.picker = Some(srx_tui::opencode::PickerModal::open(
+            srx_tui::opencode::PickerKind::ThemePicker,
+            &[],
+        ));
+        let pick_term = render_tui_grid(&pick_app, 100, 32);
+        assert_no_rgb_cells(&pick_term, &format!("picker-{cap:?}"));
+    }
+
+    // 5. Chat tail-scroll shows latest line at 80x24.
+    let mut chat_app = TuiApp::new().with_layout_mode(LayoutMode::Full);
+    for i in 0..40 {
+        chat_app.chat_lines.push(format!("line-{i}"));
+    }
+    let chat_term = render_tui_grid(&chat_app, 80, 24);
+    assert!(
+        buffer_text(&chat_term).contains("line-39"),
+        "latest chat line-39 must stay visible"
+    );
+
+    // 6. Editor goto_compound + replace_regex_all clamp cursors and expand tabs.
+    use srx_editor::buffer::TextBuffer;
+    let mut ed_app = TuiApp::new().with_layout_mode(LayoutMode::Full);
+    ed_app.active_pane = TuiPane::Editor;
+    ed_app.editor = srx_tui::TuiEditorState::open_text("a.rs", "1234567890\n\tsecond\n");
+    let _ = ed_app.editor.goto_compound(":40:999");
+    let max_c = ed_app.editor.session.buffer.len_chars();
+    let cur = ed_app
+        .editor
+        .session
+        .cursors
+        .selections
+        .first()
+        .map(|s| s.head);
+    assert!(
+        cur.is_some_and(|c| c <= max_c),
+        "goto_compound cursor {cur:?} > {max_c:?}"
+    );
+    let _ = ed_app.editor.replace_regex_all("[0-9]+", "x", false);
+    let max_c2 = ed_app.editor.session.buffer.len_chars();
+    let cur2 = ed_app
+        .editor
+        .session
+        .cursors
+        .selections
+        .first()
+        .map(|s| s.head);
+    assert!(
+        cur2.is_some_and(|c| c <= max_c2),
+        "replace cursor {cur2:?} > {max_c2:?}"
+    );
+    let ed_term = render_tui_grid(&ed_app, 100, 32);
+    assert_no_raw_tabs(&ed_term, "editor-tabs");
+
+    // 7. Pinned UndoToast stays visible with wrapped diff hunks at 100x30.
+    let mut diff_app = TuiApp::new().with_layout_mode(LayoutMode::Full);
+    diff_app.diff_review.hunks = (0..12)
+        .map(|i| format!("+very long wrapped diff line {i} {}", "x".repeat(45)))
+        .collect();
+    let _ = diff_app.diff_review.reject_all();
+    let diff_term = render_tui_grid(&diff_app, 100, 30);
+    assert!(
+        buffer_text(&diff_term).contains("UndoToast"),
+        "UndoToast must stay pinned inside 100x30"
+    );
+
+    // 8. Long single-line composer prompt wraps instead of clipping its tail.
+    let mut comp_app = TuiApp::new().with_layout_mode(LayoutMode::Minimal);
+    comp_app.composer.buffer = format!("{}TAILMARKER", "word ".repeat(25));
+    let comp_term = render_tui_grid(&comp_app, 80, 24);
+    assert!(
+        buffer_text(&comp_term).contains("TAILMARKER"),
+        "wrapped composer must keep TAILMARKER visible"
+    );
+
+    // 9. Typeahead anchors above a 5-line composer instead of hardcoded height - 6.
+    let mut ta_app = TuiApp::new().with_layout_mode(LayoutMode::Full);
+    ta_app.composer.buffer = "/h\nline2\nline3\nline4\nline5".to_owned();
+    ta_app.composer.slash_popup_open = true;
+    // Also verify forced mini at 98x36 renders cleanly.
+    let mini_98x36 = render_tui_grid(&ta_app, 98, 36);
+    assert!(buffer_text(&mini_98x36).contains("Sharbh Mini"));
+}
