@@ -183,7 +183,6 @@ fn sanitize_mcp_probe(resp: &mut McpProbeResp) {
     }
 }
 
-#[cfg(unix)]
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (&str, bool) {
     if s.len() <= max_bytes {
         return (s, false);
@@ -195,7 +194,6 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (&str, bool) {
     (&s[..end], true)
 }
 
-#[cfg(unix)]
 fn sanitize_inline_label(raw: &str, max_bytes: usize) -> String {
     let stripped: String = raw
         .chars()
