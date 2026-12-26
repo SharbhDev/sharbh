@@ -168,6 +168,70 @@ fn is_security_sensitive_setting(key: &str) -> bool {
 /// Return tuple for [`import_sublime_project_jsonc`].
 pub type ImportedSublimeProject = (Vec<String>, BTreeMap<String, Value>, ImportReport);
 
+fn is_sensitive_external_path(path_str: &str) -> bool {
+    let lower = path_str.to_ascii_lowercase();
+    let trimmed = lower.trim_start_matches('/');
+    if trimmed == "etc/shadow"
+        || trimmed.starts_with("etc/shadow/")
+        || trimmed == "etc/passwd"
+        || trimmed.starts_with("etc/passwd/")
+    {
+        return true;
+    }
+    let segs: Vec<&str> = lower
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    for seg in &segs {
+        if matches!(
+            *seg,
+            ".git"
+                | ".ssh"
+                | ".gnupg"
+                | ".aws"
+                | ".kube"
+                | ".srx"
+                | ".env"
+                | ".netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | "id_rsa"
+                | "id_ed25519"
+                | "id_ecdsa"
+                | "id_dsa"
+        ) || seg.starts_with(".env.")
+            || seg.ends_with(".pem")
+            || seg.ends_with(".key")
+            || seg.ends_with(".p12")
+            || seg.ends_with(".pfx")
+            || seg.ends_with(".kdbx")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_valid_sublime_setting(key: &str, v: &Value) -> bool {
+    match key {
+        "tab_size" => v.as_u64().is_some_and(|n| (1..=16).contains(&n)),
+        "font_size" => v
+            .as_f64()
+            .is_some_and(|f| f.is_finite() && (6.0..=96.0).contains(&f)),
+        "translate_tabs_to_spaces"
+        | "draw_minimap_border"
+        | "trim_trailing_white_space_on_save" => v.is_boolean(),
+        "word_wrap" => v.is_boolean() || v.as_str() == Some("auto"),
+        "rulers" => v.as_array().is_some_and(|arr| {
+            arr.len() <= 32
+                && arr
+                    .iter()
+                    .all(|item| item.as_u64().is_some_and(|n| (1..=500).contains(&n)))
+        }),
+        _ => false,
+    }
+}
+
 /// Passively imports safe folders and editor preferences from `.sublime-project` JSONC.
 ///
 /// Ignores `build_systems`. Rejects sensitive/protected paths and requires `allow_external_roots`
@@ -197,6 +261,16 @@ pub fn import_sublime_project_jsonc(
             let Some(path_str) = item.get("path").and_then(Value::as_str) else {
                 continue;
             };
+            if path_str.trim().is_empty()
+                || path_str.trim() != path_str
+                || path_str.contains('\0')
+                || path_str.contains('\\')
+                || path_str.contains(':')
+                || path_str.chars().any(is_forbidden_control_or_bidi)
+            {
+                report.rejected_paths.push(path_str.to_owned());
+                continue;
+            }
             let is_external = path_str.contains("..")
                 || (Path::new(path_str).is_absolute()
                     && !Path::new(path_str).starts_with(root_norm));
@@ -211,9 +285,7 @@ pub fn import_sublime_project_jsonc(
                 report.rejected_paths.push(path_str.to_owned());
                 continue;
             }
-            // Also guard absolute/external paths by basename/segments when allowed.
-            let lower = path_str.to_ascii_lowercase();
-            if lower.contains("/.ssh") || lower.ends_with("/.env") || lower.contains("/.git") {
+            if is_sensitive_external_path(path_str) {
                 report.rejected_paths.push(path_str.to_owned());
                 continue;
             }
@@ -224,25 +296,12 @@ pub fn import_sublime_project_jsonc(
 
     if let Some(map) = obj.get("settings").and_then(Value::as_object) {
         for (k, v) in map.iter().take(MAX_SUBLIME_ENTRIES) {
-            if is_security_sensitive_setting(k) {
+            if is_security_sensitive_setting(k) || !is_valid_sublime_setting(k, v) {
                 report.skipped_commands.push(format!("setting:{k}"));
                 continue;
             }
-            match k.as_str() {
-                "tab_size"
-                | "translate_tabs_to_spaces"
-                | "word_wrap"
-                | "rulers"
-                | "font_size"
-                | "draw_minimap_border"
-                | "trim_trailing_white_space_on_save" => {
-                    settings.insert(k.clone(), v.clone());
-                    report.imported_count = report.imported_count.saturating_add(1);
-                }
-                _ => {
-                    report.skipped_commands.push(format!("setting:{k}"));
-                }
-            }
+            settings.insert(k.clone(), v.clone());
+            report.imported_count = report.imported_count.saturating_add(1);
         }
     }
 
@@ -272,6 +331,9 @@ pub fn import_sublime_macro_jsonc(
                 .get("args")
                 .and_then(|a| a.get("characters"))
                 .and_then(Value::as_str)
+                .filter(|s| {
+                    s.len() <= MAX_SUBLIME_SNIPPET_CONTENT_BYTES && !contains_forbidden_body_char(s)
+                })
                 .map(|s| EditorMacroOp::InsertText { text: s.to_owned() }),
             "find_under_expand" => Some(EditorMacroOp::AddNextMatch),
             "find_under_expand_skip" => Some(EditorMacroOp::SkipNextMatch),
@@ -292,7 +354,7 @@ pub fn import_sublime_macro_jsonc(
 
     Ok((
         DeclarativeMacro {
-            name: name.to_owned(),
+            name: sanitize_metadata_line(name, 128),
             steps,
         },
         report,
@@ -349,8 +411,26 @@ fn is_forbidden_control_or_bidi(ch: char) -> bool {
     ch.is_control()
         || matches!(
             ch,
-            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
         )
+}
+
+fn contains_forbidden_body_char(s: &str) -> bool {
+    s.chars()
+        .any(|ch| !matches!(ch, '\n' | '\r' | '\t') && is_forbidden_control_or_bidi(ch))
 }
 
 fn sanitize_metadata_line(raw: &str, max_len: usize) -> String {
@@ -397,26 +477,68 @@ fn decode_xml_basic_entities(raw: &str) -> Result<String, SublimeImportError> {
     Ok(out)
 }
 
+fn find_outside_cdata(haystack: &str, needle: &str) -> Option<usize> {
+    let mut pos = 0usize;
+    while pos < haystack.len() {
+        let rest = &haystack[pos..];
+        let next_cdata = rest.find("<![CDATA[");
+        let next_needle = rest.find(needle);
+        match (next_cdata, next_needle) {
+            (Some(c), Some(n)) if n < c => return Some(pos + n),
+            (None, Some(n)) => return Some(pos + n),
+            (Some(c), _) => {
+                let after = pos + c + "<![CDATA[".len();
+                let end = haystack[after..].find("]]>")?;
+                pos = after + end + 3;
+            }
+            (None, None) => return None,
+        }
+    }
+    None
+}
+
+fn count_tags_outside_cdata(haystack: &str) -> usize {
+    let mut pos = 0usize;
+    let mut count = 0usize;
+    while pos < haystack.len() {
+        let rest = &haystack[pos..];
+        if let Some(c) = rest.find("<![CDATA[") {
+            count += rest[..c].matches('<').count();
+            let after = pos + c + "<![CDATA[".len();
+            if let Some(end) = haystack[after..].find("]]>") {
+                pos = after + end + 3;
+            } else {
+                return count + haystack[after..].matches('<').count();
+            }
+        } else {
+            count += rest.matches('<').count();
+            break;
+        }
+    }
+    count
+}
+
 fn extract_xml_tag_body<'a>(
     xml: &'a str,
     tag: &str,
 ) -> Result<Option<&'a str>, SublimeImportError> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
-    let Some(start) = xml.find(&open) else {
+    let Some(start) = find_outside_cdata(xml, &open) else {
         return Ok(None);
     };
     let after_open = &xml[start + open.len()..];
-    if after_open.contains(&open) {
-        return Err(SublimeImportError::Parse(format!(
-            "duplicate <{tag}> element"
-        )));
-    }
-    let Some(end) = after_open.find(&close) else {
+    let Some(end) = find_outside_cdata(after_open, &close) else {
         return Err(SublimeImportError::Parse(format!(
             "unclosed <{tag}> element"
         )));
     };
+    let trailing = &after_open[end + close.len()..];
+    if find_outside_cdata(trailing, &open).is_some() {
+        return Err(SublimeImportError::Parse(format!(
+            "duplicate <{tag}> element"
+        )));
+    }
     Ok(Some(&after_open[..end]))
 }
 
@@ -447,7 +569,59 @@ fn decode_snippet_content(raw_body: &str) -> Result<String, SublimeImportError> 
             limit: MAX_SUBLIME_SNIPPET_CONTENT_BYTES,
         });
     }
+    if contains_forbidden_body_char(&inner) {
+        return Err(SublimeImportError::Parse(
+            "snippet <content> contains forbidden control, BiDi, or invisible characters"
+                .to_owned(),
+        ));
+    }
     Ok(inner)
+}
+
+fn validate_xml_processing_instructions(raw: &str) -> Result<(), SublimeImportError> {
+    let mut pos = 0usize;
+    let mut seen_decl = false;
+    while pos < raw.len() {
+        let rest = &raw[pos..];
+        let next_cdata = rest.find("<![CDATA[");
+        let next_pi = rest.find("<?");
+        match (next_cdata, next_pi) {
+            (Some(c), Some(p)) if c < p => {
+                let after = pos + c + "<![CDATA[".len();
+                let end = raw[after..].find("]]>").ok_or_else(|| {
+                    SublimeImportError::Parse("unterminated CDATA section".to_owned())
+                })?;
+                pos = after + end + 3;
+            }
+            (_, Some(p)) => {
+                let abs = pos + p;
+                let before = raw[..abs].trim();
+                let after = &raw[abs..];
+                let is_xml_decl = after.len() >= 6
+                    && after[..5].eq_ignore_ascii_case("<?xml")
+                    && after.as_bytes()[5].is_ascii_whitespace();
+                if seen_decl || !before.is_empty() || !is_xml_decl {
+                    return Err(SublimeImportError::Parse(
+                        "forbidden XML processing instruction".to_owned(),
+                    ));
+                }
+                let close = after.find("?>").ok_or_else(|| {
+                    SublimeImportError::Parse("unterminated XML declaration".to_owned())
+                })?;
+                seen_decl = true;
+                pos = abs + close + 2;
+            }
+            (Some(c), None) => {
+                let after = pos + c + "<![CDATA[".len();
+                let end = raw[after..].find("]]>").ok_or_else(|| {
+                    SublimeImportError::Parse("unterminated CDATA section".to_owned())
+                })?;
+                pos = after + end + 3;
+            }
+            (None, None) => break,
+        }
+    }
+    Ok(())
 }
 
 /// Passively imports a `.sublime-snippet` XML document without DTD, XXE, or entity expansion.
@@ -460,20 +634,28 @@ pub fn import_sublime_snippet_xml(
         });
     }
     let upper = raw.to_ascii_uppercase();
-    for forbidden in ["<!DOCTYPE", "<!ENTITY", "<?XML-STYLESHEET", "<!ELEMENT"] {
+    for forbidden in [
+        "<!DOCTYPE",
+        "<!ENTITY",
+        "<?XML-STYLESHEET",
+        "<!ELEMENT",
+        "<!ATTLIST",
+        "<!NOTATION",
+    ] {
         if upper.contains(forbidden) {
             return Err(SublimeImportError::Parse(format!(
                 "forbidden XML construct `{forbidden}`"
             )));
         }
     }
+    validate_xml_processing_instructions(raw)?;
     let Some(snippet_body) = extract_xml_tag_body(raw, "snippet")? else {
         return Err(SublimeImportError::Parse(
             "missing <snippet> root element".to_owned(),
         ));
     };
-    // Reject unexpected excessive tag nesting inside <snippet>.
-    let max_depth = snippet_body.matches('<').count();
+    // Reject unexpected excessive tag nesting outside CDATA sections inside <snippet>.
+    let max_depth = count_tags_outside_cdata(snippet_body);
     if max_depth > MAX_SUBLIME_JSON_DEPTH * 2 {
         return Err(SublimeImportError::DepthExceeded {
             limit: MAX_SUBLIME_JSON_DEPTH,
@@ -601,8 +783,13 @@ pub fn import_sublime_color_scheme_jsonc(
                 report.skipped_commands.push(format!("variable:{k}"));
                 continue;
             };
+            let clean_k = sanitize_metadata_line(k, 64);
+            if clean_k.is_empty() {
+                report.skipped_commands.push(format!("variable:{k}"));
+                continue;
+            }
             if let Some(hex) = normalize_hex_color(val_str) {
-                variables.insert(sanitize_metadata_line(k, 64), hex);
+                variables.insert(clean_k, hex);
             } else {
                 report.skipped_commands.push(format!("variable:{k}"));
             }
@@ -616,8 +803,13 @@ pub fn import_sublime_color_scheme_jsonc(
                 report.skipped_commands.push(format!("global:{k}"));
                 continue;
             };
+            let clean_k = sanitize_metadata_line(k, 64);
+            if clean_k.is_empty() {
+                report.skipped_commands.push(format!("global:{k}"));
+                continue;
+            }
             if let Some(hex) = resolve_scheme_color(val_str, &variables) {
-                globals.insert(sanitize_metadata_line(k, 64), hex);
+                globals.insert(clean_k, hex);
                 report.imported_count = report.imported_count.saturating_add(1);
             } else {
                 report.skipped_commands.push(format!("global:{k}"));
@@ -719,6 +911,60 @@ pub fn import_sublime_color_scheme_jsonc(
     ))
 }
 
+fn format_toml_basic_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\u{0008}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{000C}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => {
+                let code = c as u32;
+                if code <= 0xFFFF {
+                    out.push_str(&format!("\\u{code:04X}"));
+                } else {
+                    out.push_str(&format!("\\U{code:08X}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn format_toml_json_value(v: &Value) -> Option<String> {
+    match v {
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Some(i.to_string())
+            } else if let Some(u) = n.as_u64() {
+                Some(u.to_string())
+            } else {
+                n.as_f64().filter(|f| f.is_finite()).map(|f| format!("{f}"))
+            }
+        }
+        Value::String(s) => Some(format_toml_basic_string(s)),
+        Value::Array(items) => {
+            let mut rendered = Vec::with_capacity(items.len());
+            for item in items {
+                if matches!(item, Value::Array(_) | Value::Object(_) | Value::Null) {
+                    return None;
+                }
+                rendered.push(format_toml_json_value(item)?);
+            }
+            Some(format!("[{}]", rendered.join(", ")))
+        }
+        Value::Null | Value::Object(_) => None,
+    }
+}
+
 /// Renders imported keybindings and preferences as `<config_dir>/sublime.toml`.
 pub fn render_imported_sublime_toml(
     rules: &[KeybindingRule],
@@ -728,12 +974,15 @@ pub fn render_imported_sublime_toml(
         "# Generated by passive Sublime importer (loaded below UserGlobal).\n\n[settings]\n",
     );
     for (k, v) in settings {
-        out.push_str(&format!("{k} = {v}\n"));
+        if let Some(rendered) = format_toml_json_value(v) {
+            out.push_str(&format!("{} = {rendered}\n", format_toml_basic_string(k)));
+        }
     }
     for rule in rules {
         out.push_str(&format!(
-            "\n[[keybindings]]\nchord = {:?}\ncommand = {:?}\n",
-            rule.chord, rule.command_id
+            "\n[[keybindings]]\nchord = {}\ncommand = {}\n",
+            format_toml_basic_string(&rule.chord),
+            format_toml_basic_string(&rule.command_id)
         ));
     }
     out
@@ -749,20 +998,24 @@ pub fn render_imported_sublime_bundle_toml(
     let mut out = render_imported_sublime_toml(rules, settings);
     for snip in snippets {
         out.push_str(&format!(
-            "\n[[snippets]]\ntab_trigger = {:?}\ncontent = {:?}\n",
-            snip.tab_trigger, snip.content
+            "\n[[snippets]]\ntab_trigger = {}\ncontent = {}\n",
+            format_toml_basic_string(&snip.tab_trigger),
+            format_toml_basic_string(&snip.content)
         ));
         if let Some(scope) = &snip.scope {
-            out.push_str(&format!("scope = {scope:?}\n"));
+            out.push_str(&format!("scope = {}\n", format_toml_basic_string(scope)));
         }
         if let Some(desc) = &snip.description {
-            out.push_str(&format!("description = {desc:?}\n"));
+            out.push_str(&format!(
+                "description = {}\n",
+                format_toml_basic_string(desc)
+            ));
         }
     }
     for scheme in schemes {
         out.push_str(&format!(
-            "\n[[color_schemes]]\nname = {:?}\nglobals_count = {}\nrules_count = {}\n",
-            scheme.name,
+            "\n[[color_schemes]]\nname = {}\nglobals_count = {}\nrules_count = {}\n",
+            format_toml_basic_string(&scheme.name),
             scheme.globals.len(),
             scheme.rules.len()
         ));
@@ -772,7 +1025,11 @@ pub fn render_imported_sublime_bundle_toml(
         if !scheme.globals.is_empty() {
             out.push_str("[color_schemes.globals]\n");
             for (k, v) in &scheme.globals {
-                out.push_str(&format!("{k:?} = {v:?}\n"));
+                out.push_str(&format!(
+                    "{} = {}\n",
+                    format_toml_basic_string(k),
+                    format_toml_basic_string(v)
+                ));
             }
         }
     }
@@ -952,6 +1209,87 @@ mod tests {
         assert!(
             toml.parse::<toml_edit::DocumentMut>().is_ok(),
             "rendered bundle TOML must parse cleanly:\n{toml}"
+        );
+    }
+
+    #[test]
+    fn batch_ax_hardens_cdata_toml_escaping_external_paths_and_scheme_keys() {
+        // CDATA with >40 `<` chars (generics) and a literal `<tabTrigger>fake</tabTrigger>`.
+        let generics = "Vec<Option<Result<T, E>>> ".repeat(12);
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><snippet><content><![CDATA[let x: {generics}; // <tabTrigger>fake</tabTrigger> 'a' \ café]]></content><tabTrigger>real</tabTrigger></snippet>"#
+        );
+        let (snip, _) = import_sublime_snippet_xml(&xml)
+            .unwrap_or_else(|e| panic!("CDATA generics snippet must import: {e}"));
+        assert_eq!(snip.tab_trigger, "real");
+        let toml = render_imported_sublime_bundle_toml(&[], &BTreeMap::new(), &[snip], &[]);
+        assert!(
+            toml.parse::<toml_edit::DocumentMut>().is_ok(),
+            "TOML with single quotes, backslashes, and Unicode must parse:\n{toml}"
+        );
+
+        // Reject BiDi, Unicode tag, and non-xml PIs inside snippet XML.
+        for bad in [
+            "<snippet><content><![CDATA[ok\u{202E}bad]]></content><tabTrigger>x</tabTrigger></snippet>",
+            "<snippet><content><![CDATA[ok\u{E0041}bad]]></content><tabTrigger>x</tabTrigger></snippet>",
+            "<?php echo 1; ?><snippet><content>ok</content><tabTrigger>x</tabTrigger></snippet>",
+            "<!ATTLIST snippet id ID #IMPLIED><snippet><content>ok</content><tabTrigger>x</tabTrigger></snippet>",
+        ] {
+            assert!(
+                import_sublime_snippet_xml(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+
+        // External paths with allow_external_roots=true still block sensitive segments and backslashes.
+        let proj = r#"{
+            "folders": [
+                { "path": "/home/u/.env.local" },
+                { "path": "../.aws/credentials" },
+                { "path": "foo\\.env" },
+                { "path": "/opt/safe-lib" }
+            ],
+            "settings": {
+                "tab_size": null,
+                "font_size": 999,
+                "word_wrap": "auto",
+                "rulers": [80, 100]
+            }
+        }"#;
+        let (folders, settings, report) = import_sublime_project_jsonc(proj, "/ws/app", true)
+            .unwrap_or_else(|e| panic!("project import: {e}"));
+        assert_eq!(folders, vec!["/opt/safe-lib"]);
+        assert_eq!(report.rejected_paths.len(), 3);
+        assert!(!settings.contains_key("tab_size"));
+        assert!(!settings.contains_key("font_size"));
+        assert!(settings.contains_key("word_wrap"));
+        assert!(settings.contains_key("rulers"));
+        let settings_toml = render_imported_sublime_toml(&[], &settings);
+        assert!(
+            settings_toml.parse::<toml_edit::DocumentMut>().is_ok(),
+            "rendered settings TOML must parse:\n{settings_toml}"
+        );
+
+        // Empty / BiDi-only color-scheme keys are skipped.
+        let scheme_raw = r##"{
+            "name": "Keys",
+            "variables": { "\u202e": "#ffffff" },
+            "globals": { "\u200b": "#000000", "background": "#101018" }
+        }"##;
+        let (scheme, srep) = import_sublime_color_scheme_jsonc(scheme_raw)
+            .unwrap_or_else(|e| panic!("scheme import: {e}"));
+        assert!(!scheme.variables.contains_key(""));
+        assert!(!scheme.globals.contains_key(""));
+        assert_eq!(scheme.globals.len(), 1);
+        assert!(
+            srep.skipped_commands
+                .iter()
+                .any(|s| s.starts_with("variable:"))
+        );
+        assert!(
+            srep.skipped_commands
+                .iter()
+                .any(|s| s.starts_with("global:"))
         );
     }
 }
