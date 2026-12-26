@@ -19,6 +19,21 @@ use std::path::{Component, Path};
 
 /// Maximum attachment byte size accepted by desktop `/attach` (`10 MiB`).
 const MAX_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
+/// Maximum number of attachments queued in one chat composer draft.
+const MAX_CHAT_ATTACHMENTS: usize = 16;
+
+fn is_bidi_or_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
 /// Cycling list of model identifiers shown in the desktop chat header.
 const MODEL_CYCLE: &[&str] = &[
     "local-default",
@@ -828,7 +843,12 @@ impl AntigravityDeskState {
         rel_path: &str,
     ) -> Result<MediaAttachment, String> {
         let clean = rel_path.trim();
-        if clean.is_empty() || clean.len() > 256 || clean.chars().any(char::is_control) {
+        if clean.is_empty()
+            || clean.len() > 256
+            || clean
+                .chars()
+                .any(|c| c.is_control() || is_bidi_or_invisible(c))
+        {
             return Err("Attachment path must be 1..=256 printable bytes.".to_owned());
         }
         let rel = Path::new(clean);
@@ -842,29 +862,20 @@ impl AntigravityDeskState {
         {
             return Err("Attachment path must stay inside the workspace.".to_owned());
         }
-        let mut cursor = workspace_root.to_path_buf();
-        for comp in rel.components() {
-            let Component::Normal(seg) = comp else {
-                return Err("Invalid attachment path component.".to_owned());
-            };
-            cursor.push(seg);
-            let meta = std::fs::symlink_metadata(&cursor)
-                .map_err(|e| format!("Attachment not accessible: {e}"))?;
-            if meta.file_type().is_symlink() {
-                return Err("Symlink attachments are blocked.".to_owned());
-            }
-        }
-        let meta = std::fs::symlink_metadata(&cursor)
-            .map_err(|e| format!("Attachment metadata failed: {e}"))?;
-        if !meta.is_file() {
-            return Err("Attachment must be a regular file.".to_owned());
-        }
-        if meta.len() > MAX_ATTACHMENT_BYTES {
+        let confined = srx_sys::ConfinedDir::open(workspace_root)
+            .map_err(|e| format!("Workspace root not accessible: {e}"))?;
+        let bytes = srx_sys::OsFs::read_capped_under(
+            &srx_sys::NativeFs,
+            &confined,
+            clean,
+            MAX_ATTACHMENT_BYTES.saturating_add(1),
+        )
+        .map_err(|e| format!("Attachment read blocked: {e}"))?;
+        if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
             return Err(format!("Attachment exceeds {MAX_ATTACHMENT_BYTES} bytes."));
         }
-        let bytes = std::fs::read(&cursor).map_err(|e| format!("Attachment read failed: {e}"))?;
         let digest = sha256_hex_lower(&bytes);
-        let mime_type = match cursor.extension().and_then(|s| s.to_str()).unwrap_or("") {
+        let mime_type = match rel.extension().and_then(|s| s.to_str()).unwrap_or("") {
             "png" => "image/png",
             "jpg" | "jpeg" => "image/jpeg",
             "webp" => "image/webp",
@@ -874,7 +885,7 @@ impl AntigravityDeskState {
             _ => "application/octet-stream",
         }
         .to_owned();
-        let file_name = cursor
+        let file_name = rel
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("file")
@@ -882,7 +893,7 @@ impl AntigravityDeskState {
         let att = MediaAttachment {
             file_name,
             mime_type,
-            byte_len: meta.len(),
+            byte_len: bytes.len() as u64,
             blake3_hex: digest,
         };
         if !self
@@ -891,6 +902,11 @@ impl AntigravityDeskState {
             .iter()
             .any(|a| a.blake3_hex == att.blake3_hex && a.file_name == att.file_name)
         {
+            if self.chat_composer.attachments.len() >= MAX_CHAT_ATTACHMENTS {
+                return Err(format!(
+                    "Cannot queue more than {MAX_CHAT_ATTACHMENTS} attachments."
+                ));
+            }
             self.chat_composer.attachments.push(att.clone());
         }
         Ok(att)
@@ -1297,7 +1313,7 @@ mod gpui_views {
                 let d_slug = draft.slug.clone();
                 let d_md = draft.markdown.clone();
                 let d_sha = draft.content_sha256_hex.clone();
-                let short_sha = &d_sha[..d_sha.len().min(12)];
+                let short_sha = &d_sha[..d_sha.floor_char_boundary(12)];
                 col = col.child(
                     div()
                         .flex()
@@ -2247,7 +2263,10 @@ mod gpui_views {
                                                     .as_deref()
                                                     .filter(|p| !p.is_empty())
                                                     .map(|p| {
-                                                        format!(" <- {}", &p[..p.len().min(8)])
+                                                        format!(
+                                                            " <- {}",
+                                                            &p[..p.floor_char_boundary(8)]
+                                                        )
                                                     })
                                                     .unwrap_or_default();
                                                 format!(
@@ -4214,7 +4233,7 @@ mod gpui_views {
                 for sa in self.ag.subagents.iter().take(4) {
                     let cid = sa.conversation_id.clone();
                     let cid_msg = cid.clone();
-                    let cid_msg_label = cid_msg[..cid_msg.len().min(6)].to_owned();
+                    let cid_msg_label = cid_msg[..cid_msg.floor_char_boundary(6)].to_owned();
                     sa_controls = sa_controls
                         .child(
                             div()
@@ -4281,7 +4300,8 @@ mod gpui_views {
                                 }))
                                 .child(format!(
                                     "Kill {}",
-                                    &sa.conversation_id[..sa.conversation_id.len().min(6)]
+                                    &sa.conversation_id
+                                        [..sa.conversation_id.floor_char_boundary(6)]
                                 )),
                         );
                 }
@@ -5235,6 +5255,18 @@ mod tests {
             std::os::unix::fs::symlink(base.join("demo.png"), base.join("link.png"))?;
             assert!(state.attach_workspace_file(&base, "link.png").is_err());
         }
+        assert!(
+            state
+                .attach_workspace_file(&base, "demo\u{202E}.png")
+                .is_err()
+        );
+        for idx in 1..MAX_CHAT_ATTACHMENTS {
+            let name = format!("f{idx}.txt");
+            std::fs::write(base.join(&name), format!("body-{idx}"))?;
+            let _ = state.attach_workspace_file(&base, &name)?;
+        }
+        std::fs::write(base.join("overflow.txt"), b"overflow")?;
+        assert!(state.attach_workspace_file(&base, "overflow.txt").is_err());
         let _ = std::fs::remove_dir_all(&base);
 
         // Settings DTO roundtrip sync.
