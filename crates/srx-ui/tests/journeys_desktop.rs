@@ -795,8 +795,7 @@ fn j17_identity_desktop_popover_and_kiosk_guard() {
         cx.notify();
     });
 
-    let mut kiosk =
-        SharbhDesktopView::with_workspace(None, None, true, ThemeId::SharbhDark, false);
+    let mut kiosk = SharbhDesktopView::with_workspace(None, None, true, ThemeId::SharbhDark, false);
     kiosk.shell.set_airgap_posture(
         srx_proto::EgressTier::LanVpnMesh,
         srx_proto::HostRadioAdvisory::Partial,

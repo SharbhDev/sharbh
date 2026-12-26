@@ -559,7 +559,8 @@ fn j17_identity_web_detail_card_and_kiosk_guard() {
         None,
         None,
     );
-    let html = srx_web::ui::render_identity_detail_card_html(EgressTier::LanVpnMesh, false, &detail);
+    let html =
+        srx_web::ui::render_identity_detail_card_html(EgressTier::LanVpnMesh, false, &detail);
     assert!(html.contains("srx-identity-detail"));
     assert!(html.contains("Active (v2)"));
     assert!(html.contains("web-journey-node"));
@@ -567,11 +568,13 @@ fn j17_identity_web_detail_card_and_kiosk_guard() {
     assert!(!html.contains("<form"));
     assert!(!html.contains("style=\""));
 
-    let airgap = srx_web::ui::render_identity_detail_card_html(EgressTier::AirgapLocal, false, &detail);
+    let airgap =
+        srx_web::ui::render_identity_detail_card_html(EgressTier::AirgapLocal, false, &detail);
     assert!(airgap.contains("ID:LOCAL-ONLY"));
     assert!(airgap.contains("Airgap Local-Only"));
 
-    let kiosk = srx_web::ui::render_identity_detail_card_html(EgressTier::LanVpnMesh, true, &detail);
+    let kiosk =
+        srx_web::ui::render_identity_detail_card_html(EgressTier::LanVpnMesh, true, &detail);
     assert!(kiosk.contains("kiosk mode"));
     assert!(!kiosk.contains("web-journey-node"));
     assert!(!kiosk.contains("Secrets"));

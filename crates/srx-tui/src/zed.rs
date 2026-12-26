@@ -809,26 +809,25 @@ pub fn parse_tui_collab_command(arg: &str, kiosk: bool) -> Result<TuiCollabActio
             let target = parts
                 .next()
                 .ok_or_else(|| "usage: /collab follow <node_id_hex|off>".to_owned())?;
-            let target_node_id = if target.eq_ignore_ascii_case("off")
-                || target.eq_ignore_ascii_case("none")
-            {
-                None
-            } else {
-                Some(parse_hex_node_id(target)?)
-            };
+            let target_node_id =
+                if target.eq_ignore_ascii_case("off") || target.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(parse_hex_node_id(target)?)
+                };
             Ok(TuiCollabAction::Follow { target_node_id })
         }
         "voice" => {
             if kiosk {
                 return Err("TV kiosk is read-only".to_owned());
             }
-            let room_id = parts
-                .next()
-                .ok_or_else(|| "usage: /collab voice <room_id> <mute|unmute|deafen|undeafen>".to_owned())?;
+            let room_id = parts.next().ok_or_else(|| {
+                "usage: /collab voice <room_id> <mute|unmute|deafen|undeafen>".to_owned()
+            })?;
             validate_clean_id(room_id, "room_id")?;
-            let mode = parts
-                .next()
-                .ok_or_else(|| "usage: /collab voice <room_id> <mute|unmute|deafen|undeafen>".to_owned())?;
+            let mode = parts.next().ok_or_else(|| {
+                "usage: /collab voice <room_id> <mute|unmute|deafen|undeafen>".to_owned()
+            })?;
             let (muted, deafened) = match mode {
                 "mute" => (true, false),
                 "unmute" | "undeafen" => (false, false),

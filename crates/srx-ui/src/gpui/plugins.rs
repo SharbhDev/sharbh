@@ -223,88 +223,83 @@ pub fn render_live_daemon_plugins_section(
                 if p.state == PluginLifecycleState::Active {
                     let pid_dis = p.plugin_id.clone();
                     let pid_rev = p.plugin_id.clone();
-                    actions =
-                        actions
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("plug-dis-{idx}")))
-                                    .px_2()
-                                    .py(gpui::px(2.0))
-                                    .rounded(px(chip_r))
-                                    .bg(rgba8(chrome.bg_recessed))
-                                    .border_1()
-                                    .border_color(rgba8(border))
-                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                    .text_color(rgba8(chrome.fg_primary))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(dir) = this.shell.daemon_state_dir() {
-                                            let pid = pid_dis.clone();
-                                            spawn_plugin_rpc(
-                                                cx,
-                                                move || {
-                                                    crate::daemon::UiDaemonBridge::new(dir)
-                                                        .disable_plugin(&pid)
-                                                },
-                                                |this, res| {
-                                                    this.status_message = match res {
-                                                        Ok(r) => format!(
-                                                            "Disabled plugin {} ({})",
-                                                            r.plugin_id,
-                                                            r.state.as_str()
-                                                        ),
-                                                        Err(e) => {
-                                                            format!("Disable plugin failed: {e}")
-                                                        }
-                                                    };
-                                                },
-                                            );
-                                        }
-                                    }))
-                                    .child("Disable"),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("plug-rev-{idx}")))
-                                    .px_2()
-                                    .py(gpui::px(2.0))
-                                    .rounded(px(chip_r))
-                                    .bg(rgba8(chrome.bg_recessed))
-                                    .border_1()
-                                    .border_color(rgba8(chrome.status_fail))
-                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                    .text_color(rgba8(chrome.status_fail))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(dir) = this.shell.daemon_state_dir() {
-                                            let pid = pid_rev.clone();
-                                            spawn_plugin_rpc(
-                                                cx,
-                                                move || {
-                                                    crate::daemon::UiDaemonBridge::new(dir)
-                                                        .revoke_plugin(
-                                                            &pid,
-                                                            "desktop-ui-revoke",
-                                                            1,
-                                                        )
-                                                },
-                                                |this, res| {
-                                                    this.status_message = match res {
-                                                        Ok(r) => format!(
-                                                            "Revoked plugin {} ({})",
-                                                            r.plugin_id,
-                                                            r.state.as_str()
-                                                        ),
-                                                        Err(e) => {
-                                                            format!("Revoke plugin failed: {e}")
-                                                        }
-                                                    };
-                                                },
-                                            );
-                                        }
-                                    }))
-                                    .child("Revoke"),
-                            );
+                    actions = actions
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("plug-dis-{idx}")))
+                                .px_2()
+                                .py(gpui::px(2.0))
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_recessed))
+                                .border_1()
+                                .border_color(rgba8(border))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_color(rgba8(chrome.fg_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(dir) = this.shell.daemon_state_dir() {
+                                        let pid = pid_dis.clone();
+                                        spawn_plugin_rpc(
+                                            cx,
+                                            move || {
+                                                crate::daemon::UiDaemonBridge::new(dir)
+                                                    .disable_plugin(&pid)
+                                            },
+                                            |this, res| {
+                                                this.status_message = match res {
+                                                    Ok(r) => format!(
+                                                        "Disabled plugin {} ({})",
+                                                        r.plugin_id,
+                                                        r.state.as_str()
+                                                    ),
+                                                    Err(e) => {
+                                                        format!("Disable plugin failed: {e}")
+                                                    }
+                                                };
+                                            },
+                                        );
+                                    }
+                                }))
+                                .child("Disable"),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("plug-rev-{idx}")))
+                                .px_2()
+                                .py(gpui::px(2.0))
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_recessed))
+                                .border_1()
+                                .border_color(rgba8(chrome.status_fail))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_color(rgba8(chrome.status_fail))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(dir) = this.shell.daemon_state_dir() {
+                                        let pid = pid_rev.clone();
+                                        spawn_plugin_rpc(
+                                            cx,
+                                            move || {
+                                                crate::daemon::UiDaemonBridge::new(dir)
+                                                    .revoke_plugin(&pid, "desktop-ui-revoke", 1)
+                                            },
+                                            |this, res| {
+                                                this.status_message = match res {
+                                                    Ok(r) => format!(
+                                                        "Revoked plugin {} ({})",
+                                                        r.plugin_id,
+                                                        r.state.as_str()
+                                                    ),
+                                                    Err(e) => {
+                                                        format!("Revoke plugin failed: {e}")
+                                                    }
+                                                };
+                                            },
+                                        );
+                                    }
+                                }))
+                                .child("Revoke"),
+                        );
                 } else if matches!(
                     p.state,
                     PluginLifecycleState::Disabled
@@ -422,88 +417,83 @@ pub fn render_live_daemon_plugins_section(
                     }
                     let pid_rev = p.plugin_id.clone();
                     let pid_rm = p.plugin_id.clone();
-                    actions =
-                        actions
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("plug-rev-{idx}")))
-                                    .px_2()
-                                    .py(gpui::px(2.0))
-                                    .rounded(px(chip_r))
-                                    .bg(rgba8(chrome.bg_recessed))
-                                    .border_1()
-                                    .border_color(rgba8(chrome.status_fail))
-                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                    .text_color(rgba8(chrome.status_fail))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(dir) = this.shell.daemon_state_dir() {
-                                            let pid = pid_rev.clone();
-                                            spawn_plugin_rpc(
-                                                cx,
-                                                move || {
-                                                    crate::daemon::UiDaemonBridge::new(dir)
-                                                        .revoke_plugin(
-                                                            &pid,
-                                                            "desktop-ui-revoke",
-                                                            1,
-                                                        )
-                                                },
-                                                |this, res| {
-                                                    this.status_message = match res {
-                                                        Ok(r) => format!(
-                                                            "Revoked plugin {} ({})",
-                                                            r.plugin_id,
-                                                            r.state.as_str()
-                                                        ),
-                                                        Err(e) => {
-                                                            format!("Revoke plugin failed: {e}")
-                                                        }
-                                                    };
-                                                },
-                                            );
-                                        }
-                                    }))
-                                    .child("Revoke"),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("plug-rm-{idx}")))
-                                    .px_2()
-                                    .py(gpui::px(2.0))
-                                    .rounded(px(chip_r))
-                                    .bg(rgba8(chrome.bg_recessed))
-                                    .border_1()
-                                    .border_color(rgba8(border))
-                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                    .text_color(rgba8(chrome.fg_secondary))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(dir) = this.shell.daemon_state_dir() {
-                                            let pid = pid_rm.clone();
-                                            spawn_plugin_rpc(
-                                                cx,
-                                                move || {
-                                                    crate::daemon::UiDaemonBridge::new(dir)
-                                                        .remove_plugin(&pid)
-                                                },
-                                                |this, res| {
-                                                    this.status_message = match res {
-                                                        Ok(r) => format!(
-                                                            "Removed plugin {} ({})",
-                                                            r.plugin_id,
-                                                            r.state.as_str()
-                                                        ),
-                                                        Err(e) => {
-                                                            format!("Remove plugin failed: {e}")
-                                                        }
-                                                    };
-                                                },
-                                            );
-                                        }
-                                    }))
-                                    .child("Remove"),
-                            );
+                    actions = actions
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("plug-rev-{idx}")))
+                                .px_2()
+                                .py(gpui::px(2.0))
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_recessed))
+                                .border_1()
+                                .border_color(rgba8(chrome.status_fail))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_color(rgba8(chrome.status_fail))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(dir) = this.shell.daemon_state_dir() {
+                                        let pid = pid_rev.clone();
+                                        spawn_plugin_rpc(
+                                            cx,
+                                            move || {
+                                                crate::daemon::UiDaemonBridge::new(dir)
+                                                    .revoke_plugin(&pid, "desktop-ui-revoke", 1)
+                                            },
+                                            |this, res| {
+                                                this.status_message = match res {
+                                                    Ok(r) => format!(
+                                                        "Revoked plugin {} ({})",
+                                                        r.plugin_id,
+                                                        r.state.as_str()
+                                                    ),
+                                                    Err(e) => {
+                                                        format!("Revoke plugin failed: {e}")
+                                                    }
+                                                };
+                                            },
+                                        );
+                                    }
+                                }))
+                                .child("Revoke"),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("plug-rm-{idx}")))
+                                .px_2()
+                                .py(gpui::px(2.0))
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_recessed))
+                                .border_1()
+                                .border_color(rgba8(border))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_color(rgba8(chrome.fg_secondary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(dir) = this.shell.daemon_state_dir() {
+                                        let pid = pid_rm.clone();
+                                        spawn_plugin_rpc(
+                                            cx,
+                                            move || {
+                                                crate::daemon::UiDaemonBridge::new(dir)
+                                                    .remove_plugin(&pid)
+                                            },
+                                            |this, res| {
+                                                this.status_message = match res {
+                                                    Ok(r) => format!(
+                                                        "Removed plugin {} ({})",
+                                                        r.plugin_id,
+                                                        r.state.as_str()
+                                                    ),
+                                                    Err(e) => {
+                                                        format!("Remove plugin failed: {e}")
+                                                    }
+                                                };
+                                            },
+                                        );
+                                    }
+                                }))
+                                .child("Remove"),
+                        );
                 } else if matches!(
                     p.state,
                     PluginLifecycleState::Revoked | PluginLifecycleState::Quarantined

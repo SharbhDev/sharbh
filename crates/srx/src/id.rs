@@ -16,14 +16,14 @@ use srx_proto::{
     CMD_ID_LINK_TV, CMD_ID_POLICY_APPLY, CMD_ID_PROFILE_LIST, CMD_ID_RECOVERY_EXPORT,
     CMD_ID_RECOVERY_ROTATE, CMD_ID_STATUS, CMD_ID_UNLINK, CMD_ID_VAULT_PURGE_CHUNK,
     CMD_ID_VAULT_SYNC, CMD_PING, FederatedAttestationRecord, IDENTITY_ENVELOPE_VER_V2_XWING,
-    IdDeviceAddReq, IdDeviceAddResp,
-    IdDeviceListResp, IdDeviceRevokeReq, IdDeviceRevokeResp, IdFederationBindReq,
-    IdFederationBindResp, IdFederationListResp, IdFederationRevokeReq, IdFederationRevokeResp,
-    IdInitReq, IdInitResp, IdLinkTvReq, IdLinkTvResp, IdLogKind, IdProfileListResp,
-    IdRecoveryExportResp, IdRecoveryRotateReq, IdRecoveryRotateResp, IdStatusResp, IdUnlinkResp,
-    IdVaultPurgeChunkReq, IdVaultPurgeChunkResp, IdVaultSyncReq, IdVaultSyncResp,
-    IdentityFailureCode, IdentityProfileSummary, PolicyVaultApplyReq, PolicyVaultApplyResp,
-    SignerRole, SocketPlane, SurfaceKind, VAULT_MASK_ALL_V020, VAULT_MASK_DISPLAY, VaultId,
+    IdDeviceAddReq, IdDeviceAddResp, IdDeviceListResp, IdDeviceRevokeReq, IdDeviceRevokeResp,
+    IdFederationBindReq, IdFederationBindResp, IdFederationListResp, IdFederationRevokeReq,
+    IdFederationRevokeResp, IdInitReq, IdInitResp, IdLinkTvReq, IdLinkTvResp, IdLogKind,
+    IdProfileListResp, IdRecoveryExportResp, IdRecoveryRotateReq, IdRecoveryRotateResp,
+    IdStatusResp, IdUnlinkResp, IdVaultPurgeChunkReq, IdVaultPurgeChunkResp, IdVaultSyncReq,
+    IdVaultSyncResp, IdentityFailureCode, IdentityProfileSummary, PolicyVaultApplyReq,
+    PolicyVaultApplyResp, SignerRole, SocketPlane, SurfaceKind, VAULT_MASK_ALL_V020,
+    VAULT_MASK_DISPLAY, VaultId,
 };
 use srx_store::{
     FederatedBindingRow, IdentityRootRow, IdentityStore, resolve_profile_state_dir,
@@ -1609,7 +1609,8 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
                 offline,
                 json,
             } => {
-                if pqc && matches!(min_envelope_ver, Some(v) if v < IDENTITY_ENVELOPE_VER_V2_XWING) {
+                if pqc && matches!(min_envelope_ver, Some(v) if v < IDENTITY_ENVELOPE_VER_V2_XWING)
+                {
                     return Err(ste_err(
                         "Conflicting PQC version flag",
                         "--pqc requires envelope_ver >= 2 but a lower --min-envelope-ver was passed",
@@ -2443,7 +2444,9 @@ pub fn cmd_id(action: IdAction, default_dir: PathBuf) -> Result<(), String> {
             }
             if pqc {
                 require_pqc_xwing_available()?;
-                let target_vault = vault.and_then(VaultId::from_wire).unwrap_or(VaultId::Workspace);
+                let target_vault = vault
+                    .and_then(VaultId::from_wire)
+                    .unwrap_or(VaultId::Workspace);
                 let _ = seal_and_verify_xwing_v2_envelope(
                     &dir,
                     target_vault,

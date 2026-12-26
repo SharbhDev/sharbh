@@ -730,7 +730,8 @@ mod unix_live_relay_sync_tests {
         let rot: Value = serde_json::from_str(&body)?;
         assert_eq!(rot["min_envelope_ver"], json!(2));
 
-        let (head, body) = http_get(port_a, "/api/v1/identity/recovery/export", Some(token)).await?;
+        let (head, body) =
+            http_get(port_a, "/api/v1/identity/recovery/export", Some(token)).await?;
         assert!(head.contains("200 OK"), "{head} {body}");
         let exported: Value = serde_json::from_str(&body)?;
         assert_eq!(exported["min_envelope_ver"], json!(2));
@@ -848,7 +849,10 @@ mod unix_live_relay_sync_tests {
             &v2_dep_body,
         )
         .await?;
-        assert!(head.contains("409"), "duplicate deposit must return 409: {head}");
+        assert!(
+            head.contains("409"),
+            "duplicate deposit must return 409: {head}"
+        );
 
         let (head, body) = http_post(
             port_a,
@@ -890,15 +894,8 @@ mod unix_live_relay_sync_tests {
                 .is_err()
         );
         assert!(
-            open_vault_snapshot_v2_xwing(
-                &rx_v2,
-                &writer_cert,
-                host_b_node_id,
-                &host_b_xwing,
-                2,
-                2
-            )
-            .is_err()
+            open_vault_snapshot_v2_xwing(&rx_v2, &writer_cert, host_b_node_id, &host_b_xwing, 2, 2)
+                .is_err()
         );
 
         stop_a.notify_waiters();
