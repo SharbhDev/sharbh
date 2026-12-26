@@ -203,6 +203,30 @@
   relation: validate
   sharbh_components: "srx-agent, ADEMark"
   summary: Freehand argues heavy prescriptive agent harnesses help weak models early but restrict frontier models compared with minimal shells.
+- id: 10.1145/3822180
+  canonical_id: doi:10.1145/3822180
+  channel: doi
+  title: Agentic Much? Adoption of Coding Agents on GitHub
+  authors:
+    - Romain Robbes
+    - Théo Matricon
+    - Thomas Degueule
+    - Andre Hora
+    - Stefano Zacchiroli
+  published: 2026-11-30
+  venue: ACM Transactions on Software Engineering and Methodology
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3822180
+  pdf_url: null
+  doi: 10.1145/3822180
+  domain: agents
+  subdomain: agent-adoption-governance
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-agent
+  summary: Large-scale GitHub repository study finds coding agents active across 15.8% to 28.6% of sampled projects and motivates commit provenance and review rules.
 - id: 10.1145/3786771
   canonical_id: doi:10.1145/3786771
   channel: doi
@@ -1566,6 +1590,31 @@
   relation: baseline
   sharbh_components: "srx-kernel, EGM"
   summary: MetaGPT encodes standard operating procedures across specialized LLM agent roles to curb cascading hallucinations.
+- id: 10.1145/3623278.3624755
+  canonical_id: doi:10.1145/3623278.3624755
+  channel: doi
+  title: "DataFlower: Exploiting the Data-flow Paradigm for Serverless Workflow Orchestration"
+  authors:
+    - Zijun Li
+    - Chuhao Xu
+    - Quan Chen
+    - Jieru Zhao
+    - Chen Chen
+    - Minyi Guo
+  published: 2023-03-25
+  venue: "Proceedings of the 28th ACM International Conference on Architectural Support for Programming Languages and Operating Systems, Volume 4"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3623278.3624755
+  pdf_url: null
+  doi: 10.1145/3623278.3624755
+  domain: orchestration
+  subdomain: dataflow-dag-orchestration
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-kernel
+  summary: DataFlower separates compute units from async data transfer units and uses host-worker channels to overlap DAG execution with I/O.
 - id: 10.1145/3183519.3183525
   canonical_id: doi:10.1145/3183519.3183525
   channel: doi
@@ -2050,6 +2099,31 @@
   relation: adopt
   sharbh_components: "srx-sandbox, srx-policy"
   summary: Agent Security is a Systems Problem argues models must be treated as untrusted components under system invariants.
+- id: 10.1145/3797045
+  canonical_id: doi:10.1145/3797045
+  channel: doi
+  title: "CheriMore: On-Demand Vertical Memory Expansion for Capability Serverless Runtime"
+  authors:
+    - Yun Wang
+    - James Yen
+    - Xiaoran Wang
+    - Chen Chen
+    - Zhibai Huang
+    - Zhengwei Qi
+  published: 2026-03-31
+  venue: ACM Transactions on Architecture and Code Optimization
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3797045
+  pdf_url: null
+  doi: 10.1145/3797045
+  domain: security
+  subdomain: capability-memory-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-sandbox
+  summary: CheriMore enables on-demand vertical memory growth inside CHERI capability serverless sandboxes through LibOS memory anchors.
 - id: 2603.02277v3
   canonical_id: arxiv:2603.02277
   channel: arxiv
@@ -3011,6 +3085,37 @@
   relation: threat
   sharbh_components: "srx-verify, srx-policy"
   summary: This study measures SMT solver instability where semantically equivalent program permutations cause unpredictable timeouts. It models abnormal runtime variance with the coefficient of variation across three software domains.
+- id: 10.1145/3832783.3834499
+  canonical_id: doi:10.1145/3832783.3834499
+  channel: doi
+  title: "Kani: A Model Checker for Rust"
+  authors:
+    - Rémi Delmas
+    - Zyad Hassan
+    - Qinheping Hu
+    - Rahul Kumar
+    - Felipe R. Monteiro
+    - Thanh Nguyen
+    - Adrián Palacios
+    - Celina Val
+    - Michael Tautschnig
+    - Justus Adam
+    - Daniel Schwartz-Narbonne
+    - Carolyn Zech
+  published: 2026-10-07
+  venue: Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3832783.3834499
+  pdf_url: null
+  doi: 10.1145/3832783.3834499
+  domain: verification
+  subdomain: rust-model-checker-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-verify
+  summary: "Kani compiles Rust MIR proof harnesses into CBMC bit-precise checks with function contracts, loop invariants, stubs, and CI scale."
 - id: 10.1145/3832783.3837481
   canonical_id: doi:10.1145/3832783.3837481
   channel: doi
@@ -3730,6 +3835,34 @@
   relation: counterpoint
   sharbh_components: "srx-index, srx-agent"
   summary: "This Findings EMNLP 2026 paper shows top-k chunk retrieval, not model reading, limits grounded long-context QA."
+- id: 10.1145/3701716.3715313
+  canonical_id: doi:10.1145/3701716.3715313
+  channel: doi
+  title: "FlashRAG: A Modular Toolkit for Efficient Retrieval-Augmented Generation Research"
+  authors:
+    - Jiajie Jin
+    - Yutao Zhu
+    - Zhicheng Dou
+    - Guanting Dong
+    - Xinyu Yang
+    - Chenghao Zhang
+    - Tong Zhao
+    - Zhao Yang
+    - Ji-Rong Wen
+  published: 2025-05-08
+  venue: Companion Proceedings of the ACM on Web Conference 2025
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3701716.3715313
+  pdf_url: null
+  doi: 10.1145/3701716.3715313
+  domain: memory
+  subdomain: modular-rag-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-index
+  summary: "FlashRAG bundles modular retrieval, rerank, generation, and standard benchmark datasets for reproducible RAG pipeline comparisons."
 - id: 2502.09977v2
   canonical_id: arxiv:2502.09977
   channel: arxiv
@@ -4244,6 +4377,31 @@
   relation: threat
   sharbh_components: "srx-llm, srx-policy"
   summary: This CCS 2026 paper shows grammar-enforced logit masks allow DictAttack jailbreaks that evade standard data-plane guardrails.
+- id: 10.1145/3832783.3834419
+  canonical_id: doi:10.1145/3832783.3834419
+  channel: doi
+  title: "SwiftGram: Dynamic Lexical Forking for Precise and Efficient Grammar-Constrained Decoding"
+  authors:
+    - Shuyi Ling
+    - Liangyi Kang
+    - Jie Liu
+    - Shuai Wang
+    - Zhirou Ma
+    - Dan Ye
+  published: 2026-10-07
+  venue: Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3832783.3834419
+  pdf_url: null
+  doi: 10.1145/3832783.3834419
+  domain: decoding
+  subdomain: lexical-fork-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-llm
+  summary: "SwiftGram resolves subword terminal ambiguity with GLR graph stacks, terminal tries, and lexical forks only at ambiguous token boundaries."
 - id: 10.1145/3832172
   canonical_id: doi:10.1145/3832172
   channel: doi
@@ -5308,6 +5466,27 @@
   relation: adopt
   sharbh_components: "srx-collab, loro"
   summary: ReDunT derives redundancy relations automatically for pure operation-based CRDTs to prune redundant entries from partially ordered logs.
+- id: 10.1109/access.2025.3568925
+  canonical_id: doi:10.1109/access.2025.3568925
+  channel: doi
+  title: "Crust: A Modular Framework for Conflict-Free Replicated Data Types (CRDTs) Development, Validation, and Benchmarking"
+  authors:
+    - Yunrui Zhu
+    - Jing Ma
+  published: 2025-01-01
+  venue: IEEE Access
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1109/access.2025.3568925
+  pdf_url: null
+  doi: 10.1109/access.2025.3568925
+  domain: crdt
+  subdomain: rust-crdt-benchmark-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-collab
+  summary: "Crust supplies a modular Rust framework to build, validate, and measure CRDT variants under concurrent operations and network topologies."
 - id: 2409.14252v1
   canonical_id: arxiv:2409.14252
   channel: arxiv
@@ -6152,6 +6331,27 @@
   relation: threat
   sharbh_components: srx-verify
   summary: "This empirical study examines continuous fuzzing harnesses across 510 OSS-Fuzz projects over time. Although aggregate coverage stays stable, individual unmaintained harnesses degrade and hide regression risks."
+- id: 10.1145/3689780
+  canonical_id: doi:10.1145/3689780
+  channel: doi
+  title: "Rustlantis: Randomized Differential Testing of the Rust Compiler"
+  authors:
+    - Qian Wang
+    - Ralf Jung
+  published: 2024-10-08
+  venue: Proceedings of the ACM on Programming Languages
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3689780
+  pdf_url: null
+  doi: 10.1145/3689780
+  domain: fuzzing
+  subdomain: mir-differential-fuzz-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-verify
+  summary: Rustlantis generates valid Rust MIR programs directly and compares backends plus Miri to expose compiler optimization defects.
 - id: 10.1145/3664603
   canonical_id: doi:10.1145/3664603
   channel: doi
@@ -6845,6 +7045,34 @@
   relation: validate
   sharbh_components: srx-editor
   summary: "AnyText derives incremental left-recursive parser rules, pretty-print format rules, and LSP services from one single grammar definition."
+- id: 10.1145/3643757
+  canonical_id: doi:10.1145/3643757
+  channel: doi
+  title: "CodePlan: Repository-Level Coding using LLMs and Planning"
+  authors:
+    - Ramakrishna Bairi
+    - Atharv Sonwane
+    - Aditya Kanade
+    - Vageesh D. C.
+    - Arun Iyer
+    - Suresh Parthasarathy
+    - Sriram Rajamani
+    - B. Ashok
+    - Shashank Shet
+  published: 2024-07-12
+  venue: Proceedings of the ACM on Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3643757
+  pdf_url: null
+  doi: 10.1145/3643757
+  domain: editor
+  subdomain: repo-plan-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-editor
+  summary: CodePlan pairs incremental dependency graphs and may-impact analysis to synthesize multi-step edit plans across 2 to 97 files per repository.
 - id: 10.14722/ndss.2024.24073
   canonical_id: doi:10.14722/ndss.2024.24073
   channel: doi
@@ -7665,6 +7893,31 @@
   relation: validate
   sharbh_components: srx-pty
   summary: "WeaveBench measures long-horizon agent workflows across 114 hybrid CLI, editor, browser, and desktop tasks with a trajectory-aware anti-cheat judge."
+- id: 10.18653/2026.findings-emnlp.1427
+  canonical_id: doi:10.18653/2026.findings-emnlp.1427
+  channel: doi
+  title: "Agent Skill Evaluation and Evolution: Frameworks and Benchmarks"
+  authors:
+    - Kexin Ding
+    - Yang Zhou
+    - Can Jin
+    - Feng Tong
+    - Mu Zhou
+    - Dimitris N. Metaxas
+  published: 2026-01-01
+  venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/2026.findings-emnlp.1427
+  pdf_url: null
+  doi: 10.18653/2026.findings-emnlp.1427
+  domain: terminal
+  subdomain: agent-skill-eval-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-pty
+  summary: EMNLP 2026 survey classifies four skill-evolution strategies and six benchmark families for portable CLI and tool-use agent skill packs.
 - id: 10.52202/087202-0599
   canonical_id: doi:10.52202/087202-0599
   channel: doi
@@ -8125,6 +8378,30 @@
   relation: baseline
   sharbh_components: "srx-collab, srx-relay"
   summary: Profiles pure-Wasm QUIC goodput with WASM-SIMD ciphers and bounds native-speed crypto Wasm stacks at one third of native goodput.
+- id: 10.1145/3777912.3839803
+  canonical_id: doi:10.1145/3777912.3839803
+  channel: doi
+  title: "A QUIC Look Back: Longitudinal Internet-Scale Deployment and Transport Parameter Evolution"
+  authors:
+    - Marcel Kempf
+    - Nikolas Gauder
+    - Johannes Späth
+    - Georg Carle
+    - Johannes Zirngibl
+  published: 2026-10-12
+  venue: Proceedings of the 2026 ACM Internet Measurement Conference
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3777912.3839803
+  pdf_url: null
+  doi: 10.1145/3777912.3839803
+  domain: transport
+  subdomain: quic-deployment-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-relay
+  summary: Five-year weekly scans across 22 QUIC libraries track global IPv4 and IPv6 adoption and persistent legacy transport parameter defaults.
 - id: 10.1109/milcom67113.2026.11820137
   canonical_id: doi:10.1109/milcom67113.2026.11820137
   channel: doi
@@ -8913,6 +9190,33 @@
   relation: counterpoint
   sharbh_components: "srx-vad, srx-voice"
   summary: Audits TurnBench v1 and shows simple causal rules on voice activity reach near-perfect scores without predicting conversational turn-taking.
+- id: 10.21437/interspeech.2026-1053
+  canonical_id: doi:10.21437/interspeech.2026-1053
+  channel: doi
+  title: "Next-Turn: Duration-Aware Streaming Endpoint Detection via Time-to-Next-Speech-Onset Prediction"
+  authors:
+    - Tristan Tsoi
+    - Jiajun Deng
+    - Yingke Zhu
+    - Huu Quyen Dang
+    - Tianxiang Cao
+    - Nikita Kuzmin
+    - Tao Zhong
+    - Simon Lui
+  published: 2026-09-27
+  venue: Interspeech 2026
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.21437/interspeech.2026-1053
+  pdf_url: null
+  doi: 10.21437/interspeech.2026-1053
+  domain: voice
+  subdomain: duration-epd-baseline
+  trust_tier: T1
+  grade_confidence: high
+  relation: baseline
+  sharbh_components: srx-voice
+  summary: Next-Turn trains stream endpoint detectors to predict time-to-next-speech-onset directly from raw audio timestamps without manual labels.
 - id: 2608.10405v1
   canonical_id: arxiv:2608.10405
   channel: arxiv

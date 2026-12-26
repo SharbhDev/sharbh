@@ -800,6 +800,27 @@ swept:
     admitted: 11
     rejected: 0
     notes: "Batch 38: admitted 11 peer-reviewed T1 validate DOIs across all non-agents domains via OpenAlex+CrossRef (507 claims, d30/pr15/rec16/val6)."
+  - from: 2018-01-01
+    to: 2026-12-26
+    run: 2026-12-26
+    battery: targeted
+    domains:
+      - agents
+      - orchestration
+      - security
+      - verification
+      - memory
+      - decoding
+      - crdt
+      - fuzzing
+      - editor
+      - terminal
+      - transport
+      - voice
+    hits_evaluated: 75
+    admitted: 12
+    rejected: 0
+    notes: "Batch 39: admitted 12 peer-reviewed T1 DOIs (10 baseline + 2 adopt) across all 12 domains via OpenAlex+CrossRef (399 papers, 205 pr, 519 claims, d31/pr16/rec17/base6)."
 papers:
   - canonical_id: arxiv:2310.06770
     pinned_id: "2310.06770"
@@ -18445,6 +18466,526 @@ papers:
         sharbh_implication: Test `srx-collab` voice sessions under both fast barge-in interruptions and slow multi-turn correction scenarios.
         target_artifact: specs/collab.md
     limitations: Automated examiner models and LLM judges add variance across commercial realtime API endpoints.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3822180
+    pinned_id: 10.1145/3822180
+    channel: doi
+    title: Agentic Much? Adoption of Coding Agents on GitHub
+    authors:
+      - Romain Robbes
+      - Théo Matricon
+      - Thomas Degueule
+      - Andre Hora
+      - Stefano Zacchiroli
+    published: 2026-11-30
+    venue: ACM Transactions on Software Engineering and Methodology
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3822180
+    pdf_url: null
+    doi: 10.1145/3822180
+    code_url: null
+    domain: agents
+    subdomain: agent-adoption-governance
+    sharbh_components:
+      - srx-agent
+    target_artifacts:
+      - specs/agent.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: Large-scale GitHub repository study finds coding agents active across 15.8% to 28.6% of sampled projects and motivates commit provenance and review rules.
+    claims:
+      - id: C1
+        claim: Coding agent commits appear in 15.8% to 28.6% of sampled repositories and tend to carry larger diff sizes than human-only commits.
+        evidence: "ACM TOSEM 2026 study mines repository config files, branch patterns, and co-authorship trailers across GitHub projects."
+        sharbh_implication: Emit signed provenance metadata and keep deterministic review gates on all `srx-agent` commits and pull requests.
+        target_artifact: specs/agent.md
+    limitations: Heuristic commit markers can miss unattributed agent edits and over-count template config files.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1109/access.2025.3568925
+    pinned_id: 10.1109/access.2025.3568925
+    channel: doi
+    title: "Crust: A Modular Framework for Conflict-Free Replicated Data Types (CRDTs) Development, Validation, and Benchmarking"
+    authors:
+      - Yunrui Zhu
+      - Jing Ma
+    published: 2025-01-01
+    venue: IEEE Access
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1109/access.2025.3568925
+    pdf_url: null
+    doi: 10.1109/access.2025.3568925
+    code_url: null
+    domain: crdt
+    subdomain: rust-crdt-benchmark-baseline
+    sharbh_components:
+      - srx-collab
+    target_artifacts:
+      - specs/collab.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "Crust supplies a modular Rust framework to build, validate, and measure CRDT variants under concurrent operations and network topologies."
+    claims:
+      - id: C1
+        claim: A modular Rust testbed standardizes CRDT validation and performance comparisons across workloads and replica topologies.
+        evidence: "IEEE Access 2025 paper presents Crust components for composition, safety checks, and scale benchmarks."
+        sharbh_implication: Use Crust-style convergence and scale suites as a baseline beside `loro` benchmarks inside `srx-collab`.
+        target_artifact: specs/collab.md
+    limitations: Focuses on synthetic data-type microbenchmarks rather than full multi-cursor IDE edit traces.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3832783.3834419
+    pinned_id: 10.1145/3832783.3834419
+    channel: doi
+    title: "SwiftGram: Dynamic Lexical Forking for Precise and Efficient Grammar-Constrained Decoding"
+    authors:
+      - Shuyi Ling
+      - Liangyi Kang
+      - Jie Liu
+      - Shuai Wang
+      - Zhirou Ma
+      - Dan Ye
+    published: 2026-10-07
+    venue: Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832783.3834419
+    pdf_url: null
+    doi: 10.1145/3832783.3834419
+    code_url: null
+    domain: decoding
+    subdomain: lexical-fork-baseline
+    sharbh_components:
+      - srx-llm
+    target_artifacts:
+      - specs/agent.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "SwiftGram resolves subword terminal ambiguity with GLR graph stacks, terminal tries, and lexical forks only at ambiguous token boundaries."
+    claims:
+      - id: C1
+        claim: Dynamic lexical forks cut mask latency up to 5.9x on average and raise effective throughput up to 14.7% with near-zero false rejections.
+        evidence: ASE 2026 evaluation compares SwiftGram precision and mask cost against grammar-constraint baselines on ambiguous grammars.
+        sharbh_implication: Set SwiftGram false-rejection and latency figures as a baseline beside `llguidance` checks in `srx-llm`.
+        target_artifact: specs/agent.md
+    limitations: GLR state forks add memory cost on highly ambiguous natural-language-like grammar rules.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3643757
+    pinned_id: 10.1145/3643757
+    channel: doi
+    title: "CodePlan: Repository-Level Coding using LLMs and Planning"
+    authors:
+      - Ramakrishna Bairi
+      - Atharv Sonwane
+      - Aditya Kanade
+      - Vageesh D. C.
+      - Arun Iyer
+      - Suresh Parthasarathy
+      - Sriram Rajamani
+      - B. Ashok
+      - Shashank Shet
+    published: 2024-07-12
+    venue: Proceedings of the ACM on Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3643757
+    pdf_url: null
+    doi: 10.1145/3643757
+    code_url: null
+    domain: editor
+    subdomain: repo-plan-baseline
+    sharbh_components:
+      - srx-editor
+    target_artifacts:
+      - specs/surfaces.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: CodePlan pairs incremental dependency graphs and may-impact analysis to synthesize multi-step edit plans across 2 to 97 files per repository.
+    claims:
+      - id: C1
+        claim: Dependency-guided multi-step edit plans outperform context-only prompt baselines on cross-file package migration and temporal code edits.
+        evidence: FSE 2024 PACMSE evaluation tests C# migrations and Python edits spanning 2 to 97 files per repository.
+        sharbh_implication: Keep dependency-graph edit plans as a multi-file refactor baseline inside `srx-editor` workflows.
+        target_artifact: specs/surfaces.md
+    limitations: Static may-impact edges depend on language-specific analyzers and miss dynamic dispatch targets.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3689780
+    pinned_id: 10.1145/3689780
+    channel: doi
+    title: "Rustlantis: Randomized Differential Testing of the Rust Compiler"
+    authors:
+      - Qian Wang
+      - Ralf Jung
+    published: 2024-10-08
+    venue: Proceedings of the ACM on Programming Languages
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3689780
+    pdf_url: null
+    doi: 10.1145/3689780
+    code_url: null
+    domain: fuzzing
+    subdomain: mir-differential-fuzz-baseline
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: Rustlantis generates valid Rust MIR programs directly and compares backends plus Miri to expose compiler optimization defects.
+    claims:
+      - id: C1
+        claim: "Direct MIR generation bypasses borrow-check bottlenecks and detects 22 unknown rustc bugs, including 12 inside the LLVM backend."
+        evidence: "OOPSLA 2024 PACMPL study evaluates generated MIR programs across compiler backends, optimization levels, and Miri."
+        sharbh_implication: Track IR-level differential fuzz lanes as a baseline beside surface-syntax fuzz harnesses in `srx-verify`.
+        target_artifact: specs/verify.md
+    limitations: MIR generators require manual updates when unstable compiler IR semantics change across releases.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3701716.3715313
+    pinned_id: 10.1145/3701716.3715313
+    channel: doi
+    title: "FlashRAG: A Modular Toolkit for Efficient Retrieval-Augmented Generation Research"
+    authors:
+      - Jiajie Jin
+      - Yutao Zhu
+      - Zhicheng Dou
+      - Guanting Dong
+      - Xinyu Yang
+      - Chenghao Zhang
+      - Tong Zhao
+      - Zhao Yang
+      - Ji-Rong Wen
+    published: 2025-05-08
+    venue: Companion Proceedings of the ACM on Web Conference 2025
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3701716.3715313
+    pdf_url: null
+    doi: 10.1145/3701716.3715313
+    code_url: null
+    domain: memory
+    subdomain: modular-rag-baseline
+    sharbh_components:
+      - srx-index
+    target_artifacts:
+      - specs/agent.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "FlashRAG bundles modular retrieval, rerank, generation, and standard benchmark datasets for reproducible RAG pipeline comparisons."
+    claims:
+      - id: C1
+        claim: Standardized modular RAG stages and fixed corpora enable fair head-to-head comparisons across retrieval and rerank designs.
+        evidence: "WWW 2025 Companion paper packages pre-built datasets, pipeline blocks, and shared metrics inside FlashRAG."
+        sharbh_implication: Keep reproducible modular stage metrics as a baseline for `srx-index` retrieval experiments without Python runtime bloat.
+        target_artifact: specs/agent.md
+    limitations: Python research toolkit does not satisfy Sharbh pure-Rust idle-RSS or air-gap daemon constraints.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3623278.3624755
+    pinned_id: 10.1145/3623278.3624755
+    channel: doi
+    title: "DataFlower: Exploiting the Data-flow Paradigm for Serverless Workflow Orchestration"
+    authors:
+      - Zijun Li
+      - Chuhao Xu
+      - Quan Chen
+      - Jieru Zhao
+      - Chen Chen
+      - Minyi Guo
+    published: 2023-03-25
+    venue: "Proceedings of the 28th ACM International Conference on Architectural Support for Programming Languages and Operating Systems, Volume 4"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3623278.3624755
+    pdf_url: null
+    doi: 10.1145/3623278.3624755
+    code_url: null
+    domain: orchestration
+    subdomain: dataflow-dag-orchestration
+    sharbh_components:
+      - srx-kernel
+    target_artifacts:
+      - specs/kernel.md
+    relation: adopt
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: DataFlower separates compute units from async data transfer units and uses host-worker channels to overlap DAG execution with I/O.
+    claims:
+      - id: C1
+        claim: Data-flow workflow orchestration cuts P99 latency up to 35.4% and raises peak throughput up to 3.8x over control-flow orchestrators.
+        evidence: ASPLOS 2023 benchmark workflows compare decoupled data-logic execution against storage-mediated control-flow systems.
+        sharbh_implication: Adopt decoupled data-ready triggers and direct host-worker channels inside `srx-kernel` Task DAG pipelines.
+        target_artifact: specs/kernel.md
+    limitations: Shared host-worker channels require explicit memory caps and isolation guards for untrusted steps.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3797045
+    pinned_id: 10.1145/3797045
+    channel: doi
+    title: "CheriMore: On-Demand Vertical Memory Expansion for Capability Serverless Runtime"
+    authors:
+      - Yun Wang
+      - James Yen
+      - Xiaoran Wang
+      - Chen Chen
+      - Zhibai Huang
+      - Zhengwei Qi
+    published: 2026-03-31
+    venue: ACM Transactions on Architecture and Code Optimization
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3797045
+    pdf_url: null
+    doi: 10.1145/3797045
+    code_url: null
+    domain: security
+    subdomain: capability-memory-baseline
+    sharbh_components:
+      - srx-sandbox
+    target_artifacts:
+      - specs/sandbox.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: CheriMore enables on-demand vertical memory growth inside CHERI capability serverless sandboxes through LibOS memory anchors.
+    claims:
+      - id: C1
+        claim: LibOS memory anchors expand capability-isolated sandbox memory on demand while they preserve spatial and temporal bounds.
+        evidence: ACM TACO 2026 paper evaluates vertical memory growth inside a CHERI-backed serverless runtime.
+        sharbh_implication: Track capability-bounded memory growth as a future hardware baseline beside `srx-sandbox` OS and WASM caps.
+        target_artifact: specs/sandbox.md
+    limitations: Requires specialized CHERI hardware support unavailable on commodity x86_64 and Apple Silicon hosts.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.18653/2026.findings-emnlp.1427
+    pinned_id: 10.18653/2026.findings-emnlp.1427
+    channel: doi
+    title: "Agent Skill Evaluation and Evolution: Frameworks and Benchmarks"
+    authors:
+      - Kexin Ding
+      - Yang Zhou
+      - Can Jin
+      - Feng Tong
+      - Mu Zhou
+      - Dimitris N. Metaxas
+    published: 2026-01-01
+    venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/2026.findings-emnlp.1427
+    pdf_url: null
+    doi: 10.18653/2026.findings-emnlp.1427
+    code_url: null
+    domain: terminal
+    subdomain: agent-skill-eval-baseline
+    sharbh_components:
+      - srx-pty
+    target_artifacts:
+      - specs/pty.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: EMNLP 2026 survey classifies four skill-evolution strategies and six benchmark families for portable CLI and tool-use agent skill packs.
+    claims:
+      - id: C1
+        claim: "Evaluation-driven skill packs rely on execution feedback, trajectory distillation, compression, or RL across six benchmark families."
+        evidence: Findings of EMNLP 2026 survey maps skill evolution methods and exposes safety and coverage gaps in current benchmarks.
+        sharbh_implication: Set this six-category taxonomy as the baseline to evaluate Sharbh `SKILL.md` packs across `srx-pty` sessions.
+        target_artifact: specs/pty.md
+    limitations: Survey synthesis does not report a single unified pass-rate leaderboard across every skill runtime.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3777912.3839803
+    pinned_id: 10.1145/3777912.3839803
+    channel: doi
+    title: "A QUIC Look Back: Longitudinal Internet-Scale Deployment and Transport Parameter Evolution"
+    authors:
+      - Marcel Kempf
+      - Nikolas Gauder
+      - Johannes Späth
+      - Georg Carle
+      - Johannes Zirngibl
+    published: 2026-10-12
+    venue: Proceedings of the 2026 ACM Internet Measurement Conference
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3777912.3839803
+    pdf_url: null
+    doi: 10.1145/3777912.3839803
+    code_url: null
+    domain: transport
+    subdomain: quic-deployment-baseline
+    sharbh_components:
+      - srx-relay
+    target_artifacts:
+      - specs/proto.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: Five-year weekly scans across 22 QUIC libraries track global IPv4 and IPv6 adoption and persistent legacy transport parameter defaults.
+    claims:
+      - id: C1
+        claim: "Global QUIC adoption grows across IPv4 and IPv6, yet a long tail of outdated drafts and default parameters persists online."
+        evidence: ACM IMC 2026 study analyzes weekly Internet-wide active scans from April 2021 to February 2026 across 22 libraries.
+        sharbh_implication: Pin explicit `srx-relay` QUIC transport defaults and test interoperability against legacy peer parameters.
+        target_artifact: specs/proto.md
+    limitations: Active server scans observe listener defaults rather than private client-to-client NAT relay sessions.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.1145/3832783.3834499
+    pinned_id: 10.1145/3832783.3834499
+    channel: doi
+    title: "Kani: A Model Checker for Rust"
+    authors:
+      - Rémi Delmas
+      - Zyad Hassan
+      - Qinheping Hu
+      - Rahul Kumar
+      - Felipe R. Monteiro
+      - Thanh Nguyen
+      - Adrián Palacios
+      - Celina Val
+      - Michael Tautschnig
+      - Justus Adam
+      - Daniel Schwartz-Narbonne
+      - Carolyn Zech
+    published: 2026-10-07
+    venue: Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832783.3834499
+    pdf_url: null
+    doi: 10.1145/3832783.3834499
+    code_url: null
+    domain: verification
+    subdomain: rust-model-checker-baseline
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "Kani compiles Rust MIR proof harnesses into CBMC bit-precise checks with function contracts, loop invariants, stubs, and CI scale."
+    claims:
+      - id: C1
+        claim: "MIR-to-CBMC bounded model checks scale to over 16,000 CI harnesses per change and catch defects in Firecracker, s2n-quic, and Cedar."
+        evidence: ASE 2026 Industry Showcase documents production CI verification of the Rust standard library and critical systems crates.
+        sharbh_implication: Use Kani function and loop contracts as the Rust model-checker baseline inside `srx-verify` `VerifyLane 2`.
+        target_artifact: specs/verify.md
+    limitations: Bounded unwinding limits proof completeness unless developers supply sound loop invariants.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2026-12-26
+  - canonical_id: doi:10.21437/interspeech.2026-1053
+    pinned_id: 10.21437/interspeech.2026-1053
+    channel: doi
+    title: "Next-Turn: Duration-Aware Streaming Endpoint Detection via Time-to-Next-Speech-Onset Prediction"
+    authors:
+      - Tristan Tsoi
+      - Jiajun Deng
+      - Yingke Zhu
+      - Huu Quyen Dang
+      - Tianxiang Cao
+      - Nikita Kuzmin
+      - Tao Zhong
+      - Simon Lui
+    published: 2026-09-27
+    venue: Interspeech 2026
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.21437/interspeech.2026-1053
+    pdf_url: null
+    doi: 10.21437/interspeech.2026-1053
+    code_url: null
+    domain: voice
+    subdomain: duration-epd-baseline
+    sharbh_components:
+      - srx-voice
+    target_artifacts:
+      - specs/collab.md
+    relation: baseline
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: Next-Turn trains stream endpoint detectors to predict time-to-next-speech-onset directly from raw audio timestamps without manual labels.
+    claims:
+      - id: C1
+        claim: Duration-aware onset prediction raises endpoint accuracy by 25.9% absolute inside a 320 ms latency window over the strongest baseline.
+        evidence: Interspeech 2026 evaluation compares acoustic and semantic endpoint baselines across mid-utterance pauses of varied length.
+        sharbh_implication: Set 320 ms latency accuracy as a baseline for `srx-vad` pause detection inside `srx-collab` voice rooms.
+        target_artifact: specs/collab.md
+    limitations: Timestamp-only supervision does not encode semantic intent completion across multi-speaker crosstalk.
     cache_pdf_sha256: null
     cache_text_sha256: null
     admitted_on: 2026-12-26

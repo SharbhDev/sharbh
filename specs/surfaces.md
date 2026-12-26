@@ -1452,3 +1452,4 @@ pub trait ComputerControl: Send + Sync {
 | [`10.14722/ndss.2024.24073`](https://doi.org/10.14722/ndss.2024.24073) | `threat` | [editor](../research/editor.md) | UntrustIDE finds 21 exploitable VS Code extensions across 6M installs; isolate extensions inside `srx-wasm`. |
 | [`10.1109/tse.2026.3679627`](https://doi.org/10.1109/tse.2026.3679627) | `counterpoint` | [editor](../research/editor.md) | AI assistants cut comprehension accuracy by 12.5%; pair patches with concise walkthroughs inside `srx-ui`. |
 | [`10.1145/3732771.3742716`](https://doi.org/10.1145/3732771.3742716) | `validate` | [editor](../research/editor.md) | AnyText validates incremental left-recursive parse, format, and LSP services from one grammar in `srx-editor`. |
+| [`10.1145/3643757`](https://doi.org/10.1145/3643757) | `baseline` | [editor](../research/editor.md) | CodePlan sets a dependency-graph edit-plan baseline across 2 to 97 files inside `srx-editor` workflows. |
