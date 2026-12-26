@@ -481,13 +481,9 @@ impl DepotSigSigner for PqcCompsigSigner {
             None if is_pqc_archive_linked() => Err(SysError::Unsupported(
                 "--signing-key is required when srx-pqc-sys G17.5 archive is linked".to_owned(),
             )),
-            None => compsig_sign(
-                &[0u8; PQC_COMPSIG_SK_BYTES],
-                manifest_bytes,
-                PQC_BUNDLE_DOMAIN,
-                &rand64,
-            )
-            .map_err(|e| SysError::Unsupported(e.to_string())),
+            None => Err(SysError::Unsupported(
+                "srx-pqc-sys G17.5 archive absent; bundle signing fails closed".to_owned(),
+            )),
         }
     }
 }
