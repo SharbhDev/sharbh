@@ -61,6 +61,7 @@ fn web_delta_route_is_read_only_strict_csp_and_loads_passive_zed_settings()
     assert!(get_text.contains("vwt-main"));
     assert!(get_text.contains("Recent Causal Operations"));
     assert!(get_text.contains("Open Review Comments"));
+    assert!(get_text.contains("Multiplayer Thread Peer Cursors"));
     assert!(!get_text.contains("<script"));
 
     let (post_status, _) = send_http(

@@ -6273,6 +6273,7 @@ pub struct DeltaWebSummary {
     pub blame_result: Option<String>,
     pub recent_ops: Vec<String>,
     pub open_comments: Vec<String>,
+    pub peer_cursors: Vec<String>,
 }
 
 /// Renders the strictly read-only zero-JS `/delta` thread and Zed workspace view.
@@ -6362,6 +6363,16 @@ pub fn render_delta_thread_page(egress: EgressTier, summary: &DeltaWebSummary) -
             .collect();
         format!("<ul>{}</ul>", items.join(""))
     };
+    let cursors_html = if summary.peer_cursors.is_empty() {
+        "<p class=\"muted\">No active remote peer cursors.</p>".to_owned()
+    } else {
+        let items: Vec<String> = summary
+            .peer_cursors
+            .iter()
+            .map(|c| format!("<li><code>{}</code></li>", html_escape(c)))
+            .collect();
+        format!("<ul>{}</ul>", items.join(""))
+    };
     let body = format!(
         "<header class=\"topbar\"><strong>Sharbh Delta Thread</strong> \
 <span class=\"badge\">Read-Only</span> \
@@ -6393,6 +6404,8 @@ pub fn render_delta_thread_page(egress: EgressTier, summary: &DeltaWebSummary) -
 {ops_html}\n\
 <h2>Open Review Comments</h2>\n\
 {comments_html}\n\
+<h2>Multiplayer Thread Peer Cursors</h2>\n\
+{cursors_html}\n\
 <p>Read-only over paired <code>srxd</code>. Mutations are rejected on <code>/delta</code>.</p>\n\
 </section>\n",
         html_escape(&summary.workspace_name),

@@ -136,6 +136,7 @@ fn sample_delta_summary(
         blame_result: None,
         recent_ops: Vec::new(),
         open_comments: Vec::new(),
+        peer_cursors: Vec::new(),
     }
 }
 

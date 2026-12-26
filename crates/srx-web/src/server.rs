@@ -1768,6 +1768,7 @@ fn dispatch(
                 blame_result: None,
                 recent_ops: Vec::new(),
                 open_comments: Vec::new(),
+                peer_cursors: Vec::new(),
             };
             if let Some(sd) = cfg.state_dir.as_deref()
                 && let Ok(snap) = fetch_daemon_delta_snapshot(sd)
@@ -1820,6 +1821,28 @@ fn dispatch(
                             "{}:{} ({}): {}",
                             c.file_path, c.line_1based, c.author, c.body
                         )
+                    })
+                    .collect();
+            }
+            if let Some(sd) = cfg.state_dir.as_deref()
+                && let Ok(resp) = fetch_daemon_collab_cursors(
+                    sd,
+                    &srx_proto::CollabPeerCursorsReq {
+                        room_id: summary.thread_id.clone(),
+                        doc_id: None,
+                    },
+                )
+            {
+                summary.peer_cursors = resp
+                    .cursors
+                    .into_iter()
+                    .take(64)
+                    .map(|c| {
+                        let raw = format!(
+                            "{} -> {}:{}:{} (lamport {})",
+                            c.device_label, c.doc_id, c.line, c.col, c.updated_lamport
+                        );
+                        sanitize_terminal_output(&raw)
                     })
                     .collect();
             }

@@ -24,7 +24,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const MAX_CLI_ZED_FILE_BYTES: u64 = 1024 * 1024;
-const FORBIDDEN_CLOUD_HOSTS: &[&str] = &["delta.dev", "zed.dev", "zed.industries"];
 
 /// Subcommands under `srx zed`.
 #[derive(Debug, Subcommand)]
@@ -232,13 +231,6 @@ struct DeltaAuditReport {
     unsafe_keys: Vec<String>,
 }
 
-fn is_bidi(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
-}
-
 fn resolve_zed_dir(dir: &Path) -> PathBuf {
     let nested = dir.join(".zed");
     if let Ok(meta) = fs::symlink_metadata(&nested)
@@ -338,27 +330,24 @@ fn scan_zed_dir(base: &Path, scope: SettingScope) -> Result<ZedImportReport, Str
 fn validate_share_link(thread_id: &str, relay: &str) -> Result<String, String> {
     if thread_id.is_empty()
         || thread_id.len() > 128
+        || thread_id == "."
+        || thread_id == ".."
+        || thread_id.contains("..")
+        || thread_id
+            .chars()
+            .any(|c| c.is_control() || srx_policy::is_invisible_format(c))
         || !thread_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
         return Err(format!("invalid thread_id: `{thread_id}`"));
     }
-    let trimmed = relay.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || is_bidi(c)) {
-        return Err("invalid relay URL".to_owned());
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if FORBIDDEN_CLOUD_HOSTS.iter().any(|h| lower.contains(h)) {
-        return Err("proprietary Zed/Delta Cloud endpoints are refused".to_owned());
-    }
-    let ok = lower.starts_with("https://")
-        || lower.starts_with("http://127.0.0.1")
-        || lower.starts_with("http://localhost");
-    if !ok {
-        return Err("relay URL must use https:// or loopback http://".to_owned());
-    }
-    Ok(format!("srx://thread/{thread_id}?relay={trimmed}"))
+    let validated =
+        srx_policy::validate_relay_authority(relay.trim()).map_err(|err| err.to_string())?;
+    Ok(format!(
+        "srx://thread/{thread_id}?relay={}",
+        validated.canonical_url
+    ))
 }
 
 /// Executes `srx zed ...` subcommands.
@@ -1003,10 +992,20 @@ pub fn run_collab(cmd: CollabCommand) -> i32 {
                     return 2;
                 }
             };
+            let relay_url = match relay {
+                Some(raw) => match srx_policy::validate_relay_authority(raw.trim()) {
+                    Ok(validated) => Some(validated.canonical_url),
+                    Err(err) => {
+                        eprintln!("ERROR: {err}");
+                        return 2;
+                    }
+                },
+                None => None,
+            };
             let sd = resolve_state_dir(state_dir);
             let req = CollabJoinReq {
                 thread_id: thread,
-                relay_url: relay,
+                relay_url,
                 egress: tier,
                 plane: SocketPlane::Client,
                 proto_version: ProtoVersion::CURRENT,
@@ -1221,5 +1220,30 @@ mod tests {
         assert!(parse_peer_node_id_hex("abcd").is_err());
         assert!(parse_peer_node_id_hex(&"zz".repeat(32)).is_err());
         assert!(parse_peer_node_id_hex(&format!("{}\u{202E}", "1".repeat(63))).is_err());
+    }
+
+    #[test]
+    fn validate_share_link_enforces_shared_ssrf_and_cloud_refusal() {
+        for (tid, relay) in [
+            ("thread-1", "https://delta.dev/r"),
+            ("thread-1", "https://api.zed.dev/r"),
+            ("thread-1", "https://zed.industries/r"),
+            ("thread-1", "http://127.0.0.1/r"),
+            ("thread-1", "http://[::1]:8080/r"),
+            ("thread-1", "https://169.254.169.254/latest"),
+            ("thread-1", "https://10.0.0.1/r"),
+            ("thread-1", "https://ok@delta.dev/r"),
+            ("../bad", "https://relay.example.org/r"),
+            ("thread-1\u{202E}", "https://relay.example.org/r"),
+        ] {
+            assert!(
+                validate_share_link(tid, relay).is_err(),
+                "expected refusal for ({tid}, {relay})"
+            );
+        }
+        assert_eq!(
+            validate_share_link("thread-1", "https://relay.example.org:8443/r").ok(),
+            Some("srx://thread/thread-1?relay=https://relay.example.org:8443/r".to_owned())
+        );
     }
 }
