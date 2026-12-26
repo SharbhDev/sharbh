@@ -44,8 +44,10 @@ fn is_unsafe_identity_char(c: char) -> bool {
             '\u{061C}'
                 | '\u{200B}'..='\u{200F}'
                 | '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -89,19 +91,42 @@ fn validate_revoke_reason(raw: Option<String>) -> Result<Option<String>, DaemonE
     Ok(Some(reason))
 }
 
-fn reject_dir_symlink(dir: &Path) -> Result<(), DaemonError> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(DaemonError::Io(
-                    "identity state_dir must be a real directory, not a symlink".to_owned(),
-                ));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(DaemonError::Io(format!("stat identity state_dir: {e}"))),
+fn is_macos_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn reject_dir_symlink(dir: &Path) -> Result<(), DaemonError> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty() || is_macos_system_root_symlink(ancestor) {
+            continue;
+        }
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(DaemonError::Io(
+                        "identity state_dir and its ancestors must be real directories, not symlinks"
+                            .to_owned(),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(DaemonError::Io(format!(
+                    "stat identity state_dir ancestor {}: {e}",
+                    ancestor.display()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn reject_symlink_if_exists(path: &Path, label: &str) -> Result<bool, DaemonError> {
@@ -203,21 +228,28 @@ pub fn validate_identity_ctx_tlv(state_dir: &Path, ext_bytes: &[u8]) -> Result<(
 /// Returns `true` when `node_id` is revoked in the local `IdLog` causal DAG.
 pub fn is_identity_peer_revoked(state_dir: &Path, node_id: &[u8; 32]) -> bool {
     if reject_dir_symlink(state_dir).is_err() {
-        return false;
+        return true;
     }
     let path = identity_db_path(state_dir);
-    if !is_regular_non_symlink(&path) {
-        return false;
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return true;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
     }
     let Ok(store) = IdentityStore::open(&path) else {
-        return false;
+        return true;
     };
     let Ok(entries) = store.list_id_log() else {
-        return false;
+        return true;
     };
-    merge_id_log_dag(&entries)
-        .ok()
-        .is_some_and(|dag| dag.revoked_nodes.contains(node_id))
+    match merge_id_log_dag(&entries) {
+        Ok(dag) => dag.revoked_nodes.contains(node_id),
+        Err(_) => true,
+    }
 }
 
 fn trust_rank_from_u8(raw: u8) -> TrustRank {
@@ -226,7 +258,8 @@ fn trust_rank_from_u8(raw: u8) -> TrustRank {
         1 => TrustRank::RepoUnverified,
         2 => TrustRank::ToolOutput,
         3 => TrustRank::VerifiedArtifact,
-        _ => TrustRank::OperatorSigned,
+        4 => TrustRank::OperatorSigned,
+        _ => TrustRank::UntrustedExternal,
     }
 }
 
@@ -707,11 +740,34 @@ impl DaemonRuntime {
     ) -> Result<IdDeviceAddResp, DaemonError> {
         let now_ns = OsClock::now_ns(&SystemClock);
         let node_id = decode_hex_32(&req.node_id_hex)?;
+        if node_id == [0u8; 32] {
+            return Err(DaemonError::BadRequest(
+                "node_id must not be all-zero".to_owned(),
+            ));
+        }
+        if ed25519_dalek::VerifyingKey::from_bytes(&node_id).is_ok_and(|vk| vk.is_weak()) {
+            return Err(DaemonError::BadRequest(
+                "node_id must not be a weak Ed25519 public key".to_owned(),
+            ));
+        }
         let device_label = validate_device_label(&req.device_label, None)?;
         reject_dir_symlink(&self.config.state_dir)?;
         let db_path = identity_db_path(&self.config.state_dir);
-        let _ = reject_symlink_if_exists(&db_path, IDENTITY_DB_FILENAME)?;
+        if !reject_symlink_if_exists(&db_path, IDENTITY_DB_FILENAME)? {
+            return Err(DaemonError::BadRequest(
+                "local SrxId is not initialized".to_owned(),
+            ));
+        }
         let store = IdentityStore::open(&db_path).map_err(|e| DaemonError::Store(e.to_string()))?;
+        if store
+            .root()
+            .map_err(|e| DaemonError::Store(e.to_string()))?
+            .is_none()
+        {
+            return Err(DaemonError::BadRequest(
+                "local SrxId is not initialized".to_owned(),
+            ));
+        }
         let entries = store
             .list_id_log()
             .map_err(|e| DaemonError::Store(e.to_string()))?;
@@ -769,11 +825,29 @@ impl DaemonRuntime {
     ) -> Result<IdDeviceRevokeResp, DaemonError> {
         let now_ns = OsClock::now_ns(&SystemClock);
         let node_id = decode_hex_32(&req.node_id_hex)?;
+        if node_id == [0u8; 32] {
+            return Err(DaemonError::BadRequest(
+                "node_id must not be all-zero".to_owned(),
+            ));
+        }
         let reason = validate_revoke_reason(req.reason)?;
         reject_dir_symlink(&self.config.state_dir)?;
         let db_path = identity_db_path(&self.config.state_dir);
-        let _ = reject_symlink_if_exists(&db_path, IDENTITY_DB_FILENAME)?;
+        if !reject_symlink_if_exists(&db_path, IDENTITY_DB_FILENAME)? {
+            return Err(DaemonError::BadRequest(
+                "local SrxId is not initialized".to_owned(),
+            ));
+        }
         let store = IdentityStore::open(&db_path).map_err(|e| DaemonError::Store(e.to_string()))?;
+        let root = store
+            .root()
+            .map_err(|e| DaemonError::Store(e.to_string()))?
+            .ok_or_else(|| DaemonError::BadRequest("local SrxId is not initialized".to_owned()))?;
+        if root.genesis_pk.as_slice() == node_id.as_slice() {
+            return Err(DaemonError::Policy(
+                "DeviceAdmin cannot revoke OfflineRoot key".to_owned(),
+            ));
+        }
         let entries = store
             .list_id_log()
             .map_err(|e| DaemonError::Store(e.to_string()))?;
@@ -1424,5 +1498,46 @@ impl DaemonRuntime {
             }
         }
         Ok(IdProfileListResp { profiles })
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn trust_rank_from_u8_fails_closed_for_out_of_range_values() {
+        assert_eq!(trust_rank_from_u8(0), TrustRank::UntrustedExternal);
+        assert_eq!(trust_rank_from_u8(3), TrustRank::VerifiedArtifact);
+        assert_eq!(trust_rank_from_u8(4), TrustRank::OperatorSigned);
+        assert_eq!(trust_rank_from_u8(5), TrustRank::UntrustedExternal);
+        assert_eq!(trust_rank_from_u8(u8::MAX), TrustRank::UntrustedExternal);
+    }
+
+    #[test]
+    fn unsafe_identity_char_blocks_unicode_tags_and_variation_selectors() {
+        assert!(validate_device_label("Laptop\u{E0041}", None).is_err());
+        assert!(validate_device_label("Laptop\u{2060}", None).is_err());
+        assert!(validate_revoke_reason(Some("lost\u{FE0F}".to_owned())).is_err());
+    }
+
+    #[test]
+    fn peer_revoked_check_fails_closed_on_corrupt_existing_db()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!(
+            "srxd-id-rev-test-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let peer = [0x42u8; 32];
+        // Non-existent DB means identity is inactive -> not revoked.
+        assert!(!is_identity_peer_revoked(&dir, &peer));
+        // Corrupt existing DB must fail closed (treated as revoked).
+        std::fs::write(identity_db_path(&dir), b"not-a-valid-sqlite-db")?;
+        assert!(is_identity_peer_revoked(&dir, &peer));
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
