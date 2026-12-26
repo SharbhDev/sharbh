@@ -403,6 +403,51 @@ impl DesktopShell {
         let _ = self.overlays.dismiss(srx_kit::OverlayKind::UndoToast);
     }
 
+    /// Consumes the pending PTC approval banner and builds a `CMD_PTC_RESUME` request.
+    pub fn take_ptc_resume_request(
+        &mut self,
+        session_id: srx_proto::SessionId,
+        approved: bool,
+    ) -> Option<srx_proto::PtcResumeReq> {
+        if self.kiosk_tv {
+            return None;
+        }
+        let req = self
+            .ptc_trace
+            .as_ref()
+            .and_then(|vm| vm.build_resume_request(session_id, approved))?;
+        self.dismiss_ptc_approval();
+        Some(req)
+    }
+
+    /// Consumes the active PTC `UndoToast` rollback action and builds a `CMD_PTC_ROLLBACK` request.
+    pub fn take_ptc_rollback_request(&mut self) -> Option<srx_proto::PtcRollbackReq> {
+        if self.kiosk_tv {
+            return None;
+        }
+        let req = self
+            .ptc_trace
+            .as_ref()
+            .and_then(srx_kit::PtcTraceViewModel::build_rollback_request)?;
+        self.dismiss_ptc_undo_toast();
+        Some(req)
+    }
+
+    /// Builds a lazy `CMD_PTC_READ_SPAN` request for one spilled step row (disabled on `TvKiosk`).
+    #[must_use]
+    pub fn build_ptc_read_span_request(
+        &self,
+        session_id: srx_proto::SessionId,
+        step_index: u32,
+    ) -> Option<srx_proto::PtcReadSpanReq> {
+        if self.kiosk_tv {
+            return None;
+        }
+        self.ptc_trace
+            .as_ref()
+            .and_then(|vm| vm.build_read_span_request(session_id, step_index))
+    }
+
     /// Sets or clears the read-only TV enrollment screen (`INV-SURF-10`).
     pub fn set_tv_enrollment(&mut self, view: Option<srx_kit::TvEnrollmentView>) {
         self.tv_enrollment = view;
@@ -2483,8 +2528,22 @@ mod sublime_shell_tests {
         desktop.dismiss_ptc_undo_toast();
         assert!(!desktop.overlays.contains(srx_kit::OverlayKind::UndoToast));
 
+        let sid = srx_proto::SessionId([0x05; 16]);
+        let mut interactive =
+            DesktopShell::new(Box::new(HeadlessDesktopBackend::default()), false, theme_id);
+        interactive.apply_ptc_run_rep(&suspended);
+        let resume = interactive.take_ptc_resume_request(sid, true);
+        assert!(resume.is_some());
+        assert!(interactive.take_ptc_resume_request(sid, true).is_none());
+        let rollback = interactive.take_ptc_rollback_request();
+        assert!(rollback.is_some());
+        assert!(interactive.take_ptc_rollback_request().is_none());
+
         let mut tv = DesktopShell::new(Box::new(HeadlessDesktopBackend::default()), true, theme_id);
         tv.apply_ptc_run_rep(&suspended);
+        assert!(tv.take_ptc_resume_request(sid, true).is_none());
+        assert!(tv.take_ptc_rollback_request().is_none());
+        assert!(tv.build_ptc_read_span_request(sid, 0).is_none());
         assert!(!tv.overlays.contains(srx_kit::OverlayKind::ApprovalCard));
         assert!(!tv.overlays.contains(srx_kit::OverlayKind::UndoToast));
         assert!(tv.ptc_diff_drawer_paths().is_empty());

@@ -2098,10 +2098,10 @@ CI executes every gate below before any commit lands on `main`.
 
 | Opcode | Name | Direction | Notes |
 | :--- | :--- | :--- | :--- |
-| `0x0330` | `CMD_PTC_RUN` | `srx-agent -> srxd` | Run `ptc-js/v1` script or lowered `CodemodePlan` JSON. |
-| `0x0331` | `CMD_PTC_RESUME` | `srx-agent -> srxd` | Resume AEAD `srx-ptc-ckpt-v1` checkpoint (`CapFlags::PTC_V2`, [ADR-0032](../adr/0032-codemode.md)). |
-| `0x0332` | `CMD_PTC_CANCEL` | `srx-agent -> srxd` | Cancel an active run; returns `bool`. |
-| `0x0333` | `CMD_PTC_STATUS` | `srx-agent -> srxd` | Query active worker count and resource meters. |
+| `0x0330` | `CMD_PTC_RUN` | `srx-agent -> srxd` | Run `ptc-js/v1` script or lowered `CodemodePlan` JSON (`Worker \| Admin`). |
+| `0x0331` | `CMD_PTC_RESUME` | `client/agent -> srxd` | Resume AEAD `srx-ptc-ckpt-v1` checkpoint (`CapFlags::PTC_V2`, `Client \| Worker \| Admin`, [ADR-0032](../adr/0032-codemode.md)). |
+| `0x0332` | `CMD_PTC_CANCEL` | `client/agent -> srxd` | Cancel an active run (`Client \| Worker \| Admin`); returns `bool`. |
+| `0x0333` | `CMD_PTC_STATUS` | `client/agent -> srxd` | Query active worker count and resource meters (`Client \| Worker \| Admin`). |
 | `0x0334` | `CMD_PTC_WORKER_START` | `srxd -> srx-wasm` | First frame over inherited anonymous worker FD/handle. |
 | `0x0335` | `CMD_PTC_WORKER_BATCH_REQ` | `srx-wasm -> srxd` | Yield sequential call, `Promise.all` wave, or `read_cas_span`. |
 | `0x0336` | `CMD_PTC_WORKER_BATCH_REP` | `srxd -> srx-wasm` | Return scrubbed inline replies (`<= 48 KiB`) or `PtcCasHandle`. |
@@ -2111,6 +2111,8 @@ CI executes every gate below before any commit lands on `main`.
 | `0x033A` | `CMD_PTC_WORKER_SUSPEND` | `srxd -> srx-wasm` | Request bounded `postcard` VM checkpoint snapshot (`PTC_V2`). |
 | `0x033B` | `CMD_PTC_WORKER_CHECKPOINT` | `srx-wasm -> srxd` | Return VM checkpoint payload (`<= 15 MiB`, `PTC_V2`). |
 | `0x033C` | `CMD_PTC_WORKER_RESUME` | `srxd -> srx-wasm` | Restore VM checkpoint payload on `--resume` worker start (`PTC_V2`). |
+| `0x033D` | `CMD_PTC_ROLLBACK` | `client/agent -> srxd` | Apply LIFO rollback from `TurnRollbackHandle` (`Client \| Worker \| Admin`). |
+| `0x033E` | `CMD_PTC_READ_SPAN` | `client/agent -> srxd` | Read scrubbed slice of a spilled `CAS` slot (`<= 32 KiB`, `Client \| Worker \| Admin`). |
 
 ### 5.4 Logseq Outliner and File Graph Wire Contracts ([outliner.md](../design/outliner.md), `FF-229`–`FF-232`)
 

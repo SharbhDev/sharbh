@@ -564,6 +564,60 @@ impl PtcTraceViewModel {
         self.rollback_action.is_some() && !self.read_only_share && !self.is_tv_readonly()
     }
 
+    /// Builds a `CMD_PTC_RESUME` request when this surface can approve the pending checkpoint.
+    #[must_use]
+    pub fn build_resume_request(
+        &self,
+        session_id: SessionId,
+        approved: bool,
+    ) -> Option<srx_proto::PtcResumeReq> {
+        if !self.can_approve() || session_id.0 == [0u8; 16] {
+            return None;
+        }
+        let banner = self.approval_banner.as_ref()?;
+        Some(srx_proto::PtcResumeReq {
+            checkpoint_id: banner.checkpoint_id,
+            session_id,
+            approval_nonce: banner.approval_nonce,
+            approved,
+            approval_receipt: None,
+            declassification: None,
+        })
+    }
+
+    /// Builds a `CMD_PTC_ROLLBACK` request when this surface can undo local file writes.
+    #[must_use]
+    pub fn build_rollback_request(&self) -> Option<srx_proto::PtcRollbackReq> {
+        if !self.can_rollback() {
+            return None;
+        }
+        let action = self.rollback_action.as_ref()?;
+        Some(srx_proto::PtcRollbackReq {
+            handle: action.handle.clone(),
+        })
+    }
+
+    /// Builds a `CMD_PTC_READ_SPAN` request for a spilled step row (disabled on `TvKiosk`).
+    #[must_use]
+    pub fn build_read_span_request(
+        &self,
+        session_id: SessionId,
+        step_index: u32,
+    ) -> Option<srx_proto::PtcReadSpanReq> {
+        if self.is_tv_readonly() || session_id.0 == [0u8; 16] {
+            return None;
+        }
+        let step = self.steps.iter().find(|s| s.index == step_index)?;
+        let slot_id = step.spilled_slot_id?;
+        Some(srx_proto::PtcReadSpanReq {
+            session_id,
+            exec_id: self.exec_id,
+            slot_id,
+            offset: 0,
+            max_bytes: MAX_PTC_SPAN_PREVIEW_BYTES as u32,
+        })
+    }
+
     /// Associates a spilled `CAS` slot identifier with a step row (no-op on `TvKiosk`).
     pub fn attach_spilled_slot(&mut self, step_index: u32, slot_id: u32) {
         if self.is_tv_readonly() {
@@ -925,5 +979,55 @@ mod tests {
         assert!(tv_vm.is_tv_readonly());
         assert!(tv_vm.steps.is_empty());
         assert!(tv_vm.approval_banner.is_none());
+    }
+
+    #[test]
+    fn action_request_builders_honor_interactive_share_and_tv_guards() {
+        let sid = SessionId([0x77; 16]);
+        let suspended = sample_suspended_rep();
+        let completed = PtcRunRep {
+            outcome: PtcScriptOutcome::Completed {
+                output_json: br#"{"ok":true}"#.to_vec(),
+            },
+            log_utf8: Vec::new(),
+            trace: sample_trace(true),
+        };
+
+        for surface in [
+            SurfaceKind::DesktopGui,
+            SurfaceKind::Tui,
+            SurfaceKind::Web,
+            SurfaceKind::Mobile,
+        ] {
+            let sus_vm = PtcTraceViewModel::from_run_rep(&suspended, surface, false);
+            assert!(sus_vm.build_resume_request(sid, true).is_some());
+            assert!(
+                sus_vm
+                    .build_resume_request(SessionId([0; 16]), true)
+                    .is_none()
+            );
+
+            let mut ok_vm = PtcTraceViewModel::from_run_rep(&completed, surface, false);
+            assert!(ok_vm.build_rollback_request().is_some());
+            assert!(ok_vm.build_read_span_request(sid, 0).is_none());
+            ok_vm.attach_spilled_slot(0, 12);
+            let span_req = match ok_vm.build_read_span_request(sid, 0) {
+                Some(r) => r,
+                None => panic!("expected read span request on {surface:?}"),
+            };
+            assert_eq!(span_req.slot_id, 12);
+            assert_eq!(span_req.session_id, sid);
+        }
+
+        let share = PtcTraceViewModel::from_run_rep(&suspended, SurfaceKind::Web, true);
+        assert!(share.build_resume_request(sid, true).is_none());
+        let share_ok = PtcTraceViewModel::from_run_rep(&completed, SurfaceKind::Web, true);
+        assert!(share_ok.build_rollback_request().is_none());
+
+        let mut tv = PtcTraceViewModel::from_run_rep(&suspended, SurfaceKind::TvKiosk, false);
+        assert!(tv.build_resume_request(sid, true).is_none());
+        assert!(tv.build_rollback_request().is_none());
+        tv.attach_spilled_slot(0, 12);
+        assert!(tv.build_read_span_request(sid, 0).is_none());
     }
 }

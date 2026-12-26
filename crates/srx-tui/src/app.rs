@@ -1753,6 +1753,47 @@ impl TuiApp {
         self.ptc_trace = Some(vm);
     }
 
+    /// Consumes the pending PTC approval banner and builds a `CMD_PTC_RESUME` request.
+    pub fn take_ptc_resume_request(
+        &mut self,
+        session_id: srx_proto::SessionId,
+        approved: bool,
+    ) -> Option<srx_proto::PtcResumeReq> {
+        let req = self
+            .ptc_trace
+            .as_ref()
+            .and_then(|vm| vm.build_resume_request(session_id, approved))?;
+        if let Some(vm) = self.ptc_trace.as_mut() {
+            vm.approval_banner = None;
+        }
+        Some(req)
+    }
+
+    /// Consumes the active PTC rollback action and `UndoToast`, returning a `CMD_PTC_ROLLBACK` request.
+    pub fn take_ptc_rollback_request(&mut self) -> Option<srx_proto::PtcRollbackReq> {
+        let req = self
+            .ptc_trace
+            .as_ref()
+            .and_then(srx_kit::PtcTraceViewModel::build_rollback_request)?;
+        if let Some(vm) = self.ptc_trace.as_mut() {
+            vm.rollback_action = None;
+        }
+        self.diff_review.active_toast = None;
+        Some(req)
+    }
+
+    /// Builds a lazy `CMD_PTC_READ_SPAN` request for one spilled step row.
+    #[must_use]
+    pub fn build_ptc_read_span_request(
+        &self,
+        session_id: srx_proto::SessionId,
+        step_index: u32,
+    ) -> Option<srx_proto::PtcReadSpanReq> {
+        self.ptc_trace
+            .as_ref()
+            .and_then(|vm| vm.build_read_span_request(session_id, step_index))
+    }
+
     /// Selects the initial [`LayoutMode`] (`Minimal`, `Full`, or `Mini`).
     pub fn with_layout_mode(mut self, mode: LayoutMode) -> Self {
         self.layout_mode = mode;
@@ -2845,5 +2886,68 @@ mod ide_dx_tests {
             SlashCommandResult::EditorCmd(ref msg) if msg == "[editor] color-scheme cleared"
         ));
         assert!(app.editor.imported_sublime_color_scheme.is_none());
+    }
+
+    #[test]
+    fn tui_app_takes_ptc_resume_rollback_and_builds_read_span() {
+        let sid = srx_proto::SessionId([0x08; 16]);
+        let rep = srx_proto::PtcRunRep {
+            outcome: srx_proto::PtcScriptOutcome::Suspended {
+                checkpoint_id: [0x11; 16],
+                approval_nonce: [0x22; 32],
+                tool_name: "http_post".to_owned(),
+                server_id: None,
+                resource_path: "https://example.test".to_owned(),
+                action_risk: srx_proto::ActionRisk::ExternalMutation,
+                non_reversible: true,
+                reason: "Approve external write".to_owned(),
+                expires_ns: 99_000,
+            },
+            log_utf8: Vec::new(),
+            trace: srx_proto::PtcExecutionTrace {
+                exec_id: 12,
+                script_sha256: srx_proto::ContentDigest([0x33; 32]),
+                vm_ops_used: 50,
+                host_calls_used: 1,
+                peak_heap_bytes: 1_024,
+                wall_ms: 4,
+                taint_rank_in: srx_proto::TrustRank::VerifiedArtifact,
+                taint_rank_out: srx_proto::TrustRank::ToolOutput,
+                rule_id: None,
+                redacted_hits: 0,
+                completed_calls: vec![srx_proto::PtcCallSummary {
+                    index: 0,
+                    tool_name: "read_file".to_owned(),
+                    ok: true,
+                    byte_len: 128,
+                    trust_rank: srx_proto::TrustRank::ToolOutput,
+                }],
+                rolled_back_paths: Vec::new(),
+                rollback_handle: Some(srx_proto::TurnRollbackHandle {
+                    exec_id: 12,
+                    session_id: sid,
+                    entries: vec![srx_proto::PtcPreimageEntry {
+                        rel_path: "src/lib.rs".to_owned(),
+                        pre_digest: None,
+                        post_digest: None,
+                    }],
+                }),
+            },
+        };
+        let mut app = TuiApp::new();
+        app.apply_ptc_run_rep(&rep);
+        assert!(app.has_pending_approval());
+        assert!(app.diff_review.active_toast.is_some());
+        if let Some(vm) = app.ptc_trace.as_mut() {
+            vm.attach_spilled_slot(0, 5);
+        }
+        assert_eq!(
+            app.build_ptc_read_span_request(sid, 0).map(|r| r.slot_id),
+            Some(5)
+        );
+        assert!(app.take_ptc_resume_request(sid, false).is_some());
+        assert!(!app.has_pending_approval());
+        assert!(app.take_ptc_rollback_request().is_some());
+        assert!(app.diff_review.active_toast.is_none());
     }
 }

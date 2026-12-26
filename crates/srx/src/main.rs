@@ -28,6 +28,7 @@ mod orca_cli;
 mod org;
 mod plugin;
 mod proximity;
+mod ptc;
 mod report;
 mod scan;
 mod t3_cli;
@@ -525,6 +526,11 @@ enum OpsCommands {
     Mcp {
         #[command(subcommand)]
         action: Box<mcp::McpAction>,
+    },
+    /// Inspect, cancel, resume, roll back, and read spilled spans for Code Mode via srxd.
+    Ptc {
+        #[command(subcommand)]
+        action: Box<ptc::PtcAction>,
     },
     /// Verify and inspect the tamper-evident srx-audit.db ledger.
     Audit {
@@ -2220,6 +2226,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             OpsCommands::Init(args) => Ok(init::cmd_init(*args)),
             OpsCommands::Relay { action } => workers::cmd_relay(*action),
             OpsCommands::Mcp { action } => mcp::cmd_mcp(*action),
+            OpsCommands::Ptc { action } => ptc::cmd_ptc(*action),
             OpsCommands::Audit { action } => {
                 audit::cmd_audit(*action)?;
                 Ok(ExitCode::SUCCESS)

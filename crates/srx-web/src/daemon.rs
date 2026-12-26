@@ -1194,6 +1194,66 @@ mod unix {
             .map_err(|e| WebError::BadRequest(format!("srxd JSON decode error ({cmd:#06x}): {e}")))
     }
 
+    fn call_postcard<Req, Resp>(
+        client: &mut LocalRpcClient,
+        cmd: u16,
+        req: &Req,
+    ) -> Result<Resp, WebError>
+    where
+        Req: serde::Serialize,
+        Resp: DeserializeOwned,
+    {
+        let body = postcard::to_allocvec(req)
+            .map_err(|e| WebError::BadRequest(format!("srxd postcard encode ({cmd:#06x}): {e}")))?;
+        let raw = client.call_raw(cmd, body).map_err(|e| {
+            let msg = LinearSecretMatcher::new().redact(&e.to_string()).0;
+            WebError::BadRequest(format!("srxd RPC error ({cmd:#06x}): {msg}"))
+        })?;
+        let (rep, rest): (Resp, &[u8]) = postcard::take_from_bytes(&raw)
+            .map_err(|e| WebError::BadRequest(format!("srxd postcard decode ({cmd:#06x}): {e}")))?;
+        if !rest.is_empty() {
+            return Err(WebError::BadRequest(format!(
+                "srxd postcard trailing bytes ({cmd:#06x})"
+            )));
+        }
+        Ok(rep)
+    }
+
+    pub fn ptc_status(
+        state_dir: &Path,
+        req: &srx_proto::PtcStatusReq,
+    ) -> Result<srx_proto::PtcStatusRep, WebError> {
+        let mut client = connect(state_dir)?;
+        call_postcard(&mut client, srx_proto::CMD_PTC_STATUS, req)
+    }
+
+    pub fn ptc_resume(
+        state_dir: &Path,
+        req: &srx_proto::PtcResumeReq,
+    ) -> Result<srx_proto::PtcRunRep, WebError> {
+        req.validate().map_err(WebError::BadRequest)?;
+        let mut client = connect(state_dir)?;
+        call_postcard(&mut client, srx_proto::CMD_PTC_RESUME, req)
+    }
+
+    pub fn ptc_rollback(
+        state_dir: &Path,
+        req: &srx_proto::PtcRollbackReq,
+    ) -> Result<srx_proto::PtcRollbackRep, WebError> {
+        req.validate().map_err(WebError::BadRequest)?;
+        let mut client = connect(state_dir)?;
+        call_postcard(&mut client, srx_proto::CMD_PTC_ROLLBACK, req)
+    }
+
+    pub fn ptc_read_span(
+        state_dir: &Path,
+        req: &srx_proto::PtcReadSpanReq,
+    ) -> Result<srx_proto::PtcReadSpanRep, WebError> {
+        req.validate().map_err(WebError::BadRequest)?;
+        let mut client = connect(state_dir)?;
+        call_postcard(&mut client, srx_proto::CMD_PTC_READ_SPAN, req)
+    }
+
     pub fn query_snapshot(state_dir: Option<&Path>) -> DaemonSnapshot {
         let Some(dir) = state_dir else {
             return DaemonSnapshot {
@@ -6392,6 +6452,78 @@ pub fn invoke_daemon_plugin_slot_action(
     #[cfg(unix)]
     {
         unix::plugin_ui_slot_action(state_dir, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Queries live PTC worker status over `srxd` Client-plane IPC (`CMD_PTC_STATUS`, `0x0333`).
+pub fn invoke_daemon_ptc_status(
+    state_dir: &Path,
+    req: &srx_proto::PtcStatusReq,
+) -> Result<srx_proto::PtcStatusRep, WebError> {
+    #[cfg(unix)]
+    {
+        unix::ptc_status(state_dir, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Resumes a suspended `v0.2.0` PTC checkpoint over `srxd` Client-plane IPC (`CMD_PTC_RESUME`, `0x0331`).
+pub fn invoke_daemon_ptc_resume(
+    state_dir: &Path,
+    req: &srx_proto::PtcResumeReq,
+) -> Result<srx_proto::PtcRunRep, WebError> {
+    #[cfg(unix)]
+    {
+        unix::ptc_resume(state_dir, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Applies an explicit LIFO PTC rollback over `srxd` Client-plane IPC (`CMD_PTC_ROLLBACK`, `0x033D`).
+pub fn invoke_daemon_ptc_rollback(
+    state_dir: &Path,
+    req: &srx_proto::PtcRollbackReq,
+) -> Result<srx_proto::PtcRollbackRep, WebError> {
+    #[cfg(unix)]
+    {
+        unix::ptc_rollback(state_dir, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::BadRequest(
+            "Daemon IPC is unavailable on this platform.".to_owned(),
+        ))
+    }
+}
+
+/// Reads a bounded scrubbed slice of a spilled PTC `CAS` slot (`CMD_PTC_READ_SPAN`, `0x033E`).
+pub fn invoke_daemon_ptc_read_span(
+    state_dir: &Path,
+    req: &srx_proto::PtcReadSpanReq,
+) -> Result<srx_proto::PtcReadSpanRep, WebError> {
+    #[cfg(unix)]
+    {
+        unix::ptc_read_span(state_dir, req)
     }
     #[cfg(not(unix))]
     {

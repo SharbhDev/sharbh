@@ -19,15 +19,16 @@ use crate::daemon::{
     finish_daemon_worker, fork_daemon_delta_worktree, fork_daemon_session, get_daemon_chat_session,
     get_daemon_plan_item, get_daemon_settings, get_daemon_tasks_summary, get_daemon_webview_health,
     grant_daemon_mcp_tool, handoff_daemon_thread, import_daemon_chat, interrupt_daemon_chat,
-    invoke_daemon_plugin_slot_action, kill_daemon_session, kill_daemon_subagent,
-    link_daemon_identity_tv, list_daemon_chat_sessions_with_archived, list_daemon_customizations,
-    list_daemon_diff_comments, list_daemon_gates, list_daemon_identity_devices,
-    list_daemon_identity_federation, list_daemon_identity_profiles, list_daemon_machines,
-    list_daemon_marketplace_shards, list_daemon_pairs, list_daemon_plan_items,
-    list_daemon_plugin_slots, list_daemon_plugins, list_daemon_schedules, list_daemon_subagents,
-    list_daemon_tasks, list_daemon_thread_checkpoints, list_daemon_thread_queue,
-    list_daemon_threads, manage_daemon_machine, message_daemon_subagent, move_daemon_chat,
-    mutate_daemon_plan, parse_identity_surface_kind, push_daemon_thread_queue,
+    invoke_daemon_plugin_slot_action, invoke_daemon_ptc_read_span, invoke_daemon_ptc_resume,
+    invoke_daemon_ptc_rollback, invoke_daemon_ptc_status, kill_daemon_session,
+    kill_daemon_subagent, link_daemon_identity_tv, list_daemon_chat_sessions_with_archived,
+    list_daemon_customizations, list_daemon_diff_comments, list_daemon_gates,
+    list_daemon_identity_devices, list_daemon_identity_federation, list_daemon_identity_profiles,
+    list_daemon_machines, list_daemon_marketplace_shards, list_daemon_pairs,
+    list_daemon_plan_items, list_daemon_plugin_slots, list_daemon_plugins, list_daemon_schedules,
+    list_daemon_subagents, list_daemon_tasks, list_daemon_thread_checkpoints,
+    list_daemon_thread_queue, list_daemon_threads, manage_daemon_machine, message_daemon_subagent,
+    move_daemon_chat, mutate_daemon_plan, parse_identity_surface_kind, push_daemon_thread_queue,
     push_daemon_worktree, query_daemon_blob_surface, query_daemon_identity_status,
     query_daemon_mcp_grants, query_daemon_mcp_status, query_daemon_mesh_banner,
     query_daemon_proximity_view, query_daemon_snapshot, query_daemon_swarm_events,
@@ -6474,6 +6475,199 @@ fn dispatch(
                     );
                     HttpResponse::err_json(&err)
                 }
+            }
+        }
+        ("GET", "/api/v1/ptc/status") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "ptc_status",
+                    &session.role,
+                    "tv_kiosk_blocked",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "TV kiosk mode is strictly read-only (INV-SURF-10).".to_owned(),
+                ));
+            }
+            let exec_id = match req.query.get("exec_id") {
+                Some(raw) if !raw.is_empty() => match raw.parse::<u64>() {
+                    Ok(v) if v != 0 => Some(v),
+                    _ => {
+                        return HttpResponse::err_json(&WebError::BadRequest(
+                            "Invalid exec_id query parameter.".to_owned(),
+                        ));
+                    }
+                },
+                _ => None,
+            };
+            let sd = match cfg.state_dir.as_deref() {
+                Some(d) => d,
+                None => {
+                    return HttpResponse::err_json(&WebError::BadRequest(
+                        "No --state-dir configured.".to_owned(),
+                    ));
+                }
+            };
+            match invoke_daemon_ptc_status(sd, &srx_proto::PtcStatusReq { exec_id }) {
+                Ok(resp) => HttpResponse::json(200, json!(resp)),
+                Err(err) => HttpResponse::err_json(&err),
+            }
+        }
+        ("POST", "/api/v1/ptc/resume") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "ptc_resume",
+                    &session.role,
+                    "tv_kiosk_blocked",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "TV kiosk mode is strictly read-only (INV-SURF-10).".to_owned(),
+                ));
+            }
+            let parsed: Result<srx_proto::PtcResumeReq, WebError> =
+                serde_json::from_slice(&req.body)
+                    .map_err(|e| WebError::BadRequest(format!("Invalid PTC resume JSON: {e}")));
+            match parsed.and_then(|body| {
+                body.validate().map_err(WebError::BadRequest)?;
+                let sd = cfg
+                    .state_dir
+                    .as_deref()
+                    .ok_or_else(|| WebError::BadRequest("No --state-dir configured.".to_owned()))?;
+                invoke_daemon_ptc_resume(sd, &body)
+            }) {
+                Ok(resp) => {
+                    record_audit(auth, now_ns, "ptc_resume", &session.role, "api", "OK");
+                    HttpResponse::json(200, json!(resp))
+                }
+                Err(err) => {
+                    record_audit(auth, now_ns, "ptc_resume", &session.role, "api", "DENY");
+                    HttpResponse::err_json(&err)
+                }
+            }
+        }
+        ("POST", "/api/v1/ptc/rollback") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "ptc_rollback",
+                    &session.role,
+                    "tv_kiosk_blocked",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "TV kiosk mode is strictly read-only (INV-SURF-10).".to_owned(),
+                ));
+            }
+            let parsed: Result<srx_proto::PtcRollbackReq, WebError> =
+                serde_json::from_slice(&req.body)
+                    .map_err(|e| WebError::BadRequest(format!("Invalid PTC rollback JSON: {e}")));
+            match parsed.and_then(|body| {
+                body.validate().map_err(WebError::BadRequest)?;
+                let sd = cfg
+                    .state_dir
+                    .as_deref()
+                    .ok_or_else(|| WebError::BadRequest("No --state-dir configured.".to_owned()))?;
+                invoke_daemon_ptc_rollback(sd, &body)
+            }) {
+                Ok(resp) => {
+                    record_audit(auth, now_ns, "ptc_rollback", &session.role, "api", "OK");
+                    HttpResponse::json(200, json!(resp))
+                }
+                Err(err) => {
+                    record_audit(auth, now_ns, "ptc_rollback", &session.role, "api", "DENY");
+                    HttpResponse::err_json(&err)
+                }
+            }
+        }
+        ("POST", "/api/v1/ptc/read-span") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "ptc_read_span",
+                    &session.role,
+                    "tv_kiosk_blocked",
+                    "DENY",
+                );
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "TV kiosk mode is strictly read-only (INV-SURF-10).".to_owned(),
+                ));
+            }
+            let parsed: Result<srx_proto::PtcReadSpanReq, WebError> =
+                serde_json::from_slice(&req.body)
+                    .map_err(|e| WebError::BadRequest(format!("Invalid PTC read-span JSON: {e}")));
+            match parsed.and_then(|body| {
+                body.validate().map_err(WebError::BadRequest)?;
+                let sd = cfg
+                    .state_dir
+                    .as_deref()
+                    .ok_or_else(|| WebError::BadRequest("No --state-dir configured.".to_owned()))?;
+                invoke_daemon_ptc_read_span(sd, &body)
+            }) {
+                Ok(resp) => HttpResponse::json(200, json!(resp)),
+                Err(err) => HttpResponse::err_json(&err),
             }
         }
         ("GET", "/api/v1/daemon/snapshot") => {
@@ -16112,5 +16306,100 @@ mod editor_web_tests {
         }
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ptc_api_enforces_bearer_operator_role_and_payload_validation() {
+        let now_ns = system_now_ns();
+        let mut state = WebAuthState::new();
+        let ticket = state
+            .mint_ticket(60, None, now_ns)
+            .unwrap_or_else(|e| panic!("mint ticket: {e}"));
+        let op = state
+            .claim_ticket(&ticket, "127.0.0.1", None, now_ns)
+            .unwrap_or_else(|e| panic!("claim op: {e}"));
+        let (viewer_slug, _) = state
+            .mint_slug_for_session(
+                &op.session_token,
+                srx_proto::PeerRole::KioskViewer,
+                60,
+                now_ns,
+            )
+            .unwrap_or_else(|e| panic!("mint viewer slug: {e}"));
+        let viewer = state
+            .claim_slug(&viewer_slug, "127.0.0.1", now_ns)
+            .unwrap_or_else(|e| panic!("claim viewer: {e}"));
+
+        let auth = Mutex::new(state);
+        let cfg = WebSecurityConfig {
+            bind: "127.0.0.1:0".to_owned(),
+            root_dir: None,
+            workspace_dir: None,
+            state_dir: None,
+            relay_urls: Vec::new(),
+            egress: EgressTier::AirgapLocal,
+            allow_remote: false,
+            surface_config_path: None,
+        };
+        let peer: SocketAddr = "127.0.0.1:12345"
+            .parse()
+            .unwrap_or_else(|e| panic!("parse addr: {e}"));
+        let make_req = |method: &str, path: &str, token: Option<&str>, body: &[u8]| {
+            let mut headers = BTreeMap::new();
+            headers.insert("host".to_owned(), "127.0.0.1:8080".to_owned());
+            if method == "POST" {
+                headers.insert("origin".to_owned(), "http://127.0.0.1:8080".to_owned());
+            }
+            if let Some(tok) = token {
+                headers.insert("authorization".to_owned(), format!("Bearer {tok}"));
+            }
+            HttpRequest {
+                method: method.to_owned(),
+                path: path.to_owned(),
+                query: BTreeMap::new(),
+                headers,
+                body: body.to_vec(),
+            }
+        };
+
+        for (method, path) in [
+            ("GET", "/api/v1/ptc/status"),
+            ("POST", "/api/v1/ptc/resume"),
+            ("POST", "/api/v1/ptc/rollback"),
+            ("POST", "/api/v1/ptc/read-span"),
+        ] {
+            let unauth = dispatch(
+                &make_req(method, path, None, b"{}"),
+                peer,
+                &cfg,
+                &auth,
+                &[],
+                &[],
+            );
+            assert_eq!(unauth.status, 401, "{method} {path} must require Bearer");
+
+            let denied = dispatch(
+                &make_req(method, path, Some(&viewer.session_token), b"{}"),
+                peer,
+                &cfg,
+                &auth,
+                &[],
+                &[],
+            );
+            assert_eq!(denied.status, 403, "{method} {path} must reject Viewer/TV");
+
+            let bad = dispatch(
+                &make_req(method, path, Some(&op.session_token), b"{invalid"),
+                peer,
+                &cfg,
+                &auth,
+                &[],
+                &[],
+            );
+            assert_eq!(
+                bad.status, 400,
+                "{method} {path} must reject bad input/no state_dir"
+            );
+        }
     }
 }

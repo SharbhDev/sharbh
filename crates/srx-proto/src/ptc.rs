@@ -43,6 +43,13 @@ pub const CMD_PTC_WORKER_SUSPEND: u16 = 0x033A;
 pub const CMD_PTC_WORKER_CHECKPOINT: u16 = 0x033B;
 /// `srxd -> srx-wasm --resume`: first frame carrying checkpoint and resolved reply (`v0.2.0`).
 pub const CMD_PTC_WORKER_RESUME: u16 = 0x033C;
+/// `client/agent -> srxd`: apply an explicit LIFO rollback from a [`TurnRollbackHandle`].
+pub const CMD_PTC_ROLLBACK: u16 = 0x033D;
+/// `client/agent -> srxd`: read a bounded, scrubbed slice of a spilled PTC `CAS` slot.
+pub const CMD_PTC_READ_SPAN: u16 = 0x033E;
+
+/// Maximum UTF-8 slice length returned by one `CMD_PTC_READ_SPAN` call (`32 KiB`).
+pub const HARD_MAX_PTC_READ_SPAN_BYTES: u32 = 32 * 1024;
 
 /// Maximum UTF-8 script size accepted by `srx-ptc` (`64 KiB`).
 pub const PTC_MAX_SCRIPT_BYTES: usize = 64 * 1024;
@@ -606,6 +613,82 @@ pub struct PtcRunRep {
 pub struct PtcCancelReq {
     pub exec_id: u64,
     pub session_id: SessionId,
+}
+
+/// Request payload for `CMD_PTC_ROLLBACK` (`0x033D`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PtcRollbackReq {
+    pub handle: TurnRollbackHandle,
+}
+
+impl PtcRollbackReq {
+    /// Validates non-zero identifiers, non-empty entries, and workspace-relative paths.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.handle.exec_id == 0 {
+            return Err(String::from("exec_id must be non-zero"));
+        }
+        if self.handle.session_id.0 == [0u8; 16] {
+            return Err(String::from("session_id must be non-zero"));
+        }
+        if self.handle.entries.is_empty() {
+            return Err(String::from("rollback handle entries must be non-empty"));
+        }
+        self.handle.validate()
+    }
+}
+
+/// Response payload for `CMD_PTC_ROLLBACK` (`0x033D`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PtcRollbackRep {
+    pub exec_id: u64,
+    pub session_id: SessionId,
+    pub rolled_back_paths: Vec<String>,
+}
+
+/// Request payload for `CMD_PTC_READ_SPAN` (`0x033E`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PtcReadSpanReq {
+    pub session_id: SessionId,
+    pub exec_id: u64,
+    pub slot_id: u32,
+    pub offset: u64,
+    pub max_bytes: u32,
+}
+
+impl PtcReadSpanReq {
+    /// Validates non-zero identifiers and bounded span byte length.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.session_id.0 == [0u8; 16] {
+            return Err(String::from("session_id must be non-zero"));
+        }
+        if self.exec_id == 0 {
+            return Err(String::from("exec_id must be non-zero"));
+        }
+        if self.slot_id == 0 {
+            return Err(String::from("slot_id must be non-zero"));
+        }
+        if self.max_bytes == 0 || self.max_bytes > HARD_MAX_PTC_READ_SPAN_BYTES {
+            return Err(alloc::format!(
+                "max_bytes must be in 1..={HARD_MAX_PTC_READ_SPAN_BYTES}"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Response payload for `CMD_PTC_READ_SPAN` (`0x033E`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PtcReadSpanRep {
+    pub exec_id: u64,
+    pub slot_id: u32,
+    pub offset: u64,
+    pub total_bytes: u64,
+    pub data_utf8: String,
+    pub eof: bool,
 }
 
 /// Request payload for `CMD_PTC_STATUS` (`0x0333`).
@@ -1497,5 +1580,120 @@ mod tests {
                 bad_ch as u32
             );
         }
+    }
+
+    #[test]
+    fn rollback_and_read_span_requests_validate_bounds() {
+        let sid = SessionId([0x44; 16]);
+        let valid_handle = TurnRollbackHandle {
+            exec_id: 9,
+            session_id: sid,
+            entries: vec![PtcPreimageEntry {
+                rel_path: String::from("src/lib.rs"),
+                pre_digest: Some(ContentDigest([0x01; 32])),
+                post_digest: Some(ContentDigest([0x02; 32])),
+            }],
+        };
+        assert!(
+            PtcRollbackReq {
+                handle: valid_handle.clone()
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            PtcRollbackReq {
+                handle: TurnRollbackHandle {
+                    exec_id: 0,
+                    ..valid_handle.clone()
+                }
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            PtcRollbackReq {
+                handle: TurnRollbackHandle {
+                    session_id: SessionId([0; 16]),
+                    ..valid_handle.clone()
+                }
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            PtcRollbackReq {
+                handle: TurnRollbackHandle {
+                    entries: Vec::new(),
+                    ..valid_handle
+                }
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            PtcRollbackReq {
+                handle: TurnRollbackHandle {
+                    exec_id: 1,
+                    session_id: sid,
+                    entries: vec![PtcPreimageEntry {
+                        rel_path: String::from("../escape.rs"),
+                        pre_digest: None,
+                        post_digest: None,
+                    }],
+                }
+            }
+            .validate()
+            .is_err()
+        );
+
+        let valid_span = PtcReadSpanReq {
+            session_id: sid,
+            exec_id: 9,
+            slot_id: 3,
+            offset: 0,
+            max_bytes: 2_048,
+        };
+        assert!(valid_span.validate().is_ok());
+        assert!(
+            PtcReadSpanReq {
+                session_id: SessionId([0; 16]),
+                ..valid_span
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            PtcReadSpanReq {
+                exec_id: 0,
+                ..valid_span
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            PtcReadSpanReq {
+                slot_id: 0,
+                ..valid_span
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            PtcReadSpanReq {
+                max_bytes: 0,
+                ..valid_span
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            PtcReadSpanReq {
+                max_bytes: HARD_MAX_PTC_READ_SPAN_BYTES + 1,
+                ..valid_span
+            }
+            .validate()
+            .is_err()
+        );
     }
 }

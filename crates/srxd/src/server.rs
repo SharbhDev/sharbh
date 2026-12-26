@@ -9,8 +9,9 @@ use crate::{DaemonError, DaemonRuntime};
 use serde::{Deserialize, Serialize};
 use srx_kernel::WorkerId;
 use srx_proto::ptc::{
-    CMD_MCP_SEARCH, CMD_PTC_CANCEL, CMD_PTC_RESUME, CMD_PTC_RUN, CMD_PTC_STATUS, McpSearchReq,
-    PtcCancelReq, PtcResumeReq, PtcRunReq, PtcStatusReq,
+    CMD_MCP_SEARCH, CMD_PTC_CANCEL, CMD_PTC_READ_SPAN, CMD_PTC_RESUME, CMD_PTC_ROLLBACK,
+    CMD_PTC_RUN, CMD_PTC_STATUS, McpSearchReq, PtcCancelReq, PtcReadSpanReq, PtcResumeReq,
+    PtcRollbackReq, PtcRunReq, PtcStatusReq,
 };
 use srx_proto::rpc_kind::{
     CMD_AUDIT_ENVELOPE, CMD_BUILD_STATE, CMD_LEASE_RELEASE, CMD_LEASE_REQUEST, CMD_LLM_CANCEL,
@@ -997,14 +998,17 @@ fn dispatch_inbound(
                 }
             }
             CMD_PTC_RESUME => {
-                if !matches!(plane, SocketPlane::Worker | SocketPlane::Admin) {
+                if !matches!(
+                    plane,
+                    SocketPlane::Client | SocketPlane::Worker | SocketPlane::Admin
+                ) {
                     send_err(
                         &out_tx,
                         proto_ver,
                         env.kind,
                         orig_req_id,
                         "unauthorized_plane",
-                        "CMD_PTC_RESUME requires Worker or Admin plane",
+                        "CMD_PTC_RESUME requires Client, Worker, or Admin plane",
                     )
                     .await;
                     return;
@@ -1051,14 +1055,17 @@ fn dispatch_inbound(
                 }
             }
             CMD_PTC_CANCEL => {
-                if !matches!(plane, SocketPlane::Worker | SocketPlane::Admin) {
+                if !matches!(
+                    plane,
+                    SocketPlane::Client | SocketPlane::Worker | SocketPlane::Admin
+                ) {
                     send_err(
                         &out_tx,
                         proto_ver,
                         env.kind,
                         orig_req_id,
                         "unauthorized_plane",
-                        "CMD_PTC_CANCEL requires Worker or Admin plane",
+                        "CMD_PTC_CANCEL requires Client, Worker, or Admin plane",
                     )
                     .await;
                     return;
@@ -1093,14 +1100,17 @@ fn dispatch_inbound(
                 send_postcard(&out_tx, proto_ver, env.kind, orig_req_id, &cancelled).await;
             }
             CMD_PTC_STATUS => {
-                if !matches!(plane, SocketPlane::Worker | SocketPlane::Admin) {
+                if !matches!(
+                    plane,
+                    SocketPlane::Client | SocketPlane::Worker | SocketPlane::Admin
+                ) {
                     send_err(
                         &out_tx,
                         proto_ver,
                         env.kind,
                         orig_req_id,
                         "unauthorized_plane",
-                        "CMD_PTC_STATUS requires Worker or Admin plane",
+                        "CMD_PTC_STATUS requires Client, Worker, or Admin plane",
                     )
                     .await;
                     return;
@@ -1133,6 +1143,120 @@ fn dispatch_inbound(
                 }
                 let rep = runtime.ptc_supervisor().status(req);
                 send_postcard(&out_tx, proto_ver, env.kind, orig_req_id, &rep).await;
+            }
+            CMD_PTC_ROLLBACK => {
+                if !matches!(
+                    plane,
+                    SocketPlane::Client | SocketPlane::Worker | SocketPlane::Admin
+                ) {
+                    send_err(
+                        &out_tx,
+                        proto_ver,
+                        env.kind,
+                        orig_req_id,
+                        "unauthorized_plane",
+                        "CMD_PTC_ROLLBACK requires Client, Worker, or Admin plane",
+                    )
+                    .await;
+                    return;
+                }
+                let Ok((req, rest)): Result<(PtcRollbackReq, &[u8]), _> =
+                    postcard::take_from_bytes(&env.body_bytes)
+                else {
+                    send_err(
+                        &out_tx,
+                        proto_ver,
+                        env.kind,
+                        orig_req_id,
+                        "bad_request",
+                        "invalid PtcRollbackReq postcard payload",
+                    )
+                    .await;
+                    return;
+                };
+                if !rest.is_empty() {
+                    send_err(
+                        &out_tx,
+                        proto_ver,
+                        env.kind,
+                        orig_req_id,
+                        "bad_request",
+                        "trailing bytes in PtcRollbackReq",
+                    )
+                    .await;
+                    return;
+                }
+                match runtime.rollback_ptc_request(req) {
+                    Ok(rep) => send_postcard(&out_tx, proto_ver, env.kind, orig_req_id, &rep).await,
+                    Err(e) => {
+                        send_err(
+                            &out_tx,
+                            proto_ver,
+                            env.kind,
+                            orig_req_id,
+                            "ptc_error",
+                            &e.to_string(),
+                        )
+                        .await;
+                    }
+                }
+            }
+            CMD_PTC_READ_SPAN => {
+                if !matches!(
+                    plane,
+                    SocketPlane::Client | SocketPlane::Worker | SocketPlane::Admin
+                ) {
+                    send_err(
+                        &out_tx,
+                        proto_ver,
+                        env.kind,
+                        orig_req_id,
+                        "unauthorized_plane",
+                        "CMD_PTC_READ_SPAN requires Client, Worker, or Admin plane",
+                    )
+                    .await;
+                    return;
+                }
+                let Ok((req, rest)): Result<(PtcReadSpanReq, &[u8]), _> =
+                    postcard::take_from_bytes(&env.body_bytes)
+                else {
+                    send_err(
+                        &out_tx,
+                        proto_ver,
+                        env.kind,
+                        orig_req_id,
+                        "bad_request",
+                        "invalid PtcReadSpanReq postcard payload",
+                    )
+                    .await;
+                    return;
+                };
+                if !rest.is_empty() {
+                    send_err(
+                        &out_tx,
+                        proto_ver,
+                        env.kind,
+                        orig_req_id,
+                        "bad_request",
+                        "trailing bytes in PtcReadSpanReq",
+                    )
+                    .await;
+                    return;
+                }
+                match runtime.read_ptc_span_request(req) {
+                    Ok(rep) => send_postcard(&out_tx, proto_ver, env.kind, orig_req_id, &rep).await,
+                    Err(e) => {
+                        send_err(
+                            &out_tx,
+                            proto_ver,
+                            env.kind,
+                            orig_req_id,
+                            "ptc_error",
+                            &e.to_string(),
+                        )
+                        .await;
+                    }
+                }
             }
             CMD_MCP_SEARCH => {
                 if !matches!(plane, SocketPlane::Worker | SocketPlane::Admin) {

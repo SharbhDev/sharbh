@@ -10,8 +10,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use srx_kernel::{
-    AuditCategory, AuditOutboxEntry, IdempotencyKey, MicroUsd, OutboxSeq, PtcConfig, SecurityAxes,
-    Sha256Digest, SwarmComputeReceiptInput, to_jcs,
+    AuditCategory, AuditOutboxEntry, IdempotencyKey, MicroUsd, OutboxSeq, PtcConfig, SecretMatcher,
+    SecurityAxes, Sha256Digest, SwarmComputeReceiptInput, to_jcs,
 };
 use srx_mcp::scrub_mcp_json_value;
 use srx_policy::{
@@ -23,10 +23,10 @@ use srx_proto::ptc::{
     CMD_PTC_WORKER_CHECKPOINT, CMD_PTC_WORKER_DONE, CMD_PTC_WORKER_RESUME, CMD_PTC_WORKER_START,
     CMD_PTC_WORKER_SUSPEND, PTC_BATCH_INLINE_CAP_BYTES, PtcBatchItemError, PtcCancelReq,
     PtcCasHandle, PtcDiagCode, PtcDiagnostic, PtcExecutionTrace, PtcOrigin, PtcPreimageEntry,
-    PtcResumeReq, PtcRunRep, PtcRunReq, PtcScriptOutcome, PtcStatusRep, PtcStatusReq,
-    PtcWorkerBatchRep, PtcWorkerBatchReq, PtcWorkerCallItem, PtcWorkerCallReply, PtcWorkerCancel,
-    PtcWorkerCheckpoint, PtcWorkerDone, PtcWorkerResumeStart, PtcWorkerStart, PtcWorkerSuspend,
-    TurnRollbackHandle,
+    PtcReadSpanRep, PtcReadSpanReq, PtcResumeReq, PtcRunRep, PtcRunReq, PtcScriptOutcome,
+    PtcStatusRep, PtcStatusReq, PtcWorkerBatchRep, PtcWorkerBatchReq, PtcWorkerCallItem,
+    PtcWorkerCallReply, PtcWorkerCancel, PtcWorkerCheckpoint, PtcWorkerDone, PtcWorkerResumeStart,
+    PtcWorkerStart, PtcWorkerSuspend, TurnRollbackHandle,
 };
 use srx_proto::{
     ActionRisk, AgentMode, ContentDigest, FrameFlags, INLINE_PAYLOAD_CAP, MAX_FRAME_BYTES,
@@ -44,7 +44,7 @@ use srx_sys::workspace_ro::{
     is_denied_ro_path, list_dir_ro, read_file_ro,
 };
 use srx_sys::{ConfinedDir, NativeFs, OsClock, OsFs, SystemClock};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -58,6 +58,16 @@ const DEFAULT_READ_CAS_SPAN_MAX_BYTES: usize = 16 * 1024;
 const HARD_MAX_READ_CAS_SPAN_BYTES: usize = 32 * 1024;
 const MAX_PTC_MUTATION_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_PTC_RESUME_SEQ: u32 = 64;
+const MAX_RECENT_PTC_SLOTS: usize = 256;
+
+type SpilledSlotKey = (SessionId, u64, u32);
+
+#[derive(Clone, Debug)]
+struct SpilledSlotMeta {
+    digest: ContentDigest,
+    total_bytes: u64,
+    trust_rank: TrustRank,
+}
 const MAX_PTC_SEALED_BLOB_BYTES: u64 =
     (srx_proto::ptc::PTC_MAX_CHECKPOINT_BYTES as u64) + 2 * 1024 * 1024;
 const MAX_GIT_REF_FILE_BYTES: u64 = 4_096;
@@ -191,6 +201,7 @@ pub struct PtcSupervisor {
     wasm_bin_override: Mutex<Option<PathBuf>>,
     seal_key_custody: Mutex<Option<Arc<dyn PtcKeyCustody>>>,
     active_runs: Mutex<BTreeMap<u64, ActivePtcRun>>,
+    recent_slots: Mutex<VecDeque<(SpilledSlotKey, SpilledSlotMeta)>>,
 }
 
 impl PtcSupervisor {
@@ -206,7 +217,88 @@ impl PtcSupervisor {
             wasm_bin_override: Mutex::new(None),
             seal_key_custody: Mutex::new(None),
             active_runs: Mutex::new(BTreeMap::new()),
+            recent_slots: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// Records metadata for a spilled `CAS` slot so `CMD_PTC_READ_SPAN` can serve it safely.
+    pub fn record_spilled_slot(
+        &self,
+        session_id: SessionId,
+        exec_id: u64,
+        slot_id: u32,
+        digest: ContentDigest,
+        total_bytes: u64,
+        trust_rank: TrustRank,
+    ) {
+        let Ok(mut guard) = self.recent_slots.lock() else {
+            return;
+        };
+        let key = (session_id, exec_id, slot_id);
+        let meta = SpilledSlotMeta {
+            digest,
+            total_bytes,
+            trust_rank,
+        };
+        if let Some(pos) = guard.iter().position(|(k, _)| *k == key) {
+            let _ = guard.remove(pos);
+        } else if guard.len() >= MAX_RECENT_PTC_SLOTS {
+            let _ = guard.pop_front();
+        }
+        guard.push_back((key, meta));
+    }
+
+    /// Reads a bounded, secret-scrubbed slice of a spilled `CAS` slot scoped to session and run.
+    pub fn read_spilled_span(
+        &self,
+        state_dir: &Path,
+        req: &PtcReadSpanReq,
+    ) -> Result<PtcReadSpanRep, DaemonError> {
+        req.validate().map_err(DaemonError::BadRequest)?;
+        let key = (req.session_id, req.exec_id, req.slot_id);
+        let meta = {
+            let guard = self
+                .recent_slots
+                .lock()
+                .map_err(|_| DaemonError::Io("recent_slots lock poisoned".to_owned()))?;
+            guard
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, m)| m.clone())
+        }
+        .ok_or_else(|| {
+            DaemonError::BadRequest(format!(
+                "unknown or expired PTC slot_id={} for exec_id={}",
+                req.slot_id, req.exec_id
+            ))
+        })?;
+        let cas_dir = state_dir.join("cas");
+        reject_dir_symlink(&cas_dir)?;
+        let blob_path = cas_dir.join(format!("ptc-{}.blob", hex_lower(&meta.digest.0)));
+        let bytes =
+            read_regular_file_capped_nofollow(&blob_path, srx_proto::ptc::HARD_MAX_PTC_HEAP_BYTES)
+                .map_err(|e| {
+                    DaemonError::BadRequest(format!("missing spilled PTC CAS blob: {e}"))
+                })?;
+        if sha256_digest(&bytes) != meta.digest {
+            return Err(DaemonError::Store(
+                "spilled PTC CAS blob digest mismatch".to_owned(),
+            ));
+        }
+        let total = bytes.len();
+        let _ = (meta.total_bytes, meta.trust_rank);
+        let start = usize::try_from(req.offset).unwrap_or(usize::MAX).min(total);
+        let end = start.saturating_add(req.max_bytes as usize).min(total);
+        let raw_slice = String::from_utf8_lossy(&bytes[start..end]);
+        let (scrubbed, _) = LinearSecretMatcher::default().redact(&raw_slice);
+        Ok(PtcReadSpanRep {
+            exec_id: req.exec_id,
+            slot_id: req.slot_id,
+            offset: start as u64,
+            total_bytes: total as u64,
+            data_utf8: scrubbed,
+            eof: end >= total,
+        })
     }
 
     /// Overrides the master checkpoint seal-key custody backend (used by deterministic tests).
@@ -1837,13 +1929,24 @@ impl PtcSupervisor {
                 break;
             };
             if let PendingReply::Ok {
+                slot_id,
+                trust_rank,
                 digest,
                 json_utf8,
                 spilled,
                 ..
             } = &mut pending[idx]
             {
-                let _ = write_cas_blob(cas_dir, digest, json_utf8);
+                if write_cas_blob(cas_dir, digest, json_utf8).is_ok() {
+                    self.record_spilled_slot(
+                        run_req.session_id,
+                        run_req.exec_id,
+                        *slot_id,
+                        *digest,
+                        json_utf8.len() as u64,
+                        *trust_rank,
+                    );
+                }
                 *spilled = true;
             }
         }

@@ -9601,6 +9601,54 @@ impl DaemonRuntime {
         self.ptc.resume_ptc(req, ctx).await
     }
 
+    /// Applies an explicit LIFO rollback from a completed-run [`srx_proto::TurnRollbackHandle`].
+    pub fn rollback_ptc_request(
+        &self,
+        req: srx_proto::PtcRollbackReq,
+    ) -> Result<srx_proto::PtcRollbackRep, DaemonError> {
+        req.validate().map_err(DaemonError::BadRequest)?;
+        let exec_id = req.handle.exec_id;
+        let session_id = req.handle.session_id;
+        let rolled_back_paths = self.ptc.apply_turn_rollback(
+            &self.config.workspace_root,
+            &self.config.state_dir,
+            Some(&self.kernel_db),
+            &req.handle,
+        )?;
+        let session_hex = bytes_hex_lower(&session_id.0);
+        if let Ok(audit) = self.audit_db.lock() {
+            let payload_jcs = to_jcs(&serde_json::json!({
+                "event": "ptc_turn_rollback",
+                "exec_id": exec_id,
+                "session_id": session_hex,
+                "rolled_back_paths": rolled_back_paths,
+            }))
+            .unwrap_or_else(|_| "{}".to_owned());
+            let entry = AuditOutboxEntry {
+                outbox_seq: OutboxSeq(0),
+                event_id: uuid::Uuid::now_v7(),
+                category: AuditCategory::WorkerHealth,
+                actor: "srxd:ptc".to_owned(),
+                payload_jcs,
+                created_ns: srx_sys::OsClock::now_ns(&srx_sys::SystemClock),
+            };
+            let _ = audit.append_event_with_ext(&entry, "{}");
+        }
+        Ok(srx_proto::PtcRollbackRep {
+            exec_id,
+            session_id,
+            rolled_back_paths,
+        })
+    }
+
+    /// Reads a bounded, secret-scrubbed slice of a spilled PTC `CAS` slot (`CMD_PTC_READ_SPAN`).
+    pub fn read_ptc_span_request(
+        &self,
+        req: srx_proto::PtcReadSpanReq,
+    ) -> Result<srx_proto::PtcReadSpanRep, DaemonError> {
+        self.ptc.read_spilled_span(&self.config.state_dir, &req)
+    }
+
     fn append_llm_audit_envelope(
         &self,
         category: &str,
