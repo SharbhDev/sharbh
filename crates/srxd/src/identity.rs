@@ -37,75 +37,6 @@ const ADMIN_SEED_FILENAME: &str = ".identity-admin.seed";
 const MAX_DEVICE_LABEL_BYTES: usize = 128;
 const MAX_REVOKE_REASON_BYTES: usize = 256;
 
-#[cfg(unix)]
-const UNIX_O_NOFOLLOW: i32 = {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))]
-    {
-        0x0100
-    }
-    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-    {
-        0o100000
-    }
-    #[cfg(all(
-        target_os = "linux",
-        not(any(target_arch = "aarch64", target_arch = "arm"))
-    ))]
-    {
-        0o400000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux"
-    )))]
-    {
-        0
-    }
-};
-
-#[cfg(unix)]
-const UNIX_O_NONBLOCK: i32 = {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))]
-    {
-        0x0004
-    }
-    #[cfg(target_os = "linux")]
-    {
-        0x0800
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux"
-    )))]
-    {
-        0
-    }
-};
-
 fn is_unsafe_identity_char(c: char) -> bool {
     c.is_control()
         || matches!(
@@ -369,15 +300,7 @@ fn host_admin_key(state_dir: &Path) -> Result<SigningKey, DaemonError> {
             if pre.len() != 32 {
                 return Err(DaemonError::Store("corrupt admin seed length".to_owned()));
             }
-            let mut opts = std::fs::OpenOptions::new();
-            opts.read(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
-            }
-            let file = opts
-                .open(&key_path)
+            let file = srx_sys::open_regular_read_nofollow(&key_path)
                 .map_err(|e| DaemonError::Io(format!("open admin seed: {e}")))?;
             let post = file
                 .metadata()
@@ -424,41 +347,14 @@ fn host_admin_key(state_dir: &Path) -> Result<SigningKey, DaemonError> {
 
 fn write_private_seed(path: &Path, bytes: &[u8; 32]) -> Result<(), DaemonError> {
     use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600)
-            .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
-    }
-    let mut file = opts
-        .open(path)
+    let mut file = srx_sys::open_new_private_file(path, "identity admin seed")
         .map_err(|e| DaemonError::Io(format!("create private seed failed: {e}")))?;
-    let meta = file.metadata().map_err(|e| {
-        let _ = std::fs::remove_file(path);
-        DaemonError::Io(format!("fstat private seed failed: {e}"))
-    })?;
-    if !meta.is_file() {
-        let _ = std::fs::remove_file(path);
-        return Err(DaemonError::Io(
-            "private seed target is not a regular file".to_owned(),
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(e) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
-            let _ = std::fs::remove_file(path);
-            return Err(DaemonError::Io(format!("chmod private seed failed: {e}")));
-        }
-    }
     if let Err(e) = file.write_all(bytes) {
-        let _ = std::fs::remove_file(path);
+        let _ = srx_sys::remove_regular_file_nofollow(path, "identity admin seed");
         return Err(DaemonError::Io(format!("write private seed failed: {e}")));
     }
     if let Err(e) = file.sync_all() {
-        let _ = std::fs::remove_file(path);
+        let _ = srx_sys::remove_regular_file_nofollow(path, "identity admin seed");
         return Err(DaemonError::Io(format!("sync private seed failed: {e}")));
     }
     Ok(())
@@ -757,7 +653,7 @@ impl DaemonRuntime {
         }
         let seed_path = self.config.state_dir.join(ADMIN_SEED_FILENAME);
         if is_regular_non_symlink(&seed_path) {
-            let _ = std::fs::remove_file(&seed_path);
+            let _ = srx_sys::remove_regular_file_nofollow(&seed_path, "identity admin seed");
         }
         self.append_identity_audit(
             "srx-id",

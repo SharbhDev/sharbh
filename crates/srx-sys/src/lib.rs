@@ -68,8 +68,9 @@ pub use depot::{
     parse_manifest_capped, parse_revoked_key_fingerprints, stream_digest_pair,
 };
 pub use fs::{
-    ConfinedDir, NativeFs, open_new_private_file, open_regular_read_nofollow,
-    read_regular_file_capped, validate_clean_dir_path, write_atomic_batch_under,
+    ConfinedDir, NativeFs, ensure_clean_dir, open_new_private_file, open_regular_read_nofollow,
+    read_regular_file_capped, remove_regular_file_nofollow, validate_clean_dir_path,
+    write_atomic_batch_under,
 };
 pub use hardware::{
     RawGpuKind, RawHostProbes, RawPowerState, RawProbeStatus, RawRemoteState, RawThermalState,

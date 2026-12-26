@@ -1116,7 +1116,7 @@ impl IdentityStore {
                             target.display()
                         )));
                     }
-                    fs::remove_file(&target).map_err(|e| {
+                    srx_sys::remove_regular_file_nofollow(&target, "identity db").map_err(|e| {
                         KernelError::Storage(format!("remove '{}' failed: {e}", target.display()))
                     })?;
                 }

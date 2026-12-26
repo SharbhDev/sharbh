@@ -29,7 +29,7 @@ use srx_store::{
     FederatedBindingRow, IdentityRootRow, IdentityStore, resolve_profile_state_dir,
     validate_profile_slug,
 };
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -163,12 +163,7 @@ fn ensure_identity_db_safe(db_path: &Path) -> Result<bool, String> {
 }
 
 fn remove_regular_file_if_present(path: &Path) {
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && !meta.file_type().is_symlink()
-        && meta.is_file()
-    {
-        let _ = fs::remove_file(path);
-    }
+    let _ = srx_sys::remove_regular_file_nofollow(path, "identity file");
 }
 
 /// Subcommands under `srx id`.
@@ -512,58 +507,13 @@ fn load_safe_utf8_file(path: &Path, max_bytes: usize, label: &str) -> Result<Str
             "Pass a canonical path without '..'",
         ));
     }
-    let pre = fs::symlink_metadata(path).map_err(|e| {
+    let buf = srx_sys::read_regular_file_capped(path, max_bytes as u64, label).map_err(|e| {
         ste_err(
-            &format!("Cannot inspect {label}"),
-            &format!("Metadata lookup failed with {e}"),
-            "Verify the file path exists",
+            &format!("Cannot read {label}"),
+            &format!("Read failed with {e}"),
+            "Store a small regular UTF-8 file and retry",
         )
     })?;
-    if pre.file_type().is_symlink() || !pre.is_file() {
-        return Err(ste_err(
-            &format!("Unsafe {label}"),
-            "The target must be a regular non-symlink file",
-            "Store the input in a regular file",
-        ));
-    }
-    if pre.len() as usize > max_bytes {
-        return Err(ste_err(
-            &format!("{label} too large"),
-            &format!("File exceeds {max_bytes} bytes"),
-            "Pass a smaller valid file",
-        ));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
-    }
-    let file = opts.open(path).map_err(|e| {
-        ste_err(
-            &format!("Cannot open {label}"),
-            &format!("Open failed with {e}"),
-            "Check file permissions",
-        )
-    })?;
-    let mut buf = Vec::with_capacity(pre.len() as usize);
-    file.take((max_bytes as u64) + 1)
-        .read_to_end(&mut buf)
-        .map_err(|e| {
-            ste_err(
-                &format!("Cannot read {label}"),
-                &format!("Read failed with {e}"),
-                "Check file permissions",
-            )
-        })?;
-    if buf.len() > max_bytes {
-        return Err(ste_err(
-            &format!("{label} too large"),
-            &format!("File exceeds {max_bytes} bytes"),
-            "Pass a smaller valid file",
-        ));
-    }
     String::from_utf8(buf).map_err(|_| {
         ste_err(
             &format!("Invalid {label} encoding"),
@@ -638,14 +588,7 @@ fn load_approval_receipt_file(path: &Path) -> Result<ApprovalReceipt, String> {
             "Pass a valid ApprovalReceipt JSON file under 16 KiB",
         ));
     }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
-    }
-    let file = opts.open(path).map_err(|e| {
+    let file = srx_sys::open_regular_read_nofollow(path).map_err(|e| {
         ste_err(
             "Cannot open receipt file",
             &format!("Open failed with {e}"),
@@ -825,16 +768,7 @@ fn load_or_create_admin_key(state_dir: &Path) -> Result<SigningKey, String> {
                     "Run srx id unlink and initialize a new SrxId",
                 ));
             }
-            let mut opts = OpenOptions::new();
-            opts.read(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.custom_flags(
-                    crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock(),
-                );
-            }
-            let file = opts.open(&path).map_err(|e| {
+            let file = srx_sys::open_regular_read_nofollow(&path).map_err(|e| {
                 ste_err(
                     "Cannot read admin key",
                     &format!("Open failed with {e}"),
@@ -901,52 +835,16 @@ fn load_or_create_admin_key(state_dir: &Path) -> Result<SigningKey, String> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let seed = fill_random_32()?;
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600).custom_flags(
-                    crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock(),
-                );
-            }
-            let mut file = opts.open(&path).map_err(|e| {
-                ste_err(
-                    "Cannot write admin key",
-                    &format!("File create failed with {e}"),
-                    "Verify write permission inside state directory",
-                )
-            })?;
-            let meta = file.metadata().map_err(|e| {
-                let _ = fs::remove_file(&path);
-                ste_err(
-                    "Cannot write admin key",
-                    &format!("Metadata check failed with {e}"),
-                    "Verify write permission inside state directory",
-                )
-            })?;
-            if !meta.is_file() {
-                let _ = fs::remove_file(&path);
-                return Err(ste_err(
-                    "Unsafe admin key",
-                    "Created target is not a regular file",
-                    "Remove the conflicting path inside state directory",
-                ));
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Err(e) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
-                    let _ = fs::remove_file(&path);
-                    return Err(ste_err(
-                        "Cannot protect admin key",
-                        &format!("Permission update failed with {e}"),
-                        "Check filesystem permissions inside state directory",
-                    ));
-                }
-            }
+            let mut file =
+                srx_sys::open_new_private_file(&path, "identity admin seed").map_err(|e| {
+                    ste_err(
+                        "Cannot write admin key",
+                        &format!("File create failed with {e}"),
+                        "Verify write permission inside state directory",
+                    )
+                })?;
             if let Err(e) = file.write_all(&seed[..]) {
-                let _ = fs::remove_file(&path);
+                let _ = srx_sys::remove_regular_file_nofollow(&path, "identity admin seed");
                 return Err(ste_err(
                     "Cannot write admin key",
                     &format!("Write failed with {e}"),
@@ -954,7 +852,7 @@ fn load_or_create_admin_key(state_dir: &Path) -> Result<SigningKey, String> {
                 ));
             }
             if let Err(e) = file.sync_all() {
-                let _ = fs::remove_file(&path);
+                let _ = srx_sys::remove_regular_file_nofollow(&path, "identity admin seed");
                 return Err(ste_err(
                     "Cannot sync admin key",
                     &format!("Sync failed with {e}"),
@@ -980,7 +878,7 @@ fn init_from_seed(
 ) -> Result<(), String> {
     validate_id_state_dir(state_dir)?;
     let clean_label = validate_label(label)?;
-    fs::create_dir_all(state_dir).map_err(|e| {
+    let _ = srx_sys::ensure_clean_dir(state_dir, "state directory").map_err(|e| {
         ste_err(
             "Cannot create state directory",
             &format!("Directory create failed with {e}"),

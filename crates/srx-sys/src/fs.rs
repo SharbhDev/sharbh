@@ -565,6 +565,8 @@ pub fn open_new_private_file(path: &Path, label: &str) -> Result<std::fs::File, 
             .bits() as i32;
         opts.custom_flags(flags).mode(0o600);
     }
+    // `srx-sys` primitive: creates a new 0600 file with O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC.
+    #[allow(clippy::disallowed_methods)]
     let file = opts
         .open(path)
         .map_err(|e| SysError::Io(format!("create `{label}` failed: {e}")))?;
@@ -587,6 +589,96 @@ pub fn open_new_private_file(path: &Path, label: &str) -> Result<std::fs::File, 
         }
     }
     Ok(file)
+}
+
+/// Ensures a non-symlink directory exists after validating against traversal and invisible chars.
+pub fn ensure_clean_dir(path: &Path, label: &str) -> Result<ConfinedDir, SysError> {
+    validate_clean_dir_path(path, label)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(SysError::PathTraversal(format!(
+                    "{label} is a symlink or not a directory: {}",
+                    path.display()
+                )));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            #[allow(clippy::disallowed_methods)]
+            std::fs::create_dir_all(path)
+                .map_err(|err| SysError::Io(format!("create {label} failed: {err}")))?;
+        }
+        Err(e) => {
+            return Err(SysError::Io(format!(
+                "stat {label} `{}` failed: {e}",
+                path.display()
+            )));
+        }
+    }
+    ConfinedDir::open(path)
+}
+
+/// Safely removes a regular non-symlink file without following parent or leaf symlinks.
+///
+/// Missing files return `Ok(())`. Symlinks, directories, FIFOs, and traversal paths fail closed.
+pub fn remove_regular_file_nofollow(path: &Path, label: &str) -> Result<(), SysError> {
+    validate_clean_dir_path(path, label)?;
+    let pre = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(SysError::Io(format!(
+                "stat {label} `{}` failed: {e}",
+                path.display()
+            )));
+        }
+    };
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(SysError::PathTraversal(format!(
+            "refusing to unlink non-regular {label}: {}",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use rustix::fs::{AtFlags, Mode, OFlags, openat, unlinkat};
+        let parent = check_parent_dir_not_symlink(path)?;
+        let name = path.file_name().ok_or_else(|| {
+            SysError::PathTraversal(format!("missing file name for {label}: {}", path.display()))
+        })?;
+        let dir_fd = openat(
+            rustix::fs::CWD,
+            parent,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|e| {
+            SysError::PathTraversal(format!(
+                "open parent `{}` for {label} failed: {e}",
+                parent.display()
+            ))
+        })?;
+        match unlinkat(&dir_fd, name, AtFlags::empty()) {
+            Ok(()) => Ok(()),
+            Err(rustix::io::Errno::NOENT) => Ok(()),
+            Err(e) => Err(SysError::Io(format!(
+                "unlink {label} `{}` failed: {e}",
+                path.display()
+            ))),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        #[allow(clippy::disallowed_methods)]
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(SysError::Io(format!(
+                "remove {label} `{}` failed: {e}",
+                path.display()
+            ))),
+        }
+    }
 }
 
 /// Validates each relative path before any write.
@@ -716,6 +808,41 @@ mod fs_atomic_tests {
         assert!(!dir.join("Config.toml").exists());
         assert!(!dir.join("SubDir").exists());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_regular_file_nofollow_handles_regular_missing_traversal_and_symlink() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-sys-fs-rm-{}-{nanos}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let confined = super::ensure_clean_dir(&dir, "test dir")
+            .unwrap_or_else(|e| panic!("ensure_clean_dir: {e}"));
+        let target = confined.as_path().join("seed.bin");
+        fs::write(&target, b"ok").unwrap_or_else(|e| panic!("write target: {e}"));
+        assert!(super::remove_regular_file_nofollow(&target, "seed").is_ok());
+        assert!(!target.exists());
+        assert!(super::remove_regular_file_nofollow(&target, "seed").is_ok());
+        assert!(
+            super::remove_regular_file_nofollow(std::path::Path::new("../escape"), "seed").is_err(),
+            "parent traversal must be rejected"
+        );
+        #[cfg(unix)]
+        {
+            let real = confined.as_path().join("real.bin");
+            let link = confined.as_path().join("link.bin");
+            fs::write(&real, b"keep").unwrap_or_else(|e| panic!("write real: {e}"));
+            std::os::unix::fs::symlink(&real, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(
+                super::remove_regular_file_nofollow(&link, "seed").is_err(),
+                "symlink target must be rejected"
+            );
+            assert!(real.exists());
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 srx-kernel.workspace = true
 srx-proto = { workspace = true, features = ["std"] }
+srx-sys.workspace = true
 rusqlite.workspace = true
 sha2.workspace = true
 subtle.workspace = true
@@ -29,4 +30,3 @@ libc.workspace = true
 [dev-dependencies]
 postcard.workspace = true
 proptest.workspace = true
-srx-sys.workspace = true
