@@ -382,6 +382,7 @@ struct TerminalScreen: View {
     @State private var commandInput = ""
     @State private var outputBuffer = ""
     @State private var activeSocket: TerminalSocket?
+    @State private var streamTask: Task<Void, Never>?
 
     var body: some View {
         let minTarget = CGFloat(max(44, Int(store.appearance.touchTargetIosPt)))
@@ -437,7 +438,10 @@ struct TerminalScreen: View {
                                 } catch {
                                     store.statusBanner = "Kill failed: \(error.localizedDescription)"
                                 }
+                                streamTask?.cancel()
+                                streamTask = nil
                                 store.registerTerminalSocket(nil)
+                                activeSocket?.close()
                                 activeSocket = nil
                                 selectedId = nil
                                 outputBuffer = ""
@@ -519,7 +523,10 @@ struct TerminalScreen: View {
                 }
             }
             .onChange(of: selectedId) { _, next in
+                streamTask?.cancel()
+                streamTask = nil
                 store.registerTerminalSocket(nil)
+                activeSocket?.close()
                 activeSocket = nil
                 outputBuffer = ""
                 guard let id = next else { return }
@@ -527,16 +534,19 @@ struct TerminalScreen: View {
                     let socket = try store.client.connectTerminalWs(sessionId: id)
                     activeSocket = socket
                     store.registerTerminalSocket(socket)
-                    Task {
+                    streamTask = Task {
                         do {
                             for try await chunk in socket.outputStream() {
+                                guard !Task.isCancelled, activeSocket === socket else { break }
                                 outputBuffer.append(chunk)
                                 if outputBuffer.count > 32_768 {
                                     outputBuffer = String(outputBuffer.suffix(32_768))
                                 }
                             }
                         } catch {
-                            store.statusBanner = "Terminal stream ended: \(error.localizedDescription)"
+                            if !Task.isCancelled && activeSocket === socket {
+                                store.statusBanner = "Terminal stream ended: \(error.localizedDescription)"
+                            }
                         }
                     }
                 } catch {
@@ -544,7 +554,10 @@ struct TerminalScreen: View {
                 }
             }
             .onDisappear {
+                streamTask?.cancel()
+                streamTask = nil
                 store.registerTerminalSocket(nil)
+                activeSocket?.close()
                 activeSocket = nil
             }
         }
@@ -1134,9 +1147,9 @@ struct ChatScreen: View {
                                 }
                             }
                         }
-                        .onMove { from, to in
+                        .onMove(perform: store.client.tvKiosk ? nil : { from, to in
                             Task { await store.reorderPins(fromOffsets: from, toOffset: to) }
-                        }
+                        })
                     }
                 }
 
@@ -1180,16 +1193,18 @@ struct ChatScreen: View {
                                 }
                             }
                             Spacer()
-                            if chat.archived && !store.client.tvKiosk {
-                                Button("Restore") {
-                                    Task { await store.unarchiveChat(sessionId: chat.sessionId) }
+                            if !store.client.tvKiosk {
+                                if chat.archived {
+                                    Button("Restore") {
+                                        Task { await store.unarchiveChat(sessionId: chat.sessionId) }
+                                    }
+                                    .buttonStyle(.bordered)
+                                } else {
+                                    Button(store.pinnedIds.contains(chat.sessionId) ? "Unpin" : "Pin") {
+                                        Task { await store.togglePin(sessionId: chat.sessionId) }
+                                    }
+                                    .buttonStyle(.bordered)
                                 }
-                                .buttonStyle(.bordered)
-                            } else {
-                                Button(store.pinnedIds.contains(chat.sessionId) ? "Unpin" : "Pin") {
-                                    Task { await store.togglePin(sessionId: chat.sessionId) }
-                                }
-                                .buttonStyle(.bordered)
                             }
                         }
                     }
@@ -2013,8 +2028,10 @@ struct SettingsScreen: View {
                     Toggle("Show Thinking Blocks", isOn: $store.antigravitySettings.showThinking)
                     Toggle("Two-Phase Revert", isOn: $store.antigravitySettings.twoPhaseRevert)
                     Toggle("Voice Safety Gate (Persisted)", isOn: $store.antigravitySettings.voiceSafetyGate)
-                    Button("Save Antigravity Settings") {
-                        Task { await store.saveAntigravitySettings() }
+                    if !store.client.tvKiosk {
+                        Button("Save Antigravity Settings") {
+                            Task { await store.saveAntigravitySettings() }
+                        }
                     }
                 }
 

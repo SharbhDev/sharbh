@@ -771,7 +771,9 @@ final class SrxMobileKitTests: XCTestCase {
         let writable = GatewayClient(baseUrl: "http://127.0.0.1:7840", token: "tok", tvKiosk: false)
         for forbidden in [
             "https://delta.dev/relay",
+            "https://delta.dev../relay",
             "https://api.zed.dev/relay",
+            "https://zed.dev../relay",
             "https://zed.industries/sync",
             "http://evil.example.org/relay",
             "http://127.0.0.1/r",
@@ -779,6 +781,10 @@ final class SrxMobileKitTests: XCTestCase {
             "https://169.254.169.254/latest",
             "https://10.0.0.1/r",
             "https://user@relay.example.org/r",
+            "https://user:pass@relay.example.org/relay",
+            "https://@relay.example.org/relay",
+            "https://relay.example.org/relay?token=secret",
+            "https://relay.example.org/relay#frag",
         ] {
             do {
                 _ = try await writable.shareDeltaThread(threadId: "thread-main", relayUrl: forbidden)

@@ -88,7 +88,11 @@ public final class GatewayClient: @unchecked Sendable {
     }
 
     private var cleanBase: String {
-        baseUrl.hasSuffix("/") ? String(baseUrl.dropLast()) : baseUrl
+        var trimmed = baseUrl
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        return trimmed
     }
 
     private func ensureWritable() throws {
@@ -1430,22 +1434,32 @@ public final class GatewayClient: @unchecked Sendable {
 
     public static func validateSelfHostedDeltaRelay(_ relayUrl: String) throws -> String {
         let trimmed = relayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.utf8.count <= 2048 else {
-            throw GatewayError.invalidUrl("relay URL must be 1..=2048 bytes")
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 2048, !trimmed.contains("\\") else {
+            throw GatewayError.invalidUrl("relay URL must be 1..=2048 bytes without backslashes")
         }
         if trimmed.unicodeScalars.contains(where: { isInvisibleOrControl($0) || CharacterSet.whitespacesAndNewlines.contains($0) }) {
             throw GatewayError.invalidUrl("relay URL contains forbidden characters")
         }
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              let host = url.host?.lowercased()
+        guard let components = URLComponents(string: trimmed),
+              let url = components.url,
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host?.lowercased(),
+              !host.isEmpty
         else {
             throw GatewayError.invalidUrl(relayUrl)
         }
         guard scheme == "https" || scheme == "wss" else {
             throw GatewayError.invalidUrl("relay URL must use https:// or wss://")
         }
-        guard url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
+        guard components.user == nil,
+              components.password == nil,
+              components.percentEncodedQuery == nil,
+              components.percentEncodedFragment == nil,
+              url.user == nil,
+              url.password == nil,
+              url.query == nil,
+              url.fragment == nil
+        else {
             throw GatewayError.invalidUrl("credentialed or query-bearing relay URLs are refused")
         }
         if let rawAfterScheme = trimmed.components(separatedBy: "://").dropFirst().first {
@@ -1453,6 +1467,9 @@ public final class GatewayClient: @unchecked Sendable {
             if authority.contains("%") || authority.contains("@") || authority.contains("\\") {
                 throw GatewayError.invalidUrl("invalid relay authority")
             }
+        }
+        guard !host.contains("..") else {
+            throw GatewayError.invalidUrl("invalid relay host")
         }
         let hostNorm = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
             .replacingOccurrences(of: #"\.+$"#, with: "", options: .regularExpression)
