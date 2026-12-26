@@ -1424,3 +1424,41 @@ fn wave5_thread_session_bar_btw_banner_and_live_composer_headless_e2e() {
         "unexpected undo status: {msg}"
     );
 }
+
+#[test]
+fn phase2b_scroll_and_overflow_guards() {
+    let ws = make_temp_workspace("phase2b-scroll");
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, Some(ws.clone()));
+    vcx.simulate_resize(size(px(880.0), px(560.0)));
+    view.update(vcx, |v, cx| {
+        v.inspector_open = true;
+        v.inspector_tab = srx_ui::gpui_app::InspectorTab::Diff;
+        v.set_workspace_mode(WorkspaceMode::IdeFull);
+        assert!(v.open_workspace_file("a.rs").is_ok());
+        assert!(v.open_workspace_file("b.rs").is_ok());
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let eps = px(1.5);
+    let root = must_some(
+        vcx.debug_bounds("sharbh-desktop-root"),
+        "sharbh-desktop-root",
+    );
+    let insp = must_some(vcx.debug_bounds("inspector-panel"), "inspector-panel");
+    let tab_strip = must_some(vcx.debug_bounds("insp-tab-strip"), "insp-tab-strip");
+    let center = must_some(vcx.debug_bounds("center-stage"), "center-stage");
+    let code_tabs = must_some(vcx.debug_bounds("code-tab-strip"), "code-tab-strip");
+
+    assert_bounds_contained(insp, root, eps, "inspector-panel");
+    assert_bounds_contained(tab_strip, insp, eps, "insp-tab-strip");
+    assert!(
+        tab_strip.size.height <= px(48.0),
+        "insp-tab-strip must stay single-row (<=48px), got {tab_strip:?}"
+    );
+    assert_bounds_contained(code_tabs, center, eps, "code-tab-strip");
+
+    let _ = std::fs::remove_dir_all(&ws);
+}

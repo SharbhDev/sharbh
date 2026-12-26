@@ -14452,7 +14452,17 @@ impl Render for SharbhDesktopView {
                                 )
                             }),
                     )
-                    .child(div().flex().flex_col().flex_1().min_h_0().child(secondary))
+                    .child(
+                        div()
+                            .id("workbench-subview-scroll")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .overflow_y_scroll()
+                            .child(secondary),
+                    )
                     .into_any_element()
             }
         };

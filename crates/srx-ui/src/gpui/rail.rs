@@ -224,7 +224,7 @@ pub fn render_rail(
         }
     }
 
-    let mut filters = div().flex().flex_row().gap_1().px_1();
+    let mut filters = div().flex().flex_row().flex_wrap().gap_1().px_1();
     for (label, query) in [
         ("All", ""),
         (".rs", ".rs"),
@@ -269,6 +269,8 @@ pub fn render_rail(
         .into_iter()
         .map(|(entry, _)| entry.rel_path.clone())
         .collect();
+    let total_files = view.workspace.files.len();
+    let matched_count = matched_paths.len();
     let rows = build_explorer_tree_rows(&matched_paths, &view.collapsed_dirs, flat_filter_active);
 
     let mut file_list = div().flex().flex_col().gap_1();
@@ -285,7 +287,7 @@ pub fn render_rail(
         for row in rows {
             if row.is_dir {
                 let dir_path = row.path.clone();
-                let pad_left = 8.0 + (row.depth as f32) * 12.0;
+                let pad_left = crate::gpui::widgets::clamped_tree_indent_px(8.0, 12.0, row.depth);
                 let chevron = if row.is_collapsed {
                     "chevron-right"
                 } else {
@@ -297,6 +299,7 @@ pub fn render_rail(
                         .flex()
                         .flex_row()
                         .items_center()
+                        .min_w_0()
                         .gap_1()
                         .pl(px(pad_left))
                         .pr(px(row_px))
@@ -320,7 +323,11 @@ pub fn render_rail(
                         ))
                         .child(
                             div()
+                                .flex_1()
                                 .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgba8(chrome.fg_secondary))
@@ -330,13 +337,14 @@ pub fn render_rail(
             } else {
                 let rel = row.path.clone();
                 let is_active = active_rel.as_deref() == Some(row.path.as_str());
-                let pad_left = 20.0 + (row.depth as f32) * 12.0;
+                let pad_left = crate::gpui::widgets::clamped_tree_indent_px(20.0, 12.0, row.depth);
                 file_list = file_list.child(
                     div()
                         .id(SharedString::from(format!("rail-file-{}", row.path)))
                         .flex()
                         .flex_row()
                         .items_center()
+                        .min_w_0()
                         .gap_2()
                         .pl(px(pad_left))
                         .pr(px(row_px))
@@ -360,7 +368,11 @@ pub fn render_rail(
                         .child(file_icon(&row.path, false, false, 13.0, syn, chrome))
                         .child(
                             div()
+                                .flex_1()
                                 .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
                                 .text_xs()
                                 .when(is_active, |el| el.font_weight(FontWeight::MEDIUM))
                                 .text_color(rgba8(if is_active {
@@ -372,6 +384,19 @@ pub fn render_rail(
                         ),
                 );
             }
+        }
+        if !flat_filter_active
+            && let Some(notice) =
+                crate::gpui::widgets::tree_truncation_label(matched_count, total_files)
+        {
+            file_list = file_list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child(notice),
+            );
         }
     }
 

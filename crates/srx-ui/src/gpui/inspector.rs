@@ -51,12 +51,17 @@ pub fn render_inspector(
     ];
 
     let mut seg = div()
+        .id("insp-tab-strip")
+        .debug_selector(|| "insp-tab-strip".to_owned())
         .flex()
         .flex_row()
-        .flex_wrap()
         .items_center()
+        .flex_shrink_0()
+        .min_w_0()
+        .overflow_x_scroll()
         .gap(px(item_gap))
-        .p(px(item_gap))
+        .px(px(item_gap))
+        .py(px(4.0))
         .border_b_1()
         .border_color(rgba8(zone1_accent_border_ref(theme_id, chrome, intent)));
     for (tab, glyph, label) in tabs {
@@ -66,6 +71,7 @@ pub fn render_inspector(
                 .id(SharedString::from(format!("insp-tab-{label}")))
                 .flex()
                 .flex_row()
+                .flex_shrink_0()
                 .items_center()
                 .gap_1()
                 .px(px(row_px))
@@ -135,27 +141,47 @@ pub fn render_inspector(
             .into_any_element(),
     };
 
+    let is_diff_tab = view.inspector_tab == InspectorTab::Diff;
+    let body_wrap = if is_diff_tab {
+        div()
+            .id("inspector-diff-host")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .p(px(card_pad))
+            .gap(px(item_gap))
+            .child(body)
+            .into_any_element()
+    } else {
+        div()
+            .id("inspector-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .p(px(card_pad))
+            .gap(px(item_gap))
+            .overflow_y_scroll()
+            .track_scroll(&view.inspector_scroll)
+            .child(body)
+            .into_any_element()
+    };
+
     div()
+        .id("inspector-panel")
+        .debug_selector(|| "inspector-panel".to_owned())
         .flex()
         .flex_col()
         .w(px(effective_width_px))
         .flex_shrink_0()
         .min_h_0()
+        .overflow_hidden()
         .bg(morph_chrome_bg_palette(spec, intent))
         .child(seg)
-        .child(
-            div()
-                .id("inspector-scroll")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .p(px(card_pad))
-                .gap(px(item_gap))
-                .overflow_y_scroll()
-                .track_scroll(&view.inspector_scroll)
-                .child(body),
-        )
+        .child(body_wrap)
 }
 
 fn render_approvals_body(
@@ -324,7 +350,13 @@ fn render_diff_body(
     let high_cnt = projection.high_risk_count();
     let boil_cnt = projection.boilerplate_count();
     let hunks = &view.shell.diff_review.hunks;
-    let mut col = div().flex().flex_col().gap_2();
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .gap_2();
     col = col.child(
         div()
             .flex()
@@ -611,7 +643,11 @@ fn render_diff_body(
                                     .child(file_icon(&path, false, false, 12.0, syn, chrome))
                                     .child(
                                         div()
+                                            .flex_1()
                                             .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
                                             .text_xs()
                                             .text_color(rgba8(chrome.fg_primary))
                                             .child(format!("{path} ({line_count})")),
@@ -778,12 +814,16 @@ fn render_diff_body(
         }),
     )
     .track_scroll(&view.diff_scroll)
-    .h(px(360.0));
+    .flex_1()
+    .min_h_0();
 
     col = col.child(
         div()
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
             .rounded(px(card_r))
             .border_1()
             .border_color(rgba8(border))

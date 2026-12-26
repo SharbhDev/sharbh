@@ -570,7 +570,15 @@ pub fn render_terminal_pane(
     let mono = resolve_mono_font(view.shell.font_profile());
     let font_profile_epoch = view.shell.font_profile_epoch();
 
-    let mut tabs = div().flex().flex_row().items_center().gap_1();
+    let mut tabs = div()
+        .id("pty-session-tabs")
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_1()
+        .min_w_0()
+        .overflow_x_scroll()
+        .gap_1();
     for (idx, sess) in sessions.iter().enumerate() {
         let sid = sess.session_id.clone();
         let is_sel = selected.as_deref() == Some(sess.session_id.as_str());
@@ -597,6 +605,7 @@ pub fn render_terminal_pane(
                 .id(SharedString::from(format!("pty-tab-{}", sess.session_id)))
                 .flex()
                 .flex_row()
+                .flex_shrink_0()
                 .items_center()
                 .gap_2()
                 .px_2()
@@ -947,9 +956,13 @@ pub fn render_terminal_pane(
         (BottomPanelTab::Processes, "Processes"),
     ];
     let mut drawer_bar = div()
+        .id("bottom-drawer-tabs")
         .flex()
         .flex_row()
         .items_center()
+        .flex_shrink_0()
+        .min_w_0()
+        .overflow_x_scroll()
         .gap_1()
         .h(px(26.0))
         .px_2()
@@ -961,6 +974,8 @@ pub fn render_terminal_pane(
         drawer_bar = drawer_bar.child(
             div()
                 .id(SharedString::from(format!("bottom-tab-{label}")))
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .px_2()
                 .py_1()
                 .rounded(px(chip_r))
@@ -985,10 +1000,12 @@ pub fn render_terminal_pane(
 
     if view.bottom_drawer_tab != BottomPanelTab::Terminal {
         let mut body = div()
+            .id("bottom-drawer-body-scroll")
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
+            .overflow_y_scroll()
             .p_3()
             .gap_1()
             .bg(rgba8(chrome.bg_canvas))

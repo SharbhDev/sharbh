@@ -156,9 +156,14 @@ pub fn render_code_pane(
         .map(|d| d.rel_path.clone());
 
     let mut tab_strip = div()
+        .id("code-tab-strip")
+        .debug_selector(|| "code-tab-strip".to_owned())
         .flex()
         .flex_row()
         .items_center()
+        .flex_shrink_0()
+        .min_w_0()
+        .overflow_x_scroll()
         .gap_1()
         .h(px(32.0))
         .px_2()
@@ -178,6 +183,7 @@ pub fn render_code_pane(
                 .id(SharedString::from(format!("code-tab-{rel}")))
                 .flex()
                 .flex_row()
+                .flex_shrink_0()
                 .items_center()
                 .gap_2()
                 .px_2()
@@ -263,6 +269,8 @@ pub fn render_code_pane(
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .min_w_0()
+                .overflow_hidden()
                 .gap_2()
                 .h(px(28.0))
                 .px_3()
@@ -274,10 +282,21 @@ pub fn render_code_pane(
                         .flex()
                         .flex_row()
                         .items_center()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
                         .gap_2()
                         .text_xs()
                         .text_color(rgba8(chrome.fg_muted))
-                        .child(format!("{breadcrumbs}  ·  {line_count} lines"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(format!("{breadcrumbs}  ·  {line_count} lines")),
+                        )
                         .when(lsp_diag_count > 0, |el| {
                             el.child(
                                 div()
@@ -885,7 +904,12 @@ pub fn render_code_pane(
                                 )
                                 .child(
                                     div()
-                                        .w(px(40.0))
+                                        .w(px(
+                                            ((doc.line_count().max(1).ilog10() as f32 + 1.0) * 8.0
+                                                + 16.0)
+                                                .max(40.0),
+                                        ))
+                                        .flex_shrink_0()
                                         .pr_3()
                                         .text_color(rgba8(if is_cursor {
                                             chrome.fg_secondary

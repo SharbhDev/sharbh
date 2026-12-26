@@ -232,13 +232,29 @@ pub fn render_thread_stage(
         );
 
     let mut feed = div().flex().flex_col().gap(px(gap));
-    for card in &view.oc.thread_cards {
+    const MAX_VISIBLE_THREAD_CARDS: usize = 80;
+    let total_cards = view.oc.thread_cards.len();
+    let skip_cards = total_cards.saturating_sub(MAX_VISIBLE_THREAD_CARDS);
+    if skip_cards > 0 {
+        feed = feed.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(rgba8(chrome.fg_muted))
+                .child(format!(
+                    "Showing latest {MAX_VISIBLE_THREAD_CARDS} of {total_cards} thread turns"
+                )),
+        );
+    }
+    for card in view.oc.thread_cards.iter().skip(skip_cards) {
         feed = feed.child(render_thread_card(view, card, pad, cx));
     }
 
     let artifacts_strip = div()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap_2()
         .child(
