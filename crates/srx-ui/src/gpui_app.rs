@@ -12469,7 +12469,8 @@ impl SharbhDesktopView {
     }
 
     fn render_eval_overlay(&self, _cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let chrome = self.shell.active_theme().chrome();
+        let pal = self.shell.active_palette();
+        let chrome = pal.chrome();
         let can_promote = self.eval_gate.can_promote();
         let verdict = if can_promote {
             "PROMOTE READY"
@@ -14371,10 +14372,35 @@ impl Render for SharbhDesktopView {
             root = root.track_focus(handle);
         }
 
+        let viewport_w_f32 = f32::from(window.bounds().size.width);
+        let viewport_w_u32 = viewport_w_f32.max(0.0).round() as u32;
+        let clamped_docks = srx_kit::clamp_dock_widths(
+            viewport_w_u32,
+            !self.sidebar_collapsed,
+            self.rail_width_px.max(0.0).round() as u32,
+            self.inspector_open,
+            self.inspector_width_px.max(0.0).round() as u32,
+            4,
+            srx_kit::MIN_CENTER_STAGE_WIDTH_PX,
+        );
+        let center = div()
+            .id("center-stage")
+            .debug_selector(|| "center-stage".to_owned())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .child(center);
         let mut middle = div().flex().flex_row().flex_1().min_h_0().min_w_0();
-        if !self.sidebar_collapsed {
+        if !self.sidebar_collapsed && !clamped_docks.rail_collapsed {
             middle = middle
-                .child(crate::gpui::rail::render_rail(self, cx))
+                .child(crate::gpui::rail::render_rail(
+                    self,
+                    clamped_docks.rail_px as f32,
+                    cx,
+                ))
                 .child(crate::gpui::splits::render_vertical_sash(
                     "sash-rail",
                     crate::gpui::splits::ResizeHandle::Rail,
@@ -14385,7 +14411,7 @@ impl Render for SharbhDesktopView {
                 ));
         }
         middle = middle.child(center);
-        if self.inspector_open {
+        if self.inspector_open && !clamped_docks.inspector_collapsed {
             middle = middle
                 .child(crate::gpui::splits::render_vertical_sash(
                     "sash-inspector",
@@ -14395,14 +14421,19 @@ impl Render for SharbhDesktopView {
                     sash_line,
                     cx,
                 ))
-                .child(crate::gpui::inspector::render_inspector(self, cx));
+                .child(crate::gpui::inspector::render_inspector(
+                    self,
+                    clamped_docks.inspector_px as f32,
+                    cx,
+                ));
         }
 
-        let narrow_desktop = f32::from(window.bounds().size.width) < 768.0;
+        let narrow_desktop = viewport_w_f32 < 768.0;
         if !self.distraction_free {
             root = root.child(crate::gpui::chrome::render_titlebar(
                 self,
                 window.is_fullscreen(),
+                viewport_w_f32,
                 cx,
             ));
         }

@@ -33,8 +33,8 @@ pub const SP_6: f32 = 24.0;
 /// Structural chrome metrics aligned to the 4 px grid.
 pub const TITLEBAR_H: f32 = 40.0;
 pub const STATUSBAR_H: f32 = 24.0;
-pub const RAIL_W: f32 = 248.0;
-pub const INSPECTOR_W: f32 = 328.0;
+pub const RAIL_W: f32 = srx_kit::DESKTOP_DEFAULT_RAIL_WIDTH_PX as f32;
+pub const INSPECTOR_W: f32 = srx_kit::DESKTOP_DEFAULT_INSPECTOR_WIDTH_PX as f32;
 pub const MACOS_TRAFFIC_LIGHT_INSET: f32 = 76.0;
 pub const TERM_FONT_PX: f32 = 13.0;
 pub const TERM_LINE_H: f32 = 18.0;

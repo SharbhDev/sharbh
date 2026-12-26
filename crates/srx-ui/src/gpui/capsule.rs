@@ -27,9 +27,15 @@ pub fn render_approval_capsule(
         allows_elevation_shadow_for_intent_ref(theme_id, view.shell.active_effect_intent());
     let live = view.shell.live_state();
     let kiosk = view.shell.is_kiosk_tv();
-    let scrim_alpha = (f32::from(cap.scrim_min_alpha()) / 255.0).max(0.55);
 
-    let mut items = div().flex().flex_col().gap_2();
+    let mut items = div()
+        .id("safety-capsule-items")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .gap_2();
     if live.approvals.is_empty() && live.gates.is_empty() {
         items = items.child(
             div()
@@ -58,8 +64,8 @@ pub fn render_approval_capsule(
                 .p_3()
                 .rounded_md()
                 .bg(rgba8(cap.bg()))
-                .when(hc || is_selected, |el| el.border_2())
-                .when(!hc && !is_selected, |el| el.border_1())
+                .when(hc, |el| el.border_2())
+                .when(!hc, |el| el.border_1())
                 .border_color(if is_selected {
                     rgba8(cap.fg())
                 } else {
@@ -164,8 +170,8 @@ pub fn render_approval_capsule(
                 .p_3()
                 .rounded_md()
                 .bg(rgba8(cap.bg()))
-                .when(hc || is_selected, |el| el.border_2())
-                .when(!hc && !is_selected, |el| el.border_1())
+                .when(hc, |el| el.border_2())
+                .when(!hc, |el| el.border_1())
                 .border_color(if is_selected {
                     rgba8(cap.fg())
                 } else {
@@ -201,97 +207,81 @@ pub fn render_approval_capsule(
         );
     }
 
-    div()
-        .id("safety-capsule-scrim")
-        .debug_selector(|| "safety-capsule-scrim".to_owned())
-        .absolute()
-        .inset_0()
+    let card_body = div()
         .flex()
-        .items_center()
-        .justify_center()
-        .bg(Rgba {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: scrim_alpha,
-        })
-        // Swallow backdrop clicks so approvals never auto-dismiss or auto-deny.
-        .on_click(|_, _, _| {})
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .gap(px(dm.capsule_gap_px as f32))
         .child(
             div()
-                .id("safety-capsule-card")
-                .debug_selector(|| "safety-capsule-card".to_owned())
                 .flex()
-                .flex_col()
-                .w(px(560.0))
-                .gap(px(dm.capsule_gap_px as f32))
-                .p(px(dm.capsule_pad_px as f32))
-                .rounded_lg()
-                .bg(rgba8(cap.bg()))
-                .when(hc, |el| el.border_2())
-                .when(!hc, |el| el.border_1())
-                .border_color(rgba8(cap.border()))
-                .when(shadows_allowed, |el| el.shadow_lg())
-                .on_click(|_, _, _| {})
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .justify_between()
                         .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgba8(cap.fg()))
-                                .child(icon("shield", 16.0, cap.fg()))
-                                .child("Sealed Cedar Approvals"),
-                        )
-                        .child(
-                            div()
-                                .id("capsule-btn-minimize")
-                                .debug_selector(|| "capsule-btn-minimize".to_owned())
-                                .px_2()
-                                .py_1()
-                                .rounded_sm()
-                                .bg(rgba8(cap.bg()))
-                                .border_1()
-                                .border_color(rgba8(cap.border()))
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgba8(cap.fg()))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.minimize_approval_capsule();
-                                    cx.notify();
-                                }))
-                                .child("Minimize (Alt+A)"),
-                        ),
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba8(cap.fg()))
+                        .child(icon("shield", 16.0, cap.fg()))
+                        .child("Sealed Cedar Approvals"),
                 )
-                .when(view.approval_esc_hint_visible, |el| {
-                    el.child(
-                        div()
-                            .id("capsule-esc-hint")
-                            .debug_selector(|| "capsule-esc-hint".to_owned())
-                            .px_3()
-                            .py_2()
-                            .rounded_sm()
-                            .bg(rgba8(cap.bg()))
-                            .border_1()
-                            .border_color(rgba8(cap.border()))
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgba8(cap.fg()))
-                            .child(APPROVAL_ESC_MICRO_HINT),
-                    )
-                })
-                .child(items),
+                .child(
+                    div()
+                        .id("capsule-btn-minimize")
+                        .debug_selector(|| "capsule-btn-minimize".to_owned())
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgba8(cap.bg()))
+                        .border_1()
+                        .border_color(rgba8(cap.border()))
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgba8(cap.fg()))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.minimize_approval_capsule();
+                            cx.notify();
+                        }))
+                        .child("Minimize (Alt+A)"),
+                ),
         )
+        .when(view.approval_esc_hint_visible, |el| {
+            el.child(
+                div()
+                    .id("capsule-esc-hint")
+                    .debug_selector(|| "capsule-esc-hint".to_owned())
+                    .px_3()
+                    .py_2()
+                    .rounded_sm()
+                    .bg(rgba8(cap.bg()))
+                    .border_1()
+                    .border_color(rgba8(cap.border()))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba8(cap.fg()))
+                    .child(APPROVAL_ESC_MICRO_HINT),
+            )
+        })
+        .child(items)
+        .into_any_element();
+
+    crate::gpui::widgets::render_zone0_overlay_slot(
+        &cap,
+        hc,
+        shadows_allowed,
+        560.0,
+        dm.capsule_pad_px as f32,
+        dm.capsule_gap_px as f32,
+        card_body,
+    )
 }
 
 /// Renders the Zone-0 confirmation overlay for a staged `srx://thread/` deep link (`>= 500 ms` dwell).

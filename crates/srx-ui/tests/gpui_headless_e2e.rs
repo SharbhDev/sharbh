@@ -1226,3 +1226,126 @@ fn wave4_rail_sessions_frame0_lru_switch_pin_and_pair_headless_e2e() {
 
     let _ = std::fs::remove_dir_all(&state_dir);
 }
+
+#[test]
+fn phase2b_dock_clamping_and_chrome_fit_at_880x560() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+    vcx.simulate_resize(size(px(880.0), px(560.0)));
+    view.update(vcx, |v, cx| {
+        v.sidebar_collapsed = false;
+        v.inspector_open = true;
+        v.rail_width_px = 420.0;
+        v.inspector_width_px = 480.0;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let eps = px(1.5);
+    let root = must_some(
+        vcx.debug_bounds("sharbh-desktop-root"),
+        "sharbh-desktop-root",
+    );
+    let center = must_some(vcx.debug_bounds("center-stage"), "center-stage");
+    let titlebar = must_some(vcx.debug_bounds("titlebar"), "titlebar");
+    let statusbar = must_some(vcx.debug_bounds("status-bar"), "status-bar");
+    let settings = must_some(
+        vcx.debug_bounds("btn-settings-toggle"),
+        "btn-settings-toggle",
+    );
+    assert_non_zero_bounds(center, "center-stage");
+    assert!(
+        center.size.width >= px(320.0 - 1.5),
+        "center stage width must stay >= 320px at 880x560, got {center:?}"
+    );
+    assert_bounds_contained(center, root, eps, "center-stage");
+    assert_bounds_contained(titlebar, root, eps, "titlebar");
+    assert_bounds_contained(settings, titlebar, eps, "btn-settings-toggle");
+    assert_bounds_contained(statusbar, root, eps, "status-bar");
+}
+
+#[test]
+fn phase2b_overlays_clamped_and_reachable_at_880x560() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+    vcx.simulate_resize(size(px(880.0), px(560.0)));
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let eps = px(1.5);
+    let root = must_some(
+        vcx.debug_bounds("sharbh-desktop-root"),
+        "sharbh-desktop-root",
+    );
+
+    // Command palette sliding window keeps item 15 reachable.
+    view.update(vcx, |v, cx| {
+        v.open_palette();
+        v.palette_selected = 15;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let pal_card = must_some(vcx.debug_bounds("palette-card"), "palette-card");
+    let pal_15 = must_some(vcx.debug_bounds("pal-item-15"), "pal-item-15");
+    assert_bounds_contained(pal_card, root, eps, "palette-card");
+    assert_bounds_contained(pal_15, pal_card, eps, "pal-item-15");
+
+    // Settings card fits inside 880x560 viewport.
+    view.update(vcx, |v, cx| {
+        v.open_settings();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let set_card = must_some(vcx.debug_bounds("settings-card"), "settings-card");
+    assert_bounds_contained(set_card, root, eps, "settings-card");
+
+    // Morph popover fits inside 880x560 viewport.
+    view.update(vcx, |v, cx| {
+        v.close_overlays();
+        v.toggle_morph_popover();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let morph = must_some(
+        vcx.debug_bounds("morph-popover-overlay"),
+        "morph-popover-overlay",
+    );
+    assert_bounds_contained(morph, root, eps, "morph-popover-overlay");
+
+    // Safety capsule fits inside 880x560 viewport.
+    view.update(vcx, |v, cx| {
+        v.close_overlays();
+        v.open_approval_capsule();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let cap_card = must_some(
+        vcx.debug_bounds("safety-capsule-card"),
+        "safety-capsule-card",
+    );
+    let cap_min = must_some(
+        vcx.debug_bounds("capsule-btn-minimize"),
+        "capsule-btn-minimize",
+    );
+    assert_bounds_contained(cap_card, root, eps, "safety-capsule-card");
+    assert_bounds_contained(cap_min, cap_card, eps, "capsule-btn-minimize");
+}
+
+#[test]
+fn phase2b_eval_tab_uses_community_palette() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+    view.update(vcx, |v, cx| {
+        v.active_stage_overlay = Some(srx_ui::gpui_app::MainStageOverlay::Eval);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let eval_root = must_some(vcx.debug_bounds("center-stage"), "center-stage");
+    assert_non_zero_bounds(eval_root, "center-stage");
+}

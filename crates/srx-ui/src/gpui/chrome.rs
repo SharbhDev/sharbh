@@ -20,8 +20,11 @@ use std::path::Path;
 pub fn render_titlebar(
     view: &SharbhDesktopView,
     is_fullscreen: bool,
+    viewport_w: f32,
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> impl IntoElement {
+    let compact_bar = viewport_w < 1040.0;
+    let narrow_bar = viewport_w < 768.0;
     let theme_id = view.shell.theme_ref();
     let spec = view.shell.active_palette();
     let spec = &spec;
@@ -73,22 +76,27 @@ pub fn render_titlebar(
     };
 
     div()
+        .id("titlebar")
+        .debug_selector(|| "titlebar".to_owned())
         .flex()
         .flex_row()
         .items_center()
-        .justify_between()
+        .gap_2()
         .h(px(TITLEBAR_H))
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .pl(px(left_pad))
         .pr_3()
         .bg(morph_chrome_bg_palette(spec, intent))
         .border_b_1()
         .border_color(rgba8(zone1_accent_border_ref(theme_id, chrome, intent)))
-        .window_control_area(WindowControlArea::Drag)
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_shrink_0()
                 .gap_2()
                 .child(icon("sharbh-mono", 16.0, chrome.accent_primary))
                 .child(
@@ -98,22 +106,24 @@ pub fn render_titlebar(
                         .text_color(rgba8(chrome.fg_primary))
                         .child(ws_label),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(pill_r))
-                        .bg(rgba8(chrome.bg_elevated))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgba8(chrome.fg_secondary))
-                        .child(icon("git-branch", 12.0, chrome.fg_muted))
-                        .child(branch_label),
-                )
+                .when(!compact_bar, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_1()
+                            .rounded(px(pill_r))
+                            .bg(rgba8(chrome.bg_elevated))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgba8(chrome.fg_secondary))
+                            .child(icon("git-branch", 12.0, chrome.fg_muted))
+                            .child(branch_label),
+                    )
+                })
                 .child(
                     div()
                         .w(px(8.0))
@@ -144,13 +154,23 @@ pub fn render_titlebar(
         )
         .child(
             div()
+                .flex_1()
+                .min_w(px(8.0))
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
+        )
+        .child(
+            div()
                 .id("btn-titlebar-palette")
                 .debug_selector(|| "btn-titlebar-palette".to_owned())
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .w(px(180.0))
+                .flex_shrink_0()
+                .min_w(px(110.0))
+                .max_w(px(320.0))
+                .w(px(if compact_bar { 132.0 } else { 180.0 }))
                 .h(px(28.0))
                 .px_3()
                 .rounded(px(pill_r))
@@ -190,11 +210,21 @@ pub fn render_titlebar(
         )
         .child(
             div()
+                .flex_1()
+                .min_w(px(8.0))
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
+        )
+        .child(
+            div()
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_shrink_0()
+                .min_w_0()
+                .overflow_hidden()
                 .gap(px(dm.item_gap_px as f32))
-                .when(!kiosk, |el| {
+                .when(!kiosk && !compact_bar, |el| {
                     let thread_active = view.shell.layout.mode == WorkspaceMode::ThreadFirst;
                     let ide_active = !thread_active;
                     el.child(
@@ -477,7 +507,7 @@ pub fn render_titlebar(
                 .child(drawer_pill(
                     "btn-rail-toggle",
                     "panel-left",
-                    "Files",
+                    "Sidebar",
                     !view.sidebar_collapsed,
                     pill_r,
                     dm.row_px as f32,
@@ -490,22 +520,24 @@ pub fn render_titlebar(
                         cx.notify();
                     }),
                 ))
-                .child(drawer_pill(
-                    "btn-inspector-toggle",
-                    "diff",
-                    &format!("Diff +{diff_add}/-{diff_del}"),
-                    view.inspector_open && view.inspector_tab == InspectorTab::Diff,
-                    pill_r,
-                    dm.row_px as f32,
-                    dm.row_py as f32,
-                    chrome,
-                    border,
-                    cx.listener(|this, _, _, cx| {
-                        this.toggle_inspector(Some(InspectorTab::Diff));
-                        cx.notify();
-                    }),
-                ))
-                .when(!kiosk, |el| {
+                .when(!narrow_bar, |el| {
+                    el.child(drawer_pill(
+                        "btn-inspector-toggle",
+                        "diff",
+                        &format!("Diff +{diff_add}/-{diff_del}"),
+                        view.inspector_open && view.inspector_tab == InspectorTab::Diff,
+                        pill_r,
+                        dm.row_px as f32,
+                        dm.row_py as f32,
+                        chrome,
+                        border,
+                        cx.listener(|this, _, _, cx| {
+                            this.toggle_inspector(Some(InspectorTab::Diff));
+                            cx.notify();
+                        }),
+                    ))
+                })
+                .when(!kiosk && !compact_bar, |el| {
                     let badges = view.tool_badge_counts();
                     let tools_label = if badges.failed_tasks > 0 {
                         format!("Tools · !{}", badges.failed_tasks)
@@ -555,7 +587,9 @@ pub fn render_titlebar(
                             ))
                             .child(tools_label),
                     )
-                    .child(drawer_pill(
+                })
+                .when(!kiosk && !narrow_bar, |el| {
+                    el.child(drawer_pill(
                         "btn-new-pty",
                         "terminal",
                         &format!("Term ({term_count})"),
@@ -571,17 +605,19 @@ pub fn render_titlebar(
                         }),
                     ))
                 })
-                .child(icon_btn(
-                    "btn-split-cycle",
-                    split_icon,
-                    view.terminal_drawer_open,
-                    pill_r,
-                    chrome,
-                    cx.listener(|this, _, _, cx| {
-                        this.cycle_center_split();
-                        cx.notify();
-                    }),
-                ))
+                .when(!compact_bar, |el| {
+                    el.child(icon_btn(
+                        "btn-split-cycle",
+                        split_icon,
+                        view.terminal_drawer_open,
+                        pill_r,
+                        chrome,
+                        cx.listener(|this, _, _, cx| {
+                            this.cycle_center_split();
+                            cx.notify();
+                        }),
+                    ))
+                })
                 .child(icon_btn(
                     "btn-settings-toggle",
                     "settings",
@@ -797,11 +833,17 @@ pub fn render_status_bar(
         .unwrap_or_else(|| "no shell".to_owned());
 
     div()
+        .id("status-bar")
+        .debug_selector(|| "status-bar".to_owned())
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
+        .gap_2()
         .h(px(STATUSBAR_H))
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .px_3()
         .bg(rgba8(chrome.bg_recessed))
         .border_t_1()
@@ -813,6 +855,7 @@ pub fn render_status_bar(
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_shrink_0()
                 .gap_3()
                 .child(native_backend_label())
                 .child(shell_meta)
@@ -867,6 +910,11 @@ pub fn render_status_bar(
         )
         .child(
             div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgba8(chrome.fg_secondary))
                 .child(view.status_message.clone()),
@@ -876,6 +924,9 @@ pub fn render_status_bar(
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_shrink_0()
+                .min_w_0()
+                .overflow_hidden()
                 .gap(px(dm.item_gap_px as f32))
                 .when(live.plugins_safe_mode, |el| {
                     el.child(
@@ -1087,11 +1138,12 @@ pub fn render_status_bar(
                         }))
                         .child(active_profile),
                 )
-                .when(view.workspace.active_doc.is_none(), |el| {
+                .when(!narrow_desktop && view.workspace.active_doc.is_none(), |el| {
                     el.child(cursor_meta)
                 })
-                .child("UTF-8 · LF · 4")
-                .child(locale_tag)
+                .when(!narrow_desktop, |el| {
+                    el.child("UTF-8 · LF · 4").child(locale_tag)
+                })
                 .child(
                     div()
                         .id("status-morph-chip")
@@ -1147,46 +1199,49 @@ pub fn render_status_bar(
                         doc.cursor_col + 1
                     )))
                 })
-                .child(
-                    div()
-                        .id("status-zed-agent")
-                        .px_1()
-                        .rounded(px(status_chip_r))
-                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .text_color(rgba8(chrome.fg_secondary))
-                        .when(!view.shell.is_kiosk_tv(), |el| {
-                            el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                let res = this.execute_palette_action("agent: cycle profile");
+                .when(!narrow_desktop, |el| {
+                    el.child(
+                        div()
+                            .id("status-zed-agent")
+                            .px_1()
+                            .rounded(px(status_chip_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .text_color(rgba8(chrome.fg_secondary))
+                            .when(!view.shell.is_kiosk_tv(), |el| {
+                                el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.execute_palette_action("agent: cycle profile");
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                            })
+                            .child(format!("Agent: {}", view.oc.agent_profile.label())),
+                    )
+                    .child(
+                        div()
+                            .id("status-zed-delta")
+                            .px_1()
+                            .rounded(px(status_chip_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .text_color(rgba8(chrome.accent_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let res =
+                                    this.execute_palette_action("zed: toggle layout style");
                                 this.apply_action_status(res);
                                 cx.notify();
                             }))
-                        })
-                        .child(format!("Agent: {}", view.oc.agent_profile.label())),
-                )
-                .child(
-                    div()
-                        .id("status-zed-delta")
-                        .px_1()
-                        .rounded(px(status_chip_r))
-                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .text_color(rgba8(chrome.accent_primary))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let res = this.execute_palette_action("zed: toggle layout style");
-                            this.apply_action_status(res);
-                            cx.notify();
-                        }))
-                        .child(format!(
-                            "Worktree: {} ({} ops)",
-                            view.zed_delta.active_worktree_id,
-                            view.zed_delta.ops().len()
-                        )),
-                )
-                .child(view.shell.theme_ref().slug())
-                .child(if cfg!(target_os = "macos") {
-                    "Cmd+K  Cmd+\\"
-                } else {
-                    "Ctrl+K  Ctrl+\\"
+                            .child(format!(
+                                "Worktree: {} ({} ops)",
+                                view.zed_delta.active_worktree_id,
+                                view.zed_delta.ops().len()
+                            )),
+                    )
+                    .child(view.shell.theme_ref().slug())
+                    .child(if cfg!(target_os = "macos") {
+                        "Cmd+K  Cmd+\\"
+                    } else {
+                        "Ctrl+K  Ctrl+\\"
+                    })
                 }),
         )
 }

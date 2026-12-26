@@ -22,6 +22,7 @@ use std::ops::Range;
 /// Renders the collapsible 328 px right contextual inspector panel.
 pub fn render_inspector(
     view: &SharbhDesktopView,
+    effective_width_px: f32,
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> impl IntoElement {
     let theme_id = view.shell.theme_ref();
@@ -137,7 +138,7 @@ pub fn render_inspector(
     div()
         .flex()
         .flex_col()
-        .w(px(view.inspector_width_px))
+        .w(px(effective_width_px))
         .flex_shrink_0()
         .min_h_0()
         .bg(morph_chrome_bg_palette(spec, intent))

@@ -482,14 +482,7 @@ impl Default for OpenCodeDeskState {
 impl OpenCodeDeskState {
     /// Updates responsive drawer breakpoint from viewport pixel width (`FF-070`).
     pub fn update_viewport_width(&mut self, width_px: u32) {
-        let narrow = self.settings.narrow_breakpoint_px;
-        self.breakpoint = if width_px < narrow {
-            BreakpointClass::Compact
-        } else if width_px < 1200 {
-            BreakpointClass::Medium
-        } else {
-            BreakpointClass::Expanded
-        };
+        self.breakpoint = BreakpointClass::from_width_px(width_px);
     }
 
     /// Toggles `session_id` in the local pinned list and returns the new ordered IDs.
@@ -1584,8 +1577,12 @@ mod tests {
     #[test]
     fn opencode_desk_breakpoints_pins_filter_and_qr() {
         let mut desk = OpenCodeDeskState::default();
-        desk.update_viewport_width(640);
+        desk.update_viewport_width(599);
         assert_eq!(desk.breakpoint, BreakpointClass::Compact);
+        desk.update_viewport_width(640);
+        assert_eq!(desk.breakpoint, BreakpointClass::NarrowDesktop);
+        desk.update_viewport_width(1024);
+        assert_eq!(desk.breakpoint, BreakpointClass::Expanded);
         desk.update_viewport_width(1440);
         assert_eq!(desk.breakpoint, BreakpointClass::Expanded);
 

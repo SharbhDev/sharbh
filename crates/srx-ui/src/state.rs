@@ -491,18 +491,18 @@ pub const WORKBENCH_LAYOUT_FILENAME: &str = "workbench-layout.v1.json";
 pub const WORKBENCH_LAYOUT_SCHEMA_VER: u32 = 1;
 /// Hard byte cap for serialized workbench layout state (`16 KiB`).
 pub const MAX_WORKBENCH_LAYOUT_BYTES: usize = 16 * 1024;
-/// Minimum left rail width in pixels.
-pub const MIN_RAIL_WIDTH_PX: f32 = 180.0;
-/// Maximum left rail width in pixels.
-pub const MAX_RAIL_WIDTH_PX: f32 = 420.0;
-/// Default left rail width in pixels.
-pub const DEFAULT_RAIL_WIDTH_PX: f32 = 248.0;
-/// Minimum right inspector width in pixels.
-pub const MIN_INSPECTOR_WIDTH_PX: f32 = 240.0;
-/// Maximum right inspector width in pixels.
-pub const MAX_INSPECTOR_WIDTH_PX: f32 = 520.0;
-/// Default right inspector width in pixels.
-pub const DEFAULT_INSPECTOR_WIDTH_PX: f32 = 328.0;
+/// Minimum left rail width in pixels (derived from `srx-kit`).
+pub const MIN_RAIL_WIDTH_PX: f32 = srx_kit::DESKTOP_MIN_RAIL_WIDTH_PX as f32;
+/// Maximum left rail width in pixels (derived from `srx-kit`).
+pub const MAX_RAIL_WIDTH_PX: f32 = srx_kit::DESKTOP_MAX_RAIL_WIDTH_PX as f32;
+/// Default left rail width in pixels (derived from `srx-kit`).
+pub const DEFAULT_RAIL_WIDTH_PX: f32 = srx_kit::DESKTOP_DEFAULT_RAIL_WIDTH_PX as f32;
+/// Minimum right inspector width in pixels (derived from `srx-kit`).
+pub const MIN_INSPECTOR_WIDTH_PX: f32 = srx_kit::DESKTOP_MIN_INSPECTOR_WIDTH_PX as f32;
+/// Maximum right inspector width in pixels (derived from `srx-kit`).
+pub const MAX_INSPECTOR_WIDTH_PX: f32 = srx_kit::DESKTOP_MAX_INSPECTOR_WIDTH_PX as f32;
+/// Default right inspector width in pixels (derived from `srx-kit`).
+pub const DEFAULT_INSPECTOR_WIDTH_PX: f32 = srx_kit::DESKTOP_DEFAULT_INSPECTOR_WIDTH_PX as f32;
 /// Minimum center split ratio assigned to the code pane.
 pub const MIN_SPLIT_RATIO: f32 = 0.25;
 /// Maximum center split ratio assigned to the code pane.

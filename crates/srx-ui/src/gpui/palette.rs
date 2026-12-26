@@ -32,11 +32,16 @@ pub fn render_palette(
     let entries = view.filtered_palette_entries();
 
     let mut list = div()
+        .id("palette-list-scroll")
         .flex()
         .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
         .gap(px((dm.item_gap_px / 2).max(2) as f32))
         .p(px(dm.item_gap_px as f32));
-    for (idx, (label, hint, glyph)) in entries.iter().take(12).enumerate() {
+    let start = view.palette_selected.saturating_sub(9);
+    for (idx, (label, hint, glyph)) in entries.iter().enumerate().skip(start).take(10) {
         let is_sel = idx == view.palette_selected;
         list = list.child(
             div()
@@ -90,10 +95,11 @@ pub fn render_palette(
         .id("palette-scrim")
         .absolute()
         .inset_0()
+        .p_4()
         .flex()
         .flex_col()
         .items_center()
-        .pt(px(80.0))
+        .pt(px(28.0))
         .bg(gpui::Rgba {
             r: 0.0,
             g: 0.0,
@@ -111,6 +117,8 @@ pub fn render_palette(
                 .flex()
                 .flex_col()
                 .w(px(560.0))
+                .max_w_full()
+                .max_h_full()
                 .rounded(px(morph_card_radius_px(intent)))
                 .bg(zone1_overlay_bg_palette(spec, intent))
                 .when(hc, |el| el.border_2())
@@ -188,8 +196,12 @@ pub fn render_settings(
     ];
 
     let mut nav = div()
+        .id("settings-nav-scroll")
         .flex()
         .flex_col()
+        .flex_shrink_0()
+        .min_h_0()
+        .overflow_y_scroll()
         .gap_1()
         .w(px(160.0))
         .p_3()
@@ -2235,6 +2247,8 @@ pub fn render_settings(
                 .flex_col()
                 .w(px(680.0))
                 .h(px(440.0))
+                .max_w_full()
+                .max_h_full()
                 .rounded(px(morph_card_radius_px(intent)))
                 .bg(zone1_overlay_bg_palette(spec, intent))
                 .when(hc, |el| el.border_2())
@@ -2487,67 +2501,81 @@ pub fn render_morph_popover(
     );
 
     div()
-        .id("morph-popover-overlay")
-        .debug_selector(|| "morph-popover-overlay".to_owned())
+        .id("morph-popover-scrim")
         .absolute()
-        .bottom(px(34.0))
-        .right(px(12.0))
-        .w(px(340.0))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded(px(morph_card_radius_px(intent)))
-        .bg(zone1_overlay_bg_palette(spec, intent))
-        .border_1()
-        .border_color(rgba8(border))
-        .when(shadows_allowed, |el| el.shadow_lg())
+        .inset_0()
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.close_overlays();
+            cx.notify();
+        }))
         .child(
             div()
+                .id("morph-popover-overlay")
+                .debug_selector(|| "morph-popover-overlay".to_owned())
+                .absolute()
+                .bottom(px(34.0))
+                .right(px(12.0))
+                .w(px(340.0))
+                .max_w_full()
                 .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded(px(morph_card_radius_px(intent)))
+                .bg(zone1_overlay_bg_palette(spec, intent))
+                .border_1()
+                .border_color(rgba8(border))
+                .when(shadows_allowed, |el| el.shadow_lg())
+                .on_click(|_, _, cx| {
+                    cx.stop_propagation();
+                })
                 .child(
                     div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgba8(chrome.fg_primary))
-                        .child("Adaptive Fidelity (Morph)"),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgba8(chrome.fg_primary))
+                                .child("Adaptive Fidelity (Morph)"),
+                        )
+                        .child(
+                            div()
+                                .id("morph-pop-close")
+                                .px_1()
+                                .rounded(px(chip_r))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_overlays();
+                                    cx.notify();
+                                }))
+                                .child(icon("x", 13.0, chrome.fg_muted)),
+                        ),
                 )
                 .child(
                     div()
-                        .id("morph-pop-close")
-                        .px_1()
-                        .rounded(px(chip_r))
-                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_overlays();
-                            cx.notify();
-                        }))
-                        .child(icon("x", 13.0, chrome.fg_muted)),
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .child(view.shell.morph_summary_line()),
+                )
+                .child(level_row)
+                .child(backdrop_row)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(phase_b_line),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child("Backdrop applies on next window open."),
                 ),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgba8(chrome.fg_secondary))
-                .child(view.shell.morph_summary_line()),
-        )
-        .child(level_row)
-        .child(backdrop_row)
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgba8(chrome.fg_muted))
-                .child(phase_b_line),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgba8(chrome.fg_muted))
-                .child("Backdrop applies on next window open."),
         )
 }
 
