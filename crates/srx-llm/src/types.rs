@@ -30,10 +30,42 @@ pub enum AuthKind {
 }
 
 /// RAII lease guard keeping `active_requests` accurate across async calls.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct AccountLeaseGuard {
     handle: AccountHandle,
     active_counter: Arc<AtomicU32>,
+}
+
+fn atomic_saturating_inc(counter: &AtomicU32) {
+    let mut cur = counter.load(Ordering::SeqCst);
+    loop {
+        let next = cur.saturating_add(1);
+        match counter.compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => break,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+fn atomic_saturating_dec(counter: &AtomicU32) {
+    let mut cur = counter.load(Ordering::SeqCst);
+    loop {
+        let next = cur.saturating_sub(1);
+        match counter.compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => break,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+impl Clone for AccountLeaseGuard {
+    fn clone(&self) -> Self {
+        atomic_saturating_inc(&self.active_counter);
+        Self {
+            handle: self.handle.clone(),
+            active_counter: Arc::clone(&self.active_counter),
+        }
+    }
 }
 
 impl AccountLeaseGuard {
@@ -58,7 +90,7 @@ impl AccountLeaseGuard {
 
 impl Drop for AccountLeaseGuard {
     fn drop(&mut self) {
-        self.active_counter.fetch_sub(1, Ordering::SeqCst);
+        atomic_saturating_dec(&self.active_counter);
     }
 }
 
@@ -433,4 +465,38 @@ pub trait ModelCatalog: Send + Sync + 'static {
     fn price_micros_per_mtok(&self, model_id: &str) -> Option<(u64, u64)>;
     fn provider_count(&self) -> usize;
     fn catalog_digest(&self) -> BlobDigest;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AccountHandle, AccountLeaseGuard};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn account_lease_guard_clone_increments_and_drop_restores_without_underflow() {
+        let counter = Arc::new(AtomicU32::new(1));
+        let guard =
+            AccountLeaseGuard::new(AccountHandle("acct-1".to_owned()), Arc::clone(&counter));
+        assert_eq!(guard.active_count(), 1);
+
+        let cloned = guard.clone();
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+        assert_eq!(cloned.active_count(), 2);
+
+        drop(cloned);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+
+        drop(guard);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn account_lease_guard_drop_saturates_at_zero_instead_of_wrapping() {
+        let counter = Arc::new(AtomicU32::new(0));
+        let guard =
+            AccountLeaseGuard::new(AccountHandle("acct-0".to_owned()), Arc::clone(&counter));
+        drop(guard);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
 }
