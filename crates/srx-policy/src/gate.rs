@@ -84,11 +84,18 @@ fn is_unsafe_gate_char(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{061C}'
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
                 | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
                 | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -122,33 +129,43 @@ impl<'a> AgentPolicyGate<'a> {
         input: &AgentToolPolicyInput,
         now_ns: i64,
     ) -> Result<PolicyDecision, PolicyError> {
-        if input.principal_id.trim().is_empty()
+        if input.principal_id.is_empty()
             || input.principal_id.len() > 128
-            || input.principal_id.chars().any(is_unsafe_gate_char)
+            || input.principal_id.contains([':', '/', '\\'])
+            || input
+                .principal_id
+                .chars()
+                .any(|c| c.is_whitespace() || is_unsafe_gate_char(c))
         {
             return Ok(forbid_decision(
                 "ptc-invalid-input",
-                "principal_id must be 1..=128 safe characters",
+                "principal_id must be 1..=128 safe non-whitespace characters",
             ));
         }
-        if input.tool_name.trim().is_empty()
+        if input.tool_name.is_empty()
             || input.tool_name.len() > 128
-            || input.tool_name.chars().any(is_unsafe_gate_char)
+            || input.tool_name.contains([':', '/', '\\'])
+            || input
+                .tool_name
+                .chars()
+                .any(|c| c.is_whitespace() || is_unsafe_gate_char(c))
         {
             return Ok(forbid_decision(
                 "ptc-invalid-input",
-                "tool_name must be 1..=128 safe characters",
+                "tool_name must be 1..=128 safe non-whitespace characters",
             ));
         }
         if let Some(srv) = input.server_id.as_deref()
-            && (srv.trim().is_empty()
+            && (srv.is_empty()
                 || srv.len() > 128
                 || srv.contains([':', '/', '\\'])
-                || srv.chars().any(is_unsafe_gate_char))
+                || srv
+                    .chars()
+                    .any(|c| c.is_whitespace() || is_unsafe_gate_char(c)))
         {
             return Ok(forbid_decision(
                 "ptc-invalid-input",
-                "server_id must be 1..=128 safe characters without ':', '/', or '\\'",
+                "server_id must be 1..=128 safe non-whitespace characters without ':', '/', or '\\'",
             ));
         }
         if input.resource_path.len() > 4_096 || input.resource_path.chars().any(is_unsafe_gate_char)
@@ -421,7 +438,27 @@ mod tests {
         spoof_srv.server_id = Some("github:spoof".to_owned());
         let mut bidi_path = base_input("read_file");
         bidi_path.resource_path = "src/a\u{202E}b.rs".to_owned();
-        for bad in [empty_tool, empty_srv, spoof_srv, bidi_path] {
+        let mut ws_tool = base_input(" read_file");
+        ws_tool.tool_name = " read_file".to_owned();
+        let mut colon_tool = base_input("a:b");
+        colon_tool.tool_name = "a:b".to_owned();
+        let mut ws_principal = base_input("read_file");
+        ws_principal.principal_id = "srx agent".to_owned();
+        let mut tag_path = base_input("read_file");
+        tag_path.resource_path = "src/a\u{E0041}b.rs".to_owned();
+        let mut shy_srv = base_input("list_issues");
+        shy_srv.server_id = Some("git\u{00AD}hub".to_owned());
+        for bad in [
+            empty_tool,
+            empty_srv,
+            spoof_srv,
+            bidi_path,
+            ws_tool,
+            colon_tool,
+            ws_principal,
+            tag_path,
+            shy_srv,
+        ] {
             let dec = gate
                 .evaluate_tool(&bad, 100)
                 .unwrap_or_else(|e| panic!("eval bad input: {e}"));
