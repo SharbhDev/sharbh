@@ -409,26 +409,7 @@ impl ApprovalVerifier {
             return Err(MobileError::InvalidSignature);
         }
         let digest = approval_receipt_digest(receipt);
-        match &receipt.signature {
-            HardwareSig::EcdsaP256Der(der) => {
-                let key = UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, device_pubkey);
-                key.verify(&digest, der)
-                    .map_err(|_| MobileError::InvalidSignature)
-            }
-            HardwareSig::Ed25519(sig_bytes) => {
-                let pk_bytes: [u8; 32] = device_pubkey
-                    .try_into()
-                    .map_err(|_| MobileError::InvalidSignature)?;
-                if pk_bytes == [0u8; 32] {
-                    return Err(MobileError::InvalidSignature);
-                }
-                let pk = EdVerifyingKey::from_bytes(&pk_bytes)
-                    .map_err(|_| MobileError::InvalidSignature)?;
-                let sig = EdSignature::from_bytes(sig_bytes);
-                pk.verify_strict(&digest, &sig)
-                    .map_err(|_| MobileError::InvalidSignature)
-            }
-        }
+        Self::verify_hardware_sig(&receipt.signature, device_pubkey, &digest)
     }
 
     /// Verifies the signature of a [`BiometricAssertion`] against `expected_action_digest`.
@@ -454,26 +435,7 @@ impl ApprovalVerifier {
             return Err(MobileError::InvalidSignature);
         }
         let digest = biometric_assertion_digest(assertion);
-        match &assertion.signature {
-            HardwareSig::EcdsaP256Der(der) => {
-                let key = UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, device_pubkey);
-                key.verify(&digest, der)
-                    .map_err(|_| MobileError::InvalidSignature)
-            }
-            HardwareSig::Ed25519(sig_bytes) => {
-                let pk_bytes: [u8; 32] = device_pubkey
-                    .try_into()
-                    .map_err(|_| MobileError::InvalidSignature)?;
-                if pk_bytes == [0u8; 32] {
-                    return Err(MobileError::InvalidSignature);
-                }
-                let pk = EdVerifyingKey::from_bytes(&pk_bytes)
-                    .map_err(|_| MobileError::InvalidSignature)?;
-                let sig = EdSignature::from_bytes(sig_bytes);
-                pk.verify_strict(&digest, &sig)
-                    .map_err(|_| MobileError::InvalidSignature)
-            }
-        }
+        Self::verify_hardware_sig(&assertion.signature, device_pubkey, &digest)
     }
 
     /// Authorizes an action with cryptographic biometric verification for non-reversible requests.
@@ -729,6 +691,44 @@ impl ApprovalVerifier {
         Ok(())
     }
 
+    fn verify_hardware_sig(
+        sig: &HardwareSig,
+        device_pubkey: &[u8],
+        digest: &[u8; 32],
+    ) -> Result<(), MobileError> {
+        match sig {
+            HardwareSig::EcdsaP256Der(der) => {
+                if device_pubkey.len() != 65
+                    || device_pubkey[0] != 0x04
+                    || !device_pubkey[1..].iter().any(|&b| b != 0)
+                    || der.is_empty()
+                    || der.len() > 128
+                {
+                    return Err(MobileError::InvalidSignature);
+                }
+                let key = UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, device_pubkey);
+                key.verify(digest, der)
+                    .map_err(|_| MobileError::InvalidSignature)
+            }
+            HardwareSig::Ed25519(sig_bytes) => {
+                let pk_bytes: [u8; 32] = device_pubkey
+                    .try_into()
+                    .map_err(|_| MobileError::InvalidSignature)?;
+                if pk_bytes == [0u8; 32] {
+                    return Err(MobileError::InvalidSignature);
+                }
+                let pk = EdVerifyingKey::from_bytes(&pk_bytes)
+                    .map_err(|_| MobileError::InvalidSignature)?;
+                if pk.is_weak() {
+                    return Err(MobileError::InvalidSignature);
+                }
+                let ed_sig = EdSignature::from_bytes(sig_bytes);
+                pk.verify_strict(digest, &ed_sig)
+                    .map_err(|_| MobileError::InvalidSignature)
+            }
+        }
+    }
+
     /// Negotiates protocol version with the remote `N-4` compatibility rule (`VER-SURF-48`).
     pub fn negotiate_n4(
         local: ProtoVersion,
@@ -738,5 +738,32 @@ impl ApprovalVerifier {
         local
             .negotiate_compat_n4(peer_min, peer_max)
             .map_err(|_| MobileError::VersionMismatch)
+    }
+}
+
+#[cfg(test)]
+mod mobile_security_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn verify_hardware_sig_rejects_weak_ed25519_and_malformed_p256_keys() {
+        let digest = [7u8; 32];
+        let mut small_order = [0u8; 32];
+        small_order[0] = 1;
+        let ed_sig = HardwareSig::Ed25519([0u8; 64]);
+        assert!(ApprovalVerifier::verify_hardware_sig(&ed_sig, &small_order, &digest).is_err());
+
+        let mut zero_p256 = [0u8; 65];
+        zero_p256[0] = 0x04;
+        let p256_sig =
+            HardwareSig::EcdsaP256Der(vec![0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01]);
+        assert!(ApprovalVerifier::verify_hardware_sig(&p256_sig, &zero_p256, &digest).is_err());
+
+        let oversized_der = HardwareSig::EcdsaP256Der(vec![0x30; 129]);
+        let mut non_zero_p256 = [1u8; 65];
+        non_zero_p256[0] = 0x04;
+        assert!(
+            ApprovalVerifier::verify_hardware_sig(&oversized_der, &non_zero_p256, &digest).is_err()
+        );
     }
 }
