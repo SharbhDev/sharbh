@@ -88,52 +88,15 @@ pub enum BotsAction {
     },
 }
 
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-const UNIX_O_NOFOLLOW: i32 = 0x0100;
-#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-const UNIX_O_NOFOLLOW: i32 = 0o100000;
-#[cfg(all(
-    target_os = "linux",
-    not(any(target_arch = "aarch64", target_arch = "arm"))
-))]
-const UNIX_O_NOFOLLOW: i32 = 0x20000;
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux"
-    ))
-))]
-const UNIX_O_NOFOLLOW: i32 = 0;
-
-fn is_bidi_override(c: char) -> bool {
-    matches!(
-        c,
-        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
-    )
+fn is_unsafe_bots_path_char(c: char) -> bool {
+    crate::audit::is_unsafe_path_char(c)
+        || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}')
 }
 
 fn read_regular_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
-    if path.as_os_str().is_empty()
-        || path
-            .to_string_lossy()
-            .chars()
-            .any(|c| c == '\0' || c.is_control() || is_bidi_override(c))
-    {
+    if path.as_os_str().is_empty() || path.to_string_lossy().chars().any(is_unsafe_bots_path_char) {
         return Err(format!(
-            "path '{}' is empty or contains control/BiDi characters",
+            "path '{}' is empty or contains control/invisible characters",
             path.display()
         ));
     }
@@ -145,12 +108,18 @@ fn read_regular_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String
             path.display()
         ));
     }
+    if meta.len() > max_bytes as u64 {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(UNIX_O_NOFOLLOW);
+        opts.custom_flags(crate::audit::unix_o_nofollow() | crate::audit::unix_o_nonblock());
     }
     let file = opts
         .open(path)
@@ -286,7 +255,7 @@ pub fn handle_bots_command(action: BotsAction) -> ExitCode {
             println!(
                 "{}: suite={} total={} passed={} failed={}",
                 if report.failed == 0 { "OK" } else { "FAIL" },
-                report.suite,
+                crate::audit::sanitize_terminal_text(&report.suite),
                 report.total,
                 report.passed,
                 report.failed
@@ -367,10 +336,14 @@ pub fn handle_bots_command(action: BotsAction) -> ExitCode {
             max_tokens,
             json,
         } => {
+            if max_tokens == 0 {
+                eprintln!("ERROR: --max-tokens must be greater than 0");
+                return ExitCode::FAILURE;
+            }
             let bytes = match read_regular_bounded(&memory, MAX_CLI_FILE_BYTES) {
                 Ok(b) => b,
                 Err(e) => {
-                    eprintln!("ERROR: {e}");
+                    eprintln!("ERROR: {}", crate::audit::sanitize_terminal_text(&e));
                     return ExitCode::FAILURE;
                 }
             };
@@ -389,7 +362,7 @@ pub fn handle_bots_command(action: BotsAction) -> ExitCode {
                         Some(MemoryEntry {
                             text: trimmed.to_owned(),
                             trust_rank: TrustRank::ToolOutput,
-                            updated_ns: idx as i64,
+                            updated_ns: i64::try_from(idx).unwrap_or(i64::MAX),
                         })
                     }
                 })
@@ -425,5 +398,53 @@ pub fn handle_bots_command(action: BotsAction) -> ExitCode {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod bots_cli_tests {
+    use super::*;
+
+    #[test]
+    fn read_regular_bounded_rejects_invisible_chars_oversize_and_symlinks() {
+        let bad_zw = Path::new("secret\u{200B}.txt");
+        assert!(read_regular_bounded(bad_zw, 64).is_err());
+
+        let bad_tag = Path::new("secret\u{E0001}.txt");
+        assert!(read_regular_bounded(bad_tag, 64).is_err());
+
+        let dir = std::env::temp_dir().join(format!("srx-bots-cli-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+
+        let big = dir.join("big.txt");
+        let _ = std::fs::write(&big, vec![b'a'; 128]);
+        assert!(read_regular_bounded(&big, 64).is_err());
+
+        let ok = dir.join("ok.txt");
+        let _ = std::fs::write(&ok, b"hello");
+        assert_eq!(
+            read_regular_bounded(&ok, 64).ok().as_deref(),
+            Some(b"hello".as_slice())
+        );
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.txt");
+            let _ = std::os::unix::fs::symlink(&ok, &link);
+            assert!(read_regular_bounded(&link, 64).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upkeep_rejects_zero_max_tokens() {
+        let code = handle_bots_command(BotsAction::Upkeep {
+            memory: PathBuf::from("nonexistent.md"),
+            max_tokens: 0,
+            json: false,
+        });
+        assert_eq!(code, ExitCode::FAILURE);
     }
 }
