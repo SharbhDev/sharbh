@@ -311,6 +311,7 @@ jobs:
           test -f dist/website/learn/play/vault/index.html
           test -f dist/website/learn/play/breaker/index.html
           test -f dist/website/learn/play/bastion/index.html
+          test -f dist/website/learn/play/pinball/index.html
           test -f dist/website/assets/flagship.css
           ls dist/website/assets/flagship/*-srx_flagship.wasm
           ls dist/website/assets/flagship/*-srx_flagship.js
@@ -408,7 +409,7 @@ jobs:
             echo "ERROR: build-manifest.json did not match git_sha=${GITHUB_SHA}"
             exit 1
           fi
-          for path in "/" "/docs/" "/tools/" "/tools/alacritty/" "/matrix/" "/learn/" "/learn/studio/" "/learn/play/cedar/" "/learn/play/undo/" "/learn/play/tokens/" "/learn/play/lattice/" "/learn/play/swarm/" "/learn/play/voice/" "/learn/play/metro/" "/learn/play/vault/" "/learn/play/breaker/" "/learn/play/bastion/" "/assets/flagship.css" "/contain/" "/contain/exfil/" "/contain/replay/" "/assets/replay/verify.js" "/brand/" "/fonts/" "/benchmarks/" "/labs/" "/investors/" "/showcase/" "/llms.txt" "/rss.xml" "/assets/arcade/srx_arcade.wasm" "/assets/arcade/boot.js"; do
+          for path in "/" "/docs/" "/tools/" "/tools/alacritty/" "/matrix/" "/learn/" "/learn/studio/" "/learn/play/cedar/" "/learn/play/undo/" "/learn/play/tokens/" "/learn/play/lattice/" "/learn/play/swarm/" "/learn/play/voice/" "/learn/play/metro/" "/learn/play/vault/" "/learn/play/breaker/" "/learn/play/bastion/" "/learn/play/pinball/" "/assets/flagship.css" "/contain/" "/contain/exfil/" "/contain/replay/" "/assets/replay/verify.js" "/brand/" "/fonts/" "/benchmarks/" "/labs/" "/investors/" "/showcase/" "/llms.txt" "/rss.xml" "/assets/arcade/srx_arcade.wasm" "/assets/arcade/boot.js"; do
             code="000"
             for route_try in 1 2 3 4 5 6; do
               code=$(curl -sS -o /dev/null -w "%{http_code}" "${base}${path}")
@@ -458,7 +459,7 @@ jobs:
             isl_hdrs=$(curl -sSI "${base}/assets/islands/${isl}")
             echo "$isl_hdrs" | grep -qi "immutable"
           done
-          for fpath in "/learn/play/metro/" "/learn/play/vault/" "/learn/play/breaker/" "/learn/play/bastion/"; do
+          for fpath in "/learn/play/metro/" "/learn/play/vault/" "/learn/play/breaker/" "/learn/play/bastion/" "/learn/play/pinball/"; do
             fs_hdrs=$(curl -sSI "${base}${fpath}")
             echo "$fs_hdrs" | grep -qi "script-src 'self' 'wasm-unsafe-eval'"
             echo "$fs_hdrs" | grep -qi "worker-src 'none'"

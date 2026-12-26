@@ -8,6 +8,7 @@ pub const GAME_ID_METRO: u32 = 1;
 pub const GAME_ID_VAULT: u32 = 2;
 pub const GAME_ID_BREAKER: u32 = 3;
 pub const GAME_ID_TOWER: u32 = 4;
+pub const GAME_ID_PINBALL: u32 = 5;
 
 pub const CMD_INIT_CAP: usize = 1_048_576; // 1 MiB init buffer
 pub const CMD_FRAME_CAP: usize = 262_144; // 256 KiB per-frame buffer

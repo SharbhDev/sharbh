@@ -47,16 +47,29 @@ pub enum TowerMutator {
     RefractChain,
 }
 
+/// Repo-owned mechanical mutator for the 3D Tactical Pinball cabinet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinballMutator {
+    /// Sharbh `pinball`: lighting 3 Vault Seals triggers 3-ball Cedar Lock Multiball.
+    CedarLock,
+    /// Shulni `piston`: center forge spinner triggers 6s Molten Overdrive (+45% bumper score).
+    MagmaBoost,
+    /// Prangri `ricochet`: center prism splits live ball into Chromatic Twin Balls (up to 3).
+    ChromaticSplit,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
     fn match3_title(self) -> &'static str;
     fn breaker_title(self) -> &'static str;
     fn tower_title(self) -> &'static str;
+    fn pinball_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
     fn tower_mutator(self) -> TowerMutator;
+    fn pinball_mutator(self) -> PinballMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -74,6 +87,7 @@ pub trait WorldPack: Copy {
     fn match3_caption_start(self) -> &'static str;
     fn breaker_caption_start(self) -> &'static str;
     fn tower_caption_start(self) -> &'static str;
+    fn pinball_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

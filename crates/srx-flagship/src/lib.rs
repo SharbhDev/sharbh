@@ -418,4 +418,64 @@ mod tests {
         assert!(!frame.refractive.is_empty());
         assert!(emit_boot_js().contains("towerCell"));
     }
+
+    #[test]
+    fn pinball_plunger_flipper_bumper_mutator_and_render() {
+        use crate::core::pinball::PinballGame;
+        use crate::core::protocol::{GAME_ID_PINBALL, IN_JUMP, IN_LEFT, IN_RIGHT};
+        let mut eng = match FlagshipEngine::new(SharbhWorld, GAME_ID_PINBALL, 20_812, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("pinball init failed"),
+        };
+        assert_eq!(eng.tick(16_667), RC_OK);
+        assert!(eng.render().is_ok());
+        assert!(eng.last_draw_calls() <= 40);
+
+        let mut g = PinballGame::new(SharbhWorld, 20_812, 0, 0);
+        let mut aud = Vec::new();
+        // Charge and release plunger via IN_JUMP.
+        for _ in 0..8 {
+            g.tick(
+                1.0 / 60.0,
+                InputState {
+                    actions: IN_JUMP,
+                    ..InputState::default()
+                },
+                &mut aud,
+            );
+        }
+        g.tick(1.0 / 60.0, InputState::default(), &mut aud);
+
+        // Actuate both flippers upward.
+        let rest_l = g.left_flipper_angle();
+        let rest_r = g.right_flipper_angle();
+        for _ in 0..6 {
+            g.tick(
+                1.0 / 60.0,
+                InputState {
+                    actions: IN_LEFT | IN_RIGHT,
+                    ..InputState::default()
+                },
+                &mut aud,
+            );
+        }
+        assert!(g.left_flipper_angle() < rest_l);
+        assert!(g.right_flipper_angle() > rest_r);
+
+        // Simulate 4s of play; ball arcs into upper playfield and hits scoring elements.
+        for _ in 0..240 {
+            g.tick(1.0 / 60.0, InputState::default(), &mut aud);
+        }
+        assert!(g.live_balls() >= 1);
+        assert!(
+            g.score() > 0,
+            "plunged ball should score off arch/rollovers/bumpers"
+        );
+
+        let mut frame = SceneFrame::default();
+        g.build_scene(&mut frame);
+        assert!(!frame.instances.is_empty());
+        assert!(!frame.refractive.is_empty());
+        assert!(emit_boot_js().contains("gid===5"));
+    }
 }

@@ -534,9 +534,9 @@ pub fn render_learn_hub(
     html.push_str(&format!(
         "<section class=\"card\" aria-label=\"3D Containment Labs\">\n\
 <div class=\"eyebrow\">{} TIER-2 WEBGL2 PBR &middot; ROUTE-SCOPED CSP AIRLOCK</div>\n\
-<h2>3D Containment Labs (Runner, Match-3, Brick-Breaker &amp; Tower Defense)</h2>\n\
+<h2>3D Containment Labs (Runner, Match-3, Brick-Breaker, Tower Defense &amp; Pinball)</h2>\n\
 <p class=\"muted\">Clean-room WebGL2 PBR originals built on <code>srx-flagship</code> with GPU-baked textures, PCF shadows, and SHA-256 SRI isolation.</p>\n\
-<p class=\"btn-row\"><a class=\"btn btn-primary\" href=\"{}\">Play Metro Rail (Runner) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Obsidian Vault (Match-3) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Vault Breaker (Brick-Breaker) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Bastion (Tower Defense) {}</a></p>\n\
+<p class=\"btn-row\"><a class=\"btn btn-primary\" href=\"{}\">Play Metro Rail (Runner) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Obsidian Vault (Match-3) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Vault Breaker (Brick-Breaker) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Bastion (Tower Defense) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Pinball (Pinball) {}</a></p>\n\
 </section>\n",
         icon("zap"),
         href("/learn/play/metro/"),
@@ -546,6 +546,8 @@ pub fn render_learn_hub(
         href("/learn/play/breaker/"),
         icon("arrow-right"),
         href("/learn/play/bastion/"),
+        icon("arrow-right"),
+        href("/learn/play/pinball/"),
         icon("arrow-right"),
     ));
     html.push_str(&format!(
@@ -709,9 +711,9 @@ pub fn render_play_hub(
     let flagship_callout = format!(
         "<section class=\"card\" aria-label=\"3D Containment Labs\">\n\
 <div class=\"eyebrow\">{} TIER-2 WEBGL2 PBR &middot; ZERO ASSETS IN GIT</div>\n\
-<h2>3D Containment Labs (Runner, Match-3, Brick-Breaker &amp; Tower Defense)</h2>\n\
+<h2>3D Containment Labs (Runner, Match-3, Brick-Breaker, Tower Defense &amp; Pinball)</h2>\n\
 <p class=\"muted\">Clean-room 60 FPS WebGL2 PBR games with GPU-baked textures, PCF shadows, RGBM fallback, and SHA-256 SRI isolation.</p>\n\
-<p class=\"btn-row\"><a class=\"btn btn-primary\" href=\"{}\">Play Metro Rail (Runner) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Obsidian Vault (Match-3) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Vault Breaker (Brick-Breaker) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Bastion (Tower Defense) {}</a></p>\n\
+<p class=\"btn-row\"><a class=\"btn btn-primary\" href=\"{}\">Play Metro Rail (Runner) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Obsidian Vault (Match-3) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Vault Breaker (Brick-Breaker) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Bastion (Tower Defense) {}</a> <a class=\"btn btn-primary\" href=\"{}\">Play Cyber Pinball (Pinball) {}</a></p>\n\
 </section>\n",
         icon("zap"),
         href("/learn/play/metro/"),
@@ -721,6 +723,8 @@ pub fn render_play_hub(
         href("/learn/play/breaker/"),
         icon("arrow-right"),
         href("/learn/play/bastion/"),
+        icon("arrow-right"),
+        href("/learn/play/pinball/"),
         icon("arrow-right"),
     );
     let trika_td_triad = format!(
@@ -755,6 +759,7 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
                 ("metro", "Metro Rail"),
                 ("breaker", "Vault Breaker"),
                 ("bastion", "Cyber Bastion"),
+                ("pinball", "Cyber Pinball"),
             ],
         ),
         "breaker" => (
@@ -769,6 +774,7 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
                 ("metro", "Metro Rail"),
                 ("vault", "Obsidian Vault"),
                 ("bastion", "Cyber Bastion"),
+                ("pinball", "Cyber Pinball"),
             ],
         ),
         "bastion" => (
@@ -783,6 +789,22 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
                 ("metro", "Metro Rail"),
                 ("vault", "Obsidian Vault"),
                 ("breaker", "Vault Breaker"),
+                ("pinball", "Cyber Pinball"),
+            ],
+        ),
+        "pinball" => (
+            "Cyber Pinball",
+            "3D Tactical Pinball with Cedar Lock 3-ball multiball, drop-target multiplier banks, and neon slingshots.",
+            "Pinball (3D)",
+            "Launch Cabinet",
+            "Space/Down launches plunger. Left/Right (A/D or Z//) flip; B nudges.",
+            "Balls",
+            "Mult",
+            [
+                ("metro", "Metro Rail"),
+                ("vault", "Obsidian Vault"),
+                ("breaker", "Vault Breaker"),
+                ("bastion", "Cyber Bastion"),
             ],
         ),
         _ => (
@@ -797,6 +819,7 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
                 ("vault", "Obsidian Vault"),
                 ("breaker", "Vault Breaker"),
                 ("bastion", "Cyber Bastion"),
+                ("pinball", "Cyber Pinball"),
             ],
         ),
     };

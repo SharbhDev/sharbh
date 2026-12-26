@@ -214,7 +214,7 @@ function stepFrame(ts){{
   }}
   pollPad();
   const ip=ex.flagship_input_ptr(),dv=new DataView(mem.buffer,ip,64);
-  const aOut=act|stageReq|(gid===3?keysHeld:0);
+  const aOut=act|stageReq|(gid===3||gid===5?keysHeld:0);
   dv.setUint32(0,aOut,true);dv.setUint32(4,opt,true);
   dv.setFloat32(8,lastPtr[0],true);dv.setFloat32(12,lastPtr[1],true);
   dv.setUint8(16,cellSwap[0]);dv.setUint8(17,cellSwap[1]);dv.setUint8(18,cellSwap[2]);dv.setUint8(19,cellSwap[3]);
@@ -243,11 +243,11 @@ function queueSwap(a,b){{if(Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])===1){{cellSw
 function bindInput(){{
   const kb=e=>{{
     const k=e.key.toLowerCase();
-    if(k==="arrowleft"||k==="a"){{act|={IN_LEFT};keysHeld|={IN_LEFT};}}
-    else if(k==="arrowright"||k==="d"){{act|={IN_RIGHT};keysHeld|={IN_RIGHT};}}
+    if(k==="arrowleft"||k==="a"||(gid===5&&k==="z")){{act|={IN_LEFT};keysHeld|={IN_LEFT};}}
+    else if(k==="arrowright"||k==="d"||(gid===5&&k==="/")){{act|={IN_RIGHT};keysHeld|={IN_RIGHT};}}
     else if(k==="arrowup"||k==="w")act|={IN_JUMP};
-    else if(k===" "||k==="enter")act|=gid===4?{IN_SWAP}:{IN_JUMP};
-    else if(k==="arrowdown"||k==="s")act|={IN_ROLL};
+    else if(k===" "||k==="enter"){{const f=gid===4?{IN_SWAP}:{IN_JUMP};act|=f;if(gid===5)keysHeld|=f;}}
+    else if(k==="arrowdown"||k==="s"){{act|={IN_ROLL};if(gid===5)keysHeld|={IN_ROLL};}}
     else if(k==="b")act|={IN_BOARD};
     else if(gid===4&&(k==="1"||k==="2"||k==="3"||k==="4"))cellSwap[1]=+k;
     else if(k==="r")opt|={OPT_RESTART};
@@ -257,8 +257,10 @@ function bindInput(){{
   }};
   const ku=e=>{{
     const k=e.key.toLowerCase();
-    if(k==="arrowleft"||k==="a")keysHeld&=~{IN_LEFT};
-    else if(k==="arrowright"||k==="d")keysHeld&=~{IN_RIGHT};
+    if(k==="arrowleft"||k==="a"||(gid===5&&k==="z"))keysHeld&=~{IN_LEFT};
+    else if(k==="arrowright"||k==="d"||(gid===5&&k==="/"))keysHeld&=~{IN_RIGHT};
+    else if(gid===5&&(k===" "||k==="enter"))keysHeld&=~{IN_JUMP};
+    else if(gid===5&&(k==="arrowdown"||k==="s"))keysHeld&=~{IN_ROLL};
   }};
   addEventListener("keydown",kb);
   addEventListener("keyup",ku);
@@ -270,9 +272,12 @@ function bindInput(){{
   cv.addEventListener("pointerdown",e=>{{
     if(gid===3){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,1];act|={IN_JUMP};return;}}
     if(gid===4){{const tc=towerCell(e);if(tc)selCell=tc;act|={IN_SWAP};return;}}
+    if(gid===5){{const r=cv.getBoundingClientRect();const x=(e.clientX-r.left)/Math.max(1,r.width);const f=x<0.42?{IN_LEFT}:x>0.58?{IN_RIGHT}:{IN_JUMP};act|=f;keysHeld|=f;return;}}
     dragStart={{x:e.clientX,y:e.clientY,cell:gid===2?gridCell(e):null}};
   }});
+  cv.addEventListener("pointercancel",()=>{{if(gid===5)keysHeld=0;}});
   cv.addEventListener("pointerup",e=>{{
+    if(gid===5){{keysHeld=0;return;}}
     if(!dragStart)return;
     const dx=e.clientX-dragStart.x,dy=e.clientY-dragStart.y;
     if(gid===2){{
