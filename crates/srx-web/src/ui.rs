@@ -291,9 +291,9 @@ h3 { font-size: 0.88rem; text-transform: uppercase; letter-spacing: 0.06em; colo
 h4 { font-size: 0.84rem; margin: 0 0 0.4rem; display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
 p { margin: 0 0 0.65rem; color: var(--prose); font-size: 0.9rem; }
 .grid { display: grid; gap: var(--sp-item-gap, 8px); grid-template-columns: 1fr; }
-@media (min-width: 860px) { .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 768px) { .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .ws-grid { display: grid; gap: var(--sp-section-gap, 16px); grid-template-columns: minmax(0, 1fr); margin-bottom: var(--sp-section-gap, 16px); align-items: start; }
-@media (min-width: 960px) { .ws-grid { grid-template-columns: 280px minmax(0, 1fr); } }
+@media (min-width: 768px) { .ws-grid { grid-template-columns: 280px minmax(0, 1fr); } }
 .ws-main-col { display: flex; flex-direction: column; gap: var(--sp-section-gap, 16px); min-width: 0; }
 .card {
   container-type: inline-size;
@@ -425,7 +425,7 @@ textarea { min-height: 112px; resize: vertical; }
 .hit-loc { color: var(--accent-hi); font-weight: 700; }
 .hit-txt { color: var(--prose); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
 .plan-list { display: grid; gap: 0.34rem; grid-template-columns: 1fr; max-height: 360px; overflow-y: auto; margin-top: 0.65rem; }
-@media (min-width: 860px) { .plan-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 768px) { .plan-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .plan-row {
   width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
   padding: 0.48rem 0.72rem; border-radius: 10px; border: 1px solid var(--border);
@@ -533,7 +533,7 @@ textarea { min-height: 112px; resize: vertical; }
 .tv-stat { font-size: clamp(2rem, 3.8vw, 3rem); font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.1; color: var(--ink); }
 .tv-label { font-size: 0.86rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; margin-top: 0.35rem; }
 .tv-grid { display: grid; gap: 1.1rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-@media (max-width: 720px) { .tv-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 767px) { .tv-grid { grid-template-columns: minmax(0, 1fr); } }
 .tv-card { background: var(--panel); border: 1px solid var(--border); border-radius: 18px; padding: 1.25rem 1.4rem; min-width: 0; }
 .tv-card.tv-focused { outline: 3px solid var(--accent-hi); outline-offset: 2px; border-color: var(--accent-hi); }
 .tv-dpad-nav { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
@@ -1122,6 +1122,64 @@ pub fn build_app_css() -> String {
 @media (prefers-reduced-motion: reduce) { .ws-tab, .morph-trigger, .morph-opt, .card { transition: none !important; animation: none !important; } }\n",
     );
     out
+}
+
+#[cfg(test)]
+mod issue_1292_breakpoint_tests {
+    use super::build_app_css;
+    use srx_kit::BreakpointClass;
+
+    /// Returns each `(min-width: Npx)` or `(max-width: Npx)` value of an `@media` rule in `css`.
+    ///
+    /// `@container` queries measure a card, not the viewport, so the scan skips them.
+    fn width_queries(css: &str) -> Vec<(&'static str, u32)> {
+        let mut out = Vec::new();
+        for (pos, _) in css.match_indices("@media") {
+            let header = css[pos..].split('{').next().unwrap_or_default();
+            for kind in ["min-width", "max-width"] {
+                let needle = format!("({kind}: ");
+                for (at, _) in header.match_indices(&needle) {
+                    let rest = &header[at + needle.len()..];
+                    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                    assert!(
+                        rest[digits.len()..].starts_with("px)"),
+                        "{kind} query must use px: {header}"
+                    );
+                    let value = digits
+                        .parse::<u32>()
+                        .unwrap_or_else(|e| panic!("bad {kind} value in {header}: {e}"));
+                    out.push((kind, value));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn app_css_width_queries_match_kit_breakpoints() {
+        let queries = width_queries(&build_app_css());
+        assert!(
+            queries.len() >= 4,
+            "expected the grid, plan and TV width queries, got {queries:?}"
+        );
+        for (kind, px) in queries {
+            assert!(
+                [600, 767, 768, 1023, 1024, 1920].contains(&px),
+                "{kind}: {px}px is not a `specs/surfaces.md` 1.3 boundary"
+            );
+            // `min-width: N` starts a class at N. `max-width: N` ends a class at N.
+            let (below, above) = if kind == "min-width" {
+                (px - 1, px)
+            } else {
+                (px, px + 1)
+            };
+            assert_ne!(
+                BreakpointClass::from_width_px(below),
+                BreakpointClass::from_width_px(above),
+                "{kind}: {px}px is not a `BreakpointClass` boundary"
+            );
+        }
+    }
 }
 
 /// Builds the `/assets/icons.svg` sprite sheet covering all `55` Trinity, `158` UI, and `100` File icons.

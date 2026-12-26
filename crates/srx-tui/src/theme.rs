@@ -273,6 +273,94 @@ pub const fn idx256_for_palette_role(
     }
 }
 
+/// Default xterm RGB values for the 16 base ANSI colors.
+const XTERM_16_RGB: [(u8, u8, u8); 16] = [
+    (0, 0, 0),
+    (205, 0, 0),
+    (0, 205, 0),
+    (205, 205, 0),
+    (0, 0, 238),
+    (205, 0, 205),
+    (0, 205, 205),
+    (229, 229, 229),
+    (127, 127, 127),
+    (255, 0, 0),
+    (0, 255, 0),
+    (255, 255, 0),
+    (92, 92, 255),
+    (255, 0, 255),
+    (0, 255, 255),
+    (255, 255, 255),
+];
+
+/// Channel levels of the xterm `6x6x6` color cube (indices `16..=231`).
+const XTERM_CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+
+fn rgb_distance(a: (u8, u8, u8), b: (u8, u8, u8)) -> u32 {
+    let d = |x: u8, y: u8| u32::from(x.abs_diff(y)).pow(2);
+    d(a.0, b.0) + d(a.1, b.1) + d(a.2, b.2)
+}
+
+fn nearest_cube_level(v: u8) -> usize {
+    let mut best = 0;
+    for (idx, level) in XTERM_CUBE_LEVELS.iter().enumerate() {
+        if level.abs_diff(v) < XTERM_CUBE_LEVELS[best].abs_diff(v) {
+            best = idx;
+        }
+    }
+    best
+}
+
+/// Returns the nearest xterm-256 index (color cube or gray ramp) for `rgb`.
+fn nearest_ansi256(rgb: (u8, u8, u8)) -> u8 {
+    let (ri, gi, bi) = (
+        nearest_cube_level(rgb.0),
+        nearest_cube_level(rgb.1),
+        nearest_cube_level(rgb.2),
+    );
+    let cube_rgb = (
+        XTERM_CUBE_LEVELS[ri],
+        XTERM_CUBE_LEVELS[gi],
+        XTERM_CUBE_LEVELS[bi],
+    );
+    let cube_idx = 16 + 36 * ri + 6 * gi + bi;
+    let avg = (u16::from(rgb.0) + u16::from(rgb.1) + u16::from(rgb.2)) / 3;
+    let gray_step = avg.saturating_sub(3).min(237) / 10;
+    let gray_level = (8 + 10 * gray_step) as u8;
+    let gray_idx = 232 + usize::from(gray_step);
+    let best =
+        if rgb_distance(rgb, (gray_level, gray_level, gray_level)) < rgb_distance(rgb, cube_rgb) {
+            gray_idx
+        } else {
+            cube_idx
+        };
+    u8::try_from(best).unwrap_or(15)
+}
+
+/// Returns the nearest base ANSI-16 index for `rgb`.
+fn nearest_ansi16(rgb: (u8, u8, u8)) -> u8 {
+    let mut best = 0usize;
+    for (idx, base) in XTERM_16_RGB.iter().enumerate() {
+        if rgb_distance(rgb, *base) < rgb_distance(rgb, XTERM_16_RGB[best]) {
+            best = idx;
+        }
+    }
+    u8::try_from(best).unwrap_or(15)
+}
+
+/// Projects a raw RGB swatch onto the active [`OutputCapability`].
+///
+/// Returns `None` under [`OutputCapability::NoColor`]. `Ansi16` and `Ansi256` get the nearest
+/// indexed color, so no `Color::Rgb` reaches a terminal without true color.
+pub fn project_rgb(rgb: (u8, u8, u8), cap: OutputCapability) -> Option<Color> {
+    match cap {
+        OutputCapability::NoColor => None,
+        OutputCapability::Ansi16 => Some(Color::Indexed(nearest_ansi16(rgb))),
+        OutputCapability::Ansi256 => Some(Color::Indexed(nearest_ansi256(rgb))),
+        OutputCapability::TrueColor => Some(Color::Rgb(rgb.0, rgb.1, rgb.2)),
+    }
+}
+
 /// Returns a foreground [`Style`], or [`Style::default`] under [`OutputCapability::NoColor`].
 pub fn fg_style(role_idx: i8, rgb: Rgba8, idx256: u8, cap: OutputCapability) -> Style {
     if cap == OutputCapability::NoColor {
@@ -464,4 +552,38 @@ pub fn detect_runtime_theme(
     let (resolved, output_cap, icon_mode, _) =
         detect_runtime_theme_with_options(cli_theme, cli_cvd_safe, ascii_icons, false);
     (resolved, output_cap, icon_mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_rgb_maps_swatches_to_indexed_colors_below_true_color() {
+        assert_eq!(project_rgb((1, 2, 3), OutputCapability::NoColor), None);
+        assert_eq!(
+            project_rgb((1, 2, 3), OutputCapability::TrueColor),
+            Some(Color::Rgb(1, 2, 3))
+        );
+        assert_eq!(
+            project_rgb((255, 0, 0), OutputCapability::Ansi16),
+            Some(Color::Indexed(9))
+        );
+        assert_eq!(
+            project_rgb((0, 0, 0), OutputCapability::Ansi16),
+            Some(Color::Indexed(0))
+        );
+        assert_eq!(
+            project_rgb((255, 0, 0), OutputCapability::Ansi256),
+            Some(Color::Indexed(196))
+        );
+        assert_eq!(
+            project_rgb((128, 128, 128), OutputCapability::Ansi256),
+            Some(Color::Indexed(244))
+        );
+        assert_eq!(
+            project_rgb((13, 17, 23), OutputCapability::Ansi256),
+            Some(Color::Indexed(233))
+        );
+    }
 }

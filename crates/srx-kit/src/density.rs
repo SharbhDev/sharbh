@@ -218,6 +218,12 @@ pub struct TuiDensitySpacing {
     pub compact_chrome: bool,
 }
 
+/// Minimum terminal columns for the 5-pane `Full` TUI layout; narrower terminals use mini mode.
+pub const TUI_FULL_MIN_COLS: u16 = 100;
+
+/// Minimum terminal rows for the 5-pane `Full` TUI layout; shorter terminals use mini mode.
+pub const TUI_FULL_MIN_ROWS: u16 = 28;
+
 /// Clamps requested [`UiDensity`] for terminal dimensions so no pane drops below `4` inner rows.
 #[must_use]
 pub const fn effective_tui_density(

@@ -19,7 +19,7 @@ srx-kit = { workspace = true, features = ["std", "editor"] }
 srx-mcp.workspace = true
 srx-editor = { workspace = true, default-features = false }
 srx-icons = { workspace = true, default-features = false }
-ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache", "unstable-rendered-line-info"] }
 crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste", "windows"] }
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true

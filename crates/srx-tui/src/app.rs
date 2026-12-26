@@ -1016,6 +1016,8 @@ pub struct TuiApp {
     pub last_swarm_event_seq: u64,
     pub diff_review: TuiDiffReview,
     pub diff_scroll_offset: usize,
+    /// Largest diff scroll offset from the last render (`usize::MAX` before the first frame).
+    pub(crate) diff_max_scroll: std::cell::Cell<usize>,
     pub diff_truncated: bool,
     pub mcp_app: Option<McpAppManifest>,
     pub composer: ComposerState,
@@ -1299,6 +1301,7 @@ impl TuiApp {
             last_swarm_event_seq: 0,
             diff_review: TuiDiffReview::default(),
             diff_scroll_offset: 0,
+            diff_max_scroll: std::cell::Cell::new(usize::MAX),
             diff_truncated: false,
             mcp_app: None,
             composer: ComposerState::default(),
@@ -1621,6 +1624,8 @@ impl TuiApp {
         output_cap: OutputCapability,
         icon_mode: IconMode,
     ) -> Self {
+        // Keep `theme_ref` in step so `active_palette()` uses the startup theme.
+        self.theme_ref = srx_icons::community::ThemeRef::Builtin(resolved.selection.id);
         self.theme = resolved;
         self.output_cap = output_cap;
         self.icon_mode = icon_mode;
@@ -1692,6 +1697,14 @@ impl TuiApp {
             base.saturating_sub(delta.unsigned_abs())
         };
         self.diff_scroll_offset = next.min(max_scroll);
+    }
+
+    /// Scrolls the diff pane by `delta` rows inside the last rendered `[0, max_scroll]` range.
+    ///
+    /// The move starts from the clamped offset, so `k` and `PageUp` move the view at once
+    /// after `G` or `End` (which keep `usize::MAX` to follow the tail).
+    pub fn scroll_diff_rows(&mut self, delta: isize) {
+        self.scroll_diff(delta, self.diff_max_scroll.get(), 0);
     }
 
     /// Resets the diff pane scroll offset to the top row.

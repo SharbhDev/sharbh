@@ -507,19 +507,19 @@ pub fn handle_key_event(
                 return TuiLoopAction::Continue;
             }
             KeyCode::Char('j') | KeyCode::Down => {
-                app.diff_scroll_offset = app.diff_scroll_offset.saturating_add(1);
+                app.scroll_diff_rows(1);
                 return TuiLoopAction::Continue;
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                app.diff_scroll_offset = app.diff_scroll_offset.saturating_sub(1);
+                app.scroll_diff_rows(-1);
                 return TuiLoopAction::Continue;
             }
             KeyCode::PageDown => {
-                app.diff_scroll_offset = app.diff_scroll_offset.saturating_add(12);
+                app.scroll_diff_rows(12);
                 return TuiLoopAction::Continue;
             }
             KeyCode::PageUp => {
-                app.diff_scroll_offset = app.diff_scroll_offset.saturating_sub(12);
+                app.scroll_diff_rows(-12);
                 return TuiLoopAction::Continue;
             }
             KeyCode::Char('g') | KeyCode::Home => {

@@ -11,7 +11,7 @@ use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Sparkline, Wrap};
 use srx_icons::theme::OutputCapability;
@@ -45,7 +45,8 @@ pub const fn tui_border_type_for_morph(
 /// Renders the active layout (`Minimal` centered chat, opt-in 5-pane `Full`, or `--mini`).
 pub fn render_app(frame: &mut Frame<'_>, app: &TuiApp) {
     let area = frame.area();
-    if app.zen_mode {
+    // The typeahead popup sits on top of this composer rectangle.
+    let composer_rect = if app.zen_mode {
         if app.outliner.active {
             crate::outliner::render_outliner_pane(frame, area, app);
         } else if app.active_pane == TuiPane::Editor {
@@ -53,20 +54,30 @@ pub fn render_app(frame: &mut Frame<'_>, app: &TuiApp) {
         } else {
             render_chat(frame, area, app);
         }
+        Rect {
+            y: area.bottom().saturating_sub(4),
+            height: area.height.min(4),
+            ..area
+        }
     } else if app.layout_mode == LayoutMode::Mini
         || (app.layout_mode == LayoutMode::Full
-            && (area.width < crate::editor::TUI_SPLIT_MIN_COLS || area.height < 28))
+            && (area.width < srx_kit::TUI_FULL_MIN_COLS
+                || area.height < srx_kit::TUI_FULL_MIN_ROWS))
     {
-        render_mini_layout(frame, area, app);
+        render_mini_layout(frame, area, app)
     } else if app.layout_mode == LayoutMode::Minimal {
-        render_minimal_layout(frame, area, app);
+        render_minimal_layout(frame, area, app)
     } else {
         let spacing =
             srx_kit::effective_tui_density(app.requested_density, area.width, area.height, false);
         let clamp_notice =
             density_clamp_notice(app.requested_density, spacing, area.width, area.height);
         let clamp_h = u16::from(clamp_notice.is_some());
-        let composer_h = composer_height_for_buffer(area.height, &app.composer.buffer, 3);
+        // Keep >= 4 inner rows in each of the 3 stacked right panes.
+        let panes_h = FULL_PANE_MIN_ROWS * 3 + spacing.pane_gap_cells * 2;
+        let composer_max = area.height.saturating_sub(3 + 1 + clamp_h + panes_h).max(3);
+        let composer_h = composer_height_for_rows(area.height, composer_rows(app, area.width), 3)
+            .min(composer_max);
         let vertical = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -117,7 +128,8 @@ pub fn render_app(frame: &mut Frame<'_>, app: &TuiApp) {
         }
         render_footer(frame, vertical[3], app);
         render_hint_bar(frame, vertical[4], app);
-    }
+        vertical[3]
+    };
 
     if let Some(modal) = app.approval_modal.as_ref().filter(|m| m.is_open()) {
         render_approval_modal(frame, area, app, modal);
@@ -131,12 +143,98 @@ pub fn render_app(frame: &mut Frame<'_>, app: &TuiApp) {
         render_leader_hud(frame, area, app);
     } else if app.overlay != crate::app::TuiOverlay::None {
         render_antigravity_overlay(frame, area, app);
+    } else {
+        // Modals own the frame, so the typeahead popup shows only when no modal is open.
+        render_typeahead_popup(frame, area, composer_rect, app);
     }
-    render_typeahead_popup(frame, area, app);
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    text.chars().take(max_chars).collect()
+/// Minimum outer rows for one stacked `Full` pane (`4` inner rows plus `2` border rows).
+const FULL_PANE_MIN_ROWS: u16 = 6;
+
+/// Tab stop width in terminal cells for `\t` expansion before layout.
+const TAB_STOP_COLS: usize = 4;
+
+/// Returns the terminal display width of `text` in cells (CJK and emoji use 2 cells).
+fn display_cols(text: &str) -> usize {
+    Span::raw(text).width()
+}
+
+/// Returns the longest prefix of `text` that fits in `max_cols` terminal cells.
+///
+/// The walk goes by grapheme cluster, so `❤️` counts as 2 cells and ZWJ emoji stay whole.
+fn truncate_cols(text: &str, max_cols: usize) -> String {
+    let span = Span::raw(text);
+    let mut used = 0usize;
+    let mut out = String::new();
+    for g in span.styled_graphemes(Style::default()) {
+        let w = display_cols(g.symbol);
+        if used + w > max_cols {
+            break;
+        }
+        used += w;
+        out.push_str(g.symbol);
+    }
+    out
+}
+
+/// Returns the longest suffix of `text` that fits in `max_cols` cells, with `…` in front when cut.
+fn tail_cols(text: &str, max_cols: usize) -> String {
+    if display_cols(text) <= max_cols {
+        return text.to_owned();
+    }
+    let budget = max_cols.saturating_sub(1);
+    let span = Span::raw(text);
+    let graphemes: Vec<&str> = span
+        .styled_graphemes(Style::default())
+        .map(|g| g.symbol)
+        .collect();
+    let mut used = 0usize;
+    let mut start = graphemes.len();
+    for (idx, sym) in graphemes.iter().enumerate().rev() {
+        let w = display_cols(sym);
+        if used + w > budget {
+            break;
+        }
+        used += w;
+        start = idx;
+    }
+    let mut out = String::from(if max_cols > 0 { "…" } else { "" });
+    for sym in &graphemes[start..] {
+        out.push_str(sym);
+    }
+    out
+}
+
+/// Replaces each `\t` with spaces up to the next [`TAB_STOP_COLS`] stop.
+///
+/// Ratatui gives `\t` zero width, so a raw tab collapses the columns on each side.
+fn expand_tabs(text: &str) -> String {
+    if !text.contains('\t') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + TAB_STOP_COLS);
+    for (line_idx, line) in text.split('\n').enumerate() {
+        if line_idx > 0 {
+            out.push('\n');
+        }
+        let mut col = 0usize;
+        for (seg_idx, seg) in line.split('\t').enumerate() {
+            if seg_idx > 0 {
+                let pad = TAB_STOP_COLS - col % TAB_STOP_COLS;
+                out.extend(std::iter::repeat_n(' ', pad));
+                col += pad;
+            }
+            out.push_str(seg);
+            col += display_cols(seg);
+        }
+    }
+    out
+}
+
+/// Scrubs `text` for terminal output and expands tabs.
+fn display_text(app: &TuiApp, text: &str) -> String {
+    expand_tabs(&app.scrub_text(text))
 }
 
 fn push_header_segment<'a>(
@@ -151,7 +249,7 @@ fn push_header_segment<'a>(
         return false;
     }
     let sep_len = if spans.is_empty() { 0 } else { 3 };
-    let text_len = text.chars().count();
+    let text_len = display_cols(&text);
     let needed = sep_len + text_len;
     if *used + needed <= inner_width {
         if sep_len > 0 {
@@ -169,8 +267,8 @@ fn push_header_segment<'a>(
                 spans.push(Span::raw(" | "));
                 *used += sep_len;
             }
-            let clipped = truncate_chars(&text, avail);
-            *used += clipped.chars().count();
+            let clipped = truncate_cols(&text, avail);
+            *used += display_cols(&clipped);
             spans.push(Span::styled(clipped, style));
             return true;
         }
@@ -330,19 +428,19 @@ fn build_header_line<'a>(
     }
 
     // Priority 4: Decorative title and ambient diagnostics fill remaining width only.
-    let meta_reserve: usize = p4_meta.iter().map(|(t, _)| t.chars().count() + 3).sum();
+    let meta_reserve: usize = p4_meta.iter().map(|(t, _)| display_cols(t) + 3).sum();
     let start_idx = usize::from(!allow_full);
     let chosen_title = prefix_candidates
         .iter()
         .skip(start_idx)
         .find(|cand| {
             let sep = if spans.is_empty() { 0 } else { 3 };
-            used + sep + cand.chars().count() + meta_reserve <= inner_width
+            used + sep + display_cols(cand) + meta_reserve <= inner_width
         })
         .or_else(|| {
             prefix_candidates.iter().skip(start_idx).find(|cand| {
                 let sep = if spans.is_empty() { 0 } else { 3 };
-                used + sep + cand.chars().count() <= inner_width
+                used + sep + display_cols(cand) <= inner_width
             })
         })
         .cloned();
@@ -362,11 +460,33 @@ fn build_header_line<'a>(
     Line::from(spans)
 }
 
-fn composer_height_for_buffer(area_height: u16, buffer: &str, min_height: u16) -> u16 {
-    let line_count = buffer.split('\n').count().clamp(1, 5) as u16;
+fn composer_height_for_rows(area_height: u16, rows: usize, min_height: u16) -> u16 {
+    let line_count = rows.clamp(1, 5) as u16;
     let desired = line_count.saturating_add(2).max(min_height);
     let max_allowed = area_height.saturating_sub(8).max(min_height);
     desired.min(max_allowed)
+}
+
+/// Returns the composer text rows with the `> ` prompt and tabs expanded.
+fn composer_lines(app: &TuiApp) -> Vec<Line<'static>> {
+    display_text(app, &app.composer.buffer)
+        .split('\n')
+        .enumerate()
+        .map(|(idx, seg)| {
+            if idx == 0 {
+                Line::from(format!("> {seg}"))
+            } else {
+                Line::from(format!("  {seg}"))
+            }
+        })
+        .collect()
+}
+
+/// Returns the wrapped composer row count inside a bordered box `box_width` cells wide.
+fn composer_rows(app: &TuiApp, box_width: u16) -> usize {
+    Paragraph::new(composer_lines(app))
+        .wrap(Wrap { trim: false })
+        .line_count(box_width.saturating_sub(2))
 }
 
 fn render_clamp_notice(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, notice: &str) {
@@ -435,18 +555,10 @@ fn render_composer_box(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         " Enter: Queue | Alt+Enter: Steer | {} ",
         composer_newline_hint(app.kkp_enabled)
     );
-    let scrubbed = app.scrub_text(&app.composer.buffer);
-    let lines: Vec<Line<'_>> = scrubbed
-        .split('\n')
-        .enumerate()
-        .map(|(idx, seg)| {
-            if idx == 0 {
-                Line::from(format!("> {seg}"))
-            } else {
-                Line::from(format!("  {seg}"))
-            }
-        })
-        .collect();
+    // Wrap long prompts and keep the last rows (the caret end) in view.
+    let body = Paragraph::new(composer_lines(app)).wrap(Wrap { trim: false });
+    let rows = body.line_count(area.width.saturating_sub(2));
+    let scroll = rows.saturating_sub(usize::from(area.height.saturating_sub(2)));
     let block = Block::default()
         .title(title)
         .title_bottom(Line::from(Span::styled(bottom_hint, hint_style)))
@@ -457,10 +569,16 @@ fn render_composer_box(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             app.output_cap == OutputCapability::NoColor,
         ))
         .border_style(border_style);
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(body.block(block).scroll((clamp_u16(scroll), 0)), area);
 }
 
-fn render_minimal_layout(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
+/// Converts a row count to `u16` and saturates at `u16::MAX`.
+fn clamp_u16(rows: usize) -> u16 {
+    u16::try_from(rows).unwrap_or(u16::MAX)
+}
+
+/// Renders the centered single-column layout and returns the composer rectangle.
+fn render_minimal_layout(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) -> Rect {
     let spacing = effective_density_for_tui_layout(
         app.requested_density,
         area.width,
@@ -470,7 +588,13 @@ fn render_minimal_layout(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let clamp_notice =
         density_clamp_notice(app.requested_density, spacing, area.width, area.height);
     let clamp_h = u16::from(clamp_notice.is_some());
-    let composer_h = composer_height_for_buffer(area.height, &app.composer.buffer, 3);
+    let max_col = match spacing.effective {
+        srx_kit::UiDensity::Compact => 104,
+        srx_kit::UiDensity::Normal => 96,
+        srx_kit::UiDensity::Comfortable => 92,
+    };
+    let composer_w = area.width.min(max_col);
+    let composer_h = composer_height_for_rows(area.height, composer_rows(app, composer_w), 3);
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -505,11 +629,6 @@ fn render_minimal_layout(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         render_clamp_notice(frame, outer[1], app, &notice);
     }
 
-    let max_col = match spacing.effective {
-        srx_kit::UiDensity::Compact => 104,
-        srx_kit::UiDensity::Normal => 96,
-        srx_kit::UiDensity::Comfortable => 92,
-    };
     let col = centered_column(outer[2], max_col);
     let pad_y = if col.height >= 12 {
         spacing.pad_y_cells
@@ -538,15 +657,15 @@ fn render_minimal_layout(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let composer_col = centered_column(outer[3], max_col);
     render_composer_box(frame, composer_col, app);
     render_hint_bar(frame, outer[4], app);
+    composer_col
 }
 
-fn render_mini_layout(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
-    let spacing = srx_kit::effective_tui_density(
-        app.requested_density,
-        area.width,
-        area.height,
-        app.layout_mode == LayoutMode::Mini,
-    );
+/// Renders the one-pane mini layout and returns the composer footer rectangle.
+///
+/// Explicit `--mini` and forced mini (`Full` below `100x28`) both report `mini_mode = true`.
+fn render_mini_layout(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) -> Rect {
+    let spacing =
+        srx_kit::effective_tui_density(app.requested_density, area.width, area.height, true);
     let clamp_notice =
         density_clamp_notice(app.requested_density, spacing, area.width, area.height);
     let clamp_h = u16::from(clamp_notice.is_some());
@@ -596,12 +715,20 @@ fn render_mini_layout(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         }
     }
 
-    let footer_text = format!(
-        "> {}  [{} | Tab=Pane Ctrl+K=Leader /mini]",
-        app.scrub_text(&app.composer.buffer).replace('\n', " ↵ "),
+    let prompt = display_text(app, &app.composer.buffer).replace('\n', " ↵ ");
+    let hint = format!(
+        "  [{} | Tab=Pane Ctrl+K=Leader /mini]",
         composer_newline_hint(app.kkp_enabled)
     );
+    // Keep the prompt tail (the caret end) in view. Drop the hint when the prompt needs the room.
+    let cols = usize::from(vertical[3].width).saturating_sub(2);
+    let footer_text = if display_cols(&prompt) + display_cols(&hint) <= cols {
+        format!("> {prompt}{hint}")
+    } else {
+        format!("> {}", tail_cols(&prompt, cols))
+    };
     frame.render_widget(Paragraph::new(footer_text), vertical[3]);
+    vertical[3]
 }
 
 fn pane_block(pane: TuiPane, app: &TuiApp) -> Block<'static> {
@@ -647,9 +774,11 @@ fn theme_header_label(app: &TuiApp) -> String {
 }
 
 fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
+    // Give the 24 sparkline columns back to the header when no sparkline shows.
+    let spark_w = if app.sparkline.is_some() { 24 } else { 0 };
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(20), Constraint::Length(24)])
+        .constraints([Constraint::Min(20), Constraint::Length(spark_w)])
         .split(area);
 
     let diag = app.worker_diag.summary_badge().map(|b| app.scrub_text(&b));
@@ -760,11 +889,15 @@ fn render_chat(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let lines: Vec<Line<'_>> = app
         .chat_lines
         .iter()
-        .map(|s| Line::from(app.scrub_text(s)))
+        .map(|s| Line::from(display_text(app, s)))
         .collect();
-    let widget = Paragraph::new(lines)
+    // Follow the tail: scroll the wrapped rows so the newest line stays visible.
+    let body = Paragraph::new(lines).wrap(Wrap { trim: true });
+    let rows = body.line_count(area.width.saturating_sub(2));
+    let scroll = rows.saturating_sub(usize::from(area.height.saturating_sub(2)));
+    let widget = body
         .block(pane_block(TuiPane::ChatPty, app))
-        .wrap(Wrap { trim: true });
+        .scroll((clamp_u16(scroll), 0));
     frame.render_widget(widget, area);
 }
 
@@ -937,7 +1070,7 @@ fn render_diff(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
                 }
             }
             for h in &section.lines {
-                let clean = app.scrub_text(h);
+                let clean = display_text(app, h);
                 if clean.starts_with("@@") {
                     let role = spec.ansi().role_hunk;
                     body_lines.push(Line::from(Span::styled(
@@ -978,12 +1111,18 @@ fn render_diff(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         }
     }
 
+    if app.ptc_trace.is_some() {
+        body_lines.extend(render_ptc_trace_lines(app));
+    }
+
     let inner_rows = usize::from(area.height.saturating_sub(2));
     let pinned_toast = app.diff_review.active_toast.is_some();
     let chrome_rows = 1 + usize::from(pinned_toast);
     let viewport_rows = inner_rows.saturating_sub(chrome_rows).max(1);
     let total_body = body_lines.len();
     let max_scroll = total_body.saturating_sub(viewport_rows);
+    // Keys clamp the scroll offset against the last rendered maximum.
+    app.diff_max_scroll.set(max_scroll);
     let start = app.diff_scroll_offset.min(max_scroll);
     let end = start.saturating_add(viewport_rows).min(total_body);
     let mut block = pane_block(TuiPane::DiffReview, app);
@@ -995,11 +1134,22 @@ fn render_diff(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         ));
     }
 
-    let mut lines: Vec<Line<'_>> =
-        Vec::with_capacity(1 + (end - start) + usize::from(pinned_toast));
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(1 + (end - start));
     lines.push(Line::from(header_line_text));
     lines.extend(body_lines.into_iter().skip(start).take(end - start));
-    if let Some(toast) = &app.diff_review.active_toast {
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    // Pin the toast to the last inner row so wrapped diff rows never push it out.
+    let toast_h = u16::from(pinned_toast).min(inner.height);
+    let body_area = Rect {
+        height: inner.height - toast_h,
+        ..inner
+    };
+    let widget = Paragraph::new(lines).wrap(Wrap { trim: true });
+    frame.render_widget(widget, body_area);
+    if let Some(toast) = &app.diff_review.active_toast
+        && toast_h > 0
+    {
         let role = spec.ansi().role_warn;
         let toast_style = fg_style(
             role,
@@ -1008,16 +1158,19 @@ fn render_diff(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             app.output_cap,
         )
         .add_modifier(Modifier::BOLD);
-        lines.push(Line::from(Span::styled(
-            format!("UndoToast ({} ms): press u to restore", toast.ttl_ms),
-            toast_style,
-        )));
+        let toast_area = Rect {
+            y: body_area.bottom(),
+            height: toast_h,
+            ..inner
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("UndoToast ({} ms): press u to restore", toast.ttl_ms),
+                toast_style,
+            ))),
+            toast_area,
+        );
     }
-    if app.ptc_trace.is_some() {
-        lines.extend(render_ptc_trace_lines(app));
-    }
-    let widget = Paragraph::new(lines).block(block).wrap(Wrap { trim: true });
-    frame.render_widget(widget, area);
 }
 
 fn render_mcp_app(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
@@ -1060,11 +1213,11 @@ fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let mut lines = vec![Line::from(header)];
     if !ed.is_large_file_mode() {
         let content = ed.text();
-        for (idx, line) in content
-            .lines()
-            .take(area.height.saturating_sub(3) as usize)
-            .enumerate()
-        {
+        // Scroll the window so the primary cursor line stays visible.
+        let visible = usize::from(area.height.saturating_sub(3));
+        let cursor_line = ed.current_line() as usize;
+        let first = (cursor_line + 1).saturating_sub(visible);
+        for (idx, line) in content.lines().enumerate().skip(first).take(visible) {
             let mark = if bookmarked.binary_search(&(idx as u32)).is_ok() {
                 "◆"
             } else {
@@ -1073,7 +1226,7 @@ fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             lines.push(Line::from(format!(
                 "{mark}{:>4} | {}",
                 idx + 1,
-                app.scrub_text(line)
+                display_text(app, line)
             )));
         }
     } else {
@@ -1109,7 +1262,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     render_composer_box(frame, area, app);
 }
 
-fn render_typeahead_popup(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
+fn render_typeahead_popup(frame: &mut Frame<'_>, area: Rect, composer: Rect, app: &TuiApp) {
     let buf = app.composer.buffer.as_str();
     let label = if app.composer.slash_popup_open
         && !app.composer.vim_normal_mode
@@ -1146,13 +1299,14 @@ fn render_typeahead_popup(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     } else {
         return;
     };
-    if area.height < 6 {
+    // Anchor the 2-row popup directly above the composer so it never covers composer rows.
+    if area.height < 6 || composer.y < area.y.saturating_add(2) {
         return;
     }
     let popup_area = Rect {
-        x: area.x,
-        y: area.y.saturating_add(area.height.saturating_sub(6)),
-        width: area.width,
+        x: composer.x,
+        y: composer.y - 2,
+        width: composer.width,
         height: 2,
     };
     frame.render_widget(Clear, popup_area);
@@ -1213,10 +1367,9 @@ fn render_picker_modal(
             && let Some(slug) = it.label.strip_prefix("[■■■] ")
         {
             let swatch_style = |rgb: (u8, u8, u8)| -> Style {
-                if app.output_cap == OutputCapability::NoColor {
-                    Style::default()
-                } else {
-                    Style::default().fg(Color::Rgb(rgb.0, rgb.1, rgb.2))
+                match crate::theme::project_rgb(rgb, app.output_cap) {
+                    Some(color) => Style::default().fg(color),
+                    None => Style::default(),
                 }
             };
             lines.push(Line::from(vec![
@@ -1251,12 +1404,6 @@ fn render_picker_modal(
 }
 
 fn render_antigravity_overlay(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
-    let popup = if app.overlay == crate::app::TuiOverlay::Identity {
-        centered_rect(72, 72, area)
-    } else {
-        centered_rect(64, 52, area)
-    };
-    frame.render_widget(Clear, popup);
     let (title, body) = match app.overlay {
         crate::app::TuiOverlay::Agents => {
             let mut lines = vec![
@@ -1444,19 +1591,32 @@ fn render_antigravity_overlay(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         ),
         crate::app::TuiOverlay::None => return,
     };
-    let widget = Paragraph::new(body)
-        .block(
-            Block::default()
-                .title(title)
-                .borders(Borders::ALL)
-                .border_type(tui_border_type_for_morph(
-                    app.morph_slider.active_profile,
-                    true,
-                    app.output_cap == OutputCapability::NoColor,
-                )),
-        )
-        .wrap(Wrap { trim: true });
-    frame.render_widget(widget, popup);
+    let mut head = body;
+    // The last line of these overlays is the command hint. Pin it so it always shows.
+    let pin_last = matches!(
+        app.overlay,
+        crate::app::TuiOverlay::Agents
+            | crate::app::TuiOverlay::Settings
+            | crate::app::TuiOverlay::IdeWorkbench(_)
+    );
+    let footer = head.split_off(head.len().saturating_sub(usize::from(pin_last)));
+    let base = if app.overlay == crate::app::TuiOverlay::Identity {
+        centered_rect(72, 72, area)
+    } else {
+        centered_rect(64, 52, area)
+    };
+    let popup = fit_popup(base, area, |w| {
+        wrapped_rows(&head, w) + wrapped_rows(&footer, w)
+    });
+    let block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_type(tui_border_type_for_morph(
+            app.morph_slider.active_profile,
+            true,
+            app.output_cap == OutputCapability::NoColor,
+        ));
+    render_pinned_popup(frame, popup, block, head, footer);
 }
 
 fn render_approval_modal(
@@ -1465,61 +1625,40 @@ fn render_approval_modal(
     app: &TuiApp,
     modal: &crate::ApprovalModal,
 ) {
-    let popup = centered_rect(64, 48, area);
-    frame.render_widget(Clear, popup);
-
     let spec = app.active_palette();
     let spec = &spec;
     let icons = DefaultIconRegistry::new();
-    let mut lines: Vec<Line<'_>> = Vec::new();
+    let mut badges: Vec<Line<'_>> = Vec::new();
     if !modal.card.reversible {
         let sym = icons.text_symbol("non-reversible", app.icon_mode);
-        lines.push(Line::from(Span::styled(
+        badges.push(Line::from(Span::styled(
             format!("[NON-REVERSIBLE] {sym}"),
             safety_badge_style_for_palette(spec, true, app.output_cap),
         )));
     }
     if modal.card.tainted {
         let sym = icons.text_symbol("context-tainted", app.icon_mode);
-        lines.push(Line::from(Span::styled(
+        badges.push(Line::from(Span::styled(
             format!("[TAINTED] {sym}"),
             safety_badge_style_for_palette(spec, true, app.output_cap),
         )));
     }
-    lines.extend([
-        Line::from(format!(
-            "Action: {}",
-            app.scrub_text(&modal.card.scope_summary)
-        )),
-        Line::from(format!(
-            "Command: {}",
-            app.scrub_text(&modal.card.command_preview)
-        )),
-        Line::from(format!(
-            "Impact: {} files, {} symbols",
-            modal.card.impacted_file_count, modal.card.impacted_symbol_count
-        )),
-        Line::from(""),
-    ]);
+    let action = format!("Action: {}", app.scrub_text(&modal.card.scope_summary));
+    let command = format!("Command: {}", app.scrub_text(&modal.card.command_preview));
+    let impact = format!(
+        "Impact: {} files, {} symbols",
+        modal.card.impacted_file_count, modal.card.impacted_symbol_count
+    );
 
-    for (idx, opt) in ApprovalDecisionOption::ALL.iter().enumerate() {
-        let marker = if idx == modal.selected_index {
-            ">"
-        } else {
-            " "
-        };
-        lines.push(Line::from(format!("{marker} {}", opt.label())));
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from("[Enter=Confirm  Alt+A=Minimize]"));
+    let mut hints: Vec<Line<'_>> = Vec::new();
     if modal.esc_hint_visible {
-        lines.push(Line::from(Span::styled(
+        hints.push(Line::from(Span::styled(
             srx_kit::APPROVAL_ESC_MICRO_HINT,
             safety_badge_style_for_palette(spec, false, app.output_cap),
         )));
     }
     if modal.dwell_hint_visible {
-        lines.push(Line::from(Span::styled(
+        hints.push(Line::from(Span::styled(
             format!(
                 "Hold >= {} ms before confirming non-reversible Allow.",
                 modal.required_dwell_ms()
@@ -1527,13 +1666,86 @@ fn render_approval_modal(
             safety_badge_style_for_palette(spec, true, app.output_cap),
         )));
     }
+    // The options and the Enter line make the footer. The footer always shows.
+    let footer = |spacer: bool, with_hints: bool| -> Vec<Line<'_>> {
+        let mut out: Vec<Line<'_>> = ApprovalDecisionOption::ALL
+            .iter()
+            .enumerate()
+            .map(|(idx, opt)| {
+                let marker = if idx == modal.selected_index {
+                    ">"
+                } else {
+                    " "
+                };
+                Line::from(format!("{marker} {}", opt.label()))
+            })
+            .collect();
+        if spacer {
+            out.push(Line::from(""));
+        }
+        out.push(Line::from("[Enter=Confirm  Alt+A=Minimize]"));
+        if with_hints {
+            out.extend(hints.iter().cloned());
+        }
+        out
+    };
 
+    let mut all = badges.clone();
+    all.extend([
+        Line::from(action.clone()),
+        Line::from(command.clone()),
+        Line::from(impact.clone()),
+        Line::from(""),
+    ]);
+    all.extend(footer(true, true));
+    let popup = fit_popup(centered_rect(64, 48, area), area, |w| wrapped_rows(&all, w));
     let block = Block::default()
         .title("Approval Required")
         .borders(Borders::ALL)
         .border_style(safety_border_style_for_palette(spec, app.output_cap));
-    let widget = Paragraph::new(lines).block(block).wrap(Wrap { trim: true });
-    frame.render_widget(widget, popup);
+    let inner = block.inner(popup);
+    let width = inner.width;
+    let rows = usize::from(inner.height);
+
+    // Drop the spacer, then the hints, so the badges and one command row stay in view.
+    let badge_need = wrapped_rows(&badges, width);
+    let min_head = badge_need + 1;
+    let mut footer_lines = footer(false, false);
+    for (spacer, with_hints) in [(true, true), (false, true)] {
+        let lines = footer(spacer, with_hints);
+        if wrapped_rows(&lines, width) + min_head <= rows {
+            footer_lines = lines;
+            break;
+        }
+    }
+
+    // Give head rows by priority: badges, one command row, one action row, impact,
+    // then the rest of the command and action text, then the spacer.
+    let mut left = rows.saturating_sub(wrapped_rows(&footer_lines, width));
+    let text_rows = |text: &str| wrapped_rows(&[Line::from(text.to_owned())], width);
+    let (action_need, command_need) = (text_rows(&action), text_rows(&command));
+    let _ = take_rows(&mut left, badge_need);
+    let mut command_rows = take_rows(&mut left, command_need.min(1));
+    let mut action_rows = take_rows(&mut left, action_need.min(1));
+    let impact_rows = take_rows(&mut left, text_rows(&impact));
+    command_rows += take_rows(&mut left, command_need - command_rows);
+    action_rows += take_rows(&mut left, action_need - action_rows);
+    let spacer_rows = take_rows(&mut left, 1);
+
+    let mut head = badges;
+    if action_rows > 0 {
+        head.push(Line::from(fit_text_rows(&action, width, action_rows)));
+    }
+    if command_rows > 0 {
+        head.push(Line::from(fit_text_rows(&command, width, command_rows)));
+    }
+    if impact_rows > 0 {
+        head.push(Line::from(impact));
+    }
+    if spacer_rows > 0 {
+        head.push(Line::from(""));
+    }
+    render_pinned_popup(frame, popup, block, head, footer_lines);
 }
 
 fn render_report_modal(
@@ -1667,6 +1879,110 @@ fn render_context_overlay(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             )),
     );
     frame.render_widget(widget, popup);
+}
+
+/// Places a bordered popup for content that needs `rows_at(inner_width)` wrapped rows.
+///
+/// The popup keeps the `base` width when the content fits the frame height. If not, the popup
+/// uses the full `area` width. The height grows to the content and stops at the `area` height.
+fn fit_popup(base: Rect, area: Rect, rows_at: impl Fn(u16) -> usize) -> Rect {
+    let outer_rows = |width: u16| clamp_u16(rows_at(width.saturating_sub(2))).saturating_add(2);
+    let (x, width) = if outer_rows(base.width) <= area.height {
+        (base.x, base.width)
+    } else {
+        (area.x, area.width)
+    };
+    let height = outer_rows(width).max(base.height).min(area.height);
+    Rect {
+        x,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+/// Returns the row count of `lines` at `width` cells with `Wrap { trim: true }`.
+fn wrapped_rows(lines: &[Line<'_>], width: u16) -> usize {
+    Paragraph::new(lines.to_vec())
+        .wrap(Wrap { trim: true })
+        .line_count(width)
+}
+
+/// Returns `text` cut to at most `rows` wrapped rows at `width` cells, with `…` at the end if cut.
+fn fit_text_rows(text: &str, width: u16, rows: usize) -> String {
+    let rows_of = |s: &str| wrapped_rows(&[Line::from(s.to_owned())], width);
+    if rows_of(text) <= rows {
+        return text.to_owned();
+    }
+    let span = Span::raw(text);
+    let graphemes: Vec<&str> = span
+        .styled_graphemes(Style::default())
+        .map(|g| g.symbol)
+        .collect();
+    let cut = |keep: usize| {
+        let mut out = graphemes[..keep].concat();
+        out.push('…');
+        out
+    };
+    // Binary search for the longest grapheme prefix that still fits.
+    let (mut lo, mut hi) = (0usize, graphemes.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if rows_of(&cut(mid)) <= rows {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    cut(lo)
+}
+
+/// Takes up to `want` rows from `left` and returns the rows taken.
+fn take_rows(left: &mut usize, want: usize) -> usize {
+    let taken = want.min(*left);
+    *left -= taken;
+    taken
+}
+
+/// Draws a bordered popup with `footer` pinned to the last inner rows and `head` above it.
+///
+/// The footer always shows. The head gets the rows that remain. A clipped head ends in `…`.
+fn render_pinned_popup(
+    frame: &mut Frame<'_>,
+    popup: Rect,
+    block: Block<'_>,
+    head: Vec<Line<'_>>,
+    footer: Vec<Line<'_>>,
+) {
+    let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(block, popup);
+    let footer_h = clamp_u16(wrapped_rows(&footer, inner.width)).min(inner.height);
+    let head_area = Rect {
+        height: inner.height - footer_h,
+        ..inner
+    };
+    let footer_area = Rect {
+        y: head_area.bottom(),
+        height: footer_h,
+        ..inner
+    };
+    let clipped = wrapped_rows(&head, inner.width) > usize::from(head_area.height);
+    frame.render_widget(Paragraph::new(head).wrap(Wrap { trim: true }), head_area);
+    if clipped && head_area.height > 0 {
+        // Mark the last head row so the operator sees that rows are hidden.
+        let mark = Rect {
+            y: head_area.bottom() - 1,
+            height: 1,
+            ..head_area
+        };
+        frame.render_widget(Clear, mark);
+        frame.render_widget(Paragraph::new("…"), mark);
+    }
+    frame.render_widget(
+        Paragraph::new(footer).wrap(Wrap { trim: true }),
+        footer_area,
+    );
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
@@ -2384,6 +2700,94 @@ mod plugin_render_tests {
         assert!(overlay_nocolor.contains("Leader"));
         assert!(!overlay_nocolor.contains('╔'));
         assert!(!overlay_nocolor.contains('╭'));
+    }
+
+    #[test]
+    fn header_budget_uses_display_width_for_cjk_and_emoji() {
+        let mut app = TuiApp::new();
+        app.active_mode = "日本語モード🔥".to_owned();
+        for inner_width in [20usize, 30, 34, 40, 60] {
+            let line = build_header_line(
+                &app,
+                inner_width,
+                true,
+                vec!["Sharbh Mini".to_owned(), "Sharbh".to_owned()],
+                false,
+            );
+            assert!(
+                line.width() <= inner_width,
+                "header needs {} cells but the budget is {inner_width}",
+                line.width()
+            );
+        }
+        assert_eq!(truncate_cols("日本語", 3), "日");
+        assert_eq!(truncate_cols("ab日", 3), "ab");
+    }
+
+    #[test]
+    fn width_helpers_keep_grapheme_clusters_whole() {
+        let heart = "\u{2764}\u{FE0F}";
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        assert_eq!(display_cols(heart), 2);
+        assert_eq!(truncate_cols(&format!("{heart}x"), 1), "");
+        assert_eq!(truncate_cols(&format!("{heart}x"), 2), heart);
+        let fam_text = format!("a{family}b");
+        let fam_w = display_cols(family);
+        assert_eq!(truncate_cols(&fam_text, 1 + fam_w - 1), "a");
+        assert_eq!(truncate_cols(&fam_text, 1 + fam_w), format!("a{family}"));
+        assert_eq!(tail_cols(&format!("xy{heart}"), 3), format!("…{heart}"));
+        assert_eq!(tail_cols("short", 9), "short");
+        assert_eq!(tail_cols("abcdef", 4), "…def");
+        assert_eq!(tail_cols("日本語", 4), "…語");
+        assert_eq!(expand_tabs(&format!("{heart}\tx")), format!("{heart}  x"));
+    }
+
+    #[test]
+    fn header_truncation_branch_clips_cjk_and_emoji_by_display_width() {
+        let heart = "\u{2764}\u{FE0F}";
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        let text = format!("[承認{heart}{family}日本語モード]");
+        let full = display_cols(&text);
+        for inner_width in 1..full {
+            let mut spans = Vec::new();
+            let mut used = 0usize;
+            // `force_truncate = true` is the Zone-0 approval path that clips text.
+            let pushed = push_header_segment(
+                &mut spans,
+                &mut used,
+                inner_width,
+                text.clone(),
+                Style::default(),
+                true,
+            );
+            assert!(pushed, "segment must clip at {inner_width} cols");
+            let line = Line::from(spans);
+            let clipped: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert_eq!(
+                line.width(),
+                used,
+                "{inner_width}: budget count drifts from cells"
+            );
+            assert!(used <= inner_width, "{inner_width}: needs {used} cells");
+            assert!(text.starts_with(&clipped), "{inner_width}: {clipped:?}");
+            assert!(
+                !clipped.ends_with('\u{200D}') && !clipped.ends_with('\u{2764}'),
+                "{inner_width}: clip splits a grapheme: {clipped:?}"
+            );
+            assert!(
+                !clipped.contains('\u{1F468}') || clipped.contains(family),
+                "{inner_width}: clip splits the ZWJ family: {clipped:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn expand_tabs_uses_four_column_stops() {
+        assert_eq!(expand_tabs("a\tb"), "a   b");
+        assert_eq!(expand_tabs("\tx"), "    x");
+        assert_eq!(expand_tabs("abcd\te"), "abcd    e");
+        assert_eq!(expand_tabs("日\tx"), "日  x");
+        assert_eq!(expand_tabs("no tabs"), "no tabs");
     }
 
     #[test]

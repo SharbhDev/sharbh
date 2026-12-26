@@ -2233,6 +2233,57 @@ mod tests {
     }
 
     #[test]
+    fn first_frame_seeds_ewma_at_window_p95() {
+        let mut engine = MorphPolicyEngine::new(TierRange::new(
+            FidelityProfile::Flat,
+            FidelityProfile::Optical,
+        ));
+        engine.record_frame_time_us(30_000, 100);
+        assert!(
+            engine.ewma_p95_us() >= 30_000,
+            "first sample must seed the EWMA at the window p95, got {}",
+            engine.ewma_p95_us()
+        );
+    }
+
+    #[test]
+    fn same_tier_critical_cap_keeps_immediate_transition() {
+        let mut engine = MorphPolicyEngine::new(TierRange::new(
+            FidelityProfile::Flat,
+            FidelityProfile::Optical,
+        ));
+        assert_eq!(engine.active_profile(), FidelityProfile::Balanced);
+        // A recent transition starts the non-critical `350 ms` rate limit.
+        engine.last_transition_ms = Some(1_000);
+        let mut snap = live_workstation();
+        snap.gpu_kind = GpuAdapterKind::Virtual;
+        snap.thermal_state = ThermalLevel::Critical;
+        let slider = MorphSliderState::default();
+        let intent = engine.evaluate(&snap, &slider, &[], 1_100);
+        assert_eq!(
+            intent.profile,
+            FidelityProfile::Flat,
+            "critical thermal cap on the same Flat ceiling must bypass the rate limit"
+        );
+
+        // An immediate cap above the active non-immediate ceiling must not set `immediate`.
+        let mut engine = MorphPolicyEngine::new(TierRange::new(
+            FidelityProfile::Flat,
+            FidelityProfile::Optical,
+        ));
+        engine.last_transition_ms = Some(1_000);
+        let mut snap = live_workstation();
+        snap.gpu_kind = GpuAdapterKind::Virtual;
+        snap.os_reduced_motion = true;
+        let intent = engine.evaluate(&snap, &slider, &[], 1_100);
+        assert_eq!(
+            intent.profile,
+            FidelityProfile::Balanced,
+            "a Balanced immediate cap above the Flat ceiling must keep the rate limit"
+        );
+    }
+
+    #[test]
     fn golden_vectors_yaml_is_deterministic() {
         let snap = live_workstation();
         let slider = MorphSliderState {

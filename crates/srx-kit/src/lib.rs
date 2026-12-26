@@ -59,8 +59,8 @@ pub use breakpoints::{BreakpointClass, LayoutMetrics, LayoutPane, LayoutTree};
 pub use density::{
     AppearanceResolvedEvent, DENSITY_UNIT_PX, DensityClampReason, DensityMetrics,
     DensityResolution, DensitySource, DensityTransitionRecord, MAX_DENSITY_TRANSITION_RECORDS,
-    MinimalShellState, ShellDrawerIntent, TuiDensitySpacing, UiDensity,
-    canonical_density_vectors_yaml, density_metrics, effective_touch_target_android_dp,
+    MinimalShellState, ShellDrawerIntent, TUI_FULL_MIN_COLS, TUI_FULL_MIN_ROWS, TuiDensitySpacing,
+    UiDensity, canonical_density_vectors_yaml, density_metrics, effective_touch_target_android_dp,
     effective_touch_target_pt, effective_tui_density, effective_tui_density_for_layout,
     resolve_effective_density,
 };

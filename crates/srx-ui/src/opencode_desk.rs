@@ -283,6 +283,10 @@ pub struct OpenCodeSettingsState {
     pub theme_slug: String,
     pub font_size_px: u16,
     pub cvd_safe: bool,
+    /// Display-only value for the Appearance settings page (default `768`, the `Medium` start).
+    ///
+    /// It does not control the breakpoint. [`OpenCodeDeskState::update_viewport_width`] uses
+    /// `srx_kit::BreakpointClass::from_width_px` (`specs/surfaces.md` Section 1.3).
     pub narrow_breakpoint_px: u32,
     pub favorite_models: Vec<String>,
     pub recent_models: Vec<String>,
@@ -481,15 +485,10 @@ impl Default for OpenCodeDeskState {
 
 impl OpenCodeDeskState {
     /// Updates responsive drawer breakpoint from viewport pixel width (`FF-070`).
+    ///
+    /// Uses the canonical `srx-kit` breakpoints (`specs/surfaces.md` Section 1.3).
     pub fn update_viewport_width(&mut self, width_px: u32) {
-        let narrow = self.settings.narrow_breakpoint_px;
-        self.breakpoint = if width_px < narrow {
-            BreakpointClass::Compact
-        } else if width_px < 1200 {
-            BreakpointClass::Medium
-        } else {
-            BreakpointClass::Expanded
-        };
+        self.breakpoint = BreakpointClass::from_width_px(width_px);
     }
 
     /// Toggles `session_id` in the local pinned list and returns the new ordered IDs.
@@ -1576,9 +1575,18 @@ mod tests {
     fn opencode_desk_breakpoints_pins_filter_and_qr() {
         let mut desk = OpenCodeDeskState::default();
         desk.update_viewport_width(640);
-        assert_eq!(desk.breakpoint, BreakpointClass::Compact);
+        assert_eq!(desk.breakpoint, BreakpointClass::NarrowDesktop);
         desk.update_viewport_width(1440);
         assert_eq!(desk.breakpoint, BreakpointClass::Expanded);
+        // Breakpoints match `srx_kit::BreakpointClass::from_width_px` (`specs/surfaces.md` 1.3).
+        for width in [0, 599, 600, 767, 768, 1023, 1024, 1100, 1199, 1919, 1920] {
+            desk.update_viewport_width(width);
+            assert_eq!(
+                desk.breakpoint,
+                BreakpointClass::from_width_px(width),
+                "{width} px"
+            );
+        }
 
         assert_eq!(desk.toggle_pin_local("s1"), vec!["s1"]);
         assert_eq!(desk.toggle_pin_local("s2"), vec!["s1", "s2"]);

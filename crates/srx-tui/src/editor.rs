@@ -403,22 +403,29 @@ impl TuiEditorState {
         let trimmed = query.trim();
         let parsed = self.parse_goto_anything(trimmed, |_| false);
         if let Some(line_1based) = parsed.line {
-            let target_line = line_1based.saturating_sub(1);
-            let byte = self
-                .session
-                .buffer
-                .line_byte_range(u64::from(target_line))
-                .map(|r| r.start)
-                .unwrap_or(ByteOffset(0));
-            let col_chars = parsed.col.unwrap_or(1).saturating_sub(1);
-            let base_char = self
-                .session
-                .buffer
-                .byte_to_char(byte)
-                .unwrap_or(CharOffset(0));
-            self.session.cursors = MultiCursorState::new(CursorSelection::caret(CharOffset(
-                base_char.0.saturating_add(u64::from(col_chars)),
-            )));
+            let buf = &self.session.buffer;
+            // Clamp the line to the last line and the column to the line end.
+            let last_line = buf.len_lines().saturating_sub(1);
+            let target_line = u64::from(line_1based.saturating_sub(1)).min(last_line);
+            let range = buf
+                .line_byte_range(target_line)
+                .unwrap_or(ByteOffset(0)..ByteOffset(0));
+            let base_char = buf.byte_to_char(range.start).unwrap_or(CharOffset(0));
+            let line_end = buf
+                .slice_utf8(range.clone())
+                .map(|s| {
+                    let body = s.strip_suffix('\n').unwrap_or(&s);
+                    let body = body.strip_suffix('\r').unwrap_or(body);
+                    base_char.0.saturating_add(body.chars().count() as u64)
+                })
+                .unwrap_or(base_char.0);
+            let col_chars = u64::from(parsed.col.unwrap_or(1).saturating_sub(1));
+            let caret = base_char
+                .0
+                .saturating_add(col_chars)
+                .min(line_end)
+                .min(buf.len_chars().0);
+            self.session.cursors = MultiCursorState::new(CursorSelection::caret(CharOffset(caret)));
             let msg = format!("Goto line {line_1based}");
             self.status_message = msg.clone();
             return Ok(msg);
@@ -503,7 +510,9 @@ impl TuiEditorState {
         if count > 0 {
             let ts = self.edit_ts_seq;
             self.edit_ts_seq = self.edit_ts_seq.saturating_add(1);
-            let after = self.session.cursors.clone();
+            // Map cursors through the edits, so undo history never stores a caret past EOF.
+            let after =
+                map_cursors_through_edits(&self.session.buffer, &self.session.cursors, &edits);
             let _ = self
                 .session
                 .apply_edits("regex-replace-all", edits, after, ts, false)
@@ -628,6 +637,80 @@ impl TuiEditorState {
     }
 }
 
+/// One edit in char offsets: the old range `start..end` and the char count of its replacement.
+struct CharEdit {
+    start: u64,
+    end: u64,
+    new_len: u64,
+}
+
+/// Maps each cursor offset through a batch of `edits` on `buffer`. The edits must not overlap.
+///
+/// `buffer` holds the text before the edits. For each edit:
+///
+/// * An offset at or before the edit start does not move relative to the text before it.
+/// * An offset inside the replaced range moves to the end of the replacement.
+/// * An offset at or after the edit end moves by the length change of the edit.
+///
+/// Each offset then clamps to the new text length. The result goes through
+/// [`MultiCursorState::normalize`], which sorts the selections and merges duplicates.
+fn map_cursors_through_edits(
+    buffer: &RopeBuffer,
+    cursors: &MultiCursorState,
+    edits: &[TextEdit],
+) -> MultiCursorState {
+    let mut spans: Vec<CharEdit> = edits
+        .iter()
+        .map(|edit| {
+            let start = buffer.byte_to_char(edit.range.start).map_or(0, |c| c.0);
+            let end = buffer
+                .byte_to_char(edit.range.end)
+                .map_or(start, |c| c.0)
+                .max(start);
+            CharEdit {
+                start,
+                end,
+                new_len: edit.replacement.chars().count() as u64,
+            }
+        })
+        .collect();
+    spans.sort_by_key(|span| (span.start, span.end));
+    let new_text_len = spans.iter().fold(buffer.len_chars().0, |len, span| {
+        len.saturating_sub(span.end - span.start)
+            .saturating_add(span.new_len)
+    });
+    let map = |offset: CharOffset| -> CharOffset {
+        let mut delta: i128 = 0;
+        let mut mapped: Option<i128> = None;
+        for span in &spans {
+            if offset.0 <= span.start {
+                break;
+            }
+            if offset.0 < span.end {
+                mapped = Some(i128::from(span.start) + delta + i128::from(span.new_len));
+                break;
+            }
+            delta += i128::from(span.new_len) - i128::from(span.end - span.start);
+        }
+        let value = mapped.unwrap_or(i128::from(offset.0) + delta).max(0);
+        CharOffset(u64::try_from(value).unwrap_or(0).min(new_text_len))
+    };
+    let mut after = MultiCursorState {
+        primary: cursors.primary,
+        selections: cursors
+            .selections
+            .iter()
+            .map(|sel| CursorSelection {
+                anchor: map(sel.anchor),
+                head: map(sel.head),
+                preferred_col: None,
+            })
+            .collect(),
+    };
+    after.normalize();
+    after
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,6 +818,94 @@ mod tests {
         assert_eq!(ed.keymap_preset, KeymapPreset::Sublime);
         ed.distraction_free = true;
         assert!(ed.distraction_free);
+    }
+
+    fn assert_cursors_in_buffer(ed: &TuiEditorState, label: &str) {
+        let len = ed.session.buffer.len_chars().0;
+        for sel in &ed.session.cursors.selections {
+            assert!(
+                sel.anchor.0 <= len && sel.head.0 <= len,
+                "{label}: cursor {sel:?} is past EOF ({len} chars)"
+            );
+        }
+    }
+
+    fn carets(ed: &TuiEditorState) -> Vec<(u64, u64)> {
+        ed.session
+            .cursors
+            .selections
+            .iter()
+            .map(|s| (s.anchor.0, s.head.0))
+            .collect()
+    }
+
+    fn replace_with_carets(text: &str, at: &[u64], pattern: &str, with: &str) -> TuiEditorState {
+        let mut ed = TuiEditorState::open_text("m.txt", text);
+        ed.session.cursors = MultiCursorState {
+            primary: 0,
+            selections: at
+                .iter()
+                .map(|&o| CursorSelection::caret(CharOffset(o)))
+                .collect(),
+        };
+        let _ = ed
+            .replace_regex_all(pattern, with, false)
+            .unwrap_or_else(|e| panic!("regex replace failed: {e}"));
+        ed
+    }
+
+    #[test]
+    fn tui_editor_replace_regex_all_maps_cursors_through_edits() {
+        // Two carets past the new EOF map to it and merge into one caret.
+        let ed = replace_with_carets("aaaa bbbb", &[7, 9], "[a-z]+", "x");
+        assert_eq!(ed.text(), "x x");
+        assert_eq!(carets(&ed), vec![(3, 3)]);
+
+        // A caret after an earlier edit shifts by the length change.
+        let mut ed = replace_with_carets("aaaa bbbb", &[7], "a+", "");
+        assert_eq!(ed.text(), " bbbb");
+        assert_eq!(carets(&ed), vec![(3, 3)]);
+        assert!(ed.undo().unwrap_or(false));
+        assert_eq!(carets(&ed), vec![(7, 7)]);
+        assert!(ed.redo().unwrap_or(false));
+        assert_eq!(carets(&ed), vec![(3, 3)]);
+
+        // A caret at a match start stays in front of the replacement.
+        let ed = replace_with_carets("x aaaa y", &[2], "a+", "QQ");
+        assert_eq!(ed.text(), "x QQ y");
+        assert_eq!(carets(&ed), vec![(2, 2)]);
+
+        // A caret inside a match moves to the end of its replacement.
+        let ed = replace_with_carets("x aaaa y bb z", &[0, 5, 12], "a+|b+", "QQ");
+        assert_eq!(ed.text(), "x QQ y QQ z");
+        assert_eq!(carets(&ed), vec![(0, 0), (4, 4), (10, 10)]);
+    }
+
+    #[test]
+    fn tui_editor_goto_and_replace_clamp_cursors_to_buffer() {
+        let mut ed = TuiEditorState::open_text("a.txt", "ab\ncd\n");
+        let _ = ed
+            .goto_compound(":40:999")
+            .unwrap_or_else(|e| panic!("goto_compound failed: {e}"));
+        assert_cursors_in_buffer(&ed, "goto past last line");
+
+        let _ = ed
+            .goto_compound(":1:999")
+            .unwrap_or_else(|e| panic!("goto_compound failed: {e}"));
+        assert_cursors_in_buffer(&ed, "goto past line end");
+        assert_eq!(ed.current_line(), 0, "column overflow must stay on line 1");
+
+        let mut ed = TuiEditorState::open_text("b.txt", "a1 a2 a3 bbbb");
+        ed.session.cursors = MultiCursorState::new(CursorSelection::caret(CharOffset(13)));
+        let replaced = ed
+            .replace_regex_all(r"a\d", "", false)
+            .unwrap_or_else(|e| panic!("regex replace failed: {e}"));
+        assert_eq!(replaced, 3);
+        assert_eq!(ed.text(), "   bbbb");
+        assert_cursors_in_buffer(&ed, "replace that removes text");
+        assert!(ed.undo().unwrap_or(false));
+        assert!(ed.redo().unwrap_or(false));
+        assert_cursors_in_buffer(&ed, "redo after the replace");
     }
 
     #[test]

@@ -2044,3 +2044,686 @@ fn phase1_tui_grid_harness_smoke_across_viewports() {
         assert_no_raw_tabs(&terminal, &label);
     }
 }
+
+// Issue #1292 regression tests (`design/reliability.md` Phase 2B).
+
+fn high_risk_card() -> srx_proto::ApprovalCard {
+    srx_proto::ApprovalCard {
+        request_id: [1u8; 16],
+        session_id: SessionId([2u8; 16]),
+        worktree_label: "sharbh-0c".to_owned(),
+        agent_label: "srx-agent".to_owned(),
+        action_digest: ContentDigest([3u8; 32]),
+        challenge_nonce: [4u8; 32],
+        card_display_digest: Sha256Digest([5u8; 32]),
+        determining_policy_ids: vec!["baseline".to_owned()],
+        scope_summary: "Delete generated release artifacts in the build folder".to_owned(),
+        command_preview: "rm -rf target/release/bundle target/release/deps".to_owned(),
+        diff_hunks: Vec::new(),
+        impacted_file_count: 12,
+        impacted_symbol_count: 0,
+        top_impacted_paths: vec!["target/release".to_owned()],
+        action_risk: 3,
+        reversible: false,
+        tainted: true,
+        session_scope_eligible: false,
+        prompt_options: Vec::new(),
+        arming_deadzone_ms: 0,
+        expires_ns: 1000,
+    }
+}
+
+fn open_high_risk_modal(app: &mut TuiApp) {
+    let mut modal = ApprovalModal::new(high_risk_card());
+    modal.esc_hint_visible = true;
+    modal.dwell_hint_visible = true;
+    app.approval_modal = Some(modal);
+}
+
+fn press(app: &mut TuiApp, code: crossterm::event::KeyCode) {
+    let ctx = srx_kernel::PathRedactionContext::default();
+    let _ = srx_tui::handle_key_event(
+        app,
+        crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE),
+        &ctx,
+        None,
+        None,
+    );
+}
+
+/// Returns the inner row count of the bordered pane whose title starts with `title`.
+fn pane_inner_rows(terminal: &Terminal<TestBackend>, title: &str) -> Option<u16> {
+    let buf = terminal.backend().buffer();
+    let first = title.chars().next()?;
+    for y in 0..buf.area.height {
+        for x in 1..buf.area.width {
+            if !buf[(x, y)].symbol().starts_with(first) {
+                continue;
+            }
+            let row: String = (x..buf.area.width)
+                .map(|cx| buf[(cx, y)].symbol().to_owned())
+                .collect();
+            if !row.starts_with(title) {
+                continue;
+            }
+            let corner_x = x - 1;
+            for by in (y + 1)..buf.area.height {
+                let sym = buf[(corner_x, by)].symbol();
+                if sym == "└" || sym == "╰" {
+                    return Some(by - y - 1);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn issue_1292_approval_modal_shows_every_option_at_80x24() {
+    let mut app = TuiApp::new();
+    app.output_cap = OutputCapability::NoColor;
+    open_high_risk_modal(&mut app);
+    let text = buffer_text(&render_tui_grid(&app, 80, 24));
+    for needle in [
+        "[NON-REVERSIBLE]",
+        "Allow once",
+        "Allow for session",
+        "> Deny",
+        "Ask question",
+        "[Enter=Confirm",
+    ] {
+        assert!(
+            text.contains(needle),
+            "80x24 approval modal hides {needle:?}:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn issue_1292_settings_overlay_shows_every_row_at_80x24() {
+    let mut app = TuiApp::new();
+    app.output_cap = OutputCapability::NoColor;
+    app.overlay = srx_tui::TuiOverlay::Settings;
+    let text = buffer_text(&render_tui_grid(&app, 80, 24));
+    for needle in ["Mode:", "BYO Quota Telemetry", "/settings set"] {
+        assert!(
+            text.contains(needle),
+            "80x24 settings overlay hides {needle:?}:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn issue_1292_typeahead_stays_behind_modal_and_above_composer() {
+    let mut app = TuiApp::new();
+    app.output_cap = OutputCapability::NoColor;
+    app.composer.buffer = "@AG".to_owned();
+    open_high_risk_modal(&mut app);
+    let text = buffer_text(&render_tui_grid(&app, 80, 24));
+    assert!(
+        !text.contains("Tab to complete"),
+        "typeahead popup draws over the approval modal:\n{text}"
+    );
+
+    app.approval_modal = None;
+    app.composer.buffer = "alpha1\nalpha2\nalpha3\nalpha4\n@AG".to_owned();
+    let text = buffer_text(&render_tui_grid(&app, 80, 24));
+    assert!(
+        text.contains("Tab to complete"),
+        "typeahead not found:\n{text}"
+    );
+    for needle in ["alpha1", "alpha2", "alpha3", "alpha4", "@AG"] {
+        assert!(
+            text.contains(needle),
+            "typeahead popup hides composer row {needle:?}:\n{text}"
+        );
+    }
+    // The composer top border row keeps its corner and its title.
+    let title = format!(
+        " {} · {} · {} ",
+        app.active_mode,
+        app.composer.mode.label(),
+        app.active_pane.title()
+    );
+    let title_row = text
+        .lines()
+        .find(|row| row.contains(&title))
+        .unwrap_or_else(|| panic!("composer title {title:?} not found:\n{text}"));
+    let first = title_row.trim_start().chars().next();
+    assert!(
+        matches!(first, Some('╭' | '┌')),
+        "typeahead popup covers the composer top border: {title_row:?}\n{text}"
+    );
+}
+
+#[test]
+fn issue_1292_header_uses_full_width_without_sparkline() {
+    let mut app = TuiApp::new().with_layout_mode(srx_tui::LayoutMode::Full);
+    app.output_cap = OutputCapability::NoColor;
+    app.sparkline = None;
+    let terminal = render_tui_grid(&app, 120, 40);
+    let buf = terminal.backend().buffer();
+    let corner = buf[(119, 0)].symbol();
+    assert!(
+        corner == "┐" || corner == "╮",
+        "header leaves the sparkline columns blank, last cell is {corner:?}"
+    );
+
+    // With a sparkline, the last 24 columns hold the `RSS MB` box and its bars.
+    app.sparkline = Some(srx_tui::ResourceSparkline {
+        kind: srx_tui::ResourceMetricKind::RamBytes,
+        samples: vec![1, 8, 2, 9, 3, 7, 4, 8, 5, 9],
+        max_samples: 10,
+        source: "test",
+    });
+    let terminal = render_tui_grid(&app, 120, 40);
+    let buf = terminal.backend().buffer();
+    let header_corner = buf[(95, 0)].symbol();
+    assert!(
+        header_corner == "┐" || header_corner == "╮",
+        "header must end before the 24 sparkline columns, cell is {header_corner:?}"
+    );
+    let spark: String = (0..3)
+        .flat_map(|y| (96..120).map(move |x| (x, y)))
+        .map(|(x, y)| buf[(x, y)].symbol().to_owned())
+        .collect();
+    assert!(
+        spark.contains("RSS MB"),
+        "sparkline title not found: {spark:?}"
+    );
+    assert!(
+        spark.chars().any(|c| ('▁'..='█').contains(&c)),
+        "sparkline bars not found: {spark:?}"
+    );
+}
+
+#[test]
+fn issue_1292_with_theme_updates_theme_ref_and_palette() {
+    use srx_icons::community::{ThemeRef, palette_for};
+    use srx_icons::theme::{ResolveInput, ThemeResolver};
+
+    // Three different startup themes catch a `theme_ref` that holds one fixed theme.
+    let mut seen = Vec::new();
+    for want in ThemeId::ALL
+        .iter()
+        .copied()
+        .filter(|id| *id != ThemeId::SharbhDark)
+        .take(3)
+    {
+        let resolved = ThemeResolver::resolve(ResolveInput {
+            cli_theme: Some(want.slug()),
+            os_prefers_dark: Some(false),
+            explicit_cvd_safe: Some(false),
+            ..ResolveInput::default()
+        });
+        let id = resolved.selection.id;
+        assert_eq!(id, want, "resolver must keep the --theme value");
+        let app =
+            TuiApp::new().with_theme(resolved, OutputCapability::TrueColor, IconMode::AsciiOnly);
+        assert_eq!(app.theme_ref, ThemeRef::Builtin(id));
+        assert_eq!(
+            app.active_palette(),
+            palette_for(ThemeRef::Builtin(id), false)
+        );
+        seen.push(id);
+    }
+    assert_eq!(seen.len(), 3, "expected 3 startup themes: {seen:?}");
+}
+
+#[test]
+fn issue_1292_theme_picker_swatches_follow_output_capability() {
+    for cap in [OutputCapability::Ansi16, OutputCapability::Ansi256] {
+        let mut app = TuiApp::new();
+        app.output_cap = cap;
+        app.picker = Some(srx_tui::PickerModal::open(
+            srx_tui::PickerKind::ThemePicker,
+            &[],
+        ));
+        let terminal = render_tui_grid(&app, 120, 40);
+        assert_no_rgb_cells(&terminal, &format!("theme-picker-{cap:?}"));
+        if cap == OutputCapability::Ansi16 {
+            // Ansi16 output must stay in the 16-color table.
+            let buf = terminal.backend().buffer();
+            for y in 0..buf.area.height {
+                for x in 0..buf.area.width {
+                    let cell = &buf[(x, y)];
+                    for color in [cell.fg, cell.bg] {
+                        if let Color::Indexed(n) = color {
+                            assert!(n < 16, "Ansi16 picker emits Indexed({n}) at ({x}, {y})");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn diff_app(rows: usize) -> TuiApp {
+    let mut app = TuiApp::new();
+    app.output_cap = OutputCapability::NoColor;
+    app.active_pane = TuiPane::DiffReview;
+    for i in 0..rows {
+        app.diff_review.hunks.push(format!("+row-{i:03}"));
+    }
+    app
+}
+
+fn diff_view(app: &TuiApp) -> String {
+    buffer_text(&render_tui_grid(app, 80, 24))
+}
+
+#[test]
+fn issue_1292_diff_scrolls_up_right_after_end_key() {
+    use crossterm::event::KeyCode;
+
+    // `G` then `k`: the first key moves the view up one row.
+    let mut app = diff_app(60);
+    let _ = diff_view(&app);
+    press(&mut app, KeyCode::Char('G'));
+    let text = diff_view(&app);
+    assert!(
+        text.contains("+row-059"),
+        "G must show the last row:\n{text}"
+    );
+    press(&mut app, KeyCode::Char('k'));
+    let text = diff_view(&app);
+    assert!(
+        !text.contains("+row-059"),
+        "k after G must scroll up one row:\n{text}"
+    );
+    press(&mut app, KeyCode::PageUp);
+    let text = diff_view(&app);
+    assert!(
+        !text.contains("+row-047"),
+        "PageUp after G must scroll up 12 rows:\n{text}"
+    );
+}
+
+#[test]
+fn issue_1292_diff_page_keys_move_at_once_after_end_or_overscroll() {
+    use crossterm::event::KeyCode;
+
+    // `End` then `PageUp` with no `k` first.
+    let mut app = diff_app(60);
+    let _ = diff_view(&app);
+    press(&mut app, KeyCode::End);
+    let _ = diff_view(&app);
+    press(&mut app, KeyCode::PageUp);
+    let text = diff_view(&app);
+    assert!(
+        !text.contains("+row-059"),
+        "PageUp right after End must move the view:\n{text}"
+    );
+
+    // `PageDown` past the end, then `k`: the first `k` moves the view.
+    let mut app = diff_app(60);
+    for _ in 0..10 {
+        let _ = diff_view(&app);
+        press(&mut app, KeyCode::PageDown);
+    }
+    let text = diff_view(&app);
+    assert!(
+        text.contains("+row-059"),
+        "PageDown x10 must reach the end:\n{text}"
+    );
+    press(&mut app, KeyCode::Char('k'));
+    let text = diff_view(&app);
+    assert!(
+        !text.contains("+row-059"),
+        "k after PageDown past the end must scroll up:\n{text}"
+    );
+}
+
+#[test]
+fn issue_1292_diff_end_key_follows_new_hunks() {
+    let mut app = diff_app(60);
+    let _ = diff_view(&app);
+    press(&mut app, crossterm::event::KeyCode::Char('G'));
+    let _ = diff_view(&app);
+    for i in 60..70 {
+        app.diff_review.hunks.push(format!("+row-{i:03}"));
+    }
+    let text = diff_view(&app);
+    assert!(
+        text.contains("+row-069"),
+        "G must keep the view on the tail after new hunks:\n{text}"
+    );
+}
+
+#[test]
+fn issue_1292_undo_toast_stays_visible_with_wrapped_diff_rows() {
+    let mut app = TuiApp::new().with_layout_mode(srx_tui::LayoutMode::Full);
+    app.output_cap = OutputCapability::NoColor;
+    app.diff_review.hunks.push("@@ -1 +1 @@".to_owned());
+    let _ = app
+        .diff_review
+        .reject_all()
+        .unwrap_or_else(|e| panic!("reject_all: {e}"));
+    for i in 0..4 {
+        app.diff_review.hunks.push(format!(
+            "+let wrapped_value_{i} = compute_a_long_expression(alpha, beta, gamma, delta);"
+        ));
+    }
+    let text = buffer_text(&render_tui_grid(&app, 100, 30));
+    assert!(
+        text.contains("UndoToast"),
+        "wrapped diff rows push the UndoToast off-screen:\n{text}"
+    );
+}
+
+#[test]
+fn issue_1292_chat_follows_tail_at_80x24() {
+    let mut app = TuiApp::new();
+    app.output_cap = OutputCapability::NoColor;
+    for i in 0..40 {
+        app.push_chat_line(&format!("chat-line-{i:02}"));
+    }
+    let text = buffer_text(&render_tui_grid(&app, 80, 24));
+    assert!(
+        text.contains("chat-line-39"),
+        "chat does not follow the tail:\n{text}"
+    );
+
+    // Long lines wrap to more than one row, so the scroll must count wrapped rows.
+    let mut app = TuiApp::new();
+    app.output_cap = OutputCapability::NoColor;
+    for i in 0..30 {
+        app.push_chat_line(&format!(
+            "chat-{i:02} {}END-{i:02}",
+            "lorem ipsum ".repeat(12)
+        ));
+    }
+    let text = buffer_text(&render_tui_grid(&app, 80, 24));
+    assert!(
+        text.contains("END-29"),
+        "chat does not follow the wrapped tail:\n{text}"
+    );
+}
+
+#[test]
+fn issue_1292_editor_follows_cursor_line() {
+    let mut app = TuiApp::new();
+    app.output_cap = OutputCapability::NoColor;
+    app.active_pane = TuiPane::Editor;
+    let body: String = (1..=100).map(|i| format!("row-{i:03}\n")).collect();
+    app.editor = srx_tui::TuiEditorState::open_text("big.txt", &body);
+    let _ = app
+        .editor
+        .goto_compound(":80")
+        .unwrap_or_else(|e| panic!("goto_compound: {e}"));
+    let text = buffer_text(&render_tui_grid(&app, 80, 24));
+    assert!(
+        text.contains("row-080"),
+        "editor does not scroll to the cursor line:\n{text}"
+    );
+}
+
+#[test]
+fn issue_1292_composer_shows_tail_of_long_single_line() {
+    let mut app = TuiApp::new();
+    app.output_cap = OutputCapability::NoColor;
+    app.composer.buffer = format!("{}TAILMARK", "word ".repeat(40));
+    let text = buffer_text(&render_tui_grid(&app, 80, 24));
+    assert!(
+        text.contains("TAILMARK"),
+        "composer clips a long single-line prompt:\n{text}"
+    );
+
+    // More than 5 wrapped rows: the box stops at 5 rows and scrolls to the tail.
+    app.composer.buffer = format!("{}TAILMARK2", "word ".repeat(120));
+    let text = buffer_text(&render_tui_grid(&app, 80, 24));
+    assert!(
+        text.contains("TAILMARK2"),
+        "composer does not scroll to the tail of a long prompt:\n{text}"
+    );
+    assert!(
+        !text.contains("> word"),
+        "composer must scroll the first row out of view:\n{text}"
+    );
+}
+
+#[test]
+fn issue_1292_editor_tabs_expand_before_layout() {
+    let mut app = TuiApp::new().with_layout_mode(srx_tui::LayoutMode::Full);
+    app.output_cap = OutputCapability::NoColor;
+    app.active_pane = TuiPane::Editor;
+    app.editor = srx_tui::TuiEditorState::open_text("tabs.txt", "a\tb\n\tindent\n");
+    app.editor.split_enabled = true;
+    // `push_chat_line` turns tabs into spaces, so push the raw line to test the renderer.
+    app.chat_lines.push("col1\tcol2".to_owned());
+    app.diff_review.hunks.push("+\tdiffcell".to_owned());
+    app.composer.buffer = "ab\tcd".to_owned();
+    for (w, h) in [(120, 40), (100, 30)] {
+        app.active_pane = TuiPane::Editor;
+        let terminal = render_tui_grid(&app, w, h);
+        assert_no_raw_tabs(&terminal, &format!("tabs-{w}x{h}"));
+        let text = buffer_text(&terminal);
+        // The editor, the diff hunk line, and the composer expand tabs.
+        for needle in ["a   b", "+   diffcell", "> ab  cd"] {
+            assert!(
+                text.contains(needle),
+                "{needle:?} not found at {w}x{h}:\n{text}"
+            );
+        }
+        // The chat pane shows when the editor is not active.
+        app.active_pane = TuiPane::ChatPty;
+        let text = buffer_text(&render_tui_grid(&app, w, h));
+        assert!(
+            text.contains("col1    col2"),
+            "chat tab does not expand at {w}x{h}:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn issue_1292_forced_mini_reports_compact_density() {
+    let mut app = TuiApp::new().with_layout_mode(srx_tui::LayoutMode::Full);
+    app.output_cap = OutputCapability::NoColor;
+    app.requested_density = srx_kit::UiDensity::Normal;
+    let text = buffer_text(&render_tui_grid(&app, 98, 36));
+    assert!(
+        text.contains("Sharbh Mini"),
+        "98x36 must force mini:\n{text}"
+    );
+    assert!(
+        text.contains("Density: Normal -> Compact (98x36)"),
+        "forced mini must report mini_mode = true:\n{text}"
+    );
+}
+
+#[test]
+fn issue_1292_full_layout_keeps_four_inner_rows_per_pane() {
+    for density in [
+        srx_kit::UiDensity::Compact,
+        srx_kit::UiDensity::Normal,
+        srx_kit::UiDensity::Comfortable,
+    ] {
+        let mut app = TuiApp::new().with_layout_mode(srx_tui::LayoutMode::Full);
+        app.output_cap = OutputCapability::NoColor;
+        app.requested_density = density;
+        app.composer.buffer = "l1\nl2\nl3\nl4\nl5".to_owned();
+        for (w, h) in [(100, 28), (100, 30), (100, 32)] {
+            let terminal = render_tui_grid(&app, w, h);
+            for title in ["DAG Plan", "Diff Review", "MCP App", "Sessions"] {
+                let Some(rows) = pane_inner_rows(&terminal, title) else {
+                    panic!(
+                        "{title} pane not found at {w}x{h} ({density:?}):\n{}",
+                        buffer_text(&terminal)
+                    );
+                };
+                assert!(
+                    rows >= 4,
+                    "{title} keeps {rows} inner rows at {w}x{h} ({density:?})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn issue_1292_approval_modal_pins_options_with_long_agent_text() {
+    let mut app = TuiApp::new();
+    app.output_cap = OutputCapability::NoColor;
+    let mut card = high_risk_card();
+    let mut command = String::new();
+    while command.len() < 800 {
+        command.push_str(&format!("rm -rf target/tmp/part-{:03} ", command.len()));
+    }
+    card.command_preview = command;
+    card.scope_summary = "Delete generated files in the build folder ".repeat(10);
+    let mut modal = ApprovalModal::new(card);
+    modal.esc_hint_visible = true;
+    modal.dwell_hint_visible = true;
+    app.approval_modal = Some(modal);
+    for (w, h) in [(80, 24), (60, 24), (40, 12)] {
+        let text = buffer_text(&render_tui_grid(&app, w, h));
+        for needle in [
+            "[NON-REVERSIBLE]",
+            "Allow once",
+            "Allow for session",
+            "> Deny",
+            "Ask question",
+            "[Enter=Confirm",
+            "Command:",
+            "…",
+        ] {
+            assert!(
+                text.contains(needle),
+                "{w}x{h} approval modal hides {needle:?}:\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn issue_1292_settings_overlay_keeps_edit_hint_at_40x12() {
+    let mut app = TuiApp::new();
+    app.output_cap = OutputCapability::NoColor;
+    app.overlay = srx_tui::TuiOverlay::Settings;
+    for (w, h) in [(40, 12), (60, 24), (80, 24)] {
+        let text = buffer_text(&render_tui_grid(&app, w, h));
+        for needle in ["Settings", "Mode:", "Edit: /settings set"] {
+            assert!(
+                text.contains(needle),
+                "{w}x{h} settings overlay hides {needle:?}:\n{text}"
+            );
+        }
+    }
+    // At 40x12 the rows do not all fit. The head ends in a `…` row above the pinned hint.
+    let text = buffer_text(&render_tui_grid(&app, 40, 12));
+    assert!(
+        text.lines().any(|row| row.starts_with("│…")),
+        "40x12 settings overlay must mark hidden rows:\n{text}"
+    );
+}
+
+#[test]
+fn issue_1292_mini_footer_shows_tail_of_long_prompt() {
+    let mut app = TuiApp::new().with_layout_mode(srx_tui::LayoutMode::Mini);
+    app.output_cap = OutputCapability::NoColor;
+    app.composer.buffer = format!("{}TAILMARK", "word ".repeat(30));
+    for (w, h) in [(80, 24), (40, 12), (20, 6)] {
+        let text = buffer_text(&render_tui_grid(&app, w, h));
+        let last = text.lines().last().unwrap_or_default();
+        assert!(
+            last.trim_end().ends_with("TAILMARK"),
+            "{w}x{h} mini footer hides the prompt tail: {last:?}\n{text}"
+        );
+        assert!(last.starts_with("> …"), "{w}x{h} footer: {last:?}");
+    }
+
+    // A short prompt keeps the key hint.
+    app.composer.buffer = "hi".to_owned();
+    let text = buffer_text(&render_tui_grid(&app, 80, 24));
+    assert!(
+        text.contains("> hi  [") && text.contains("Tab=Pane"),
+        "short prompt must keep the hint:\n{text}"
+    );
+}
+
+/// Asserts that a `w`x`h` overlay keeps its pinned hint and marks the hidden head rows.
+fn assert_overlay_pins_hint(app: &TuiApp, (w, h): (u16, u16), label: &str, hint: &str) {
+    let text = buffer_text(&render_tui_grid(app, w, h));
+    assert!(
+        text.contains(hint),
+        "{w}x{h} {label} overlay hides the hint {hint:?}:\n{text}"
+    );
+    assert!(
+        text.lines().any(|row| row.starts_with("│…")),
+        "{w}x{h} {label} overlay must mark hidden rows:\n{text}"
+    );
+}
+
+#[test]
+fn issue_1292_agents_overlay_keeps_command_hint_at_40x12() {
+    let mut app = TuiApp::new();
+    app.output_cap = OutputCapability::NoColor;
+    for idx in 0..12 {
+        app.subagents.push(srx_proto::SubagentDto {
+            conversation_id: format!("sa-{idx:02}"),
+            type_name: "research".to_owned(),
+            role: "Code Researcher".to_owned(),
+            state: "running".to_owned(),
+            workspace_mode: "inherit".to_owned(),
+            inbox_len: 0,
+            created_ns: 0,
+        });
+    }
+    app.overlay = srx_tui::TuiOverlay::Agents;
+    assert_overlay_pins_hint(&app, (40, 12), "agents", "/agents kill <id|all>");
+}
+
+#[test]
+fn issue_1292_ide_workbench_overlay_keeps_command_hint_at_40x8() {
+    let mut app = TuiApp::new();
+    app.output_cap = OutputCapability::NoColor;
+    app.overlay = srx_tui::TuiOverlay::IdeWorkbench(srx_tui::IdeOverlayTab::ImportVsCode);
+    // The workbench body fits at 40x12. At 40x8 the head rows do not fit.
+    assert_overlay_pins_hint(&app, (40, 8), "IDE workbench", "/import-vscode | /zen");
+}
+
+#[test]
+fn issue_1292_mini_footer_measures_cjk_prompt_by_display_width() {
+    let mut app = TuiApp::new().with_layout_mode(srx_tui::LayoutMode::Mini);
+    app.output_cap = OutputCapability::NoColor;
+    app.kkp_enabled = false;
+    // 24 chars but 36 cells. With the 50-cell hint, only the cell count overflows 78 columns.
+    app.composer.buffer = format!("{}TAILMARK", "日本語 ".repeat(4));
+    let text = buffer_text(&render_tui_grid(&app, 80, 24));
+    let last = text.lines().last().unwrap_or_default();
+    assert!(
+        last.trim_end().ends_with("TAILMARK"),
+        "80x24 mini footer hides the CJK prompt tail: {last:?}\n{text}"
+    );
+    assert!(
+        !last.contains("Tab=Pane"),
+        "80x24 mini footer must drop the hint for a wide prompt: {last:?}"
+    );
+}
+
+#[test]
+fn issue_1292_approval_modal_uses_full_width_with_long_agent_text() {
+    let mut app = TuiApp::new();
+    app.output_cap = OutputCapability::NoColor;
+    let mut card = high_risk_card();
+    let mut command = String::new();
+    while command.len() < 800 {
+        command.push_str(&format!("rm -rf target/tmp/part-{:03} ", command.len()));
+    }
+    card.command_preview = command;
+    card.scope_summary = "Delete generated files in the build folder ".repeat(10);
+    app.approval_modal = Some(ApprovalModal::new(card));
+    let text = buffer_text(&render_tui_grid(&app, 80, 24));
+    // The text does not fit at 64% width, so the popup uses the full frame width.
+    let Some(row) = text.lines().find(|row| row.contains("Command:")) else {
+        panic!("80x24 approval modal hides the command row:\n{text}");
+    };
+    assert!(
+        row.starts_with("│Command:"),
+        "80x24 approval modal must start at column 0: {row:?}\n{text}"
+    );
+    assert!(
+        row.trim_end().chars().count() > 70,
+        "80x24 command row must use the full width: {row:?}"
+    );
+}
