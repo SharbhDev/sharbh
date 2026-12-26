@@ -768,11 +768,12 @@ fn handle_worker_envelope(
     body: &[u8],
 ) -> Result<Vec<u8>, (String, String)> {
     use srx_proto::{
-        CMD_GRAPH_BACKLINKS, CMD_GRAPH_DATALOG_QUERY, CMD_GRAPH_NEIGHBORS, CMD_GRAPH_PAGE_LIST,
-        CMD_GRAPH_QUERY, CMD_GRAPH_REINDEX_PATH, CMD_GRAPH_RESOLVE_REF, CMD_GRAPH_STATUS,
-        GraphBacklinksReq, GraphDatalogQueryReq, GraphNeighborsReq, GraphPageListReq,
+        CMD_GRAPH_BACKLINKS, CMD_GRAPH_DATALOG_QUERY, CMD_GRAPH_FORCE_LAYOUT, CMD_GRAPH_NEIGHBORS,
+        CMD_GRAPH_PAGE_LIST, CMD_GRAPH_QUERY, CMD_GRAPH_REINDEX_PATH, CMD_GRAPH_RESOLVE_REF,
+        CMD_GRAPH_STATUS, CMD_SRS_DUE_LIST, CMD_SRS_RECORD_REVIEW, GraphBacklinksReq,
+        GraphDatalogQueryReq, GraphForceLayoutReq, GraphNeighborsReq, GraphPageListReq,
         GraphQueryReq, GraphReindexPathReq, GraphReindexPathResp, GraphResolveRefReq,
-        GraphStatusReq,
+        GraphStatusReq, SrsDueListReq, SrsRecordReviewReq,
     };
 
     match kind {
@@ -877,6 +878,45 @@ fn handle_worker_envelope(
             ensure_vault_scanned(idx, &root, &vault_id)?;
             let resp = srx_index::execute_datalog_query(idx, &vault_id, &req)
                 .map_err(|e| ("index_error".to_owned(), e.to_string()))?;
+            encode_worker_json(&resp)
+        }
+        CMD_SRS_DUE_LIST => {
+            let req: SrsDueListReq = decode_worker_json(body)?;
+            let root = validate_vault_root_dir(&req.vault_root)?;
+            let vault_id = srx_index::compute_vault_id(&root);
+            ensure_vault_scanned(idx, &root, &vault_id)?;
+            let resp = srx_index::srs_due_list(idx, &vault_id, req.now_epoch_s, req.limit)
+                .map_err(|e| ("index_error".to_owned(), e.to_string()))?;
+            encode_worker_json(&resp)
+        }
+        CMD_SRS_RECORD_REVIEW => {
+            let req: SrsRecordReviewReq = decode_worker_json(body)?;
+            let root = validate_vault_root_dir(&req.vault_root)?;
+            let vault_id = srx_index::compute_vault_id(&root);
+            ensure_vault_scanned(idx, &root, &vault_id)?;
+            let resp = srx_index::srs_record_review(
+                idx,
+                &vault_id,
+                req.block_id,
+                req.rating,
+                req.now_epoch_s,
+            )
+            .map_err(|e| ("index_error".to_owned(), e.to_string()))?;
+            encode_worker_json(&resp)
+        }
+        CMD_GRAPH_FORCE_LAYOUT => {
+            let req: GraphForceLayoutReq = decode_worker_json(body)?;
+            let root = validate_vault_root_dir(&req.vault_root)?;
+            let vault_id = srx_index::compute_vault_id(&root);
+            ensure_vault_scanned(idx, &root, &vault_id)?;
+            let resp = srx_index::compute_force_layout(
+                idx,
+                &vault_id,
+                req.max_nodes,
+                req.max_edges,
+                req.iterations,
+            )
+            .map_err(|e| ("index_error".to_owned(), e.to_string()))?;
             encode_worker_json(&resp)
         }
         CMD_GRAPH_NEIGHBORS => {
@@ -1174,7 +1214,7 @@ mod tests {
         assert_eq!(org_res.blocks_indexed, 1);
 
         let dl_body = serde_json::to_vec(&srx_proto::GraphDatalogQueryReq {
-            vault_root: root_str,
+            vault_root: root_str.clone(),
             query_expr:
                 "#+BEGIN_QUERY { :query [:find ?b :where [?b :block/marker \"TODO\"]] } #+END_QUERY"
                     .to_owned(),
@@ -1189,6 +1229,63 @@ mod tests {
             serde_json::from_slice(&dl_out).unwrap_or_else(|e| panic!("decode datalog: {e}"));
         assert!(dl.diagnostic.is_none());
         assert!(dl.rows.iter().any(|r| r.body_redacted.contains("Org Task")));
+
+        let layout_body = serde_json::to_vec(&srx_proto::GraphForceLayoutReq {
+            vault_root: root_str.clone(),
+            max_nodes: 50,
+            max_edges: 100,
+            iterations: 20,
+        })
+        .unwrap_or_default();
+        let layout_out =
+            handle_worker_envelope(&idx, srx_proto::CMD_GRAPH_FORCE_LAYOUT, &layout_body)
+                .unwrap_or_else(|e| panic!("layout: {e:?}"));
+        let layout: srx_proto::GraphForceLayoutResp =
+            serde_json::from_slice(&layout_out).unwrap_or_else(|e| panic!("decode layout: {e}"));
+        assert!(layout.nodes.len() >= 2);
+        assert!(
+            layout
+                .nodes
+                .iter()
+                .all(|n| n.x_bp <= 10_000 && n.y_bp <= 10_000)
+        );
+
+        let card_path = dir.join("pages/Card.md");
+        std::fs::write(&card_path, "- What is SM-2? #card\n")
+            .unwrap_or_else(|e| panic!("write card: {e}"));
+        let card_reindex = serde_json::to_vec(&GraphReindexPathReq {
+            vault_root: root_str.clone(),
+            rel_path: "pages/Card.md".to_owned(),
+            expected_blake3: [0u8; 32],
+        })
+        .unwrap_or_default();
+        let _ = handle_worker_envelope(&idx, CMD_GRAPH_REINDEX_PATH, &card_reindex)
+            .unwrap_or_else(|e| panic!("card reindex: {e:?}"));
+        let due_body = serde_json::to_vec(&srx_proto::SrsDueListReq {
+            vault_root: root_str.clone(),
+            now_epoch_s: 1_700_000_000,
+            limit: 10,
+            cursor: None,
+        })
+        .unwrap_or_default();
+        let due_out = handle_worker_envelope(&idx, srx_proto::CMD_SRS_DUE_LIST, &due_body)
+            .unwrap_or_else(|e| panic!("srs due: {e:?}"));
+        let due: srx_proto::SrsDueListResp =
+            serde_json::from_slice(&due_out).unwrap_or_else(|e| panic!("decode srs due: {e}"));
+        assert_eq!(due.cards.len(), 1);
+        let rev_body = serde_json::to_vec(&srx_proto::SrsRecordReviewReq {
+            vault_root: root_str,
+            block_id: due.cards[0].block_id,
+            rating: srx_proto::SrsRating::Good,
+            now_epoch_s: 1_700_000_000,
+        })
+        .unwrap_or_default();
+        let rev_out = handle_worker_envelope(&idx, srx_proto::CMD_SRS_RECORD_REVIEW, &rev_body)
+            .unwrap_or_else(|e| panic!("srs rev: {e:?}"));
+        let rev: srx_proto::SrsRecordReviewResp =
+            serde_json::from_slice(&rev_out).unwrap_or_else(|e| panic!("decode srs rev: {e}"));
+        assert_eq!(rev.card.repetitions, 1);
+        assert!(rev.card.due_epoch_s > 1_700_000_000);
 
         assert!(handle_worker_envelope(&idx, 0xFFFF, b"{}").is_err());
 

@@ -6,13 +6,15 @@ use crate::client::rpc_call_structured;
 use crate::{default_state_dir, print_or_json};
 use clap::Subcommand;
 use srx_proto::{
-    CMD_GRAPH_BACKLINKS, CMD_GRAPH_DATALOG_QUERY, CMD_GRAPH_NEIGHBORS, CMD_GRAPH_PAGE_LIST,
-    CMD_GRAPH_QUERY, CMD_GRAPH_RESOLVE_REF, CMD_GRAPH_STATUS, CMD_OUTLINER_PATCH_FILE,
-    DatalogResultPreset, GraphBacklinksReq, GraphBacklinksResp, GraphDatalogQueryReq,
-    GraphDatalogQueryResp, GraphNeighborsReq, GraphNeighborsResp, GraphPageListReq,
-    GraphPageListResp, GraphQueryReq, GraphQueryResp, GraphResolveRefReq, GraphResolveRefResp,
-    GraphStatusReq, GraphStatusResp, OutlinerPatchFileReq, OutlinerPatchFileResp, OutlinerPatchOp,
-    SocketPlane,
+    CMD_GRAPH_BACKLINKS, CMD_GRAPH_DATALOG_QUERY, CMD_GRAPH_FORCE_LAYOUT, CMD_GRAPH_NEIGHBORS,
+    CMD_GRAPH_PAGE_LIST, CMD_GRAPH_QUERY, CMD_GRAPH_RESOLVE_REF, CMD_GRAPH_STATUS,
+    CMD_OUTLINER_PATCH_FILE, CMD_SRS_DUE_LIST, CMD_SRS_RECORD_REVIEW, DatalogResultPreset,
+    GraphBacklinksReq, GraphBacklinksResp, GraphDatalogQueryReq, GraphDatalogQueryResp,
+    GraphForceLayoutReq, GraphForceLayoutResp, GraphNeighborsReq, GraphNeighborsResp,
+    GraphPageListReq, GraphPageListResp, GraphQueryReq, GraphQueryResp, GraphResolveRefReq,
+    GraphResolveRefResp, GraphStatusReq, GraphStatusResp, OutlinerPatchFileReq,
+    OutlinerPatchFileResp, OutlinerPatchOp, SocketPlane, SrsDueListReq, SrsDueListResp, SrsRating,
+    SrsRecordReviewReq, SrsRecordReviewResp,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -123,13 +125,62 @@ pub enum NotesAction {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect a 1–2 hop neighbor tree around a page slug.
+    /// Show 1-2 hop graph neighbors for a page slug.
     Neighbors {
         slug: String,
         #[arg(long, default_value_t = 1)]
         depth: u8,
         #[arg(long, default_value_t = 50)]
         limit: u32,
+        #[arg(long)]
+        vault: Option<PathBuf>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Spaced-repetition `#card` queue and review commands (`0x0819..=0x081A`).
+    Srs {
+        #[command(subcommand)]
+        action: SrsCliAction,
+    },
+    /// Compute deterministic force-directed Graph View coordinates (`0x081B`).
+    Graph {
+        #[arg(long, default_value_t = 200)]
+        max_nodes: u32,
+        #[arg(long, default_value_t = 600)]
+        max_edges: u32,
+        #[arg(long, default_value_t = 80)]
+        iterations: u16,
+        #[arg(long)]
+        svg: bool,
+        #[arg(long)]
+        vault: Option<PathBuf>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Subcommands for `srx notes srs`.
+#[derive(Debug, Subcommand)]
+pub enum SrsCliAction {
+    /// List due `#card` items for the vault.
+    Due {
+        #[arg(long, default_value_t = 25)]
+        limit: u32,
+        #[arg(long)]
+        vault: Option<PathBuf>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record an `SM-2` review rating (`again|hard|good|easy`) for a card block ID.
+    Review {
+        block_id: i64,
+        rating: String,
         #[arg(long)]
         vault: Option<PathBuf>,
         #[arg(long)]
@@ -519,6 +570,121 @@ pub fn cmd_notes(action: NotesAction, global_json: bool) -> Result<ExitCode, Str
                 resp.edges.len()
             );
             emit_json_or_text(&resp, json || global_json, &human)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        NotesAction::Srs { action } => {
+            let now_epoch_s = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+                .unwrap_or(0);
+            match action {
+                SrsCliAction::Due {
+                    limit,
+                    vault,
+                    state_dir,
+                    json,
+                } => {
+                    let root = resolve_vault_root(vault)?;
+                    let dir = state_dir.unwrap_or_else(default_state_dir);
+                    let resp: SrsDueListResp = rpc_call_structured(
+                        &dir,
+                        SocketPlane::Client,
+                        CMD_SRS_DUE_LIST,
+                        &SrsDueListReq {
+                            vault_root: root.to_string_lossy().into_owned(),
+                            now_epoch_s,
+                            limit,
+                            cursor: None,
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let human = format!(
+                        "notes srs due: {} total, {} returned",
+                        resp.due_total,
+                        resp.cards.len()
+                    );
+                    emit_json_or_text(&resp, json || global_json, &human)?;
+                    Ok(ExitCode::SUCCESS)
+                }
+                SrsCliAction::Review {
+                    block_id,
+                    rating,
+                    vault,
+                    state_dir,
+                    json,
+                } => {
+                    let parsed_rating = match rating.to_ascii_lowercase().as_str() {
+                        "again" => SrsRating::Again,
+                        "hard" => SrsRating::Hard,
+                        "good" => SrsRating::Good,
+                        "easy" => SrsRating::Easy,
+                        other => {
+                            return Err(format!(
+                                "invalid rating '{other}' (expected again|hard|good|easy)"
+                            ));
+                        }
+                    };
+                    let root = resolve_vault_root(vault)?;
+                    let dir = state_dir.unwrap_or_else(default_state_dir);
+                    let resp: SrsRecordReviewResp = rpc_call_structured(
+                        &dir,
+                        SocketPlane::Client,
+                        CMD_SRS_RECORD_REVIEW,
+                        &SrsRecordReviewReq {
+                            vault_root: root.to_string_lossy().into_owned(),
+                            block_id,
+                            rating: parsed_rating,
+                            now_epoch_s,
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let human = format!(
+                        "notes srs review: block={} ease_bp={} interval_days={} reps={}",
+                        resp.card.block_id,
+                        resp.card.ease_bp,
+                        resp.card.interval_days,
+                        resp.card.repetitions
+                    );
+                    emit_json_or_text(&resp, json || global_json, &human)?;
+                    Ok(ExitCode::SUCCESS)
+                }
+            }
+        }
+        NotesAction::Graph {
+            max_nodes,
+            max_edges,
+            iterations,
+            svg,
+            vault,
+            state_dir,
+            json,
+        } => {
+            let root = resolve_vault_root(vault)?;
+            let dir = state_dir.unwrap_or_else(default_state_dir);
+            let resp: GraphForceLayoutResp = rpc_call_structured(
+                &dir,
+                SocketPlane::Client,
+                CMD_GRAPH_FORCE_LAYOUT,
+                &GraphForceLayoutReq {
+                    vault_root: root.to_string_lossy().into_owned(),
+                    max_nodes,
+                    max_edges,
+                    iterations,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            if svg && !(json || global_json) {
+                println!("{}", srx_kit::render_force_graph_svg(&resp, 960, 640));
+            } else {
+                let human = format!(
+                    "notes graph: {} node(s), {} edge(s), {} iter(s), truncated={}",
+                    resp.nodes.len(),
+                    resp.edges.len(),
+                    resp.iterations_run,
+                    resp.truncated
+                );
+                emit_json_or_text(&resp, json || global_json, &human)?;
+            }
             Ok(ExitCode::SUCCESS)
         }
     }

@@ -6,11 +6,13 @@
 pub mod datalog;
 pub mod graph;
 pub mod language;
+pub mod layout;
 pub mod lsp;
 pub mod lsp_client;
 pub mod overlay;
 pub mod query;
 pub mod scip;
+pub mod srs;
 pub mod store;
 pub mod types;
 pub mod vault;
@@ -27,6 +29,10 @@ pub use graph::{
 pub use language::{
     BUILTIN_LANGUAGES, LanguageConfig, MAX_TOOLCHAIN_MANIFEST_BYTES, ToolchainInfo,
     ToolchainSelector, detect_language, language_by_id,
+};
+pub use layout::{
+    LAYOUT_COORD_MAX_BP, MAX_LAYOUT_EDGES, MAX_LAYOUT_ITERATIONS, MAX_LAYOUT_NODES,
+    compute_force_layout,
 };
 pub use lsp::DefaultLspPool;
 pub use lsp_client::{
@@ -52,6 +58,10 @@ pub use scip::{
     MAX_SCIP_EDGES_PER_FILE, MAX_SCIP_FILE_BYTES, MAX_SCIP_FILES_PER_WORKSPACE,
     MAX_SCIP_SYMBOLS_PER_FILE, ScipCallEdge, ScipDocument, ScipGraphSummary, ScipSymbolDef,
     ScipSymbolKind, extract_scip_document, resolve_cross_file_edges, scan_workspace_scip_documents,
+};
+pub use srs::{
+    SRS_EASE_DEFAULT_BP, SRS_EASE_MAX_BP, SRS_EASE_MIN_BP, SRS_MAX_DUE_LIST, SRS_MAX_INTERVAL_DAYS,
+    Sm2Next, sm2_transition, srs_due_list, srs_record_review, sync_srs_cards_for_vault,
 };
 pub use store::SqliteSearchIndex;
 pub use types::{

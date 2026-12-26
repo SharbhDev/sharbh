@@ -1,7 +1,7 @@
 //! Unconditional `wasm32`-clean Outliner DTOs and view models (zero `srx-editor` linkage).
 
 use serde::{Deserialize, Serialize};
-use srx_proto::GraphNeighborsResp;
+use srx_proto::{GraphForceLayoutResp, GraphNeighborsResp};
 
 /// Maximum references retained in the `BlockStack` right-drawer stack.
 pub const MAX_BLOCK_STACK_REFS: usize = 32;
@@ -183,6 +183,103 @@ impl NeighborTreeModel {
     }
 }
 
+/// Cross-surface summary metrics for an SRS `#card` review deck (`FF-234`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SrsDeckSummary {
+    pub due_total: u64,
+    pub shown_count: u32,
+    pub has_more: bool,
+    pub lapsed_count: u32,
+}
+
+/// Escapes untrusted text for safe inline SVG emission (`0 B JS`, zero HTML/XML injection).
+fn escape_svg_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Renders a deterministic `0 B JS` escaped SVG from a `GraphForceLayoutResp` (`FF-235`).
+pub fn render_force_graph_svg(layout: &GraphForceLayoutResp, width: u32, height: u32) -> String {
+    use std::fmt::Write;
+
+    let w = width.clamp(120, 4_096);
+    let h = height.clamp(120, 4_096);
+    let pad = 24u32;
+    let span_w = w.saturating_sub(pad.saturating_mul(2)).max(1);
+    let span_h = h.saturating_sub(pad.saturating_mul(2)).max(1);
+
+    let map_x = |x_bp: u16| -> u32 {
+        let clamped = u32::from(x_bp.min(10_000));
+        pad + (clamped.saturating_mul(span_w)) / 10_000
+    };
+    let map_y = |y_bp: u16| -> u32 {
+        let clamped = u32::from(y_bp.min(10_000));
+        pad + (clamped.saturating_mul(span_h)) / 10_000
+    };
+
+    let mut svg = String::new();
+    let _ = writeln!(
+        svg,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\" role=\"img\" aria-label=\"Sharbh knowledge graph\">"
+    );
+    let _ = writeln!(
+        svg,
+        "<rect width=\"{w}\" height=\"{h}\" fill=\"#0f1117\" />"
+    );
+
+    for edge in &layout.edges {
+        if let (Some(src), Some(dst)) = (
+            layout.nodes.get(usize::from(edge.src_idx)),
+            layout.nodes.get(usize::from(edge.dst_idx)),
+        ) {
+            let x1 = map_x(src.x_bp);
+            let y1 = map_y(src.y_bp);
+            let x2 = map_x(dst.x_bp);
+            let y2 = map_y(dst.y_bp);
+            let _ = writeln!(
+                svg,
+                "<line x1=\"{x1}\" y1=\"{y1}\" x2=\"{x2}\" y2=\"{y2}\" stroke=\"#4b5563\" stroke-width=\"1.2\" />"
+            );
+        }
+    }
+
+    for node in &layout.nodes {
+        let cx = map_x(node.x_bp);
+        let cy = map_y(node.y_bp);
+        let radius = 6u32.saturating_add(node.degree.min(10));
+        let fill = match node.grammar {
+            2 => "#f59e0b",
+            1 => "#38bdf8",
+            _ => "#a78bfa",
+        };
+        let label = escape_svg_text(&node.title);
+        let slug = escape_svg_text(&node.slug);
+        let _ = writeln!(
+            svg,
+            "<g data-slug=\"{slug}\"><circle cx=\"{cx}\" cy=\"{cy}\" r=\"{radius}\" fill=\"{fill}\" /><text x=\"{}\" y=\"{}\" fill=\"#e5e7eb\" font-size=\"11\" font-family=\"ui-sans-serif,system-ui,sans-serif\">{label}</text></g>",
+            cx.saturating_add(radius).saturating_add(4),
+            cy.saturating_add(4),
+        );
+    }
+
+    svg.push_str("</svg>\n");
+    svg
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,5 +348,47 @@ mod tests {
         assert_eq!(stack.refs[0].slug, dup_slug);
         assert!(stack.remove(0).is_some());
         assert_eq!(stack.refs.len(), MAX_BLOCK_STACK_REFS - 1);
+    }
+
+    #[test]
+    fn render_force_graph_svg_escapes_untrusted_labels_and_emits_zero_js() {
+        let layout = GraphForceLayoutResp {
+            graph_rev: 3,
+            iterations_run: 40,
+            truncated: false,
+            nodes: vec![
+                srx_proto::GraphLayoutNode {
+                    slug: "a\" onload=\"alert(1)".to_owned(),
+                    title: "<script>alert('xss')</script> & more".to_owned(),
+                    grammar: 1,
+                    degree: 2,
+                    x_bp: 1_000,
+                    y_bp: 2_000,
+                },
+                srx_proto::GraphLayoutNode {
+                    slug: "b".to_owned(),
+                    title: "Beta".to_owned(),
+                    grammar: 2,
+                    degree: 1,
+                    x_bp: 8_000,
+                    y_bp: 7_500,
+                },
+            ],
+            edges: vec![srx_proto::GraphLayoutEdge {
+                src_idx: 0,
+                dst_idx: 1,
+                kind: "page".to_owned(),
+            }],
+        };
+
+        let svg = render_force_graph_svg(&layout, 640, 480);
+        assert!(svg.starts_with("<svg "));
+        assert!(svg.ends_with("</svg>\n"));
+        assert!(!svg.contains("<script>"));
+        assert!(!svg.contains("onload=\"alert"));
+        assert!(svg.contains("&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt; &amp; more"));
+        assert!(svg.contains("a&quot; onload=&quot;alert(1)"));
+        assert!(svg.contains("<line "));
+        assert!(svg.contains("<circle "));
     }
 }

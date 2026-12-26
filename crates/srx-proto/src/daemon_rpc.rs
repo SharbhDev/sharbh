@@ -1025,6 +1025,119 @@ pub struct GraphDatalogQueryResp {
     pub diagnostic: Option<GraphQueryDiagnostic>,
 }
 
+/// Spaced-repetition review rating (`SM-2`, `FF-234`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SrsRating {
+    Again,
+    Hard,
+    Good,
+    Easy,
+}
+
+/// Single due or reviewed `#card` record stored in `graph_srs_cards` (`0x0819..=0x081A`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SrsCardEntry {
+    pub block_id: i64,
+    pub slug: String,
+    pub rel_path: String,
+    pub ord: u32,
+    pub prompt_redacted: String,
+    pub ease_bp: u16,
+    pub interval_days: u32,
+    pub repetitions: u32,
+    pub lapses: u32,
+    pub due_epoch_s: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_rating: Option<SrsRating>,
+}
+
+/// Request sent to `CMD_SRS_DUE_LIST` (`0x0819`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SrsDueListReq {
+    pub vault_root: String,
+    pub now_epoch_s: i64,
+    pub limit: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// Paginated response returned by `CMD_SRS_DUE_LIST` (`0x0819`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SrsDueListResp {
+    pub graph_rev: u64,
+    pub due_total: u64,
+    pub cards: Vec<SrsCardEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cas_overflow_digest: Option<[u8; 32]>,
+}
+
+/// Request sent to `CMD_SRS_RECORD_REVIEW` (`0x081A`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SrsRecordReviewReq {
+    pub vault_root: String,
+    pub block_id: i64,
+    pub rating: SrsRating,
+    pub now_epoch_s: i64,
+}
+
+/// Response returned by `CMD_SRS_RECORD_REVIEW` (`0x081A`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SrsRecordReviewResp {
+    pub graph_rev: u64,
+    pub card: SrsCardEntry,
+}
+
+/// Request sent to `CMD_GRAPH_FORCE_LAYOUT` (`0x081B`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphForceLayoutReq {
+    pub vault_root: String,
+    pub max_nodes: u32,
+    pub max_edges: u32,
+    pub iterations: u16,
+}
+
+/// One node positioned in normalized integer basis points (`0..=10_000`, `0x081B`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphLayoutNode {
+    pub slug: String,
+    pub title: String,
+    pub grammar: u8,
+    pub degree: u32,
+    pub x_bp: u16,
+    pub y_bp: u16,
+}
+
+/// One directed edge indexing `GraphForceLayoutResp::nodes` (`0x081B`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphLayoutEdge {
+    pub src_idx: u16,
+    pub dst_idx: u16,
+    pub kind: String,
+}
+
+/// Response returned by `CMD_GRAPH_FORCE_LAYOUT` (`0x081B`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphForceLayoutResp {
+    pub graph_rev: u64,
+    pub iterations_run: u16,
+    pub truncated: bool,
+    pub nodes: Vec<GraphLayoutNode>,
+    pub edges: Vec<GraphLayoutEdge>,
+}
+
 /// One node in a 1–2 hop neighbor explorer tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -4803,6 +4916,75 @@ mod collab_live_v1_tests {
         assert_eq!(
             serde_json::from_str::<GraphDatalogQueryResp>(&resp_json).ok(),
             Some(resp)
+        );
+    }
+
+    #[test]
+    fn srs_and_force_layout_dtos_roundtrip_and_deny_unknown_fields() {
+        let card = SrsCardEntry {
+            block_id: 42,
+            slug: String::from("rust"),
+            rel_path: String::from("pages/rust.md"),
+            ord: 1,
+            prompt_redacted: String::from("What is ownership? #card"),
+            ease_bp: 2500,
+            interval_days: 1,
+            repetitions: 1,
+            lapses: 0,
+            due_epoch_s: 1_700_000_000,
+            last_rating: Some(SrsRating::Good),
+        };
+        let due_resp = SrsDueListResp {
+            graph_rev: 5,
+            due_total: 1,
+            cards: alloc::vec![card.clone()],
+            next_cursor: None,
+            has_more: false,
+            cas_overflow_digest: None,
+        };
+        let due_json = serde_json::to_string(&due_resp).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<SrsDueListResp>(&due_json).ok(),
+            Some(due_resp)
+        );
+        assert!(
+            serde_json::from_str::<SrsRecordReviewReq>(
+                r#"{"vault_root":"/v","block_id":1,"rating":"good","now_epoch_s":1,"extra":true}"#
+            )
+            .is_err()
+        );
+
+        let rev_resp = SrsRecordReviewResp { graph_rev: 6, card };
+        let rev_json = serde_json::to_string(&rev_resp).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<SrsRecordReviewResp>(&rev_json).ok(),
+            Some(rev_resp)
+        );
+
+        let layout = GraphForceLayoutResp {
+            graph_rev: 7,
+            iterations_run: 40,
+            truncated: false,
+            nodes: alloc::vec![GraphLayoutNode {
+                slug: String::from("alpha"),
+                title: String::from("Alpha"),
+                grammar: 0,
+                degree: 1,
+                x_bp: 2500,
+                y_bp: 7500,
+            }],
+            edges: alloc::vec::Vec::new(),
+        };
+        let layout_json = serde_json::to_string(&layout).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<GraphForceLayoutResp>(&layout_json).ok(),
+            Some(layout)
+        );
+        assert!(
+            serde_json::from_str::<GraphForceLayoutReq>(
+                r#"{"vault_root":"/v","max_nodes":10,"max_edges":20,"iterations":5,"extra":1}"#
+            )
+            .is_err()
         );
     }
 }

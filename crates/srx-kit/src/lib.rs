@@ -135,6 +135,7 @@ pub use morph::{
 pub use outliner::{
     BlockStackRef, BlockStackState, MAX_BLOCK_STACK_REFS, NeighborTreeEdge, NeighborTreeModel,
     NeighborTreeNode, OutlinerFrameAction, OutlinerFrameRequest, OutlinerFrameResponse,
+    SrsDeckSummary, render_force_graph_svg,
 };
 #[cfg(feature = "editor")]
 #[allow(deprecated)]
