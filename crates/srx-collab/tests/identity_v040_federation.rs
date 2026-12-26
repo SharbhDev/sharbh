@@ -323,6 +323,7 @@ fn xwing_v2_envelope_roundtrip_or_fail_closed_without_archive() {
 
     let seed = [0x77u8; 32];
     if !srx_sandbox_sys::pqc::is_pqc_archive_linked() {
+        eprintln!("skipping live X-Wing v2 envelope test: srx-pqc-sys archive is not linked");
         assert!(derive_recovery_xwing_keypair(&seed).is_err());
         return;
     }

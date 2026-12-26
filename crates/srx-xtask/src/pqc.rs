@@ -800,8 +800,60 @@ fn run_linked_e2e(repo_root: &Path) -> Result<(), String> {
 
     run_pqc_release_attest_smoke(repo_root)?;
 
+    let (id_collab_out, id_collab_err) = run_linked_cargo_test(
+        repo_root,
+        &lib_dir,
+        &target_dir,
+        "srx-collab live X-Wing v2 identity envelope suite",
+        &[
+            "-p",
+            "srx-collab",
+            "--features",
+            "identity-pqc",
+            "--test",
+            "identity_v040_federation",
+            "xwing_v2_envelope_roundtrip_or_fail_closed_without_archive",
+            "--",
+            "--exact",
+            "--nocapture",
+        ],
+    )?;
+    verify_linked_e2e_output(
+        "srx-collab live X-Wing v2 identity envelope suite",
+        &id_collab_out,
+        &id_collab_err,
+        &["xwing_v2_envelope_roundtrip_or_fail_closed_without_archive ... ok"],
+        &["skipping live"],
+    )?;
+
+    let (id_cli_out, id_cli_err) = run_linked_cargo_test(
+        repo_root,
+        &lib_dir,
+        &target_dir,
+        "srx live X-Wing v2 identity CLI suite",
+        &[
+            "-p",
+            "srx",
+            "--features",
+            "identity-pqc",
+            "--test",
+            "identity_cli",
+            "identity_cli_v040_pqc_rotate_and_sync_fail_closed_or_roundtrip",
+            "--",
+            "--exact",
+            "--nocapture",
+        ],
+    )?;
+    verify_linked_e2e_output(
+        "srx live X-Wing v2 identity CLI suite",
+        &id_cli_out,
+        &id_cli_err,
+        &["identity_cli_v040_pqc_rotate_and_sync_fail_closed_or_roundtrip ... ok"],
+        &["skipping live"],
+    )?;
+
     println!(
-        "OK: ADR-0010/ADR-0017 live-linked srx-pqc-sys E2E verified (srx-sandbox-sys FFI seam, srx-collab X-Wing DTN mailbox, srx airgap_cli G17.5 suite, srx-verify hybrid release manifest, srx-sandbox X25519MLKEM768 TLS 1.3, xtask release attest --pqc smoke)."
+        "OK: ADR-0010/ADR-0017 live-linked srx-pqc-sys E2E verified (srx-sandbox-sys FFI seam, srx-collab X-Wing DTN mailbox, srx airgap_cli G17.5 suite, srx-verify hybrid release manifest, srx-sandbox X25519MLKEM768 TLS 1.3, xtask release attest --pqc smoke, srx-collab X-Wing v2 identity, srx identity_cli --pqc)."
     );
     Ok(())
 }

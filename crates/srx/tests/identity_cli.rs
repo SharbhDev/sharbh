@@ -1229,6 +1229,9 @@ fn identity_cli_v040_pqc_rotate_and_sync_fail_closed_or_roundtrip()
         assert_eq!(ok_json["envelope_ver"], serde_json::json!(2));
         assert_eq!(ok_json["pqc_xwing"], serde_json::json!(true));
     } else {
+        eprintln!(
+            "skipping live X-Wing identity CLI sync: archive unlinked or identity-pqc disabled"
+        );
         assert!(
             !pqc_out.status.success(),
             "unlinked or default build must fail closed on --pqc"
