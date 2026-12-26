@@ -3316,6 +3316,24 @@ fn layer_a_morph_slider_renders_zero_js_on_website_and_gh_pages() {
     }
     let web_css = fs::read_to_string(web_out.join("assets/site.css"))
         .unwrap_or_else(|e| panic!("read site.css: {e}"));
+    assert!(web_css.contains("grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr)"));
+    for band in 1..=5 {
+        assert!(
+            web_home.contains(&format!("data-band=\"{band}\"")),
+            "website index.html missing home-band data-band=\"{band}\""
+        );
+    }
+    let main_start = web_home.find("<main").unwrap_or(0);
+    let main_end = web_home[main_start..]
+        .find("</main>")
+        .unwrap_or(web_home.len() - main_start);
+    let main_slice = &web_home[main_start..main_start + main_end];
+    assert_eq!(
+        main_slice.matches("class=\"home-band\"").count()
+            + main_slice.matches("class=\"home-band ").count(),
+        5,
+        "website index.html must contain exactly 5 top-level home-band <section> elements"
+    );
     assert!(web_css.contains("border: 1px dashed var(--srx-border-strong)"));
     assert!(web_css.contains("--srx-r-sm: 2px"));
     assert!(web_css.contains("color-mix(in srgb, var(--srx-panel) 84%, transparent)"));

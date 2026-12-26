@@ -15,10 +15,10 @@
 | :--- | :--- | :--- | :--- |
 | `og_title` | `60` | `Register A` | `Sharbh: Run agents locally. Keep secrets contained.` |
 | `slogan_readme` | `60` | `Register A` | `Run agents locally. Keep secrets contained.` |
-| `og_description` | `155` | `Register B (pending Register A export)` | `Local-first Rust runtime that isolates code agents from secrets. Apache-2.0. v0.0.1.` |
-| `bio_x` | `160` weighted | `Register B (pending Register A export)` | `Local-first Rust runtime that isolates code agents from secrets. Apache-2.0. v0.0.1.` |
-| `bio_linkedin_co` | `120` | `Register B (pending Register A export)` | `Local-first Rust runtime that isolates code agents from secrets. Apache-2.0.` |
-| `bio_linkedin_about` | `250` words | `Register B (pending Register A export)` | `Sharbh is a local-first Rust runtime designed to isolate code agents and keep secrets outside child processes. One daemon coordinates desktop, terminal, mobile, tablet, CLI, web, and TV clients. It targets deny-by-default permissions, hidden test checks, and tamper-evident rollback. All first-party core code uses Apache-2.0. Status (v0.0.1): Specifications, design records, literature catalog, and pure-Rust check tools are public today. Packaged desktop and CLI releases start at v0.1.0.` |
+| `og_description` | `155` | `Register A` | `Local-first Rust runtime that isolates code agents from secrets. Apache-2.0. v0.0.1.` |
+| `bio_x` | `160` weighted | `Register A` | `Local-first Rust runtime that isolates code agents from secrets. Apache-2.0. v0.0.1.` |
+| `bio_linkedin_co` | `120` | `Register A` | `Local-first Rust runtime that isolates code agents from secrets. Apache-2.0.` |
+| `bio_linkedin_about` | `250` words | `Register A` | `Sharbh is a local-first Rust runtime designed to isolate code agents and keep secrets outside child processes. One daemon coordinates desktop, terminal, mobile, tablet, CLI, web, and TV clients. It targets deny-by-default permissions, hidden test checks, and tamper-evident rollback. All first-party core code uses Apache-2.0. Status (v0.0.1): Specifications, design records, literature catalog, and pure-Rust check tools are public today. Packaged desktop and CLI releases start at v0.1.0.` |
 | `bio_github` | `350` | `Register A` | `Local-first Rust runtime designed to isolate code agents and keep secrets outside child processes. Deny-by-default permissions, hidden test checks, and tamper-evident rollback. Apache-2.0. v0.0.1 holds specs and check tools.` |
 
 * **Prerelease space:** `bio_x` plus a `24`-char `t.co` URL measures `117/160` at `v0.1.0-alpha.10`.

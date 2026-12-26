@@ -663,7 +663,10 @@ pub fn verify_site_all(
                         "index.html is missing canonical brand/narrative.yaml headline.".to_owned(),
                     ));
                 }
-                if let Some(hero_start) = index_html.find("<section class=\"apple-hero\">")
+                let hero_start_opt = index_html
+                    .find("<section class=\"home-band\" data-band=\"1\">")
+                    .or_else(|| index_html.find("<section class=\"apple-hero\">"));
+                if let Some(hero_start) = hero_start_opt
                     && let Some(hero_end_rel) = index_html[hero_start..].find("</section>")
                 {
                     let hero = &index_html[hero_start..hero_start + hero_end_rel];

@@ -1521,15 +1521,15 @@ fn render_sharbh_nx_sections(target: SiteTarget, resolver: &UrlResolver) -> Stri
     });
 
     format!(
-        "<section class=\"reveal-card nx-section\">\n\
+        "<div class=\"reveal-card nx-section\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">STANDARDIZED REQUEST LIFECYCLE</div><h2>Trace One Agent Action From Intent to /undo</h2><p class=\"muted\">Shared Trika zero-JavaScript lifecycle stepper across sharbh.dev, prangri.dev, and shulni.dev.</p></div></div>\n\
-{stepper}\n</section>\n\
-<section class=\"reveal-card nx-section\">\n\
+{stepper}\n</div>\n\
+<div class=\"reveal-card nx-section\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">HEAD-TO-HEAD COMPARISON</div><h2>Uncontained Baseline vs. Sharbh Containment</h2><p class=\"muted\">Toggle Split, Baseline, or Sharbh Target to compare memory, policy, and runtime posture.</p></div></div>\n\
-{compare}\n{gauges}\n</section>\n\
-<section class=\"reveal-card nx-section\">\n\
+{compare}\n{gauges}\n</div>\n\
+<div class=\"reveal-card nx-section\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">PLAIN-ENGLISH FAQ</div><h2>Key Containment Questions</h2></div></div>\n\
-{faq}\n{island}\n</section>\n"
+{faq}\n{island}\n</div>\n"
     )
 }
 
@@ -3100,7 +3100,7 @@ fn build_website(
         String::new()
     } else {
         format!(
-            "<section class=\"reveal-card\"><div class=\"grid grid-3\">\n{pillars_html}</div></section>\n"
+            "<div class=\"reveal-card\"><div class=\"grid grid-3\">\n{pillars_html}</div></div>\n"
         )
     };
     let mut trinity_cards_html = String::new();
@@ -3167,7 +3167,8 @@ fn build_website(
     );
 
     let home = format!(
-        "<section class=\"apple-hero\">\n\
+        "<section class=\"home-band\" data-band=\"1\">\n\
+<div class=\"apple-hero\">\n\
 <img class=\"hero-mark\" src=\"{}\" alt=\"\" width=\"64\" height=\"64\">\
 {stage_badge}\
 <h1 class=\"clip-title\"><span class=\"gradient-text\">{}</span></h1>\
@@ -3200,17 +3201,19 @@ fn build_website(
 <div class=\"ade-pane ade-pane-2\">{}</div>\
 <div class=\"ade-pane ade-pane-3\">{}</div>\
 </div></div></div>\n\
-</section>\n\
-<section class=\"telemetry-rail\"><div class=\"rail-grid\">\
+</div>\n\
+<div class=\"telemetry-rail\"><div class=\"rail-grid\">\
 <div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Workspace Crates</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">6</span><span class=\"rail-lbl\">Native Surfaces</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Audited Tools</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Verified Papers</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">{total_docs}</span><span class=\"rail-lbl\">Normative Docs</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">0 B</span><span class=\"rail-lbl\">{telemetry_js_lbl}</span></div>\
-</div></section>\n\
+</div></div>\n\
+</section>\n\
+<section class=\"home-band\" data-band=\"2\">\n\
 {proof_strip_html}\
-<section class=\"stack-stage\">\n\
+<div class=\"stack-stage\">\n\
 <input class=\"plane-radio\" type=\"radio\" name=\"plane\" id=\"plane-1\">\
 <input class=\"plane-radio\" type=\"radio\" name=\"plane\" id=\"plane-2\" checked>\
 <input class=\"plane-radio\" type=\"radio\" name=\"plane\" id=\"plane-3\">\
@@ -3236,7 +3239,8 @@ fn build_website(
 </div></div>\
 </div>\n\
 </section>\n\
-<section class=\"reveal-card\">\n\
+<section class=\"home-band\" data-band=\"3\">\n\
+<div class=\"reveal-card\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">SPECIFIED TARGETS &amp; CLEAN-ROOM AUDIT</div><h2>Measured Facts vs. v0.1.0 CI Exit Budgets</h2></div><a class=\"btn\" href=\"{}\">Read Specs {}</a></div>\
 <div class=\"bento-12 reveal-item\">\
 <div class=\"card span-6\">\
@@ -3296,28 +3300,31 @@ fn build_website(
 <label class=\"topo-pill\" for=\"topo-mob\">Mobile</label>\
 <label class=\"topo-pill\" for=\"topo-tv\">TV</label>\
 </div>{}</div>\n\
-</section>\n\
-<section id=\"live-playground\" class=\"reveal-card\">\n\
+</div>\n\
+<div id=\"live-playground\" class=\"reveal-card\">\n\
 <div class=\"reveal-item\">\
 <div class=\"section-head\"><div><div class=\"eyebrow\">{} 10-SECOND CONCEPT DEMOS</div><h2>Inspect Cedar Policy, Compression, and Atomic /undo</h2><p class=\"muted\">Interactive pure-HTML/CSS walkthroughs — zero JavaScript, zero telemetry, zero external calls.</p></div><div class=\"btn-row\"><a class=\"btn btn-primary\" href=\"{}\">Attack vs. Contain {}</a><a class=\"btn\" href=\"{}\">All Drills {}</a></div></div>\
 {}\
 </div>\n\
-</section>\n\
+</div>\n\
 {nx_sections}\
-<section id=\"parity-hub\" class=\"reveal-card\">\n\
+<div id=\"parity-hub\" class=\"reveal-card\">\n\
 <div class=\"card span-12 reveal-item\">\
 <div class=\"section-head\"><div><div class=\"eyebrow\">PRODUCT &amp; PARITY HUB</div><h2>Full Feature Parity Across CLI, TUI, Desktop, Web, and Mobile</h2><p class=\"muted\">Inspect the 42-provider offline catalog, cross-surface workflows, 14-category settings schema, migration guides, and enterprise security posture.</p></div></div>\
 <div class=\"btn-row\">{}</div></div>\n\
+</div>\n\
 </section>\n\
-<section class=\"reveal-card\">\n\
+<section class=\"home-band\" data-band=\"4\">\n\
+<div class=\"reveal-card\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA &middot; 10% SECONDARY SECTION</div><h2>{}</h2><p class=\"muted\">{}</p></div><a class=\"btn\" href=\"{}\">Brand &amp; Tokens {}</a></div>\n\
 <div class=\"home-brand-showcase reveal-item\">\
 <figure class=\"media-frame\"><a href=\"{brand_href}\"><img src=\"{foundry_url}\" alt=\"Sharbh Hybrid Wave 5 cobra obsidian foundry sculpture\" width=\"1344\" height=\"756\" loading=\"lazy\"></a><figcaption class=\"media-caption\"><span>Foundry Emblem &middot; Hybrid Wave 5 + Cobra</span><a href=\"{brand_href}\">Brand Studio &rarr;</a></figcaption></figure>\
 <figure class=\"media-frame media-frame--lockup\"><a href=\"{lockups_href}\">{trinity_lockup_pair}</a><figcaption class=\"media-caption\"><span>Trika Convergence Lockup &middot; Light / Dark</span><a href=\"{lockups_href}\">Download SVG &rarr;</a></figcaption></figure>\
 </div>\n
 <div class=\"trinity-90-10 reveal-item\">\n{trinity_cards_html}</div>\n\
+</div>\n\
 </section>\n\
-<section id=\"verify-locally\" class=\"reveal-card\">\n
+<section id=\"verify-locally\" class=\"home-band reveal-card\" data-band=\"5\">\n
 <div class=\"card span-12 reveal-item px-fast\">\
 <div class=\"section-head\"><div><div class=\"eyebrow\">VERIFY LOCALLY &amp; CONTRIBUTE</div><h2>Reproduce Checks on Your Own Machine</h2><p class=\"muted\">Clone the repository and run the policy tests and sandbox doctor with zero Node/npm toolchain.</p></div><a class=\"btn btn-primary\" href=\"https://github.com/SharbhDev/sharbh\" rel=\"noopener noreferrer\">GitHub Source {}</a></div>\
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\

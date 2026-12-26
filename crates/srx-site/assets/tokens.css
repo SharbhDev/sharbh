@@ -554,12 +554,13 @@ a:hover { color: var(--srx-link-hover); text-decoration-thickness: 2px; }
   .brand-link .nav-pill-hide { display: none; }
 }
 @media (min-width: 1040px) {
-  .header-inner { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 1rem; }
-  .brand-link { justify-self: start; }
+  .header-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 1rem; }
+  .brand-link { justify-self: start; min-width: 0; }
   .nav-primary { display: flex; justify-self: center; }
-  .nav-actions { justify-self: end; }
+  .nav-actions { justify-self: end; min-width: 0; }
   .mobile-menu-btn { display: none; }
 }
+.home-band + .home-band { margin-top: var(--srx-section-gap); }
 
 /* --- Native HTML Popover Top-Layer (Theme Studio & Quick Jump) --- */
 [popover] {

@@ -615,4 +615,15 @@ mod tests {
         let _ = fs::remove_dir_all(&out);
         let _ = fs::remove_dir_all(&out2);
     }
+
+    #[test]
+    fn register_a_social_kit_assets_exist_and_have_valid_signatures() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let avatar = fs::read(root.join("brand/social/avatar-mark-512.png"))
+            .unwrap_or_else(|e| panic!("missing Register A avatar: {e}"));
+        assert!(avatar.starts_with(&PNG_SIGNATURE));
+        let og = fs::read(root.join("brand/social/og-foundry-1200x630.jpg"))
+            .unwrap_or_else(|e| panic!("missing Register A foundry OG: {e}"));
+        assert!(og.starts_with(b"\xFF\xD8\xFF"));
+    }
 }
