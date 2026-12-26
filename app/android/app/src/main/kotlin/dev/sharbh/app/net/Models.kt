@@ -276,6 +276,7 @@ data class PlanGraphResp(
 ) {
     companion object {
         const val MAX_NODES = 250
+        const val MAX_EDGES = 1_000
         const val MAX_BYTES = 32 * 1024
         private val VALID_ID = Regex("^[A-Za-z0-9_-]+$")
 
@@ -288,7 +289,7 @@ data class PlanGraphResp(
     fun parseDag(): PlanDagGraph {
         val raw = if (mermaid.isNotEmpty()) mermaid else markdown
         val stripped = stripFence(raw)
-        val bounded = if (stripped.length > MAX_BYTES) stripped.substring(0, MAX_BYTES) else stripped
+        val bounded = truncateSafely(stripped, MAX_BYTES)
         val safeLines = mutableListOf<String>()
         for (line in bounded.split('\n')) {
             val trimmed = line.trim()
@@ -345,7 +346,7 @@ data class PlanGraphResp(
                 if (lhs != null && rhs != null) {
                     upsert(lhs.first, lhs.second, lhs.third)
                     upsert(rhs.first, rhs.second, rhs.third)
-                    if (labels.containsKey(lhs.first) && labels.containsKey(rhs.first)) {
+                    if (labels.containsKey(lhs.first) && labels.containsKey(rhs.first) && rawEdges.size < MAX_EDGES) {
                         rawEdges.add(lhs.first to rhs.first)
                     }
                 }
@@ -409,17 +410,35 @@ data class PlanGraphResp(
         return if (end >= 0) after.substring(0, end).trim() else source
     }
 
+    private fun truncateSafely(text: String, maxChars: Int): String {
+        if (text.length <= maxChars) return text
+        var end = maxChars
+        if (end > 0 && Character.isHighSurrogate(text[end - 1])) {
+            end -= 1
+        }
+        return text.substring(0, end)
+    }
+
+    private fun startsWithDirectiveKeyword(lower: String, keyword: String): Boolean =
+        lower.length > keyword.length && lower.startsWith(keyword) && lower[keyword.length].isWhitespace()
+
     private fun isDangerousLine(trimmed: String): Boolean {
         val lower = trimmed.lowercase()
-        return lower.startsWith("click ") ||
-            lower.contains("javascript:") ||
-            lower.contains("href=") ||
-            lower.contains("<script") ||
+        val compact = lower.filterNot { it.isWhitespace() }
+        val withoutArrows = lower.replace("-.->", "").replace("-->", "")
+        return startsWithDirectiveKeyword(lower, "click") ||
+            startsWithDirectiveKeyword(lower, "style") ||
+            startsWithDirectiveKeyword(lower, "classdef") ||
+            startsWithDirectiveKeyword(lower, "linkstyle") ||
+            compact.contains("%%{") ||
+            compact.contains("javascript:") ||
+            compact.contains("vbscript:") ||
+            compact.contains("data:text/html") ||
+            compact.contains("href=") ||
+            compact.contains("onclick=") ||
+            compact.contains("onerror=") ||
             lower.contains("<") ||
-            (lower.contains(">") && !lower.contains("-->") && !lower.contains("-.->")) ||
-            lower.startsWith("style ") ||
-            lower.startsWith("classdef ") ||
-            lower.startsWith("linkstyle ")
+            withoutArrows.contains(">")
     }
 
     private fun parseNodeToken(token: String): Triple<String, String?, String?>? {
@@ -1357,12 +1376,16 @@ data class BrowserRefItem(
 
 data class BrowserSnapshot(
     val elements: List<BrowserRefItem> = emptyList(),
+    val url: String = "",
+    val frameEpoch: Long = 0L,
 ) {
     companion object {
         fun fromJson(json: JSONObject): BrowserSnapshot {
             val arr = json.optJSONArray("elements") ?: org.json.JSONArray()
             return BrowserSnapshot(
                 elements = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(BrowserRefItem::fromJson) },
+                url = json.optString("url", ""),
+                frameEpoch = json.optLong("frame_epoch", 0L),
             )
         }
     }

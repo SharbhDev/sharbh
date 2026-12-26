@@ -34,6 +34,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
@@ -78,7 +79,19 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import dev.sharbh.app.net.AntigravitySettings
 import dev.sharbh.app.net.AskQuestionCard
+import dev.sharbh.app.net.AuthAccountSummaryDto
+import dev.sharbh.app.net.BgTasksSummaryDto
+import dev.sharbh.app.net.ChatSessionDetailResp
+import dev.sharbh.app.net.GatewaySettingsResp
+import dev.sharbh.app.net.HostProfile
+import dev.sharbh.app.net.ScheduleItem
+import dev.sharbh.app.net.SubagentItem
+import dev.sharbh.app.net.ThreadCheckpointRecord
+import dev.sharbh.app.net.ThreadQueueItem
+import dev.sharbh.app.net.ThreadRecord
+import dev.sharbh.app.net.WorktreePrDraftResp
 import dev.sharbh.app.net.BrowserSnapshot
 import dev.sharbh.app.net.ChatSessionRecord
 import dev.sharbh.app.net.CustomizationList
@@ -102,8 +115,13 @@ import dev.sharbh.app.net.DeltaSnapshotResponse
 import dev.sharbh.app.net.FederatedAttestationRecordDto
 import dev.sharbh.app.net.IdeImportResult
 import dev.sharbh.app.net.IdeStateSummary
+import dev.sharbh.app.net.IdentityDeviceDto
 import dev.sharbh.app.net.IdentityProfileSummaryDto
+import dev.sharbh.app.net.IdentityRecoveryExportResponse
+import dev.sharbh.app.net.IdentityStatusResponse
 import dev.sharbh.app.net.IdentityVaultId
+import dev.sharbh.app.net.MeshPeerDto
+import dev.sharbh.app.net.MeshStatusResponse
 import dev.sharbh.app.net.PluginSummary
 import dev.sharbh.app.net.PluginUiSlotSummary
 import dev.sharbh.app.net.PoolStatusDto
@@ -113,10 +131,12 @@ import dev.sharbh.app.net.SwarmEventRecord
 import dev.sharbh.app.net.MediaBlobHandle
 import dev.sharbh.app.net.MediaTempFileManager
 import dev.sharbh.app.net.UsageSummary
+import dev.sharbh.app.net.WorkerHealthDto
 import dev.sharbh.app.net.WorkspaceFileListItemDto
 import dev.sharbh.app.net.WorkspaceFileReadResponse
 import dev.sharbh.app.net.WorktreeDiffResp
 import dev.sharbh.app.net.WorktreeRecord
+import dev.sharbh.app.net.antigravityMobileWorkflows
 import dev.sharbh.app.net.movePinDown
 import dev.sharbh.app.net.movePinUp
 import dev.sharbh.app.ffi.LifecyclePhase
@@ -2109,6 +2129,7 @@ private fun ChatScreen(
     var threadProviderFilter by remember { mutableStateOf("all") }
     var prDraft by remember { mutableStateOf<WorktreePrDraftResp?>(null) }
     var usageSummary by remember { mutableStateOf<UsageSummary?>(null) }
+    var showArchived by remember { mutableStateOf(false) }
 
     fun loadDetail(sid: String) {
         coroutineScope.launch(Dispatchers.IO) {
@@ -2146,7 +2167,6 @@ private fun ChatScreen(
     }
 
     var sessionQuery by remember { mutableStateOf("") }
-    var showArchived by remember { mutableStateOf(false) }
     var renameTitle by remember { mutableStateOf("") }
     var selectedAgentMode by remember { mutableStateOf(settings.defaultAgentMode) }
     var importSnapshotJson by remember { mutableStateOf("") }
@@ -4264,6 +4284,7 @@ private fun AdeScreen(
                     } else {
                         Text("TV kiosk mode is read-only.", style = MaterialTheme.typography.bodySmall)
                     }
+                }
                 }
             }
         }

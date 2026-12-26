@@ -1883,13 +1883,17 @@ class GatewayClient(
 
         fun validateSelfHostedDeltaRelay(relayUrl: String): String {
             val trimmed = relayUrl.trim()
-            require(trimmed.isNotEmpty() && trimmed.length <= 2048) {
-                "relay URL must be 1..=2048 chars"
+            require(trimmed.isNotEmpty() && trimmed.length <= 2048 && !trimmed.contains('\\')) {
+                "relay URL must be 1..=2048 chars without backslashes"
             }
             require(trimmed.none { isInvisibleOrControl(it) || it.isWhitespace() }) {
                 "relay URL contains forbidden characters"
             }
-            val uri = java.net.URI(trimmed)
+            val uri = try {
+                java.net.URI(trimmed)
+            } catch (_: Exception) {
+                throw IllegalArgumentException("Invalid relay URL")
+            }
             val scheme = uri.scheme?.lowercase() ?: throw IllegalArgumentException("Invalid relay URL")
             require(scheme == "https" || scheme == "wss") {
                 "relay URL must use https:// or wss://"
@@ -1902,6 +1906,7 @@ class GatewayClient(
                 "invalid relay authority"
             }
             val hostRaw = uri.host?.lowercase() ?: throw IllegalArgumentException("Invalid relay host")
+            require(!hostRaw.contains("..")) { "Invalid relay host" }
             val host = hostRaw.trim('[', ']').trimEnd('.')
             require(host.isNotEmpty()) { "Invalid relay host" }
             require(FORBIDDEN_DELTA_CLOUD_HOSTS.none { host == it || host.endsWith(".$it") }) {

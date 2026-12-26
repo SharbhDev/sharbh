@@ -36,6 +36,8 @@ import dev.sharbh.app.ui.SharbhApp
 import okhttp3.Call
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 private const val PREFS_NAME = "sharbh_prefs"
@@ -48,9 +50,9 @@ class MainActivity : FragmentActivity() {
     private var bridge: SrxMobileBridge? = null
     private lateinit var client: GatewayClient
     private lateinit var mediaTempStore: MediaTempFileManager
-    private var sseCall: Call? = null
+    private val sseCall = AtomicReference<Call?>(null)
     private val sseStopped = AtomicBoolean(false)
-    private var sseGeneration = 0
+    private val sseGeneration = AtomicInteger(0)
     private var lastSseEventId: String? = null
     private var lifecyclePhase by mutableStateOf(LifecyclePhase.FOREGROUND)
     private var statusBanner by mutableStateOf<String?>(null)
@@ -101,10 +103,10 @@ class MainActivity : FragmentActivity() {
                         .onFailure { statusBanner = it.message ?: "Lifecycle sync failed" }
                     if (phase == LifecyclePhase.SUSPEND_NOW) {
                         sseStopped.set(true)
-                        sseCall?.cancel()
-                        sseCall = null
+                        sseGeneration.incrementAndGet()
+                        sseCall.getAndSet(null)?.cancel()
                         mediaTempStore.wipeAll()
-                    } else if (phase == LifecyclePhase.FOREGROUND && client.token.isNotEmpty() && sseCall == null) {
+                    } else if (phase == LifecyclePhase.FOREGROUND && client.token.isNotEmpty() && sseCall.get() == null) {
                         restartLiveStream()
                     }
                 }
@@ -137,8 +139,7 @@ class MainActivity : FragmentActivity() {
                 onDismissStatusBanner = { statusBanner = null },
                 onDeviceRevoked = {
                     sseStopped.set(true)
-                    sseCall?.cancel()
-                    sseCall = null
+                    sseCall.getAndSet(null)?.cancel()
                     mediaTempStore.wipeAll()
                     client.token = ""
                     prefs.edit().remove(PREF_GATEWAY_TOKEN_ENC).apply()
@@ -266,20 +267,23 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun restartLiveStream() {
-        sseGeneration += 1
-        val myGen = sseGeneration
+        val myGen = sseGeneration.incrementAndGet()
         sseStopped.set(false)
-        sseCall?.cancel()
-        sseCall = null
+        sseCall.getAndSet(null)?.cancel()
         refreshSnapshot()
         if (client.token.isEmpty()) return
         Thread {
             var backoffMs = 1_000L
-            while (!sseStopped.get() && sseGeneration == myGen) {
+            while (!sseStopped.get() && sseGeneration.get() == myGen) {
                 val call = runCatching {
                     client.openSseCall(lastEventId = lastSseEventId, protocolV2 = true)
                 }.getOrNull() ?: break
-                sseCall = call
+                sseCall.getAndSet(call)?.cancel()
+                if (sseStopped.get() || sseGeneration.get() != myGen) {
+                    call.cancel()
+                    sseCall.compareAndSet(call, null)
+                    break
+                }
                 val sseResult = runCatching {
                     client.readSseV2(call) { block ->
                         backoffMs = 1_000L
@@ -315,6 +319,7 @@ class MainActivity : FragmentActivity() {
                         }
                         val snap = block.snapshot
                         mainHandler.post {
+                            if (sseStopped.get() || sseGeneration.get() != myGen) return@post
                             if (snap != null) {
                                 worktrees = snap.worktrees
                                 runs = snap.runs
@@ -334,7 +339,8 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 }
-                if (sseStopped.get() || sseGeneration != myGen) break
+                sseCall.compareAndSet(call, null)
+                if (sseStopped.get() || sseGeneration.get() != myGen) break
                 val err = sseResult.exceptionOrNull()
                 if (err != null) {
                     val revoked = err.message?.contains("401") == true ||
@@ -349,8 +355,10 @@ class MainActivity : FragmentActivity() {
                         break
                     }
                     mainHandler.post {
-                        daemonConnected = false
-                        statusBanner = err.message ?: "SSE disconnected"
+                        if (!sseStopped.get() && sseGeneration.get() == myGen) {
+                            daemonConnected = false
+                            statusBanner = err.message ?: "SSE disconnected"
+                        }
                     }
                 }
                 if (runCatching { Thread.sleep(backoffMs) }.isFailure) break
@@ -364,13 +372,13 @@ class MainActivity : FragmentActivity() {
 
     override fun onDestroy() {
         sseStopped.set(true)
-        sseCall?.cancel()
-        sseCall = null
+        sseGeneration.incrementAndGet()
+        sseCall.getAndSet(null)?.cancel()
         if (::mediaTempStore.isInitialized) {
             mediaTempStore.wipeAll()
         }
-        client.close()
-        bridge?.close()
+        runCatching { client.close() }
+        runCatching { bridge?.close() }
         bridge = null
         super.onDestroy()
     }

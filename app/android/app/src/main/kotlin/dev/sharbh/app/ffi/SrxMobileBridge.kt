@@ -189,38 +189,51 @@ class SrxMobileBridge private constructor(
 
         fun abiVersion(): Int = nativeAbiVersion()
 
-        fun open(): SrxMobileBridge = SrxMobileBridge(nativeCreate())
+        fun open(): SrxMobileBridge {
+            val created = nativeCreate()
+            check(created != 0L) { "srx_mobile_create failed" }
+            return SrxMobileBridge(created)
+        }
     }
+
+    private val lock = Any()
 
     val isOpen: Boolean
-        get() = handle != 0L
+        get() = synchronized(lock) { handle != 0L }
 
-    fun sendFrame(payload: ByteArray): ByteArray {
+    fun sendFrame(payload: ByteArray): ByteArray = synchronized(lock) {
         check(handle != 0L) { "srx_mobile handle is closed" }
-        return nativeSendFrame(handle, payload)
-            ?: error(lastError() ?: "srx_mobile_send_frame failed")
+        nativeSendFrame(handle, payload)
+            ?: error(lastErrorLocked() ?: "srx_mobile_send_frame failed")
     }
 
-    fun pollEvent(): ByteArray? {
+    fun pollEvent(): ByteArray? = synchronized(lock) {
         check(handle != 0L) { "srx_mobile handle is closed" }
-        return nativePollEvent(handle)
+        nativePollEvent(handle)
     }
 
-    fun setLifecycle(phase: LifecyclePhase) {
+    fun setLifecycle(phase: LifecyclePhase) = synchronized(lock) {
         check(handle != 0L) { "srx_mobile handle is closed" }
         val rc = nativeLifecycle(handle, phase.raw)
-        check(rc == 0) { lastError() ?: "srx_mobile_lifecycle failed ($rc)" }
+        check(rc == 0) { lastErrorLocked() ?: "srx_mobile_lifecycle failed ($rc)" }
     }
 
-    fun lastError(): String? {
+    fun lastError(): String? = synchronized(lock) {
+        lastErrorLocked()
+    }
+
+    private fun lastErrorLocked(): String? {
         if (handle == 0L) return null
         val raw = nativeLastError(handle) ?: return null
         return String(raw, StandardCharsets.UTF_8)
     }
 
     override fun close() {
-        val current = handle
-        handle = 0L
+        val current = synchronized(lock) {
+            val h = handle
+            handle = 0L
+            h
+        }
         if (current != 0L) {
             nativeDestroy(current)
         }
