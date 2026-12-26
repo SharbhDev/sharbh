@@ -4079,3 +4079,49 @@ fn bg_ipc_dispatcher_runs_off_registered_main_thread_with_zero_main_thread_ipc_c
     assert_eq!(view.status_message, format!("bg-ok:{worker_tid:?}"));
     assert_eq!(crate::daemon::main_thread_ipc_calls_total(), before_calls);
 }
+
+#[test]
+fn eval_overlay_chrome_uses_active_palette_for_community_themes() {
+    use srx_icons::community::{CommunityThemeId, ThemeRef};
+
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    for (community, cvd_safe) in [
+        (CommunityThemeId::TokyoNight, false),
+        (CommunityThemeId::CatppuccinMocha, false),
+        (CommunityThemeId::Nord, true),
+    ] {
+        view.shell
+            .set_theme_ref(ThemeRef::Community(community), cvd_safe);
+        let expected = *view.shell.active_palette().chrome();
+        let builtin_fallback = *view.shell.active_theme().chrome();
+        let actual = view.eval_overlay_chrome();
+        assert_eq!(
+            actual, expected,
+            "Eval overlay must read active_palette chrome for {community:?}"
+        );
+        assert_ne!(
+            actual, builtin_fallback,
+            "Eval overlay must not fall back to active_theme for {community:?}"
+        );
+    }
+
+    view.shell.set_theme(ThemeId::PatraLight, true);
+    assert_eq!(
+        view.eval_overlay_chrome(),
+        *view.shell.active_palette().chrome()
+    );
+
+    // Toggling CVD-safe preserves active community theme selection and terminal ANSI palette.
+    view.shell
+        .set_theme_ref(ThemeRef::Community(CommunityThemeId::TokyoNight), false);
+    assert!(view.toggle_cvd_safe());
+    assert_eq!(
+        view.shell.theme_ref(),
+        ThemeRef::Community(CommunityThemeId::TokyoNight)
+    );
+    assert_ne!(
+        view.shell.active_palette().ansi().terminal_bg,
+        view.shell.active_theme().ansi().terminal_bg,
+        "terminal palette must differ from builtin fallback for TokyoNight"
+    );
+}

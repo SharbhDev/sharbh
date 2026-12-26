@@ -1965,7 +1965,7 @@ impl SharbhDesktopView {
     /// Toggles the CVD-safe semantic palette variant for the active theme.
     pub fn toggle_cvd_safe(&mut self) -> bool {
         let next_cvd = !self.shell.is_cvd_safe();
-        self.shell.set_theme(self.shell.theme_id(), next_cvd);
+        self.shell.set_theme_ref(self.shell.theme_ref(), next_cvd);
         self.status_message = if next_cvd {
             "Palette: CVD-safe enabled.".to_owned()
         } else {
@@ -11987,8 +11987,14 @@ impl SharbhDesktopView {
         self.plan_direction_lr
     }
 
+    /// Returns the active chrome tokens for the Eval gate overlay.
+    #[must_use]
+    pub fn eval_overlay_chrome(&self) -> srx_icons::theme::ChromeTokens {
+        *self.shell.active_palette().chrome()
+    }
+
     fn render_eval_overlay(&self, _cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let chrome = self.shell.active_theme().chrome();
+        let chrome = self.eval_overlay_chrome();
         let can_promote = self.eval_gate.can_promote();
         let verdict = if can_promote {
             "PROMOTE READY"
@@ -13591,6 +13597,7 @@ impl Render for SharbhDesktopView {
         let sash_line = crate::gpui::tokens::chrome_border_ref(theme_id, chrome);
         let center = match self.active_stage_overlay {
             None if self.outliner.active => div()
+                .debug_selector(|| "workbench-center-stage".to_owned())
                 .flex()
                 .flex_col()
                 .min_w_0()
@@ -13599,6 +13606,7 @@ impl Render for SharbhDesktopView {
                 .child(crate::gpui::outliner::render_outliner_stage(self, cx))
                 .into_any_element(),
             None if self.shell.layout.mode == WorkspaceMode::ThreadFirst => div()
+                .debug_selector(|| "workbench-center-stage".to_owned())
                 .flex()
                 .flex_col()
                 .min_w_0()
@@ -13628,7 +13636,14 @@ impl Render for SharbhDesktopView {
                 )
                 .absolute()
                 .inset_0();
-                let mut stage = div().relative().flex().min_w_0().min_h_0().flex_1().p_2();
+                let mut stage = div()
+                    .debug_selector(|| "workbench-center-stage".to_owned())
+                    .relative()
+                    .flex()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex_1()
+                    .p_2();
                 stage = if stacked {
                     stage.flex_col()
                 } else {
@@ -13723,6 +13738,7 @@ impl Render for SharbhDesktopView {
                     _ => None,
                 };
                 div()
+                    .debug_selector(|| "workbench-center-stage".to_owned())
                     .flex()
                     .flex_col()
                     .min_w_0()

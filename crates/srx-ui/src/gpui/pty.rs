@@ -39,6 +39,7 @@ pub struct TerminalCacheKey {
     pub session_id: String,
     pub font_profile_epoch: u64,
     pub theme_id: ThemeId,
+    pub theme_ref: srx_icons::community::ThemeRef,
     pub theme_slug: &'static str,
     pub cvd_safe: bool,
     pub is_focused: bool,
@@ -463,8 +464,8 @@ impl Element for TerminalGridElement {
             }
         };
         if !cache_hit && let Some(raw_rows) = self.pending_rows.take() {
-            let spec = srx_icons::theme::spec_for(self.key.theme_id, self.key.cvd_safe);
-            let ansi = spec.ansi();
+            let palette = srx_icons::community::palette_for(self.key.theme_ref, self.key.cvd_safe);
+            let ansi = palette.ansi();
             let mut cached_rows = Vec::with_capacity(raw_rows.len());
             for (row_idx, row) in raw_rows.iter().enumerate() {
                 if row.spans.is_empty() {
@@ -510,8 +511,8 @@ impl Element for TerminalGridElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let spec = srx_icons::theme::spec_for(self.key.theme_id, self.key.cvd_safe);
-        let ansi = spec.ansi();
+        let palette = srx_icons::community::palette_for(self.key.theme_ref, self.key.cvd_safe);
+        let ansi = palette.ansi();
         window.paint_quad(fill(bounds, rgba8(ansi.terminal_bg)));
 
         let origin_x = bounds.origin.x + px(self.pad_x);
@@ -757,6 +758,7 @@ pub fn render_terminal_pane(
                 session_id: sid.clone(),
                 font_profile_epoch,
                 theme_id: view.shell.theme_id(),
+                theme_ref: view.shell.theme_ref(),
                 theme_slug: view.shell.theme_ref().slug(),
                 cvd_safe,
                 is_focused,
@@ -1349,6 +1351,7 @@ mod tests {
             session_id: "s1".to_owned(),
             font_profile_epoch: 0,
             theme_id: ThemeId::SharbhDark,
+            theme_ref: srx_icons::community::ThemeRef::Builtin(ThemeId::SharbhDark),
             theme_slug: "sharbh-dark",
             cvd_safe: false,
             is_focused: true,
@@ -1381,6 +1384,9 @@ mod tests {
             session_id: "s1".to_owned(),
             font_profile_epoch: 0,
             theme_id: ThemeId::SharbhDark,
+            theme_ref: srx_icons::community::ThemeRef::Community(
+                srx_icons::community::CommunityThemeId::CatppuccinMocha,
+            ),
             theme_slug: "catppuccin-mocha",
             cvd_safe: false,
             is_focused: true,
@@ -1390,6 +1396,9 @@ mod tests {
             generation: 1,
         };
         let key_nord = TerminalCacheKey {
+            theme_ref: srx_icons::community::ThemeRef::Community(
+                srx_icons::community::CommunityThemeId::Nord,
+            ),
             theme_slug: "nord",
             ..key_catppuccin.clone()
         };

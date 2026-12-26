@@ -73,6 +73,7 @@ pub fn render_titlebar(
     };
 
     div()
+        .debug_selector(|| "workbench-titlebar".to_owned())
         .flex()
         .flex_row()
         .items_center()
@@ -797,6 +798,7 @@ pub fn render_status_bar(
         .unwrap_or_else(|| "no shell".to_owned());
 
     div()
+        .debug_selector(|| "workbench-statusbar".to_owned())
         .flex()
         .flex_row()
         .items_center()
