@@ -55,6 +55,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Fused QKV/GateUp projections, F16 QK RoPE on Metal, and batched command buffers in srx-llm.",
         local_cmd: "cargo test -p srx-llm --test gqa_parity",
     },
+    Act1ProofAnchor {
+        title: "Live X-Wing v2 Identity E2E",
+        commit_ref: "8c611657",
+        anchor_rel: "crates/srx-collab/tests/identity_v040_federation.rs",
+        boundary: "Live X-Wing v2 hybrid PQC identity federation suites and identity-pqc CI checks.",
+        local_cmd: "cargo xtask pqc linked-e2e",
+    },
+    Act1ProofAnchor {
+        title: "Operator Web Identity Controls",
+        commit_ref: "1c6eb000",
+        anchor_rel: "crates/srx-web/src/server.rs",
+        boundary: "Operator-only identity device, TV link, and federation APIs with zero-JS controls and kiosk/airgap guards.",
+        local_cmd: "cargo test -p srx-web",
+    },
+    Act1ProofAnchor {
+        title: "Batched Quantized KV & O(1) Decoder",
+        commit_ref: "d2512c7d",
+        anchor_rel: "crates/srx-llm/src/kv.rs",
+        boundary: "Batched K+V quantized KV cache ops, O(1) incremental decoder, and 3 AM rotation telemetry.",
+        local_cmd: "cargo test -p srx-llm",
+    },
+    Act1ProofAnchor {
+        title: "Split Media/Browser WebView IPC",
+        commit_ref: "3972d88c",
+        anchor_rel: "crates/srx-webview/src/ipc.rs",
+        boundary: "Split --mode media/browser webview roles with 0x01/0x02 tagged binary IPC framing.",
+        local_cmd: "cargo test -p srx-webview",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -108,6 +136,10 @@ mod tests {
             "Code Mode",
             "/collab",
             "RoPE",
+            "X-Wing v2",
+            "srx-web",
+            "O(1) incremental decoder",
+            "srx-webview",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }

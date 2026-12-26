@@ -6235,6 +6235,10 @@ fn benchmarks_cagebench_v003_and_receipt_panel() {
         "IdentityDetailView",
         "/collab",
         "RoPE",
+        "X-Wing v2",
+        "srx-web",
+        "O(1) incremental decoder",
+        "srx-webview",
         "cagebench_signers",
     ] {
         assert!(
