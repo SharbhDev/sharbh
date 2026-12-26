@@ -2377,13 +2377,36 @@ pub fn dispatch_submitted_line(
             }
         }
         "/wt-create" | "/wt-card" | "/wt-remove" | "/pty-spawn" | "/pty-write" | "/pty-read"
-        | "/pty-kill" | "/approve" | "/deny" | "/gates" | "/gate-resolve" => {
+        | "/pty-kill" | "/approve" | "/deny" | "/gates" | "/gate-resolve" | "/orca" | "/inbox"
+        | "/inbox-send" | "/worker-start" => {
             if let Some(b) = bridge {
                 if let Err(e) = b.dispatch_control_slash(app, trimmed) {
                     app.push_chat_line(&format!("[srxd] {e}"));
                 }
             } else {
                 app.push_chat_line("[srxd] Standalone mode (no --state-dir configured).");
+            }
+        }
+        "/skills" => {
+            let topic = rest.trim();
+            if topic.is_empty() {
+                let names: Vec<&str> = crate::daemon::TUI_BUILTIN_SKILL_TOPICS
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .collect();
+                app.push_chat_line(&format!(
+                    "[skills] topics: {} (usage: /skills <topic>)",
+                    names.join(", ")
+                ));
+            } else {
+                let ws_root = std::env::current_dir().ok();
+                match crate::daemon::resolve_tui_skill_topic(topic, ws_root.as_deref()) {
+                    Ok((src, body)) => {
+                        let clean = app.scrub_text(&format!("[skills:{src}] {topic}: {body}"));
+                        app.push_chat_line(&clean);
+                    }
+                    Err(err) => app.push_chat_line(&format!("[skills] {err}")),
+                }
             }
         }
         "/plan-create" | "/plan-status" | "/plan-dep" => {

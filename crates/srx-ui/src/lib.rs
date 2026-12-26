@@ -38,10 +38,11 @@ pub use backend::{
 pub use daemon::{
     DaemonSnapshot, DaemonWorker, DaemonWorkerMetrics, DesktopDaemonClient, DesktopLiveAction,
     DesktopLiveResult, DesktopLiveState, IpcLane, MAX_IPC_LANE0_DEPTH, MAX_IPC_LANE1_DEPTH,
-    MAX_IPC_LANE2_DEPTH, NON_REVERSIBLE_DWELL_MS, UiDaemonBridge, UiPressureSubscriber,
-    WorkerRequestMeta, WorkerResponseEnvelope, WorkerWakeupFn, check_approval_dwell,
-    desktop_plugin_approval_plan, format_approval_binding, is_non_reversible_approval,
-    main_thread_ipc_calls_total, register_ui_main_thread, set_strict_main_thread_ipc_guard,
+    MAX_IPC_LANE2_DEPTH, NON_REVERSIBLE_DWELL_MS, OrcaImportPreview, UiDaemonBridge,
+    UiPressureSubscriber, WorkerRequestMeta, WorkerResponseEnvelope, WorkerWakeupFn,
+    check_approval_dwell, desktop_plugin_approval_plan, format_approval_binding,
+    is_non_reversible_approval, main_thread_ipc_calls_total, preview_orca_yaml_import,
+    register_ui_main_thread, set_strict_main_thread_ipc_guard,
 };
 pub use fonts::{
     DesktopFontProfile, FontFallbackReason, MAX_SIDECAR_FONT_BYTES, ResolvedFontProfile,

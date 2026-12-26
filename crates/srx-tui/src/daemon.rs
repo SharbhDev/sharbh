@@ -3,32 +3,34 @@
 use crate::app::TuiApp;
 use srx_kit::{SlashDispatchEnvelope, SwarmSlashCommand};
 use srx_proto::{
-    ActionRisk, ApprovalDecideReq, GateRecord, GateResolveReq, GateResolveResp, GateStatus,
-    GraphBacklinksReq, GraphBacklinksResp, GraphNeighborsReq, GraphNeighborsResp, GraphPageListReq,
-    GraphPageListResp, GraphQueryReq, GraphQueryResp, GraphReindexPathReq, GraphReindexPathResp,
-    GraphResolveRefReq, GraphResolveRefResp, GraphStatusReq, GraphStatusResp, IndexStatusResp,
-    LiveSessionInfo, LoopConfigDto, LoopStartRequest, LoopStartResponse, MapRpcRequest,
-    MapRpcResponse, McpCallReq, McpCallResp, McpGrantDto, McpGrantReq, McpGrantsListReq,
-    McpGrantsListResp, McpProbeResp, McpRevokeReq, McpRevokeResp, McpStatusResp,
-    OutlinerPatchFileReq, OutlinerPatchFileResp, PendingApprovalRecord, PlanListResponse,
-    PlanMutationOp, PlanMutationResponse, PlanProposalApplyRequest, PlanProposalApplyResponse,
-    PlanProposalBatch, PlanProposeRequest, PlanProposeResponse, RelayProbeResp, RelayStatusResp,
-    RunCreateReq, RunRecord, RunUpdateReq, SessionKillReq, SessionReadReq, SessionReadResp,
-    SessionSpawnReq, SessionWriteReq, SwarmEventSubscribeRequest, SwarmPushEvent,
-    VerifySelfTestResp, VerifyStatusResp, WorkDispatchRequest, WorkDispatchResponse,
-    WorktreeCardState, WorktreeCardUpdateReq, WorktreeCreateReq, WorktreeDiffReq, WorktreeDiffResp,
-    WorktreeRecord, WorktreeRemoveReq,
+    ActionRisk, ApprovalDecideReq, DispatchRecord, GateRecord, GateResolveReq, GateResolveResp,
+    GateStatus, GraphBacklinksReq, GraphBacklinksResp, GraphNeighborsReq, GraphNeighborsResp,
+    GraphPageListReq, GraphPageListResp, GraphQueryReq, GraphQueryResp, GraphReindexPathReq,
+    GraphReindexPathResp, GraphResolveRefReq, GraphResolveRefResp, GraphStatusReq, GraphStatusResp,
+    IndexStatusResp, LiveSessionInfo, LoopConfigDto, LoopStartRequest, LoopStartResponse,
+    MailboxCheckReq, MailboxMessage, MailboxSendReq, MapRpcRequest, MapRpcResponse, McpCallReq,
+    McpCallResp, McpGrantDto, McpGrantReq, McpGrantsListReq, McpGrantsListResp, McpProbeResp,
+    McpRevokeReq, McpRevokeResp, McpStatusResp, OutlinerPatchFileReq, OutlinerPatchFileResp,
+    PendingApprovalRecord, PlanListResponse, PlanMutationOp, PlanMutationResponse,
+    PlanProposalApplyRequest, PlanProposalApplyResponse, PlanProposalBatch, PlanProposeRequest,
+    PlanProposeResponse, RelayProbeResp, RelayStatusResp, RunCreateReq, RunRecord, RunUpdateReq,
+    SessionKillReq, SessionReadReq, SessionReadResp, SessionSpawnReq, SessionWriteReq,
+    SwarmEventSubscribeRequest, SwarmPushEvent, TaskListReq, TaskRecord, VerifySelfTestResp,
+    VerifyStatusResp, WorkDispatchRequest, WorkDispatchResponse, WorkerStartReq, WorktreeCardState,
+    WorktreeCardUpdateReq, WorktreeCreateReq, WorktreeDiffReq, WorktreeDiffResp, WorktreeRecord,
+    WorktreeRemoveReq,
 };
 #[cfg(unix)]
 use srx_proto::{
     CMD_APPROVAL_DECIDE, CMD_APPROVAL_LIST, CMD_GATE_LIST, CMD_GATE_RESOLVE, CMD_GRAPH_BACKLINKS,
     CMD_GRAPH_NEIGHBORS, CMD_GRAPH_PAGE_LIST, CMD_GRAPH_QUERY, CMD_GRAPH_REINDEX_PATH,
     CMD_GRAPH_RESOLVE_REF, CMD_GRAPH_STATUS, CMD_ID_DEVICE_LIST, CMD_ID_FEDERATION_LIST,
-    CMD_ID_PROFILE_LIST, CMD_ID_STATUS, CMD_INDEX_STATUS, CMD_MCP_CALL, CMD_MCP_GRANT,
-    CMD_MCP_GRANTS_LIST, CMD_MCP_PROBE, CMD_MCP_REVOKE, CMD_MCP_STATUS, CMD_OUTLINER_PATCH_FILE,
-    CMD_PING, CMD_PLAN_GRAPH, CMD_RELAY_PROBE, CMD_RELAY_STATUS, CMD_RUN_CREATE, CMD_RUN_LIST,
-    CMD_RUN_UPDATE, CMD_SESSION_KILL, CMD_SESSION_LIST, CMD_SESSION_READ, CMD_SESSION_SPAWN,
-    CMD_SESSION_WRITE, CMD_VERIFY_SELF_TEST, CMD_VERIFY_STATUS, CMD_WORKTREE_CREATE,
+    CMD_ID_PROFILE_LIST, CMD_ID_STATUS, CMD_INDEX_STATUS, CMD_MAILBOX_CHECK, CMD_MAILBOX_SEND,
+    CMD_MCP_CALL, CMD_MCP_GRANT, CMD_MCP_GRANTS_LIST, CMD_MCP_PROBE, CMD_MCP_REVOKE,
+    CMD_MCP_STATUS, CMD_OUTLINER_PATCH_FILE, CMD_PING, CMD_PLAN_GRAPH, CMD_RELAY_PROBE,
+    CMD_RELAY_STATUS, CMD_RUN_CREATE, CMD_RUN_LIST, CMD_RUN_UPDATE, CMD_SESSION_KILL,
+    CMD_SESSION_LIST, CMD_SESSION_READ, CMD_SESSION_SPAWN, CMD_SESSION_WRITE, CMD_TASK_LIST,
+    CMD_VERIFY_SELF_TEST, CMD_VERIFY_STATUS, CMD_WORKER_START, CMD_WORKTREE_CREATE,
     CMD_WORKTREE_DIFF, CMD_WORKTREE_LIST, CMD_WORKTREE_REMOVE, CMD_WORKTREE_UPDATE_CARD,
     GateListReq, LocalRpcClient, McpProbeReq, SocketPlane, rpc_kind,
 };
@@ -1601,6 +1603,77 @@ impl DaemonBridge {
 
     #[cfg(not(unix))]
     pub fn resolve_gate(&self, _req: &GateResolveReq) -> Result<GateResolveResp, String> {
+        Err("live UDS TUI client requires Unix".to_owned())
+    }
+
+    /// Sends `CMD_RUN_LIST` to `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn list_runs(&self) -> Result<Vec<RunRecord>, String> {
+        self.call_json_empty(CMD_RUN_LIST)
+    }
+
+    #[cfg(not(unix))]
+    pub fn list_runs(&self) -> Result<Vec<RunRecord>, String> {
+        Err("live UDS TUI client requires Unix".to_owned())
+    }
+
+    /// Sends `CMD_WORKTREE_LIST` to `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn list_worktrees(&self) -> Result<Vec<WorktreeRecord>, String> {
+        self.call_json_empty(CMD_WORKTREE_LIST)
+    }
+
+    #[cfg(not(unix))]
+    pub fn list_worktrees(&self) -> Result<Vec<WorktreeRecord>, String> {
+        Err("live UDS TUI client requires Unix".to_owned())
+    }
+
+    /// Sends `CMD_TASK_LIST` to `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn list_tasks(&self, run_id: &str) -> Result<Vec<TaskRecord>, String> {
+        self.call_json(
+            CMD_TASK_LIST,
+            &TaskListReq {
+                run_id: run_id.to_owned(),
+            },
+        )
+    }
+
+    #[cfg(not(unix))]
+    pub fn list_tasks(&self, _run_id: &str) -> Result<Vec<TaskRecord>, String> {
+        Err("live UDS TUI client requires Unix".to_owned())
+    }
+
+    /// Sends `CMD_WORKER_START` to `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn start_worker(&self, req: &WorkerStartReq) -> Result<DispatchRecord, String> {
+        self.call_json(CMD_WORKER_START, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn start_worker(&self, _req: &WorkerStartReq) -> Result<DispatchRecord, String> {
+        Err("live UDS TUI client requires Unix".to_owned())
+    }
+
+    /// Sends `CMD_MAILBOX_SEND` to `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn send_mailbox(&self, req: &MailboxSendReq) -> Result<MailboxMessage, String> {
+        self.call_json(CMD_MAILBOX_SEND, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn send_mailbox(&self, _req: &MailboxSendReq) -> Result<MailboxMessage, String> {
+        Err("live UDS TUI client requires Unix".to_owned())
+    }
+
+    /// Sends `CMD_MAILBOX_CHECK` to `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn check_mailbox(&self, req: &MailboxCheckReq) -> Result<Vec<MailboxMessage>, String> {
+        self.call_json(CMD_MAILBOX_CHECK, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn check_mailbox(&self, _req: &MailboxCheckReq) -> Result<Vec<MailboxMessage>, String> {
         Err("live UDS TUI client requires Unix".to_owned())
     }
 
@@ -3201,8 +3274,98 @@ impl DaemonBridge {
                 app.push_chat_line(&summary);
                 Ok(summary)
             }
+            "/orca" => {
+                let runs = self.list_runs()?;
+                let worktrees = self.list_worktrees()?;
+                let task_count = if let Some(first_run) = runs.first() {
+                    self.list_tasks(&first_run.id)
+                        .map(|t| t.len())
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                let summary = app.scrub_text(&format!(
+                    "[srxd] orca runs={} worktrees={} tasks_first_run={} (selectors: @all @idle @worktree:<id>)",
+                    runs.len(),
+                    worktrees.len(),
+                    task_count
+                ));
+                app.push_chat_line(&summary);
+                Ok(summary)
+            }
+            "/inbox" => {
+                let mut it = rest.split_whitespace();
+                let run_id = it
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "usage: /inbox <run_id> <recipient>".to_owned())?;
+                let recipient = it
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "usage: /inbox <run_id> <recipient>".to_owned())?;
+                let msgs = self.check_mailbox(&MailboxCheckReq {
+                    run_id: run_id.to_owned(),
+                    recipient: recipient.to_owned(),
+                    mark_read: false,
+                })?;
+                let preview = msgs
+                    .iter()
+                    .take(5)
+                    .map(|m| format!("{}: {}", m.sender, m.body))
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                let body = if preview.is_empty() {
+                    "empty".to_owned()
+                } else {
+                    preview
+                };
+                let summary = app.scrub_text(&format!(
+                    "[srxd] inbox run={run_id} to={recipient} count={}: {body}",
+                    msgs.len()
+                ));
+                app.push_chat_line(&summary);
+                Ok(summary)
+            }
+            "/inbox-send" => {
+                let mut it = rest.splitn(3, char::is_whitespace);
+                let run_id = it.next().filter(|s| !s.is_empty()).ok_or_else(|| {
+                    "usage: /inbox-send <run_id> <recipient> <message>".to_owned()
+                })?;
+                let recipient = it.next().filter(|s| !s.is_empty()).ok_or_else(|| {
+                    "usage: /inbox-send <run_id> <recipient> <message>".to_owned()
+                })?;
+                let message = it
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "usage: /inbox-send <run_id> <recipient> <message>".to_owned()
+                    })?;
+                let msg = self.send_mailbox(&MailboxSendReq {
+                    run_id: run_id.to_owned(),
+                    sender: "tui-operator".to_owned(),
+                    recipient: recipient.to_owned(),
+                    body: message.to_owned(),
+                })?;
+                let summary = app.scrub_text(&format!(
+                    "[srxd] inbox sent id={} run={run_id} to={recipient}",
+                    msg.id
+                ));
+                app.push_chat_line(&summary);
+                Ok(summary)
+            }
+            "/worker-start" => {
+                let req = parse_worker_start_slash_args(rest)?;
+                let disp = self.start_worker(&req)?;
+                let summary = app.scrub_text(&format!(
+                    "[srxd] worker started dispatch={} task={} agent={} status={}",
+                    disp.dispatch_id, disp.task_id, disp.agent, disp.status
+                ));
+                app.push_chat_line(&summary);
+                Ok(summary)
+            }
             _ => Err(
-                "usage: /wt-create, /wt-card, /wt-remove, /pty-spawn, /pty-write, /pty-read, /pty-kill, /approve, /deny, /gates, or /gate-resolve"
+                "usage: /wt-create, /wt-card, /wt-remove, /pty-spawn, /pty-write, /pty-read, /pty-kill, /approve, /deny, /gates, /gate-resolve, /orca, /inbox, /inbox-send, or /worker-start"
                     .to_owned(),
             ),
         }
@@ -3630,9 +3793,199 @@ pub fn format_pending_approval_summary(
     }
 }
 
+const MAX_TUI_SKILL_BYTES: u64 = 64 * 1024;
+/// Built-in Orca parity skill topics served directly from the binary.
+pub const TUI_BUILTIN_SKILL_TOPICS: &[(&str, &str)] = &[
+    (
+        "orchestration",
+        "Use `srx worker start <run> <task> <agent> [--on <server>] [--inject <prompt>]` and `srx inbox ask` with `@all`, `@idle`, or `@worktree:<id>`.",
+    ),
+    (
+        "worktrees",
+        "Create isolated copy-on-write Git worktrees with `srx worktree create <slug> --cow` (falls back cleanly when `.gitmodules` exists).",
+    ),
+    (
+        "terminals",
+        "Run multi-PTY decks backed by `alacritty_terminal` with `OSC 7501` status and session fork support.",
+    ),
+    (
+        "gates",
+        "Create and resolve decision gates via `/gates <run_id>` and `/gate-resolve <gate_id> <decision>`.",
+    ),
+    (
+        "pairing",
+        "Pair companion devices with single-use tickets (`srx connect --qr`, `srx pair approve <device_id>`); TV kiosk stays read-only.",
+    ),
+    (
+        "security",
+        "Default to `AirgapLocal` egress, fail-closed Cedar policy, OS confinement, and OS keyring pointers (`keychain://`).",
+    ),
+    (
+        "import-orca",
+        "Import `orca.yaml` passively with `srx import orca <path>` (dry-run default, `--write` for `0600` output, `auto_run_denied = true`).",
+    ),
+];
+
+/// Parses `/worker-start <run_id> <task_id> <agent> [--on <server>] [--inject <prompt...>]`.
+pub fn parse_worker_start_slash_args(rest: &str) -> Result<WorkerStartReq, String> {
+    let usage =
+        "usage: /worker-start <run_id> <task_id> <agent> [--on <server>] [--inject <prompt...>]";
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    if tokens.len() < 3 {
+        return Err(usage.to_owned());
+    }
+    let run_id = tokens[0].to_owned();
+    let task_id = tokens[1].to_owned();
+    let agent = tokens[2].to_owned();
+    let mut target_server: Option<String> = None;
+    let mut inject_prompt: Option<String> = None;
+    let mut idx = 3;
+    while idx < tokens.len() {
+        match tokens[idx] {
+            "--on" => {
+                idx += 1;
+                let server = tokens
+                    .get(idx)
+                    .copied()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| usage.to_owned())?;
+                target_server = Some(server.to_owned());
+                idx += 1;
+            }
+            "--inject" => {
+                let prompt = tokens[idx + 1..].join(" ");
+                if prompt.trim().is_empty() {
+                    return Err(usage.to_owned());
+                }
+                inject_prompt = Some(prompt);
+                break;
+            }
+            _ => return Err(format!("unknown flag '{}' — {usage}", tokens[idx])),
+        }
+    }
+    Ok(WorkerStartReq {
+        run_id,
+        task_id,
+        worktree_id: None,
+        agent,
+        command: Vec::new(),
+        parent_depth: 0,
+        target_server,
+        inject_prompt,
+    })
+}
+
+fn validate_tui_skill_topic(topic: &str) -> Result<(), String> {
+    if topic.is_empty()
+        || topic.len() > 64
+        || topic.contains("..")
+        || topic.contains(['/', '\\'])
+        || topic.chars().any(char::is_control)
+        || !topic
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("invalid skill topic '{topic}'"));
+    }
+    Ok(())
+}
+
+// Confined non-symlink bounded reader (`srx-tui` intentionally avoids depending on `srx-sys`).
+#[allow(clippy::disallowed_methods)]
+fn read_confined_skill_file(base: &Path, topic: &str) -> Option<String> {
+    use std::io::Read;
+    let skill_dir = base.join(topic);
+    let skill_meta = std::fs::symlink_metadata(&skill_dir).ok()?;
+    if skill_meta.file_type().is_symlink() || !skill_meta.file_type().is_dir() {
+        return None;
+    }
+    let path = skill_dir.join("SKILL.md");
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if meta.file_type().is_symlink()
+        || !meta.file_type().is_file()
+        || meta.len() > MAX_TUI_SKILL_BYTES
+    {
+        return None;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+        let nofollow = 0x0100;
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd")))]
+        let nofollow = 0o400000;
+        opts.custom_flags(nofollow);
+    }
+    let file = opts.open(&path).ok()?;
+    let mut buf = String::new();
+    file.take(MAX_TUI_SKILL_BYTES + 1)
+        .read_to_string(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > MAX_TUI_SKILL_BYTES {
+        return None;
+    }
+    Some(buf)
+}
+
+/// Resolves a TUI `/skills <topic>` entry from built-in topics or confined workspace skill files.
+pub fn resolve_tui_skill_topic(
+    topic: &str,
+    workspace_root: Option<&Path>,
+) -> Result<(&'static str, String), String> {
+    let trimmed = topic.trim();
+    validate_tui_skill_topic(trimmed)?;
+    if let Some((_, body)) = TUI_BUILTIN_SKILL_TOPICS
+        .iter()
+        .find(|(name, _)| *name == trimmed)
+    {
+        return Ok(("builtin", (*body).to_owned()));
+    }
+    if let Some(root) = workspace_root {
+        for rel in [".agents/skills", ".srx/skills"] {
+            if let Some(content) = read_confined_skill_file(&root.join(rel), trimmed) {
+                return Ok(("workspace", content));
+            }
+        }
+    }
+    Err(format!(
+        "unknown skill topic '{trimmed}' (built-ins: orchestration, worktrees, terminals, gates, pairing, security, import-orca)"
+    ))
+}
+
 #[cfg(test)]
 mod approval_binding_tests {
     use super::*;
+
+    #[test]
+    fn parse_worker_start_extracts_on_and_inject_and_rejects_short_args() {
+        let req = parse_worker_start_slash_args(
+            "run-1 task-2 claude --on prod-box --inject run cargo test now",
+        )
+        .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        assert_eq!(req.run_id, "run-1");
+        assert_eq!(req.task_id, "task-2");
+        assert_eq!(req.agent, "claude");
+        assert_eq!(req.target_server.as_deref(), Some("prod-box"));
+        assert_eq!(req.inject_prompt.as_deref(), Some("run cargo test now"));
+        assert!(parse_worker_start_slash_args("run-1 task-2").is_err());
+        assert!(parse_worker_start_slash_args("run-1 task-2 claude --on").is_err());
+        assert!(parse_worker_start_slash_args("run-1 task-2 claude --inject").is_err());
+        assert!(parse_worker_start_slash_args("run-1 task-2 claude --bogus x").is_err());
+    }
+
+    #[test]
+    fn resolve_tui_skill_topic_serves_builtins_and_rejects_traversal() {
+        let (src, body) = resolve_tui_skill_topic("orchestration", None)
+            .unwrap_or_else(|e| panic!("builtin failed: {e}"));
+        assert_eq!(src, "builtin");
+        assert!(body.contains("srx worker start"));
+        assert!(resolve_tui_skill_topic("../etc/passwd", None).is_err());
+        assert!(resolve_tui_skill_topic("a/b", None).is_err());
+        assert!(resolve_tui_skill_topic("", None).is_err());
+        assert!(resolve_tui_skill_topic("missing-topic-xyz", None).is_err());
+    }
 
     #[test]
     fn format_pending_approval_summary_includes_binding_fields() {

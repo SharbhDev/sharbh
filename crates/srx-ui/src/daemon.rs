@@ -4,22 +4,24 @@ use crate::shell::DesktopShell;
 use serde::{Deserialize, Serialize};
 use srx_kit::SurfaceError;
 use srx_proto::{
-    ApprovalDecideReq, GateCreateReq, GateListReq, GateRecord, GateResolveReq, GateResolveResp,
-    GraphBacklinksReq, GraphBacklinksResp, GraphNeighborsReq, GraphNeighborsResp, GraphPageListReq,
-    GraphPageListResp, GraphQueryReq, GraphQueryResp, GraphReindexPathReq, GraphReindexPathResp,
-    GraphResolveRefReq, GraphResolveRefResp, GraphStatusReq, GraphStatusResp, IndexStatusResp,
-    LiveSessionInfo, LoopStartRequest, LoopStartResponse, MapRpcRequest, MapRpcResponse,
-    McpCallReq, McpCallResp, McpGrantDto, McpGrantReq, McpGrantsListReq, McpGrantsListResp,
-    McpProbeReq, McpProbeResp, McpRevokeReq, McpRevokeResp, McpStatusResp, OutlinerPatchFileReq,
-    OutlinerPatchFileResp, PairCreateReq, PairRevokeReq, PairedDeviceRecord, PendingApprovalRecord,
-    PlanGetRequest, PlanGetResponse, PlanListResponse, PlanMutationOp, PlanMutationResponse,
+    ApprovalDecideReq, DispatchRecord, GateCreateReq, GateListReq, GateRecord, GateResolveReq,
+    GateResolveResp, GraphBacklinksReq, GraphBacklinksResp, GraphNeighborsReq, GraphNeighborsResp,
+    GraphPageListReq, GraphPageListResp, GraphQueryReq, GraphQueryResp, GraphReindexPathReq,
+    GraphReindexPathResp, GraphResolveRefReq, GraphResolveRefResp, GraphStatusReq, GraphStatusResp,
+    IndexStatusResp, LiveSessionInfo, LoopStartRequest, LoopStartResponse, MailboxCheckReq,
+    MailboxMessage, MailboxSendReq, MapRpcRequest, MapRpcResponse, McpCallReq, McpCallResp,
+    McpGrantDto, McpGrantReq, McpGrantsListReq, McpGrantsListResp, McpProbeReq, McpProbeResp,
+    McpRevokeReq, McpRevokeResp, McpStatusResp, OutlinerPatchFileReq, OutlinerPatchFileResp,
+    PairCreateReq, PairRevokeReq, PairedDeviceRecord, PendingApprovalRecord, PlanGetRequest,
+    PlanGetResponse, PlanListResponse, PlanMutationOp, PlanMutationResponse,
     PlanProposalApplyRequest, PlanProposalApplyResponse, PlanProposeRequest, PlanProposeResponse,
     ProtoVersion, RelayProbeResp, RelayStatusResp, RunCreateReq, RunRecord, RunUpdateReq,
     SessionKillReq, SessionReadReq, SessionReadResp, SessionResizeReq, SessionSpawnReq,
     SessionWriteReq, SwarmEventSubscribeRequest, SwarmPushEvent, TaskCreateReq, TaskListReq,
     TaskRecord, VerifySelfTestResp, VerifyStatusResp, WorkDispatchRequest, WorkDispatchResponse,
-    WorktreeApplyPatchReq, WorktreeApplyPatchResp, WorktreeCardUpdateReq, WorktreeCreateReq,
-    WorktreeDiffReq, WorktreeDiffResp, WorktreeRecord, WorktreeRemoveReq,
+    WorkerDoneReq, WorkerStartReq, WorktreeApplyPatchReq, WorktreeApplyPatchResp,
+    WorktreeCardUpdateReq, WorktreeCreateReq, WorktreeDiffReq, WorktreeDiffResp, WorktreeRecord,
+    WorktreeRemoveReq,
 };
 #[cfg(unix)]
 use srx_proto::{
@@ -30,21 +32,22 @@ use srx_proto::{
     CMD_GRAPH_PAGE_LIST, CMD_GRAPH_QUERY, CMD_GRAPH_REINDEX_PATH, CMD_GRAPH_RESOLVE_REF,
     CMD_GRAPH_STATUS, CMD_ID_DEVICE_LIST, CMD_ID_FEDERATION_LIST, CMD_ID_PROFILE_LIST,
     CMD_ID_STATUS, CMD_INDEX_STATUS, CMD_INLINE_EDIT_CANCEL, CMD_INLINE_EDIT_START,
-    CMD_LEARN_APPLY, CMD_LEARN_DRAFT, CMD_MCP_CALL, CMD_MCP_GRANT, CMD_MCP_GRANTS_LIST,
-    CMD_MCP_PROBE, CMD_MCP_REVOKE, CMD_MCP_STATUS, CMD_OUTLINER_PATCH_FILE, CMD_PAIR_APPROVE,
-    CMD_PAIR_CREATE, CMD_PAIR_LIST, CMD_PAIR_REVOKE, CMD_PING, CMD_PLAN_GRAPH, CMD_RELAY_PROBE,
-    CMD_RELAY_STATUS, CMD_RUN_CREATE, CMD_RUN_LIST, CMD_RUN_UPDATE, CMD_SCHEDULE_CREATE,
-    CMD_SCHEDULE_DELETE, CMD_SCHEDULE_LIST, CMD_SCHEDULE_RUN_NOW, CMD_SCHEDULE_TOGGLE,
-    CMD_SESSION_FORK, CMD_SESSION_KILL, CMD_SESSION_LIST, CMD_SESSION_READ, CMD_SESSION_RESIZE,
-    CMD_SESSION_SPAWN, CMD_SESSION_WRITE, CMD_SETTINGS_GET, CMD_SETTINGS_UPDATE, CMD_SUBAGENT_KILL,
-    CMD_SUBAGENT_LIST, CMD_SUBAGENT_MESSAGE, CMD_SUBAGENT_SPAWN, CMD_TASK_CREATE, CMD_TASK_LIST,
-    CMD_THREAD_ARCHIVE, CMD_THREAD_CHECKPOINT_CREATE, CMD_THREAD_CHECKPOINT_LIST,
-    CMD_THREAD_CHECKPOINT_REVERT, CMD_THREAD_CREATE, CMD_THREAD_HANDOFF, CMD_THREAD_LIST,
-    CMD_THREAD_QUEUE_LIST, CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SWITCH_MODEL, CMD_USAGE_SUMMARY,
-    CMD_VERIFY_SELF_TEST, CMD_VERIFY_STATUS, CMD_WORKTREE_APPLY_PATCH, CMD_WORKTREE_COMMIT,
-    CMD_WORKTREE_CREATE, CMD_WORKTREE_DIFF, CMD_WORKTREE_LIST, CMD_WORKTREE_PR_DRAFT,
-    CMD_WORKTREE_PUSH, CMD_WORKTREE_REMOVE, CMD_WORKTREE_UPDATE_CARD, GateStatus, LocalRpcClient,
-    SocketPlane, rpc_kind,
+    CMD_LEARN_APPLY, CMD_LEARN_DRAFT, CMD_MAILBOX_CHECK, CMD_MAILBOX_SEND, CMD_MCP_CALL,
+    CMD_MCP_GRANT, CMD_MCP_GRANTS_LIST, CMD_MCP_PROBE, CMD_MCP_REVOKE, CMD_MCP_STATUS,
+    CMD_OUTLINER_PATCH_FILE, CMD_PAIR_APPROVE, CMD_PAIR_CREATE, CMD_PAIR_LIST, CMD_PAIR_REVOKE,
+    CMD_PING, CMD_PLAN_GRAPH, CMD_RELAY_PROBE, CMD_RELAY_STATUS, CMD_RUN_CREATE, CMD_RUN_LIST,
+    CMD_RUN_UPDATE, CMD_SCHEDULE_CREATE, CMD_SCHEDULE_DELETE, CMD_SCHEDULE_LIST,
+    CMD_SCHEDULE_RUN_NOW, CMD_SCHEDULE_TOGGLE, CMD_SESSION_FORK, CMD_SESSION_KILL,
+    CMD_SESSION_LIST, CMD_SESSION_READ, CMD_SESSION_RESIZE, CMD_SESSION_SPAWN, CMD_SESSION_WRITE,
+    CMD_SETTINGS_GET, CMD_SETTINGS_UPDATE, CMD_SUBAGENT_KILL, CMD_SUBAGENT_LIST,
+    CMD_SUBAGENT_MESSAGE, CMD_SUBAGENT_SPAWN, CMD_TASK_CREATE, CMD_TASK_LIST, CMD_THREAD_ARCHIVE,
+    CMD_THREAD_CHECKPOINT_CREATE, CMD_THREAD_CHECKPOINT_LIST, CMD_THREAD_CHECKPOINT_REVERT,
+    CMD_THREAD_CREATE, CMD_THREAD_HANDOFF, CMD_THREAD_LIST, CMD_THREAD_QUEUE_LIST,
+    CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SWITCH_MODEL, CMD_USAGE_SUMMARY, CMD_VERIFY_SELF_TEST,
+    CMD_VERIFY_STATUS, CMD_WORKER_DONE, CMD_WORKER_START, CMD_WORKTREE_APPLY_PATCH,
+    CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE, CMD_WORKTREE_DIFF, CMD_WORKTREE_LIST,
+    CMD_WORKTREE_PR_DRAFT, CMD_WORKTREE_PUSH, CMD_WORKTREE_REMOVE, CMD_WORKTREE_UPDATE_CARD,
+    GateStatus, LocalRpcClient, SocketPlane, rpc_kind,
 };
 use std::path::{Path, PathBuf};
 
@@ -1090,6 +1093,10 @@ pub enum DesktopLiveAction {
     ListGates(GateListReq),
     CreateGate(GateCreateReq),
     ResolveGate(GateResolveReq),
+    StartWorker(WorkerStartReq),
+    FinishWorker(WorkerDoneReq),
+    SendMailbox(MailboxSendReq),
+    CheckMailbox(MailboxCheckReq),
     SpawnSession(SessionSpawnReq),
     WriteSession(SessionWriteReq),
     ReadSession(SessionReadReq),
@@ -1201,6 +1208,7 @@ impl DesktopLiveAction {
             Self::ProposePlan(req) => !req.dry_run,
             Self::DispatchWork(req) => !req.dry_run,
             Self::StartLoop(req) => !req.dry_run,
+            Self::CheckMailbox(req) => req.mark_read,
             Self::CreateWorktree(_)
             | Self::UpdateWorktreeCard(_)
             | Self::RemoveWorktree(_)
@@ -1210,6 +1218,9 @@ impl DesktopLiveAction {
             | Self::CreateTask(_)
             | Self::CreateGate(_)
             | Self::ResolveGate(_)
+            | Self::StartWorker(_)
+            | Self::FinishWorker(_)
+            | Self::SendMailbox(_)
             | Self::SpawnSession(_)
             | Self::WriteSession(_)
             | Self::ResizeSession(_)
@@ -1552,6 +1563,9 @@ pub enum DesktopLiveResult {
     Gates(Vec<GateRecord>),
     GateCreated(GateRecord),
     Gate(GateResolveResp),
+    Dispatch(DispatchRecord),
+    MailboxMessage(MailboxMessage),
+    MailboxMessages(Vec<MailboxMessage>),
     Session(LiveSessionInfo),
     SessionOutput(SessionReadResp),
     Approval(PendingApprovalRecord),
@@ -2269,6 +2283,26 @@ fn execute_on_client(
         DesktopLiveAction::ResolveGate(req) => Ok(DesktopLiveResult::Gate(call_json(
             client,
             CMD_GATE_RESOLVE,
+            &req,
+        )?)),
+        DesktopLiveAction::StartWorker(req) => Ok(DesktopLiveResult::Dispatch(call_json(
+            client,
+            CMD_WORKER_START,
+            &req,
+        )?)),
+        DesktopLiveAction::FinishWorker(req) => Ok(DesktopLiveResult::Dispatch(call_json(
+            client,
+            CMD_WORKER_DONE,
+            &req,
+        )?)),
+        DesktopLiveAction::SendMailbox(req) => Ok(DesktopLiveResult::MailboxMessage(call_json(
+            client,
+            CMD_MAILBOX_SEND,
+            &req,
+        )?)),
+        DesktopLiveAction::CheckMailbox(req) => Ok(DesktopLiveResult::MailboxMessages(call_json(
+            client,
+            CMD_MAILBOX_CHECK,
             &req,
         )?)),
         DesktopLiveAction::SpawnSession(req) => Ok(DesktopLiveResult::Session(call_json(
@@ -3896,6 +3930,59 @@ pub fn format_approval_binding(rec: &PendingApprovalRecord) -> String {
         rec.action_digest.as_deref().unwrap_or("none"),
         rec.action_risk.as_deref().unwrap_or("unspecified"),
     )
+}
+
+/// Passive preview produced from an `orca.yaml` import inside Desktop inspector (`auto_run_denied = true`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrcaImportPreview {
+    pub font_family: Option<String>,
+    pub font_size: Option<u16>,
+    pub background_hex: Option<String>,
+    pub foreground_hex: Option<String>,
+    pub theme_name: Option<String>,
+    pub ignored_unsafe_keys: Vec<String>,
+    pub auto_run_denied: bool,
+}
+
+/// Parses `orca.yaml` strictly as passive visual data with zero command/hook execution.
+pub fn preview_orca_yaml_import(
+    raw: &str,
+) -> Result<OrcaImportPreview, srx_kit::TerminalImportError> {
+    let parsed = srx_kit::import_terminal_config(srx_kit::TerminalImportFormat::OrcaYaml, raw)?;
+    Ok(OrcaImportPreview {
+        font_family: parsed.font_family,
+        font_size: parsed.font_size,
+        background_hex: parsed.background_hex,
+        foreground_hex: parsed.foreground_hex,
+        theme_name: parsed.theme_name,
+        ignored_unsafe_keys: parsed.ignored_unsafe_keys,
+        auto_run_denied: true,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn orca_desktop_actions_and_passive_import_preview_fail_closed() {
+    let raw = "theme: sharbh-dark\nfont_size: 14\nhooks: run-me\ncommand: rm -rf /\n";
+    let preview =
+        preview_orca_yaml_import(raw).unwrap_or_else(|e| panic!("preview_orca_yaml_import: {e}"));
+    assert!(preview.auto_run_denied);
+    assert_eq!(preview.theme_name.as_deref(), Some("sharbh-dark"));
+    assert_eq!(preview.font_size, Some(14));
+    assert!(preview.ignored_unsafe_keys.iter().any(|k| k == "hooks"));
+    assert!(preview.ignored_unsafe_keys.iter().any(|k| k == "command"));
+
+    let act = DesktopLiveAction::StartWorker(WorkerStartReq {
+        run_id: "r1".to_owned(),
+        task_id: "t1".to_owned(),
+        worktree_id: None,
+        agent: "claude".to_owned(),
+        command: Vec::new(),
+        parent_depth: 0,
+        target_server: Some("remote-1".to_owned()),
+        inject_prompt: Some("check tests".to_owned()),
+    });
+    assert!(matches!(act, DesktopLiveAction::StartWorker(_)));
 }
 
 #[cfg(all(test, unix))]
