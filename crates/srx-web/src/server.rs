@@ -1547,6 +1547,17 @@ fn dispatch(
                 Err(err) => HttpResponse::err_json(&err),
             }
         }
+        ("GET", "/srs") => HttpResponse::html(200, crate::outliner::render_srs_page(&[], 0)),
+        ("GET", "/graph") => {
+            let empty_layout = srx_proto::GraphForceLayoutResp {
+                graph_rev: 0,
+                iterations_run: 0,
+                truncated: false,
+                nodes: Vec::new(),
+                edges: Vec::new(),
+            };
+            HttpResponse::html(200, crate::outliner::render_graph_page(&empty_layout))
+        }
         ("GET", "/outliner") => {
             let rel_path = req
                 .query

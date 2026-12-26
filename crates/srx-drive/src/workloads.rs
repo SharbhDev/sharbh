@@ -1061,6 +1061,43 @@ pub struct VerSurf92Report {
     pub passed: bool,
 }
 
+/// Result of `VER-SURF-94` (stratified Datalog caps, `:view` forbidden, lossless `OrgOutliner`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerSurf94Report {
+    pub stratified_datalog_ok: bool,
+    pub view_lambda_forbidden: bool,
+    pub org_outliner_roundtrip_ok: bool,
+    pub passed: bool,
+}
+
+/// Result of `VER-SURF-95` (integer `SM-2` SRS, `vault_id` isolation, deterministic Graph View, `0 B JS` SSR).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerSurf95Report {
+    pub sm2_bounds_and_isolation_ok: bool,
+    pub force_layout_deterministic_ok: bool,
+    pub web_srs_and_graph_zero_js_ok: bool,
+    pub passed: bool,
+}
+
+/// Result of `VER-SURF-96` (YAML Whiteboards, passive `.edn` import, PDF sidecar caps/paths/immutability).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerSurf96Report {
+    pub whiteboard_yaml_and_caps_ok: bool,
+    pub edn_passive_strip_ok: bool,
+    pub pdf_sidecar_and_paths_ok: bool,
+    pub passed: bool,
+}
+
+/// Result of `VER-SURF-97` (live embed policy, `WASI 0.3` `outliner-extension`, mobile SRS postcard tail).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerSurf97Report {
+    pub live_embed_policy_ok: bool,
+    pub wasi_outliner_world_ok: bool,
+    pub plugin_patch_mediation_ok: bool,
+    pub mobile_srs_tail_and_cabi_ok: bool,
+    pub passed: bool,
+}
+
 /// Combined report for `W1`–`W4` and all `67` `VER-SURF-*` checks (`01`..=`67`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct WorkloadsSuiteReport {
@@ -1175,6 +1212,14 @@ pub struct WorkloadsSuiteReport {
     pub ver_surf_91: VerSurf91Report,
     #[serde(default)]
     pub ver_surf_92: VerSurf92Report,
+    #[serde(default)]
+    pub ver_surf_94: VerSurf94Report,
+    #[serde(default)]
+    pub ver_surf_95: VerSurf95Report,
+    #[serde(default)]
+    pub ver_surf_96: VerSurf96Report,
+    #[serde(default)]
+    pub ver_surf_97: VerSurf97Report,
     pub all_passed: bool,
 }
 
@@ -7645,6 +7690,357 @@ impl DriveRunner {
         })
     }
 
+    pub fn run_ver_surf_94(&self) -> Result<VerSurf94Report, DriveError> {
+        let idx = srx_index::SqliteSearchIndex::open_in_memory(std::sync::Arc::new(
+            srx_onnx::OfflineEmbedder::unavailable(),
+        ))
+        .map_err(|e| DriveError::Surface(e.to_string()))?;
+        let vault_id = *blake3::hash(b"vs94-vault").as_bytes();
+        let body = "- TODO Ship [[core]] #v4\n- DONE Old [[core]] #v4\n";
+        let _ = srx_index::graph::index_vault_text(
+            &idx,
+            &vault_id,
+            "pages/tasks.md",
+            true,
+            body,
+            1,
+            *blake3::hash(body.as_bytes()).as_bytes(),
+            srx_proto::TrustRank::RepoUnverified,
+        )
+        .map_err(|e| DriveError::Surface(e.to_string()))?;
+
+        let ok_resp = srx_index::execute_datalog_query(
+            &idx,
+            &vault_id,
+            &srx_proto::GraphDatalogQueryReq {
+                vault_root: "/vault".to_owned(),
+                query_expr: "#+BEGIN_QUERY {:query [:find ?b :where [?b :block/marker \"TODO\"]]} #+END_QUERY".to_owned(),
+                preset: Some(srx_proto::DatalogResultPreset::Table),
+                limit: 50,
+                cursor: None,
+            },
+        )
+        .map_err(|e| DriveError::Surface(e.to_string()))?;
+        let stratified_datalog_ok = ok_resp.strata_used <= 3
+            && ok_resp.joins_used <= 6
+            && ok_resp.recursive_depth <= 8
+            && !ok_resp.rows.is_empty();
+
+        let bad_resp = srx_index::execute_datalog_query(
+            &idx,
+            &vault_id,
+            &srx_proto::GraphDatalogQueryReq {
+                vault_root: "/vault".to_owned(),
+                query_expr: "#+BEGIN_QUERY {:query [:find ?b :where [?b :block/marker \"TODO\"]] :view (fn [r] r)} #+END_QUERY".to_owned(),
+                preset: None,
+                limit: 50,
+                cursor: None,
+            },
+        )
+        .map_err(|e| DriveError::Surface(e.to_string()))?;
+        let view_lambda_forbidden = bad_resp
+            .diagnostic
+            .as_ref()
+            .is_some_and(|d| d.code == "VIEW_LAMBDA_FORBIDDEN");
+
+        let org_src = "#+TITLE: Spec\n* TODO Draft [[file:core.org]] :v4:\n#+BEGIN_SRC sh\necho never\n#+END_SRC\n";
+        let tree = srx_editor::outliner::parse_outliner("pages/spec.org", true, org_src);
+        let org_outliner_roundtrip_ok = tree.grammar
+            == srx_editor::outliner::DocumentGrammar::OrgOutliner
+            && !tree.blocks.is_empty()
+            && !tree.raw_fallback;
+
+        let passed = stratified_datalog_ok && view_lambda_forbidden && org_outliner_roundtrip_ok;
+        Ok(VerSurf94Report {
+            stratified_datalog_ok,
+            view_lambda_forbidden,
+            org_outliner_roundtrip_ok,
+            passed,
+        })
+    }
+
+    pub fn run_ver_surf_95(&self) -> Result<VerSurf95Report, DriveError> {
+        let now = 1_766_000_000i64;
+        let again = srx_index::sm2_transition(1_350, 10, 2, 0, srx_proto::SrsRating::Again, now);
+        let easy = srx_index::sm2_transition(3_450, 35_000, 10, 0, srx_proto::SrsRating::Easy, now);
+        let idx = srx_index::SqliteSearchIndex::open_in_memory(std::sync::Arc::new(
+            srx_onnx::OfflineEmbedder::unavailable(),
+        ))
+        .map_err(|e| DriveError::Surface(e.to_string()))?;
+        let vault_a = [0x11u8; 32];
+        let vault_b = [0x22u8; 32];
+        let card_doc = "- Review SM-2 #card\n";
+        let digest = *blake3::hash(card_doc.as_bytes()).as_bytes();
+        let _ = srx_index::graph::index_vault_text(
+            &idx,
+            &vault_a,
+            "pages/a.md",
+            true,
+            card_doc,
+            1,
+            digest,
+            srx_proto::TrustRank::RepoUnverified,
+        )
+        .map_err(|e| DriveError::Surface(e.to_string()))?;
+        let _ = srx_index::graph::index_vault_text(
+            &idx,
+            &vault_b,
+            "pages/b.md",
+            true,
+            card_doc,
+            1,
+            digest,
+            srx_proto::TrustRank::RepoUnverified,
+        )
+        .map_err(|e| DriveError::Surface(e.to_string()))?;
+        let due_a = srx_index::srs_due_list(&idx, &vault_a, now, 10)
+            .map_err(|e| DriveError::Surface(e.to_string()))?;
+        let cross_err = due_a.cards.first().is_some_and(|c| {
+            srx_index::srs_record_review(
+                &idx,
+                &vault_b,
+                c.block_id,
+                srx_proto::SrsRating::Good,
+                now,
+            )
+            .is_err()
+        });
+        let sm2_bounds_and_isolation_ok = again.ease_bp == srx_index::SRS_EASE_MIN_BP
+            && easy.ease_bp == srx_index::SRS_EASE_MAX_BP
+            && easy.interval_days == srx_index::SRS_MAX_INTERVAL_DAYS
+            && due_a.due_total == 1
+            && cross_err;
+
+        let l1 = srx_index::compute_force_layout(&idx, &vault_a, 50, 100, 20)
+            .map_err(|e| DriveError::Surface(e.to_string()))?;
+        let l2 = srx_index::compute_force_layout(&idx, &vault_a, 50, 100, 20)
+            .map_err(|e| DriveError::Surface(e.to_string()))?;
+        let force_layout_deterministic_ok = l1 == l2
+            && l1
+                .nodes
+                .iter()
+                .all(|n| n.x_bp <= 10_000 && n.y_bp <= 10_000);
+
+        let svg = srx_kit::render_force_graph_svg(&l1, 640, 480);
+        let srs_html = srx_web::outliner::render_srs_page(&due_a.cards, due_a.due_total);
+        let graph_html = srx_web::outliner::render_graph_page(&l1);
+        let web_srs_and_graph_zero_js_ok = svg.starts_with("<svg ")
+            && !svg.contains("<script")
+            && !srs_html.contains("<script")
+            && !graph_html.contains("<script")
+            && graph_html.contains("<svg ");
+
+        let passed = sm2_bounds_and_isolation_ok
+            && force_layout_deterministic_ok
+            && web_srs_and_graph_zero_js_ok;
+        Ok(VerSurf95Report {
+            sm2_bounds_and_isolation_ok,
+            force_layout_deterministic_ok,
+            web_srs_and_graph_zero_js_ok,
+            passed,
+        })
+    }
+
+    pub fn run_ver_surf_96(&self) -> Result<VerSurf96Report, DriveError> {
+        let doc = srx_kit::WhiteboardDocument {
+            version: 1,
+            title: "Plan".to_owned(),
+            shapes: vec![srx_kit::WhiteboardShape {
+                id: "s1".to_owned(),
+                kind: srx_kit::WhiteboardShapeKind::Rect,
+                x_bp: 100,
+                y_bp: 200,
+                w_bp: 1_000,
+                h_bp: 500,
+                label: "Node".to_owned(),
+                target: String::new(),
+            }],
+        };
+        let yaml = srx_kit::render_whiteboard_yaml(&doc).map_err(DriveError::Surface)?;
+        let parsed = srx_kit::parse_whiteboard_yaml(&yaml).map_err(DriveError::Surface)?;
+        let whiteboard_yaml_and_caps_ok = parsed == doc
+            && srx_kit::parse_whiteboard_yaml("version: 1\ntitle: \"<svg/>\"\nshapes: []\n")
+                .is_err()
+            && srx_kit::parse_whiteboard_yaml("version: 1\ntitle: &a \"x\"\nshapes: []\n").is_err();
+
+        let (edn_doc, warnings) = srx_kit::import_logseq_edn_whiteboard(
+            "Edn",
+            "{:text \"Ok\"}\n{:script \"alert(1)\"}\n",
+        )
+        .map_err(DriveError::Surface)?;
+        let edn_passive_strip_ok = edn_doc.shapes.len() == 1 && !warnings.is_empty();
+
+        let sidecar = srx_kit::PdfAnnotationSidecar {
+            version: 1,
+            pdf_stem: "paper".to_owned(),
+            annotations: vec![srx_kit::PdfAnnotation {
+                id: "a1".to_owned(),
+                page: 1,
+                kind: srx_kit::PdfAnnotKind::Highlight,
+                x_bp: 100,
+                y_bp: 200,
+                w_bp: 300,
+                h_bp: 100,
+                color: "#fde047".to_owned(),
+                note_redacted: "Note".to_owned(),
+            }],
+        };
+        let pdf_yaml = srx_kit::render_pdf_annot_yaml(&sidecar).map_err(DriveError::Surface)?;
+        let pdf_parsed = srx_kit::parse_pdf_annot_yaml(&pdf_yaml).map_err(DriveError::Surface)?;
+        let pdf_sidecar_and_paths_ok = pdf_parsed == sidecar
+            && srx_kit::whiteboard_rel_path("../bad").is_err()
+            && srx_kit::pdf_annot_rel_path("bad.svg").is_err();
+
+        let passed =
+            whiteboard_yaml_and_caps_ok && edn_passive_strip_ok && pdf_sidecar_and_paths_ok;
+        Ok(VerSurf96Report {
+            whiteboard_yaml_and_caps_ok,
+            edn_passive_strip_ok,
+            pdf_sidecar_and_paths_ok,
+            passed,
+        })
+    }
+
+    pub fn run_ver_surf_97(&self) -> Result<VerSurf97Report, DriveError> {
+        use srx_mobile::{MobileEvent, MobileRequest, MobileResponse};
+
+        let static_default =
+            srx_policy::evaluate_live_embed_policy(&srx_policy::LiveEmbedRequest {
+                surface: srx_proto::SurfaceKind::DesktopGui,
+                kind: srx_policy::LiveEmbedKind::Terminal,
+                user_global_opt_in: false,
+                cedar_verdict: srx_policy::PolicyVerdict::Permit,
+                active_live_embeds: 0,
+            }) == srx_policy::LiveEmbedVerdict::StaticDefault;
+        let web_locked = srx_policy::evaluate_live_embed_policy(&srx_policy::LiveEmbedRequest {
+            surface: srx_proto::SurfaceKind::Web,
+            kind: srx_policy::LiveEmbedKind::Terminal,
+            user_global_opt_in: true,
+            cedar_verdict: srx_policy::PolicyVerdict::Permit,
+            active_live_embeds: 0,
+        }) == srx_policy::LiveEmbedVerdict::StaticDefault;
+        let mobile_locked = srx_policy::evaluate_live_embed_policy(&srx_policy::LiveEmbedRequest {
+            surface: srx_proto::SurfaceKind::Mobile,
+            kind: srx_policy::LiveEmbedKind::AgentThread,
+            user_global_opt_in: true,
+            cedar_verdict: srx_policy::PolicyVerdict::Permit,
+            active_live_embeds: 0,
+        }) == srx_policy::LiveEmbedVerdict::StaticDefault;
+        let tv_locked = srx_policy::evaluate_live_embed_policy(&srx_policy::LiveEmbedRequest {
+            surface: srx_proto::SurfaceKind::TvKiosk,
+            kind: srx_policy::LiveEmbedKind::Terminal,
+            user_global_opt_in: true,
+            cedar_verdict: srx_policy::PolicyVerdict::Permit,
+            active_live_embeds: 0,
+        }) == srx_policy::LiveEmbedVerdict::StaticDefault;
+        let first_ok = srx_policy::evaluate_live_embed_policy(&srx_policy::LiveEmbedRequest {
+            surface: srx_proto::SurfaceKind::DesktopGui,
+            kind: srx_policy::LiveEmbedKind::Terminal,
+            user_global_opt_in: true,
+            cedar_verdict: srx_policy::PolicyVerdict::Permit,
+            active_live_embeds: 0,
+        }) == srx_policy::LiveEmbedVerdict::LivePermitted;
+        let second_ok = srx_policy::evaluate_live_embed_policy(&srx_policy::LiveEmbedRequest {
+            surface: srx_proto::SurfaceKind::Tui,
+            kind: srx_policy::LiveEmbedKind::AgentThread,
+            user_global_opt_in: true,
+            cedar_verdict: srx_policy::PolicyVerdict::Permit,
+            active_live_embeds: 1,
+        }) == srx_policy::LiveEmbedVerdict::LivePermitted;
+        let third_denied = matches!(
+            srx_policy::evaluate_live_embed_policy(&srx_policy::LiveEmbedRequest {
+                surface: srx_proto::SurfaceKind::DesktopGui,
+                kind: srx_policy::LiveEmbedKind::Terminal,
+                user_global_opt_in: true,
+                cedar_verdict: srx_policy::PolicyVerdict::Permit,
+                active_live_embeds: srx_policy::MAX_ACTIVE_LIVE_EMBEDS,
+            }),
+            srx_policy::LiveEmbedVerdict::Denied(_)
+        );
+        let live_embed_policy_ok = static_default
+            && web_locked
+            && mobile_locked
+            && tv_locked
+            && first_ok
+            && second_ok
+            && third_denied;
+
+        let ok_proof = srx_proto::WasiCapabilityProof {
+            wit_world: "sharbh:core/outliner-extension@2.0.0".to_owned(),
+            declared_capabilities: vec![
+                "sharbh:core/policy-gate@2.0.0".to_owned(),
+                "sharbh:core/outliner-host@2.0.0".to_owned(),
+            ],
+            cedar_policy_sha256: "a".repeat(64),
+            max_fuel_budget: 1_000_000,
+            max_linear_memory_bytes: 16 * 1024 * 1024,
+            max_wall_timeout_ms: 5_000,
+            max_table_elements: 1_024,
+        };
+        let fs_proof = srx_proto::WasiCapabilityProof {
+            declared_capabilities: vec!["wasi:filesystem/types@0.3.0".to_owned()],
+            ..ok_proof.clone()
+        };
+        let wasi_outliner_world_ok = srx_wit::validate_wasi_capability_proof(&ok_proof).is_ok()
+            && srx_wit::validate_wasi_capability_proof(&fs_proof).is_err();
+
+        let good_patch = srx_wasm::OutlinerPatchProposal {
+            rel_path: "pages/ok.md".to_owned(),
+            expected_blake3: [1u8; 32],
+            actual_blake3: [1u8; 32],
+            patch_bytes: b"- ok\n".to_vec(),
+            policy_verdict: srx_wit::WitPolicyGateVerdict::Permit,
+        };
+        let bad_patch = srx_wasm::OutlinerPatchProposal {
+            policy_verdict: srx_wit::WitPolicyGateVerdict::Forbid,
+            ..good_patch.clone()
+        };
+        let plugin_patch_mediation_ok = srx_wasm::mediate_outliner_plugin_patch(&good_patch)
+            .is_ok()
+            && srx_wasm::mediate_outliner_plugin_patch(&bad_patch).is_err();
+
+        let h = srx_mobile_create();
+        let cabi_ok = srx_abi_version() == SRX_MOBILE_ABI_VERSION
+            && h != 0
+            && srx_mobile_destroy(h) == SRX_MOBILE_OK;
+        let req = MobileRequest::SrsSummarySync {
+            due_total: 5,
+            shown_count: 5,
+            lapsed_count: 1,
+        };
+        let resp = MobileResponse::SrsSummaryState {
+            due_total: 5,
+            shown_count: 5,
+            lapsed_count: 1,
+        };
+        let ev = MobileEvent::SrsDueUpdated { due_total: 5 };
+        let req_rt = postcard::to_allocvec(&req)
+            .ok()
+            .and_then(|b| postcard::from_bytes::<MobileRequest>(&b).ok())
+            == Some(req);
+        let resp_rt = postcard::to_allocvec(&resp)
+            .ok()
+            .and_then(|b| postcard::from_bytes::<MobileResponse>(&b).ok())
+            == Some(resp);
+        let ev_rt = postcard::to_allocvec(&ev)
+            .ok()
+            .and_then(|b| postcard::from_bytes::<MobileEvent>(&b).ok())
+            == Some(ev);
+        let mobile_srs_tail_and_cabi_ok = cabi_ok && req_rt && resp_rt && ev_rt;
+
+        let passed = live_embed_policy_ok
+            && wasi_outliner_world_ok
+            && plugin_patch_mediation_ok
+            && mobile_srs_tail_and_cabi_ok;
+        Ok(VerSurf97Report {
+            live_embed_policy_ok,
+            wasi_outliner_world_ok,
+            plugin_patch_mediation_ok,
+            mobile_srs_tail_and_cabi_ok,
+            passed,
+        })
+    }
+
     /// Runs the full `W1`–`W4` and all `67` `VER-SURF-*` checks (`01`..=`67`).
     pub fn run_workloads_all(&self) -> Result<WorkloadsSuiteReport, DriveError> {
         let w1 = self.run_w1()?;
@@ -7738,6 +8134,10 @@ impl DriveRunner {
         let ver_surf_90 = self.run_ver_surf_90()?;
         let ver_surf_91 = self.run_ver_surf_91()?;
         let ver_surf_92 = self.run_ver_surf_92()?;
+        let ver_surf_94 = self.run_ver_surf_94()?;
+        let ver_surf_95 = self.run_ver_surf_95()?;
+        let ver_surf_96 = self.run_ver_surf_96()?;
+        let ver_surf_97 = self.run_ver_surf_97()?;
         let all_passed = w1.passed
             && w2.passed
             && w3.passed
@@ -7828,7 +8228,11 @@ impl DriveRunner {
             && ver_surf_89.passed
             && ver_surf_90.passed
             && ver_surf_91.passed
-            && ver_surf_92.passed;
+            && ver_surf_92.passed
+            && ver_surf_94.passed
+            && ver_surf_95.passed
+            && ver_surf_96.passed
+            && ver_surf_97.passed;
         Ok(WorkloadsSuiteReport {
             w1,
             w2,
@@ -7921,6 +8325,10 @@ impl DriveRunner {
             ver_surf_90,
             ver_surf_91,
             ver_surf_92,
+            ver_surf_94,
+            ver_surf_95,
+            ver_surf_96,
+            ver_surf_97,
             all_passed,
         })
     }

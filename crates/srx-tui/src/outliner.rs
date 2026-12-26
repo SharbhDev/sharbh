@@ -23,11 +23,21 @@ use std::collections::BTreeSet;
 /// Minimum terminal width for the side-by-side `BlockStack` + neighbors sidebar.
 pub const TUI_OUTLINER_SIDEBAR_MIN_COLS: u16 = 100;
 
+/// Active sub-view shown inside the `srx-tui` outliner surface (`v0.4.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TuiOutlinerViewMode {
+    #[default]
+    Outliner,
+    Srs,
+    Graph,
+}
+
 /// Interactive state for the `srx-tui` peer Outliner surface.
 ///
 /// Starts dormant (`active: false`) so cold start allocates no graph worker resources.
 pub struct TuiOutlinerState {
     pub active: bool,
+    pub view_mode: TuiOutlinerViewMode,
     pub active_slug: String,
     pub active_rel_path: String,
     pub source_text: String,
@@ -39,6 +49,9 @@ pub struct TuiOutlinerState {
     pub block_stack_modal_open: bool,
     pub neighbors: Option<NeighborTreeModel>,
     pub backlinks: Vec<GraphBacklinkHit>,
+    pub srs_due_total: u64,
+    pub srs_cards: Vec<srx_proto::SrsCardEntry>,
+    pub graph_layout: Option<srx_proto::GraphForceLayoutResp>,
     pub status_banner: Option<String>,
 }
 
@@ -46,6 +59,7 @@ impl Default for TuiOutlinerState {
     fn default() -> Self {
         Self {
             active: false,
+            view_mode: TuiOutlinerViewMode::Outliner,
             active_slug: String::new(),
             active_rel_path: String::new(),
             source_text: String::new(),
@@ -57,6 +71,9 @@ impl Default for TuiOutlinerState {
             block_stack_modal_open: false,
             neighbors: None,
             backlinks: Vec::new(),
+            srs_due_total: 0,
+            srs_cards: Vec::new(),
+            graph_layout: None,
             status_banner: None,
         }
     }
@@ -574,5 +591,15 @@ mod tests {
             session_id: "pty-1".to_owned(),
         };
         assert!(st.open_note_ref(&pty).is_err());
+    }
+
+    #[test]
+    fn tui_outliner_switches_between_srs_and_graph_modes() {
+        let mut st = TuiOutlinerState::default();
+        assert_eq!(st.view_mode, TuiOutlinerViewMode::Outliner);
+        st.view_mode = TuiOutlinerViewMode::Srs;
+        assert_eq!(st.view_mode, TuiOutlinerViewMode::Srs);
+        st.view_mode = TuiOutlinerViewMode::Graph;
+        assert_eq!(st.view_mode, TuiOutlinerViewMode::Graph);
     }
 }

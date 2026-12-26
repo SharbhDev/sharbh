@@ -971,6 +971,7 @@ pub fn dispatch_submitted_line(
         "/journal" | "/outliner" => {
             app.outliner.active = !app.outliner.active;
             if app.outliner.active {
+                app.outliner.view_mode = crate::outliner::TuiOutlinerViewMode::Outliner;
                 app.outliner.ensure_default_document();
                 app.push_chat_line(&format!(
                     "[outliner] active={}",
@@ -979,6 +980,27 @@ pub fn dispatch_submitted_line(
             } else {
                 app.push_chat_line("[outliner] closed");
             }
+            return TuiLoopAction::Continue;
+        }
+        "/srs" => {
+            app.outliner.active = true;
+            app.outliner.view_mode = crate::outliner::TuiOutlinerViewMode::Srs;
+            app.push_chat_line(&format!(
+                "[srs] due_total={} shown={}",
+                app.outliner.srs_due_total,
+                app.outliner.srs_cards.len()
+            ));
+            return TuiLoopAction::Continue;
+        }
+        "/graph" => {
+            app.outliner.active = true;
+            app.outliner.view_mode = crate::outliner::TuiOutlinerViewMode::Graph;
+            let (nodes, edges) = app
+                .outliner
+                .graph_layout
+                .as_ref()
+                .map_or((0, 0), |l| (l.nodes.len(), l.edges.len()));
+            app.push_chat_line(&format!("[graph] nodes={nodes} edges={edges}"));
             return TuiLoopAction::Continue;
         }
         "/import-sublime" => {

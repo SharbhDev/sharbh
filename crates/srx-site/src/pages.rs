@@ -169,7 +169,7 @@ pub fn render_outliner_page(resolver: &UrlResolver, is_pre_ga: bool, target: Sit
 <tr><td>TV Kiosk</td><td><code>srx-kit::tv</code></td><td>Dormant graph status KPI and read-only agenda badge</td><td>No mutable editing; <code>BlockStack</code> stays unavailable</td></tr>\
 </tbody></table></div>\n\
 <h2>Scope &amp; Launch</h2>\n\
-<p class=\"prose\"><code>v0.1.0</code> ships dual-grammar blocks, daily journals, wiki links, backlinks, unlinked mentions (<code>&lt;= 100</code>), typed properties, flat queries (<code>&lt;= 2</code> joins), static embed cards, and passive EDN import. Stratified <code>#+BEGIN_QUERY</code> Datalog, SRS flashcards, physics graphs, live nested PTY embeds, whiteboards, and Org-mode stay deferred to <code>v0.4.0</code>.</p>\n\
+<p class=\"prose\"><code>v0.1.0</code> ships dual-grammar blocks, daily journals, wiki links, backlinks, unlinked mentions (<code>&lt;= 100</code>), typed properties, flat queries (<code>&lt;= 2</code> joins), static embed cards, and passive EDN import. <code>v0.4.0</code> adds stratified <code>#+BEGIN_QUERY</code> Datalog (<code>0x0818</code>), lossless <code>.org</code> OrgOutliner parsing, integer <code>SM-2</code> SRS flashcards (<code>#card</code>), deterministic force Graph View (<code>0x081B</code>), bounded YAML Whiteboards (<code>0x081C..=0x081D</code>), immutable-PDF sidecar ink (<code>0x081E..=0x081F</code>), opt-in live embeds capped at <code>2</code>, and the <code>WASI 0.3</code> <code>outliner-extension</code> WIT world.</p>\n\
 <p>{actions_html}</p>\n"
     )
 }

@@ -63,7 +63,7 @@ fn percent_encode_query_value(input: &str) -> String {
 
 fn ssr_shell(title: &str, body: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{} — Sharbh Outliner</title></head><body><header><nav><a href=\"/notes\">Notes</a> · <a href=\"/journal\">Journal</a> · <a href=\"/agenda\">Agenda</a> · <a href=\"/neighbors\">Neighbors</a> · <a href=\"/outliner\">Editor</a></nav></header><main>{}</main></body></html>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{} — Sharbh Outliner</title></head><body><header><nav><a href=\"/notes\">Notes</a> · <a href=\"/journal\">Journal</a> · <a href=\"/agenda\">Agenda</a> · <a href=\"/neighbors\">Neighbors</a> · <a href=\"/srs\">SRS</a> · <a href=\"/graph\">Graph</a> · <a href=\"/outliner\">Editor</a></nav></header><main>{}</main></body></html>",
         html_escape(title),
         body
     )
@@ -191,6 +191,42 @@ pub fn render_outliner_island_page(rel_path: &str) -> String {
         html_escape(rel_path)
     );
     ssr_shell("Outliner Editor", &body)
+}
+
+/// Renders the `0 B JS` SSR `/srs` spaced-repetition due queue (`DOCUMENT_CSP`, `FF-234`).
+pub fn render_srs_page(cards: &[srx_proto::SrsCardEntry], due_total: u64) -> String {
+    let mut body = format!(
+        "<h1>SRS Review Queue</h1><p>Due total: {due_total} · Shown: {}</p><ul>",
+        cards.len()
+    );
+    for card in cards {
+        body.push_str(&format!(
+            "<li><strong>{}</strong> ({}) — ease {} bp · interval {} d · {}</li>",
+            html_escape(&card.slug),
+            html_escape(&card.rel_path),
+            card.ease_bp,
+            card.interval_days,
+            html_escape(&card.prompt_redacted)
+        ));
+    }
+    if cards.is_empty() {
+        body.push_str("<li>No cards due.</li>");
+    }
+    body.push_str("</ul>");
+    ssr_shell("SRS Review", &body)
+}
+
+/// Renders the `0 B JS` SSR `/graph` page with an escaped static SVG (`DOCUMENT_CSP`, `FF-235`).
+pub fn render_graph_page(layout: &srx_proto::GraphForceLayoutResp) -> String {
+    let svg = srx_kit::render_force_graph_svg(layout, 960, 640);
+    let body = format!(
+        "<h1>Knowledge Graph</h1><p>{} node(s) · {} edge(s) · {} iter(s) · rev {}</p>{svg}",
+        layout.nodes.len(),
+        layout.edges.len(),
+        layout.iterations_run,
+        layout.graph_rev
+    );
+    ssr_shell("Knowledge Graph", &body)
 }
 
 /// Validates a sandboxed Outliner media asset (`<= 10 MiB`, no `.svg`/`.svgz`, safe vault path).
@@ -372,5 +408,46 @@ mod tests {
         assert!(!html.contains('\u{202E}'));
         assert!(!html.contains('\u{E0041}'));
         assert!(html.contains("SafeTitle"));
+    }
+
+    #[test]
+    fn srs_and_graph_ssr_pages_escape_untrusted_text_and_emit_zero_js() {
+        let cards = vec![srx_proto::SrsCardEntry {
+            block_id: 7,
+            slug: "<script>bad</script>".to_owned(),
+            rel_path: "pages/card.md".to_owned(),
+            ord: 0,
+            prompt_redacted: "Q & A".to_owned(),
+            ease_bp: 2500,
+            interval_days: 1,
+            repetitions: 0,
+            lapses: 0,
+            due_epoch_s: 1_700_000_000,
+            last_rating: None,
+        }];
+        let srs_html = render_srs_page(&cards, 1);
+        assert!(!srs_html.contains("<script>"));
+        assert!(srs_html.contains("&lt;script&gt;bad&lt;/script&gt;"));
+        assert!(srs_html.contains("Q &amp; A"));
+
+        let layout = srx_proto::GraphForceLayoutResp {
+            graph_rev: 2,
+            iterations_run: 10,
+            truncated: false,
+            nodes: vec![srx_proto::GraphLayoutNode {
+                slug: "n1".to_owned(),
+                title: "<img onerror=1>".to_owned(),
+                grammar: 1,
+                degree: 1,
+                x_bp: 5000,
+                y_bp: 5000,
+            }],
+            edges: Vec::new(),
+        };
+        let graph_html = render_graph_page(&layout);
+        assert!(graph_html.contains("<svg "));
+        assert!(!graph_html.contains("<script"));
+        assert!(!graph_html.contains("<img onerror"));
+        assert!(graph_html.contains("&lt;img onerror=1&gt;"));
     }
 }

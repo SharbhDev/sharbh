@@ -384,6 +384,12 @@ pub enum MobileRequest {
         health: MobileWorkerHealth,
     },
     GetWorkerHealth,
+    SrsSummarySync {
+        due_total: u64,
+        shown_count: u32,
+        lapsed_count: u32,
+    },
+    GetSrsSummary,
 }
 
 /// Coarse response envelope returned by `srx_mobile_send_frame`.
@@ -482,6 +488,11 @@ pub enum MobileResponse {
     WorkerHealthState {
         health: MobileWorkerHealth,
     },
+    SrsSummaryState {
+        due_total: u64,
+        shown_count: u32,
+        lapsed_count: u32,
+    },
 }
 
 /// Event emitted to host UIs via `srx_mobile_poll_event`.
@@ -522,6 +533,9 @@ pub enum MobileEvent {
     WorkerHealthChanged {
         state: String,
         crash_trips: u8,
+    },
+    SrsDueUpdated {
+        due_total: u64,
     },
 }
 

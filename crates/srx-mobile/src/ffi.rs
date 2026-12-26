@@ -99,7 +99,8 @@ fn is_control_event(ev: &MobileEvent) -> bool {
         | MobileEvent::TerminalGridPatch { .. }
         | MobileEvent::OutlinerUpdated { .. }
         | MobileEvent::BgTasksUpdated { .. }
-        | MobileEvent::WorkerHealthChanged { .. } => false,
+        | MobileEvent::WorkerHealthChanged { .. }
+        | MobileEvent::SrsDueUpdated { .. } => false,
     }
 }
 
@@ -207,6 +208,7 @@ struct MobileSession {
     bg_tasks: crate::MobileBgTasksSummary,
     media_meta: Option<crate::MobileMediaMeta>,
     worker_health: crate::MobileWorkerHealth,
+    srs_summary: (u64, u32, u32),
     sync_log: VecDeque<crate::MobileSyncBatchItem>,
     next_sync_cursor: u64,
     sse_parser: crate::SseV2ChunkParser,
@@ -247,6 +249,7 @@ impl MobileSession {
                 pss_kib: 0,
                 available_in_build: false,
             },
+            srs_summary: (0, 0, 0),
             sync_log: VecDeque::new(),
             next_sync_cursor: 1,
             sse_parser: crate::SseV2ChunkParser::default(),
@@ -1152,6 +1155,27 @@ pub unsafe extern "C" fn srx_mobile_send_frame(
             MobileRequest::GetWorkerHealth => Ok(MobileResponse::WorkerHealthState {
                 health: session.worker_health.clone(),
             }),
+            MobileRequest::SrsSummarySync {
+                due_total,
+                shown_count,
+                lapsed_count,
+            } => {
+                session.srs_summary = (due_total, shown_count, lapsed_count);
+                session.push_event(MobileEvent::SrsDueUpdated { due_total });
+                Ok(MobileResponse::SrsSummaryState {
+                    due_total,
+                    shown_count,
+                    lapsed_count,
+                })
+            }
+            MobileRequest::GetSrsSummary => {
+                let (due_total, shown_count, lapsed_count) = session.srs_summary;
+                Ok(MobileResponse::SrsSummaryState {
+                    due_total,
+                    shown_count,
+                    lapsed_count,
+                })
+            }
         };
 
         match resp_res {

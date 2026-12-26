@@ -47,6 +47,13 @@ pub struct DesktopOutlinerState {
     pub auto_save_paused_reason: Option<String>,
     pub conflict_banner: Option<String>,
     pub embed_focus_target: Option<String>,
+    pub srs_due_cards: Vec<srx_proto::SrsCardEntry>,
+    pub srs_due_total: u64,
+    pub force_layout: Option<srx_proto::GraphForceLayoutResp>,
+    pub active_whiteboard_slug: Option<String>,
+    pub active_pdf_stem: Option<String>,
+    pub live_embed_opt_in: bool,
+    pub active_live_embeds: usize,
 }
 
 impl Default for DesktopOutlinerState {
@@ -73,6 +80,13 @@ impl Default for DesktopOutlinerState {
             auto_save_paused_reason: None,
             conflict_banner: None,
             embed_focus_target: None,
+            srs_due_cards: Vec::new(),
+            srs_due_total: 0,
+            force_layout: None,
+            active_whiteboard_slug: None,
+            active_pdf_stem: None,
+            live_embed_opt_in: false,
+            active_live_embeds: 0,
         }
     }
 }
@@ -202,6 +216,36 @@ impl DesktopOutlinerState {
     /// Pins a page or block reference at the top of `ToolId::BlockStack`.
     pub fn push_block_stack(&mut self, item: BlockStackRef) {
         self.block_stack.push_dedup(item);
+    }
+
+    /// Updates cached due `#card` SRS review entries (`FF-234`).
+    pub fn set_srs_due(&mut self, cards: Vec<srx_proto::SrsCardEntry>, due_total: u64) {
+        self.srs_due_cards = cards;
+        self.srs_due_total = due_total;
+    }
+
+    /// Updates the deterministic Graph View force layout (`FF-235`).
+    pub fn set_force_layout(&mut self, layout: srx_proto::GraphForceLayoutResp) {
+        self.force_layout = Some(layout);
+    }
+
+    /// Evaluates opt-in live embed upgrade on `DesktopGui` (`FF-236`, cap `<= 2`).
+    pub fn try_open_live_embed(
+        &mut self,
+        kind: srx_policy::LiveEmbedKind,
+        cedar_verdict: srx_policy::PolicyVerdict,
+    ) -> srx_policy::LiveEmbedVerdict {
+        let verdict = srx_policy::evaluate_live_embed_policy(&srx_policy::LiveEmbedRequest {
+            surface: srx_proto::SurfaceKind::DesktopGui,
+            kind,
+            user_global_opt_in: self.live_embed_opt_in,
+            cedar_verdict,
+            active_live_embeds: self.active_live_embeds,
+        });
+        if verdict == srx_policy::LiveEmbedVerdict::LivePermitted {
+            self.active_live_embeds = self.active_live_embeds.saturating_add(1);
+        }
+        verdict
     }
 
     /// Activates the outliner from a validated `SrxRefUri::Note` jump target.
@@ -718,5 +762,40 @@ mod tests {
             tool: srx_kit::ToolId::Review,
         };
         assert!(st.open_note_ref(&tool_ref).is_err());
+    }
+
+    #[test]
+    fn v040_live_embed_defaults_static_and_enforces_cap_two() {
+        let mut st = DesktopOutlinerState::default();
+        assert!(!st.live_embed_opt_in);
+        assert_eq!(
+            st.try_open_live_embed(
+                srx_policy::LiveEmbedKind::Terminal,
+                srx_policy::PolicyVerdict::Permit
+            ),
+            srx_policy::LiveEmbedVerdict::StaticDefault
+        );
+        st.live_embed_opt_in = true;
+        assert_eq!(
+            st.try_open_live_embed(
+                srx_policy::LiveEmbedKind::Terminal,
+                srx_policy::PolicyVerdict::Permit
+            ),
+            srx_policy::LiveEmbedVerdict::LivePermitted
+        );
+        assert_eq!(
+            st.try_open_live_embed(
+                srx_policy::LiveEmbedKind::AgentThread,
+                srx_policy::PolicyVerdict::Permit
+            ),
+            srx_policy::LiveEmbedVerdict::LivePermitted
+        );
+        assert!(matches!(
+            st.try_open_live_embed(
+                srx_policy::LiveEmbedKind::Terminal,
+                srx_policy::PolicyVerdict::Permit
+            ),
+            srx_policy::LiveEmbedVerdict::Denied(_)
+        ));
     }
 }
