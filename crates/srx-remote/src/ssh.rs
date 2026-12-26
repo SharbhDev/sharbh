@@ -183,13 +183,13 @@ impl TransactionalSshActivator {
         }
         let req_ver = (plan.min_protocol_ver.major, plan.min_protocol_ver.minor);
         let host_ver = (self.host_protocol_ver.major, self.host_protocol_ver.minor);
-        if req_ver > host_ver {
+        if req_ver.0 != host_ver.0 || req_ver.1 > host_ver.1 {
             return Err(RemoteError::ProtocolTooOld {
                 required: format!("{}.{}", req_ver.0, req_ver.1),
                 host: format!("{}.{}", host_ver.0, host_ver.1),
             });
         }
-        if plan.release_epoch_ns <= active_epoch_ns {
+        if plan.release_epoch_ns <= 0 || plan.release_epoch_ns <= active_epoch_ns {
             return Err(RemoteError::DowngradeRejected {
                 active_epoch_ns,
                 candidate_epoch_ns: plan.release_epoch_ns,
@@ -308,5 +308,71 @@ impl ManagedRemoteServer for TransactionalSshActivator {
         let new_epoch = st.active_epoch_ns;
         st.staged_refs.retain(|_, a| a.release_epoch_ns > new_epoch);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_key() -> SigningKey {
+        SigningKey::from_bytes(&[7u8; 32])
+    }
+
+    #[test]
+    fn verify_plan_rejects_excessive_timeout_non_positive_epoch_and_major_mismatch() {
+        let sk = test_key();
+        let vk = sk.verifying_key().to_bytes();
+        let act =
+            TransactionalSshActivator::new(vk, ProtoVersion { major: 2, minor: 0 }, "v0", -10);
+        let digest = Sha256Digest(sha256_bytes(b"bin"));
+
+        let bad_timeout = sign_remote_server_plan(
+            &sk,
+            RemoteServerPlan {
+                target_id: "node-1".to_owned(),
+                binary_sha256: digest,
+                ed25519_sig: [0u8; 64],
+                min_protocol_ver: ProtoVersion { major: 2, minor: 0 },
+                release_epoch_ns: 100,
+                health_timeout_ms: MAX_HEALTH_TIMEOUT_MS + 1,
+            },
+        );
+        assert!(matches!(
+            act.verify_plan(&bad_timeout, -10),
+            Err(RemoteError::InvalidInput(_))
+        ));
+
+        let neg_epoch = sign_remote_server_plan(
+            &sk,
+            RemoteServerPlan {
+                target_id: "node-1".to_owned(),
+                binary_sha256: digest,
+                ed25519_sig: [0u8; 64],
+                min_protocol_ver: ProtoVersion { major: 2, minor: 0 },
+                release_epoch_ns: -5,
+                health_timeout_ms: 1_000,
+            },
+        );
+        assert!(matches!(
+            act.verify_plan(&neg_epoch, -10),
+            Err(RemoteError::DowngradeRejected { .. })
+        ));
+
+        let major_mismatch = sign_remote_server_plan(
+            &sk,
+            RemoteServerPlan {
+                target_id: "node-1".to_owned(),
+                binary_sha256: digest,
+                ed25519_sig: [0u8; 64],
+                min_protocol_ver: ProtoVersion { major: 1, minor: 0 },
+                release_epoch_ns: 100,
+                health_timeout_ms: 1_000,
+            },
+        );
+        assert!(matches!(
+            act.verify_plan(&major_mismatch, -10),
+            Err(RemoteError::ProtocolTooOld { .. })
+        ));
     }
 }

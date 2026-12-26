@@ -213,24 +213,24 @@ fn parse_argv_field(val: Option<&Value>, max_items: usize) -> Result<Vec<String>
 }
 
 fn normalize_host_path(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let mut out = String::with_capacity(trimmed.len());
-    let mut prev_slash = false;
-    for ch in trimmed.chars() {
-        if ch == '/' {
-            if !prev_slash {
-                out.push('/');
-            }
-            prev_slash = true;
-        } else {
-            out.push(ch);
-            prev_slash = false;
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'').trim();
+    let is_abs = trimmed.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
         }
+        parts.push(seg);
     }
-    while out.ends_with('/') {
-        out.pop();
+    if is_abs {
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("/{}", parts.join("/"))
+        }
+    } else {
+        parts.join("/")
     }
-    out
 }
 
 fn is_dangerous_mount(mount: &str) -> bool {
@@ -251,60 +251,61 @@ fn is_dangerous_mount(mount: &str) -> bool {
         return true;
     }
 
-    let source_path: Option<String> = {
-        let first_colon = mount.split(':').next().unwrap_or("");
-        if !first_colon.contains('=') && mount.contains(':') {
-            Some(normalize_host_path(first_colon))
-        } else {
-            let mut found = None;
-            for part in mount.split(',') {
-                if let Some((k, v)) = part.split_once('=') {
-                    let key = k.trim().to_ascii_lowercase();
-                    if key == "source" || key == "src" {
-                        found = Some(normalize_host_path(v));
-                        break;
+    let mut source_paths: Vec<String> = Vec::new();
+    let first_colon = mount.split(':').next().unwrap_or("");
+    if !first_colon.contains('=') && mount.contains(':') {
+        source_paths.push(normalize_host_path(first_colon));
+    } else {
+        let mut src_count = 0usize;
+        for part in mount.split(',') {
+            if let Some((k, v)) = part.split_once('=') {
+                let key = k.trim().to_ascii_lowercase();
+                if key == "source" || key == "src" {
+                    src_count = src_count.saturating_add(1);
+                    if src_count > 1 {
+                        return true;
                     }
+                    source_paths.push(normalize_host_path(v));
                 }
             }
-            found
         }
-    };
+    }
 
-    if let Some(src) = source_path {
+    const FORBIDDEN_EXACT: &[&str] = &[
+        "",
+        "/etc",
+        "/private/etc",
+        "/proc",
+        "/sys",
+        "/dev",
+        "/root",
+        "/var/run",
+        "/private/var/run",
+        "/var/lib/docker",
+        "/var/lib/containerd",
+        "/var/lib/podman",
+        "/run",
+        "/boot",
+        "/sbin",
+        "/usr/sbin",
+    ];
+    const FORBIDDEN_PREFIX: &[&str] = &[
+        "/proc/",
+        "/sys/",
+        "/dev/",
+        "/var/run/",
+        "/private/var/run/",
+        "/var/lib/docker/",
+        "/var/lib/containerd/",
+        "/var/lib/podman/",
+        "/run/",
+        "/etc/",
+        "/private/etc/",
+        "/root/",
+        "/boot/",
+    ];
+    for src in source_paths {
         let src_lower = src.to_ascii_lowercase();
-        const FORBIDDEN_EXACT: &[&str] = &[
-            "",
-            "/etc",
-            "/private/etc",
-            "/proc",
-            "/sys",
-            "/dev",
-            "/root",
-            "/var/run",
-            "/private/var/run",
-            "/var/lib/docker",
-            "/var/lib/containerd",
-            "/var/lib/podman",
-            "/run",
-            "/boot",
-            "/sbin",
-            "/usr/sbin",
-        ];
-        const FORBIDDEN_PREFIX: &[&str] = &[
-            "/proc/",
-            "/sys/",
-            "/dev/",
-            "/var/run/",
-            "/private/var/run/",
-            "/var/lib/docker/",
-            "/var/lib/containerd/",
-            "/var/lib/podman/",
-            "/run/",
-            "/etc/",
-            "/private/etc/",
-            "/root/",
-            "/boot/",
-        ];
         if src_lower.contains("/.ssh")
             || src_lower.ends_with("/.ssh")
             || FORBIDDEN_EXACT.contains(&src_lower.as_str())
@@ -518,9 +519,9 @@ fn validate_run_args(run_args: &[String]) -> Result<(), RemoteError> {
                     "unsafe devcontainer mount rejected: `{arg}`"
                 )));
             }
-        } else if trimmed.starts_with("-v")
-            && trimmed.len() > 2
-            && is_dangerous_mount(&trimmed[2..])
+        } else if let Some(spec) = trimmed.strip_prefix("-v")
+            && !spec.is_empty()
+            && is_dangerous_mount(spec)
         {
             return Err(RemoteError::InvalidInput(format!(
                 "unsafe devcontainer mount rejected: `{arg}`"
@@ -784,4 +785,34 @@ pub fn plan_devcontainer_session(
         mounts: spec.mounts.clone(),
         approved_hooks: hooks,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dangerous_mount_blocks_dot_segments_duplicate_sources_and_quoted_paths() {
+        for bad in [
+            r#"{ "mounts": ["/./:/host-root"] }"#,
+            r#"{ "mounts": ["/./etc:/host-etc"] }"#,
+            r#"{ "mounts": ["/./var/run:/host-run"] }"#,
+            r#"{ "mounts": ["type=bind,source=/./,target=/host-root"] }"#,
+            r#"{ "mounts": ["type=bind,source=/./etc/shadow,target=/mnt"] }"#,
+            r#"{ "mounts": ["type=bind,source=/safe/dir,src=/etc/shadow,target=/mnt"] }"#,
+            r#"{ "mounts": ["type=bind,source=\"/etc/shadow\",target=/mnt"] }"#,
+            r#"{ "runArgs": ["-v/./etc:/host-etc"] }"#,
+            r#"{ "runArgs": [" -v/etc:/host-etc"] }"#,
+        ] {
+            assert!(
+                parse_devcontainer_jsonc(bad).is_err(),
+                "expected mount bypass rejected: {bad}"
+            );
+        }
+
+        let ok = parse_devcontainer_jsonc(
+            r#"{ "mounts": ["type=bind,source=/workspaces/project,target=/work"] }"#,
+        );
+        assert!(ok.is_ok(), "legitimate workspace mount should pass");
+    }
 }
