@@ -87,9 +87,15 @@ impl<L: OsProximityLeaf> RadioAdapter for OsProximityLeafAdapter<L> {
         else {
             return Ok(None);
         };
-        if att.len() <= OS_LEAF_FRAGMENT_HEADER_BYTES || att.len() > PROXIMITY_GATT_ATT_MAX_BYTES {
+        let max_att = self.leaf.max_att_bytes().min(PROXIMITY_GATT_ATT_MAX_BYTES);
+        if max_att <= OS_LEAF_FRAGMENT_HEADER_BYTES {
             return Err(CollabError::Transport(format!(
-                "received OS leaf ATT frame length {} outside {}..={PROXIMITY_GATT_ATT_MAX_BYTES}",
+                "OS leaf max_att_bytes {max_att} cannot hold {OS_LEAF_FRAGMENT_HEADER_BYTES}-byte header"
+            )));
+        }
+        if att.len() <= OS_LEAF_FRAGMENT_HEADER_BYTES || att.len() > max_att {
+            return Err(CollabError::Transport(format!(
+                "received OS leaf ATT frame length {} outside {}..={max_att}",
                 att.len(),
                 OS_LEAF_FRAGMENT_HEADER_BYTES + 1
             )));
@@ -225,6 +231,55 @@ mod tests {
         adapter.send_fragment(frag.clone())?;
         assert_eq!(adapter.recv_fragment()?, Some(frag));
         assert_eq!(adapter.recv_fragment()?, None);
+        Ok(())
+    }
+
+    struct SmallMtuLeaf {
+        max_att: usize,
+        incoming: std::collections::VecDeque<Vec<u8>>,
+    }
+
+    impl OsProximityLeaf for SmallMtuLeaf {
+        fn max_att_bytes(&self) -> usize {
+            self.max_att
+        }
+
+        fn send_att_frame(
+            &mut self,
+            _payload: &[u8],
+        ) -> Result<(), srx_sandbox_sys::SandboxSysError> {
+            Ok(())
+        }
+
+        fn recv_att_frame(&mut self) -> Result<Option<Vec<u8>>, srx_sandbox_sys::SandboxSysError> {
+            Ok(self.incoming.pop_front())
+        }
+    }
+
+    #[test]
+    fn os_leaf_recv_enforces_leaf_negotiated_max_att_bytes() -> Result<(), CollabError> {
+        let mut oversized = vec![0u8; 40];
+        oversized[0..2].copy_from_slice(&0u16.to_le_bytes());
+        oversized[2..4].copy_from_slice(&0u16.to_le_bytes());
+        let mut valid = vec![0xABu8; 20];
+        valid[0..2].copy_from_slice(&1u16.to_le_bytes());
+        valid[2..4].copy_from_slice(&8u16.to_le_bytes());
+
+        let leaf = SmallMtuLeaf {
+            max_att: 32,
+            incoming: std::collections::VecDeque::from([oversized, valid]),
+        };
+        let mut adapter = OsProximityLeafAdapter::new(leaf);
+        assert!(adapter.recv_fragment().is_err());
+        let got = adapter.recv_fragment()?;
+        assert_eq!(
+            got,
+            Some(BleAttFragment {
+                leaf_index: 1,
+                offset: 8,
+                payload: vec![0xABu8; 16],
+            })
+        );
         Ok(())
     }
 }
