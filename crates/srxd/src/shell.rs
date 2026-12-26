@@ -661,7 +661,7 @@ impl DaemonRuntime {
         &self,
         req: &WebviewRestartReq,
     ) -> Result<WebviewRestartResp, DaemonError> {
-        let (had_active_or_tripped, state) = match self.webview_sup.lock() {
+        let (browser_relevant, browser_state) = match self.webview_sup.lock() {
             Ok(mut sup) => {
                 let was_relevant = sup.has_child_or_trip();
                 if req.reset_circuit_breaker {
@@ -675,6 +675,21 @@ impl DaemonRuntime {
             }
             Err(_) => (false, WebviewHealthState::Dormant),
         };
+        let media_relevant = match self.media_webview_sup.lock() {
+            Ok(mut sup) => {
+                let was_relevant = sup.has_child_or_trip();
+                if req.reset_circuit_breaker {
+                    sup.reset_circuit_breaker();
+                }
+                if was_relevant {
+                    sup.kill_child();
+                }
+                was_relevant
+            }
+            Err(_) => false,
+        };
+        let had_active_or_tripped = browser_relevant || media_relevant;
+        let state = browser_state;
         if !had_active_or_tripped {
             self.record_t3_audit(
                 "operator",

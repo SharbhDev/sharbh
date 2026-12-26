@@ -793,3 +793,173 @@ fn tagged_ipc_frames_enforce_0x01_0x02_tags_be_lengths_and_bounds() {
             .is_err()
     );
 }
+
+#[test]
+fn svg_preview_renders_shapes_and_bundled_font_text_without_system_fonts() {
+    let svg = br##"<svg width="64" height="32" viewBox="0 0 64 32"><rect width="64" height="32" fill="#102030"/><text x="4" y="22" font-size="16" fill="#ffffff">Hi</text></svg>"##;
+    let out =
+        srx_webview::render_svg_preview(svg, 64, 32).unwrap_or_else(|e| panic!("render svg: {e}"));
+    assert_eq!(out.format, "svg");
+    assert_eq!(out.width, 64);
+    assert_eq!(out.height, 32);
+    assert_eq!(out.rgba_pixels.len(), 64 * 32 * 4);
+    let has_rect_pixel = out
+        .rgba_pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|p| p[3] == 255 && p[0] > 0);
+    assert!(has_rect_pixel, "expected rendered SVG background pixels");
+
+    let text_only_svg = br##"<svg width="64" height="32" viewBox="0 0 64 32"><text x="4" y="24" font-size="20" fill="#ff5500">AB</text></svg>"##;
+    let text_out = srx_webview::render_svg_preview(text_only_svg, 64, 32)
+        .unwrap_or_else(|e| panic!("render text svg: {e}"));
+    let lit_text_pixels = text_out
+        .rgba_pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[3] > 0 && p[0] > 0)
+        .count();
+    assert!(
+        lit_text_pixels > 0,
+        "expected bundled srx-font glyphs to rasterize non-empty <text> pixels"
+    );
+
+    let engine = IsolatedWebviewEngine::default();
+    let resp = srx_webview::dispatch_ipc_request_for_role(
+        &engine,
+        srx_webview::WebviewRole::Media,
+        srx_webview::WebviewIpcRequest::RenderSvgPreview {
+            svg_bytes: text_only_svg.to_vec(),
+            max_width: 64,
+            max_height: 32,
+        },
+    );
+    assert!(
+        resp.ok,
+        "expected media role SVG render ok: {:?}",
+        resp.error
+    );
+    let payload = resp.payload.unwrap_or_default();
+    assert_eq!(payload["format"], "svg");
+    assert_eq!(payload["width"], 64);
+    assert_eq!(payload["height"], 32);
+}
+
+#[test]
+fn svg_preview_rejects_scripts_xxe_foreign_object_and_external_hrefs() {
+    let cases: &[(&str, &[u8])] = &[
+        ("empty", b""),
+        ("no_svg", b"<html><body>hi</body></html>"),
+        ("nul", b"<svg width=\"4\" height=\"4\"></svg>\0"),
+        (
+            "entity",
+            b"<!ENTITY xxe \"boom\"><svg width=\"4\" height=\"4\"></svg>",
+        ),
+        (
+            "doctype",
+            b"<!DOCTYPE svg><svg width=\"4\" height=\"4\"></svg>",
+        ),
+        (
+            "script",
+            b"<svg width=\"4\" height=\"4\"><script>alert(1)</script></svg>",
+        ),
+        (
+            "foreign_object",
+            b"<svg width=\"4\" height=\"4\"><foreignObject></foreignObject></svg>",
+        ),
+        (
+            "onload",
+            b"<svg width=\"4\" height=\"4\" onload=\"alert(1)\"></svg>",
+        ),
+        (
+            "javascript_uri",
+            b"<svg width=\"4\" height=\"4\"><a href=\"javascript:alert(1)\">x</a></svg>",
+        ),
+        (
+            "http_href",
+            b"<svg width=\"4\" height=\"4\"><image href=\"http://evil.invalid/a.png\"/></svg>",
+        ),
+        (
+            "https_href",
+            b"<svg width=\"4\" height=\"4\"><image href=\"https://evil.invalid/a.png\"/></svg>",
+        ),
+        (
+            "file_href",
+            b"<svg width=\"4\" height=\"4\"><image href=\"file:///etc/passwd\"/></svg>",
+        ),
+        (
+            "nested_svg_data_uri",
+            b"<svg width=\"4\" height=\"4\"><image href=\"data:image/svg+xml;base64,PHN2Zz4=\"/></svg>",
+        ),
+    ];
+    for &(label, bytes) in cases {
+        let res = srx_webview::render_svg_preview(bytes, 32, 32);
+        assert!(
+            matches!(res, Err(WebviewError::ImageRejected(_))),
+            "expected ImageRejected for {label}, got: {res:?}"
+        );
+    }
+
+    let valid =
+        br##"<svg width="16" height="16"><rect width="16" height="16" fill="#000"/></svg>"##;
+    assert!(matches!(
+        srx_webview::render_svg_preview(valid, 0, 16),
+        Err(WebviewError::ImageRejected(_))
+    ));
+    assert!(matches!(
+        srx_webview::render_svg_preview(valid, 16, srx_webview::MAX_SVG_RENDER_DIM + 1),
+        Err(WebviewError::ImageRejected(_))
+    ));
+    let oversized = vec![b' '; srx_webview::MAX_SVG_INPUT_BYTES + 1];
+    assert!(matches!(
+        srx_webview::render_svg_preview(&oversized, 16, 16),
+        Err(WebviewError::ImageRejected(_))
+    ));
+}
+
+#[test]
+fn media_role_allows_svg_preview_and_still_blocks_browser_ops() {
+    let engine = IsolatedWebviewEngine::default();
+    let ok = srx_webview::dispatch_ipc_request_for_role(
+        &engine,
+        srx_webview::WebviewRole::Media,
+        srx_webview::WebviewIpcRequest::RenderSvgPreview {
+            svg_bytes:
+                br##"<svg width="8" height="8"><rect width="8" height="8" fill="#00ff00"/></svg>"##
+                    .to_vec(),
+            max_width: 8,
+            max_height: 8,
+        },
+    );
+    assert!(
+        ok.ok,
+        "media role should allow RenderSvgPreview: {:?}",
+        ok.error
+    );
+
+    let profile =
+        BrowserProfileId::parse("media-blocked").unwrap_or_else(|e| panic!("profile: {e}"));
+    let denied = srx_webview::dispatch_ipc_request_for_role(
+        &engine,
+        srx_webview::WebviewRole::Media,
+        srx_webview::WebviewIpcRequest::OpenProfile {
+            policy: WebviewPolicy {
+                profile,
+                user_agent_override: None,
+                allow_downloads: false,
+                preview_proxy_only: true,
+            },
+        },
+    );
+    assert!(!denied.ok);
+    assert!(
+        denied
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("denied in srx-webview 'media' role")),
+        "expected RoleDenied, got: {:?}",
+        denied.error
+    );
+}

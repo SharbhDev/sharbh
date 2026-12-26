@@ -1100,6 +1100,7 @@ pub struct DaemonRuntime {
     pub(crate) uds_connects_total: AtomicU64,
     pub(crate) kernel_db_lock_wait_us: AtomicU64,
     pub(crate) webview_sup: Mutex<antigravity::WebviewSupervisor>,
+    pub(crate) media_webview_sup: Mutex<antigravity::WebviewSupervisor>,
     ui_pressure_seq: Arc<AtomicU64>,
     ui_pressure_tx: tokio::sync::broadcast::Sender<srx_proto::UiPressurePush>,
     ui_pressure_last: Arc<Mutex<Option<srx_proto::UiPressurePush>>>,
@@ -1505,6 +1506,9 @@ impl DaemonRuntime {
             uds_connects_total: AtomicU64::new(0),
             kernel_db_lock_wait_us: AtomicU64::new(0),
             webview_sup: Mutex::new(antigravity::WebviewSupervisor::new()),
+            media_webview_sup: Mutex::new(antigravity::WebviewSupervisor::with_idle_reap(
+                antigravity::WEBVIEW_MEDIA_IDLE_REAP,
+            )),
             ui_pressure_seq,
             ui_pressure_tx,
             ui_pressure_last,

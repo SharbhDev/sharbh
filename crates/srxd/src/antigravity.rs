@@ -25,26 +25,54 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-/// Idle duration after which `srxd` reaps the lazy `srx-webview` worker (`60 s`).
+/// Idle duration after which `srxd` reaps the lazy `srx-webview` browser worker (`60 s`).
 pub(crate) const WEBVIEW_IDLE_REAP: Duration = Duration::from_secs(60);
+/// Idle duration after which `srxd` reaps the stateless `srx-webview --mode media` worker (`30 s`).
+pub(crate) const WEBVIEW_MEDIA_IDLE_REAP: Duration = Duration::from_secs(30);
+/// Read/write timeout for stateless `srx-webview --mode media` IPC calls (`500 ms`).
+#[cfg(unix)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const WEBVIEW_MEDIA_IPC_TIMEOUT: Duration = Duration::from_millis(500);
 /// Rolling window for the `srx-webview` crash circuit breaker (`60 s`).
 pub(crate) const WEBVIEW_CRASH_WINDOW: Duration = Duration::from_secs(60);
 /// Maximum `srx-webview` crashes inside [`WEBVIEW_CRASH_WINDOW`] before opening the breaker.
 pub(crate) const WEBVIEW_MAX_CRASHES: usize = 3;
 
-/// Supervised lazy `srx-webview` child handle, `60 s` idle reaper, and `3`-crash breaker.
-#[derive(Default)]
+/// Supervised lazy `srx-webview` child handle, configurable idle reaper, and `3`-crash breaker.
 pub(crate) struct WebviewSupervisor {
     child: Option<std::process::Child>,
     last_activity: Option<Instant>,
     crash_times: VecDeque<Instant>,
     circuit_open_until: Option<Instant>,
     total_trips: u32,
+    idle_reap: Duration,
+}
+
+impl Default for WebviewSupervisor {
+    fn default() -> Self {
+        Self::with_idle_reap(WEBVIEW_IDLE_REAP)
+    }
 }
 
 impl WebviewSupervisor {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn with_idle_reap(idle_reap: Duration) -> Self {
+        Self {
+            child: None,
+            last_activity: None,
+            crash_times: VecDeque::new(),
+            circuit_open_until: None,
+            total_trips: 0,
+            idle_reap,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn idle_reap(&self) -> Duration {
+        self.idle_reap
     }
 
     pub(crate) fn has_child_or_trip(&self) -> bool {
@@ -84,11 +112,11 @@ impl WebviewSupervisor {
         self.last_activity = None;
     }
 
-    /// Reaps the worker if idle for at least [`WEBVIEW_IDLE_REAP`].
+    /// Reaps the worker if idle for at least `self.idle_reap`.
     pub(crate) fn reap_if_idle(&mut self, now: Instant) -> bool {
         if let Some(last) = self.last_activity
             && self.child.is_some()
-            && now.saturating_duration_since(last) >= WEBVIEW_IDLE_REAP
+            && now.saturating_duration_since(last) >= self.idle_reap
         {
             self.kill_child();
             return true;
@@ -1266,6 +1294,8 @@ impl DaemonRuntime {
                 "serve",
                 "--sock",
                 &sock.to_string_lossy(),
+                "--mode",
+                "browser",
                 "--requests",
                 "0",
             ])
@@ -1348,6 +1378,184 @@ impl DaemonRuntime {
 
     #[cfg(not(unix))]
     fn forward_webview_json(
+        &self,
+        _payload: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, DaemonError> {
+        Ok(None)
+    }
+
+    #[cfg(unix)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn media_webview_sock_path(&self) -> PathBuf {
+        self.config.state_dir.join("srx-webview-media.sock")
+    }
+
+    #[cfg(unix)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn ensure_media_webview_worker(&self) -> Option<PathBuf> {
+        use std::os::unix::fs::FileTypeExt;
+        use std::process::{Command, Stdio};
+
+        let now = Instant::now();
+        let sock = self.media_webview_sock_path();
+        if let Ok(mut sup) = self.media_webview_sup.lock() {
+            let _ = sup.reap_if_idle(now);
+            if sup.is_circuit_open(now) {
+                return None;
+            }
+            sup.touch(now);
+            let is_live = matches!(
+                sup.health_snapshot(now).0,
+                srx_proto::WebviewHealthState::Ready
+            );
+            if is_live && fs::symlink_metadata(&sock).is_ok_and(|m| m.file_type().is_socket()) {
+                return Some(sock);
+            }
+        }
+        let _ = fs::remove_file(&sock);
+        let exe = std::env::current_exe().ok()?;
+        let sibling = exe.parent()?.join("srx-webview");
+        if !srx_sys::is_safe_helper_file(&sibling) {
+            return None;
+        }
+        let child = Command::new(sibling)
+            .args([
+                "serve",
+                "--sock",
+                &sock.to_string_lossy(),
+                "--mode",
+                "media",
+                "--egress",
+                "airgap",
+                "--requests",
+                "0",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        if let Ok(mut sup) = self.media_webview_sup.lock() {
+            sup.set_child(child, now);
+        } else {
+            let mut c = child;
+            let _ = c.kill();
+            let _ = c.wait();
+            return None;
+        }
+        for _ in 0..10 {
+            if fs::symlink_metadata(&sock).is_ok_and(|m| m.file_type().is_socket()) {
+                return Some(sock);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Ok(mut sup) = self.media_webview_sup.lock() {
+            sup.kill_child();
+            let _ = sup.record_crash(Instant::now());
+        }
+        None
+    }
+
+    #[cfg(unix)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn forward_media_webview_json(
+        &self,
+        payload: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, DaemonError> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+
+        let line = {
+            let mut buf = serde_json::to_vec(payload).map_err(|e| {
+                DaemonError::BadRequest(format!("encode media webview IPC failed: {e}"))
+            })?;
+            buf.push(b'\n');
+            buf
+        };
+
+        let mut last_err = String::new();
+        for attempt in 0..2 {
+            let Some(sock) = self.ensure_media_webview_worker() else {
+                if attempt == 0 {
+                    return Ok(None);
+                }
+                return Err(DaemonError::Io(last_err));
+            };
+            let exchange = (|| -> Result<String, String> {
+                let mut stream = UnixStream::connect(&sock)
+                    .map_err(|e| format!("connect srx-webview media socket failed: {e}"))?;
+                let _ = stream.set_read_timeout(Some(WEBVIEW_MEDIA_IPC_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(WEBVIEW_MEDIA_IPC_TIMEOUT));
+                stream
+                    .write_all(&line)
+                    .map_err(|e| format!("write srx-webview media socket failed: {e}"))?;
+                stream
+                    .flush()
+                    .map_err(|e| format!("flush srx-webview media socket failed: {e}"))?;
+                let mut limited =
+                    BufReader::new(stream).take((MAX_WEBVIEW_IPC_RESPONSE_BYTES + 1) as u64);
+                let mut resp_line = String::new();
+                let _ = limited
+                    .read_line(&mut resp_line)
+                    .map_err(|e| format!("read srx-webview media response failed: {e}"))?;
+                if resp_line.len() > MAX_WEBVIEW_IPC_RESPONSE_BYTES {
+                    return Err("srx-webview media response exceeded size cap.".to_owned());
+                }
+                Ok(resp_line)
+            })();
+            let resp_line = match exchange {
+                Ok(s) => s,
+                Err(err) => {
+                    last_err = err;
+                    let tripped = if let Ok(mut sup) = self.media_webview_sup.lock() {
+                        sup.kill_child();
+                        sup.record_crash(Instant::now())
+                    } else {
+                        true
+                    };
+                    let _ = fs::remove_file(&sock);
+                    if attempt == 0 && !tripped {
+                        continue;
+                    }
+                    return Err(DaemonError::Io(last_err));
+                }
+            };
+            let resp: serde_json::Value = match serde_json::from_str(resp_line.trim()) {
+                Ok(v) => v,
+                Err(e) => {
+                    last_err = format!("invalid srx-webview media JSON response: {e}");
+                    let tripped = if let Ok(mut sup) = self.media_webview_sup.lock() {
+                        sup.kill_child();
+                        sup.record_crash(Instant::now())
+                    } else {
+                        true
+                    };
+                    let _ = fs::remove_file(&sock);
+                    if attempt == 0 && !tripped {
+                        continue;
+                    }
+                    return Err(DaemonError::Io(last_err));
+                }
+            };
+            if resp.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+                let err_msg = resp
+                    .get("error")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("srx-webview media returned an error");
+                return Err(DaemonError::BadRequest(err_msg.to_owned()));
+            }
+            return Ok(Some(
+                resp.get("payload")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            ));
+        }
+        Err(DaemonError::Io(last_err))
+    }
+
+    #[cfg(not(unix))]
+    #[allow(dead_code)]
+    pub(crate) fn forward_media_webview_json(
         &self,
         _payload: &serde_json::Value,
     ) -> Result<Option<serde_json::Value>, DaemonError> {
@@ -3956,6 +4164,143 @@ mod tests {
             .is_err()
         );
 
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn media_webview_supervisor_reaps_at_30s_and_browser_at_60s() {
+        let browser = WebviewSupervisor::new();
+        let media = WebviewSupervisor::with_idle_reap(WEBVIEW_MEDIA_IDLE_REAP);
+        assert_eq!(browser.idle_reap(), Duration::from_secs(60));
+        assert_eq!(media.idle_reap(), Duration::from_secs(30));
+
+        let mut browser_mut = browser;
+        let mut media_mut = media;
+        let now = Instant::now();
+        let child_b = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap_or_else(|e| panic!("spawn sleep browser: {e}"));
+        let child_m = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap_or_else(|e| panic!("spawn sleep media: {e}"));
+        browser_mut.set_child(child_b, now);
+        media_mut.set_child(child_m, now);
+
+        assert!(!browser_mut.reap_if_idle(now + Duration::from_secs(30)));
+        assert!(media_mut.reap_if_idle(now + Duration::from_secs(30)));
+        assert!(browser_mut.reap_if_idle(now + Duration::from_secs(60)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn media_webview_worker_live_roundtrip_serves_svg_and_denies_browser_ops()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::FileTypeExt;
+        use std::process::{Command, Stdio};
+
+        let exe = std::env::current_exe()?;
+        let webview_bin = exe
+            .ancestors()
+            .map(|dir| dir.join("srx-webview"))
+            .find(|p| p.is_file())
+            .ok_or("missing srx-webview binary near test exe; run `cargo build -p srx-webview --bin srx-webview`")?;
+
+        let short = &uuid::Uuid::now_v7().simple().to_string()[..12];
+        let base = PathBuf::from(format!("/tmp/srxd-mwv-{short}"));
+        let state_dir = base.join("s");
+        let ws_dir = base.join("w");
+        std::fs::create_dir_all(&state_dir)?;
+        std::fs::create_dir_all(&ws_dir)?;
+        let sock = state_dir.join("srx-webview-media.sock");
+
+        let mut child = Command::new(webview_bin)
+            .args([
+                "serve",
+                "--sock",
+                &sock.to_string_lossy(),
+                "--mode",
+                "media",
+                "--egress",
+                "airgap",
+                "--requests",
+                "0",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+
+        let mut ready = false;
+        for _ in 0..40 {
+            if std::fs::symlink_metadata(&sock).is_ok_and(|m| m.file_type().is_socket()) {
+                ready = true;
+                break;
+            }
+            if let Some(status) = child.try_wait()? {
+                let _ = std::fs::remove_dir_all(&base);
+                return Err(format!("srx-webview media exited early ({status})").into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !ready {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&base);
+            return Err("timed out waiting for srx-webview-media.sock".into());
+        }
+
+        let rt = DaemonRuntime::open(crate::DaemonConfig::zero_config(state_dir, ws_dir))?;
+        if let Ok(mut sup) = rt.media_webview_sup.lock() {
+            sup.set_child(child, Instant::now());
+        }
+
+        let ping = rt
+            .forward_media_webview_json(&serde_json::json!({ "op": "Ping" }))?
+            .ok_or("expected live media worker response for Ping")?;
+        assert_eq!(ping["role"], "media");
+        assert_eq!(ping["idle_reap_secs"], 30);
+
+        let svg =
+            br##"<svg width="16" height="16"><rect width="16" height="16" fill="#ff3300"/></svg>"##;
+        let svg_resp = rt
+            .forward_media_webview_json(&serde_json::json!({
+                "op": "RenderSvgPreview",
+                "svg_bytes": svg.to_vec(),
+                "max_width": 16,
+                "max_height": 16,
+            }))?
+            .ok_or("expected live media worker response for RenderSvgPreview")?;
+        assert_eq!(svg_resp["format"], "svg");
+        assert_eq!(svg_resp["width"], 16);
+        assert_eq!(svg_resp["height"], 16);
+        let pixels = svg_resp["rgba_pixels"]
+            .as_array()
+            .ok_or("missing rgba_pixels")?;
+        assert_eq!(pixels.len(), 16 * 16 * 4);
+        assert!(pixels.iter().any(|v| v.as_u64().unwrap_or(0) > 0));
+
+        let denied = rt.forward_media_webview_json(&serde_json::json!({
+            "op": "OpenProfile",
+            "policy": {
+                "profile": "denied-in-media",
+                "user_agent_override": null,
+                "allow_downloads": false,
+                "preview_proxy_only": true,
+            }
+        }));
+        match denied {
+            Err(DaemonError::BadRequest(msg)) => {
+                assert!(msg.contains("denied") && msg.contains("media"), "msg={msg}");
+            }
+            other => return Err(format!("expected BadRequest RoleDenied, got: {other:?}").into()),
+        }
+
+        if let Ok(mut sup) = rt.media_webview_sup.lock() {
+            sup.kill_child();
+        }
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
     }

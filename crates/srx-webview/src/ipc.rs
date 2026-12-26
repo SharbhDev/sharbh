@@ -5,6 +5,7 @@ use crate::pdf::render_pdf_visual_preview;
 use crate::plugin_frame::{PluginUiFrameSpec, validate_plugin_ui_frame_mount};
 use crate::preview::{LinkPreviewRequest, validate_link_preview_request};
 use crate::profile::{FrameElementSpec, IsolatedWebviewEngine};
+use crate::svg_preview::render_svg_preview;
 use crate::types::{BrowserProfileId, ElementRef, WebviewError, WebviewPolicy};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
@@ -60,6 +61,7 @@ impl WebviewRole {
                 WebviewIpcRequest::Ping
                     | WebviewIpcRequest::RenderPdfPreview { .. }
                     | WebviewIpcRequest::DecodeRasterPreview { .. }
+                    | WebviewIpcRequest::RenderSvgPreview { .. }
             ),
         }
     }
@@ -191,6 +193,11 @@ pub enum WebviewIpcRequest {
     DecodeRasterPreview {
         image_bytes: Vec<u8>,
     },
+    RenderSvgPreview {
+        svg_bytes: Vec<u8>,
+        max_width: u32,
+        max_height: u32,
+    },
     ValidateLinkPreview {
         request: LinkPreviewRequest,
     },
@@ -262,6 +269,7 @@ impl WebviewIpcRequest {
             Self::InvokeRef { .. } => "invoke_ref",
             Self::RenderPdfPreview { .. } => "render_pdf_preview",
             Self::DecodeRasterPreview { .. } => "decode_raster_preview",
+            Self::RenderSvgPreview { .. } => "render_svg_preview",
             Self::ValidateLinkPreview { .. } => "validate_link_preview",
             Self::AddToChat { .. } => "add_to_chat",
             Self::InspectLogs { .. } => "inspect_logs",
@@ -435,6 +443,17 @@ pub fn dispatch_ipc_request_for_role(
                 Err(e) => WebviewIpcResponse::failure(e),
             }
         }
+        WebviewIpcRequest::RenderSvgPreview {
+            svg_bytes,
+            max_width,
+            max_height,
+        } => match render_svg_preview(&svg_bytes, max_width, max_height) {
+            Ok(out) => match serde_json::to_value(out) {
+                Ok(val) => WebviewIpcResponse::success(val),
+                Err(e) => WebviewIpcResponse::failure(WebviewError::Ipc(e.to_string())),
+            },
+            Err(e) => WebviewIpcResponse::failure(e),
+        },
         WebviewIpcRequest::ValidateLinkPreview { request } => {
             match validate_link_preview_request(&request, None, now_ns()) {
                 Ok(target) => match serde_json::to_value(target) {

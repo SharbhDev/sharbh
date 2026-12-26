@@ -23,6 +23,8 @@ srx-proto = { workspace = true, features = ["std"] }
 srx-policy.workspace = true
 srx-kit = { workspace = true, features = ["std", "editor"] }
 srx-sandbox.workspace = true
+srx-font = { path = "../srx-font" }
+resvg = { version = "0.49.0", default-features = false, features = ["text"] }
 async-trait.workspace = true
 blake3.workspace = true
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
