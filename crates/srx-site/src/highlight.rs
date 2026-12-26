@@ -104,16 +104,43 @@ fn highlight_rust(code: &str) -> String {
             push_span(&mut out, "syn-cmt", &slice(&chars, start, i));
             continue;
         }
-        // Block comment
+        // Block comment (supports Rust nested /* ... /* ... */ ... */ comments)
         if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
             let start = i;
             i += 2;
-            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
-                i += 1;
+            let mut depth = 1usize;
+            while i < chars.len() && depth > 0 {
+                if i + 1 < chars.len() && chars[i] == '/' && chars[i + 1] == '*' {
+                    depth += 1;
+                    i += 2;
+                } else if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
             }
-            i = (i + 2).min(chars.len());
             push_span(&mut out, "syn-cmt", &slice(&chars, start, i));
             continue;
+        }
+        // Character literal (prevents '"' from starting a string literal)
+        if ch == '\'' {
+            let lit_end = if i + 3 < chars.len() && chars[i + 1] == '\\' && chars[i + 3] == '\'' {
+                Some(i + 4)
+            } else if i + 2 < chars.len()
+                && chars[i + 1] != '\\'
+                && chars[i + 1] != '\n'
+                && chars[i + 2] == '\''
+            {
+                Some(i + 3)
+            } else {
+                None
+            };
+            if let Some(end) = lit_end {
+                push_span(&mut out, "syn-str", &slice(&chars, i, end));
+                i = end;
+                continue;
+            }
         }
         // Attribute #[...]
         if ch == '#' && i + 1 < chars.len() && (chars[i + 1] == '[' || chars[i + 1] == '!') {
@@ -324,7 +351,7 @@ fn highlight_yaml(code: &str) -> String {
         out.push_str(indent);
         if trimmed.starts_with('#') {
             push_span(&mut out, "syn-cmt", trimmed);
-        } else if let Some((k, v)) = trimmed.split_once(':') {
+        } else if let Some((k, v)) = split_yaml_kv(trimmed) {
             if let Some(rest_key) = k.strip_prefix("- ") {
                 push_span(&mut out, "syn-op", "- ");
                 push_span(&mut out, "syn-prop", rest_key);
@@ -434,15 +461,79 @@ fn highlight_shell(code: &str, has_prompt: bool) -> String {
     out
 }
 
-fn highlight_shell_tokens(out: &mut String, line: &str) {
-    for (idx, part) in line.split(' ').enumerate() {
-        if idx > 0 {
-            out.push(' ');
+fn split_yaml_kv(trimmed: &str) -> Option<(&str, &str)> {
+    let bytes = trimmed.as_bytes();
+    let mut in_quote: Option<u8> = None;
+    let mut escaped = false;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if q == b'"' && b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                in_quote = None;
+            }
+            continue;
         }
+        if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+            continue;
+        }
+        if b == b':'
+            && bytes
+                .get(idx + 1)
+                .is_none_or(|nb| *nb == b' ' || *nb == b'\t')
+        {
+            return (idx > 0).then_some((&trimmed[..idx], &trimmed[idx + 1..]));
+        }
+    }
+    None
+}
+
+fn highlight_shell_tokens(out: &mut String, line: &str) {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b' ' {
+            out.push(' ');
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let quote = bytes[i];
+            let start = i;
+            i += 1;
+            let mut escaped = false;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if quote == b'"' {
+                    if escaped {
+                        escaped = false;
+                        i += 1;
+                        continue;
+                    }
+                    if b == b'\\' {
+                        escaped = true;
+                        i += 1;
+                        continue;
+                    }
+                }
+                i += 1;
+                if b == quote {
+                    break;
+                }
+            }
+            push_span(out, "syn-str", &line[start..i]);
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i] != b' ' {
+            i += 1;
+        }
+        let part = &line[start..i];
         if part.starts_with('-') && part.len() > 1 {
             push_span(out, "syn-prop", part);
-        } else if part.starts_with('"') || part.starts_with('\'') {
-            push_span(out, "syn-str", part);
         } else if matches!(
             part,
             "srx" | "srxd" | "cargo" | "git" | "gh" | "rustup" | "python3" | "sudo"
@@ -500,4 +591,33 @@ fn highlight_scalar(out: &mut String, val: &str) {
 
 fn slice(chars: &[char], start: usize, end: usize) -> String {
     chars[start..end].iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rust_highlighter_handles_nested_block_comments_and_quote_char_literals() {
+        let code = r#"/* outer /* inner */ still comment */ let q = '"'; let x = 1;"#;
+        let html = highlight_code("rust", code);
+        assert!(
+            html.contains("<span class=\"syn-cmt\">/* outer /* inner */ still comment */</span>")
+        );
+        assert!(html.contains("<span class=\"syn-str\">&#39;&quot;&#39;</span>"));
+        assert!(html.contains("<span class=\"syn-kw\">let</span> x"));
+    }
+
+    #[test]
+    fn yaml_highlighter_does_not_split_urls_on_scheme_colon() {
+        let html = highlight_code("yaml", "- https://example.org/path\nkey: value\n");
+        assert!(!html.contains("<span class=\"syn-prop\">https</span>"));
+        assert!(html.contains("<span class=\"syn-prop\">key</span>"));
+    }
+
+    #[test]
+    fn shell_highlighter_keeps_spaced_quoted_arguments_in_single_string_span() {
+        let html = highlight_code("sh", "$ git commit -m \"hello world\"\n");
+        assert!(html.contains("<span class=\"syn-str\">&quot;hello world&quot;</span>"));
+    }
 }

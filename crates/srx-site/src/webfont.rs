@@ -11,12 +11,128 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use srx_research::sha256::sha256_bytes;
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Hard budget ceiling for all emitted WOFF 1.0 files under `assets/fonts/` (`1.5 MiB`).
 pub const MAX_WEBFONT_TOTAL_BYTES: u64 = 1_572_864;
+
+static NEXT_WEBFONT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(unix)]
+const UNIX_O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+fn ensure_non_symlink_fonts_dir(out_assets_dir: &Path) -> Result<PathBuf, SiteError> {
+    match fs::symlink_metadata(out_assets_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(SiteError::SecurityViolation(format!(
+                    "Webfont assets directory must be a non-symlink directory: {}",
+                    out_assets_dir.display()
+                )));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(out_assets_dir)?;
+        }
+        Err(err) => return Err(SiteError::Io(err)),
+    }
+    let out_fonts_dir = out_assets_dir.join("fonts");
+    match fs::symlink_metadata(&out_fonts_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(SiteError::SecurityViolation(format!(
+                    "Webfont output directory must be a non-symlink directory: {}",
+                    out_fonts_dir.display()
+                )));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&out_fonts_dir)?;
+        }
+        Err(err) => return Err(SiteError::Io(err)),
+    }
+    Ok(out_fonts_dir)
+}
+
+fn write_atomic_nofollow_woff(dir: &Path, file_name: &str, bytes: &[u8]) -> Result<(), SiteError> {
+    let target = dir.join(file_name);
+    if let Ok(meta) = fs::symlink_metadata(&target)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(SiteError::SecurityViolation(format!(
+            "Refusing to overwrite symlink or non-regular file: {}",
+            target.display()
+        )));
+    }
+    let seq = NEXT_WEBFONT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW);
+    }
+    let mut file = opts.open(&tmp)?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(SiteError::Io(err));
+    }
+    drop(file);
+    if let Ok(meta) = fs::symlink_metadata(&target)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(SiteError::SecurityViolation(format!(
+            "Refusing to overwrite symlink or non-regular file: {}",
+            target.display()
+        )));
+    }
+    if let Err(err) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(SiteError::Io(err));
+    }
+    Ok(())
+}
 
 const WOFF_SIGNATURE: u32 = 0x774F_4646; // "wOFF"
 const WOFF_HEADER_LEN: usize = 44;
@@ -330,8 +446,7 @@ pub fn stage_webfonts(
     let manifest_text = read_regular_utf8_capped(&manifest_path, MAX_SITE_TEXT_FILE_BYTES)?;
     let entries = parse_web_manifest(&manifest_text)?;
 
-    let out_fonts_dir = out_assets_dir.join("fonts");
-    fs::create_dir_all(&out_fonts_dir)?;
+    let out_fonts_dir = ensure_non_symlink_fonts_dir(out_assets_dir)?;
 
     let mut emitted = Vec::with_capacity(entries.len());
     let mut css = String::from("/* --- Self-hosted Apache-2.0 WOFF 1.0 webfonts --- */\n");
@@ -351,8 +466,7 @@ pub fn stage_webfonts(
         let hash8 = &hex_lower(&sha256_bytes(&woff))[..8];
         let stem = e.filename.trim_end_matches(".ttf");
         let out_name = format!("{stem}-{hash8}.woff");
-        let out_path = out_fonts_dir.join(&out_name);
-        fs::write(&out_path, &woff)?;
+        write_atomic_nofollow_woff(&out_fonts_dir, &out_name, &woff)?;
 
         total_woff_bytes = total_woff_bytes.saturating_add(woff.len() as u64);
         if total_woff_bytes > MAX_WEBFONT_TOTAL_BYTES {
@@ -442,5 +556,37 @@ mod tests {
 
         assert!(encode_ttf_to_woff1(&[0u8; 4]).is_err());
         assert!(encode_ttf_to_woff1(&[0xFFu8; 32]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn webfont_output_helpers_reject_symlink_dir_and_target() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("srx-webfont-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let assets = base.join("assets");
+        let decoy = base.join("decoy");
+        fs::create_dir_all(&assets).unwrap_or_else(|e| panic!("mkdir assets: {e}"));
+        fs::create_dir_all(&decoy).unwrap_or_else(|e| panic!("mkdir decoy: {e}"));
+        symlink(&decoy, assets.join("fonts")).unwrap_or_else(|e| panic!("symlink fonts: {e}"));
+
+        let dir_err = ensure_non_symlink_fonts_dir(&assets)
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink fonts dir rejection"));
+        assert!(matches!(dir_err, SiteError::SecurityViolation(_)));
+
+        let sentinel = base.join("sentinel.woff");
+        fs::write(&sentinel, b"orig").unwrap_or_else(|e| panic!("write sentinel: {e}"));
+        symlink(&sentinel, decoy.join("test.woff"))
+            .unwrap_or_else(|e| panic!("symlink target: {e}"));
+        let file_err = write_atomic_nofollow_woff(&decoy, "test.woff", b"tampered")
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink file rejection"));
+        assert!(matches!(file_err, SiteError::SecurityViolation(_)));
+        let after = fs::read(&sentinel).unwrap_or_else(|e| panic!("read sentinel: {e}"));
+        assert_eq!(after, b"orig");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -4,8 +4,128 @@ use crate::error::SiteError;
 use crate::ingest::{ContainCatalog, ContainScenario};
 use crate::og_card::{Canvas, OgCardError, Rect, Rgb, sanitize_ascii_prose};
 use srx_docgen::tokens::BrandTokens;
-use std::fs;
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_OG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(unix)]
+const UNIX_O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
+
+fn ensure_non_symlink_og_dir(out_dir: &Path, segments: &[&str]) -> Result<PathBuf, SiteError> {
+    match fs::symlink_metadata(out_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(SiteError::SecurityViolation(format!(
+                    "OG output directory must be a non-symlink directory: {}",
+                    out_dir.display()
+                )));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(out_dir)?;
+        }
+        Err(err) => return Err(SiteError::Io(err)),
+    }
+    let mut cur = out_dir.to_path_buf();
+    for seg in segments {
+        cur = cur.join(seg);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(SiteError::SecurityViolation(format!(
+                        "OG output subdirectory must be a non-symlink directory: {}",
+                        cur.display()
+                    )));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&cur)?;
+            }
+            Err(err) => return Err(SiteError::Io(err)),
+        }
+    }
+    Ok(cur)
+}
+
+fn write_atomic_nofollow_png(dir: &Path, file_name: &str, bytes: &[u8]) -> Result<(), SiteError> {
+    let target = dir.join(file_name);
+    if let Ok(meta) = fs::symlink_metadata(&target)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(SiteError::SecurityViolation(format!(
+            "refusing to overwrite symlink or non-regular file: {}",
+            target.display()
+        )));
+    }
+    let seq = NEXT_OG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_O_NOFOLLOW);
+    }
+    let mut file = opts.open(&tmp)?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(SiteError::Io(err));
+    }
+    drop(file);
+    if let Ok(meta) = fs::symlink_metadata(&target)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(SiteError::SecurityViolation(format!(
+            "refusing to overwrite symlink or non-regular file: {}",
+            target.display()
+        )));
+    }
+    if let Err(err) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(SiteError::Io(err));
+    }
+    Ok(())
+}
 
 pub use crate::og_card::{OG_HEIGHT, OG_WIDTH};
 
@@ -442,13 +562,12 @@ pub fn write_contain_og_cards(
     tokens: &BrandTokens,
 ) -> Result<(), SiteError> {
     let pal = ContainOgPalette::from_tokens(tokens)?;
-    let dst = out_dir.join("assets/contain");
-    fs::create_dir_all(&dst)?;
+    let dst = ensure_non_symlink_og_dir(out_dir, &["assets", "contain"])?;
     let idx_bytes = render_contain_og_png(catalog, None, &pal)?;
-    fs::write(dst.join("og-index.png"), idx_bytes)?;
+    write_atomic_nofollow_png(&dst, "og-index.png", &idx_bytes)?;
     for sc in &catalog.scenarios {
         let bytes = render_contain_og_png(catalog, Some(sc), &pal)?;
-        fs::write(dst.join(format!("og-{}.png", sc.slug)), bytes)?;
+        write_atomic_nofollow_png(&dst, &format!("og-{}.png", sc.slug), &bytes)?;
     }
     Ok(())
 }
@@ -466,8 +585,7 @@ struct RouteOgCard {
 /// Writes deterministic `1200x630` OpenGraph PNG cards for core Sharbh routes.
 pub fn write_route_og_cards(out_dir: &Path, tokens: &BrandTokens) -> Result<(), SiteError> {
     let pal = ContainOgPalette::from_tokens(tokens)?;
-    let dir = out_dir.join("assets/og");
-    fs::create_dir_all(&dir)?;
+    let dir = ensure_non_symlink_og_dir(out_dir, &["assets", "og"])?;
     let cards: &[RouteOgCard] = &[
         RouteOgCard {
             file: "studio.png",
@@ -536,7 +654,7 @@ pub fn write_route_og_cards(out_dir: &Path, tokens: &BrandTokens) -> Result<(), 
             &card.stages,
             &pal,
         )?;
-        fs::write(dir.join(card.file), png)?;
+        write_atomic_nofollow_png(&dir, card.file, &png)?;
     }
     Ok(())
 }
@@ -765,5 +883,45 @@ mod tests {
         let og = fs::read(root.join("brand/social/og-foundry-1200x630.jpg"))
             .unwrap_or_else(|e| panic!("missing Register A foundry OG: {e}"));
         assert!(og.starts_with(b"\xFF\xD8\xFF"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_route_og_cards_rejects_symlink_dir_and_target() {
+        use std::os::unix::fs::symlink;
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let tokens = load_test_tokens(&root);
+        let base = std::env::temp_dir().join(format!("srx-route-og-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let out = base.join("out");
+        let assets = out.join("assets");
+        let decoy = base.join("decoy");
+        fs::create_dir_all(&assets).unwrap_or_else(|e| panic!("mkdir assets: {e}"));
+        fs::create_dir_all(&decoy).unwrap_or_else(|e| panic!("mkdir decoy: {e}"));
+        symlink(&decoy, assets.join("og")).unwrap_or_else(|e| panic!("symlink og: {e}"));
+
+        let dir_err = write_route_og_cards(&out, &tokens)
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink og dir rejection"));
+        assert!(matches!(dir_err, SiteError::SecurityViolation(_)));
+        assert!(!decoy.join("studio.png").exists());
+
+        fs::remove_file(assets.join("og")).unwrap_or_else(|e| panic!("unlink: {e}"));
+        let og_dir = assets.join("og");
+        fs::create_dir_all(&og_dir).unwrap_or_else(|e| panic!("mkdir og: {e}"));
+        let sentinel = base.join("sentinel.png");
+        fs::write(&sentinel, b"orig").unwrap_or_else(|e| panic!("write sentinel: {e}"));
+        symlink(&sentinel, og_dir.join("studio.png"))
+            .unwrap_or_else(|e| panic!("symlink studio.png: {e}"));
+
+        let file_err = write_route_og_cards(&out, &tokens)
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink target rejection"));
+        assert!(matches!(file_err, SiteError::SecurityViolation(_)));
+        let after = fs::read(&sentinel).unwrap_or_else(|e| panic!("read sentinel: {e}"));
+        assert_eq!(after, b"orig");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

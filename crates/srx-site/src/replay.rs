@@ -3,9 +3,9 @@
 //! Emits `assets/replay/verify.js` at build time so Git keeps zero tracked `.js` files.
 
 use crate::error::SiteError;
+use crate::manifest::{ensure_non_symlink_subdir_chain, write_atomic_nofollow_in_dir};
 use crate::markdown::html_escape;
 use crate::theme::sha256_sri;
-use std::fs;
 use std::path::Path;
 
 pub const REPLAY_JS_REL: &str = "assets/replay/verify.js";
@@ -523,10 +523,9 @@ window.addEventListener("hashchange", () => {
 
 /// Writes `assets/replay/verify.js` at build time and returns its `SHA-256` SRI hash.
 pub fn write_replay_asset(out_dir: &Path) -> Result<String, SiteError> {
-    let dir = out_dir.join("assets/replay");
-    fs::create_dir_all(&dir)?;
+    let dir = ensure_non_symlink_subdir_chain(out_dir, &["assets", "replay"])?;
     let bytes = REPLAY_VERIFY_JS.as_bytes();
-    fs::write(dir.join("verify.js"), bytes)?;
+    write_atomic_nofollow_in_dir(&dir, "verify.js", bytes)?;
     Ok(sha256_sri(bytes))
 }
 
@@ -680,5 +679,45 @@ mod tests {
         ] {
             assert!(html.contains(cid), "missing {cid}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_replay_asset_rejects_symlink_dir_and_target() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("srx-site-replay-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let out_dir = base.join("out");
+        let assets_dir = out_dir.join("assets");
+        let decoy_dir = base.join("decoy");
+        fs::create_dir_all(&assets_dir).unwrap_or_else(|e| panic!("mkdir assets: {e}"));
+        fs::create_dir_all(&decoy_dir).unwrap_or_else(|e| panic!("mkdir decoy: {e}"));
+        symlink(&decoy_dir, assets_dir.join("replay"))
+            .unwrap_or_else(|e| panic!("symlink replay dir: {e}"));
+
+        let err = write_replay_asset(&out_dir)
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink dir rejection"));
+        assert!(matches!(err, SiteError::SecurityViolation(_)));
+        assert!(!decoy_dir.join("verify.js").exists());
+
+        fs::remove_file(assets_dir.join("replay")).unwrap_or_else(|e| panic!("unlink: {e}"));
+        let replay_dir = assets_dir.join("replay");
+        fs::create_dir_all(&replay_dir).unwrap_or_else(|e| panic!("mkdir replay: {e}"));
+        let sentinel = base.join("sentinel.js");
+        fs::write(&sentinel, "original").unwrap_or_else(|e| panic!("write sentinel: {e}"));
+        symlink(&sentinel, replay_dir.join("verify.js"))
+            .unwrap_or_else(|e| panic!("symlink verify.js: {e}"));
+
+        let file_err = write_replay_asset(&out_dir)
+            .err()
+            .unwrap_or_else(|| panic!("expected symlink target rejection"));
+        assert!(matches!(file_err, SiteError::SecurityViolation(_)));
+        let after = fs::read_to_string(&sentinel).unwrap_or_else(|e| panic!("read sentinel: {e}"));
+        assert_eq!(after, "original");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
