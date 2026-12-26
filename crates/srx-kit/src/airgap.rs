@@ -132,10 +132,15 @@ impl ProximitySurfaceView {
     }
 
     /// Returns an active `PairedTeamDtn` view with mandatory user disclosures.
+    ///
+    /// Fails closed to [`Self::disabled`] when `ttl_remaining_secs == 0`.
     pub fn active(
         ttl_remaining_secs: u64,
         pairing_sheet: Option<ProximityPairingSheetView>,
     ) -> Self {
+        if ttl_remaining_secs == 0 {
+            return Self::disabled();
+        }
         Self {
             posture: ProximityPosture::PairedTeamDtn,
             radio_active: true,
@@ -162,7 +167,10 @@ impl ProximitySurfaceView {
         bulk: u32,
         tombstones: u32,
     ) -> Self {
-        if !self.radio_active {
+        if !self.radio_active
+            || self.posture != ProximityPosture::PairedTeamDtn
+            || self.ttl_remaining_secs == 0
+        {
             return self;
         }
         let normalized = match transport_mode.as_deref() {
@@ -182,7 +190,10 @@ impl ProximitySurfaceView {
 
     /// Formats a compact DTN spool HUD badge when proximity radio is active.
     pub fn dtn_spool_summary(&self) -> Option<String> {
-        if !self.radio_active {
+        if !self.radio_active
+            || self.posture != ProximityPosture::PairedTeamDtn
+            || self.ttl_remaining_secs == 0
+        {
             return None;
         }
         let label = match self.transport_mode.as_deref() {
@@ -391,5 +402,17 @@ mod tests {
         );
         assert_eq!(bad.transport_mode, None);
         assert_eq!(bad.spool_queued, 0);
+
+        let expired = super::ProximitySurfaceView::active(0, None);
+        assert!(!expired.radio_active);
+        assert_eq!(expired.posture, super::ProximityPosture::Disabled);
+        assert_eq!(expired.dtn_spool_summary(), None);
+
+        let mut forged = super::ProximitySurfaceView::disabled();
+        forged.radio_active = true;
+        forged.ttl_remaining_secs = 60;
+        let forged = forged.with_dtn_telemetry(Some("gatt".to_owned()), 2, 1, 1, 0);
+        assert_eq!(forged.transport_mode, None);
+        assert_eq!(forged.dtn_spool_summary(), None);
     }
 }

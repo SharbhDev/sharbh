@@ -9,6 +9,27 @@ use std::collections::BTreeSet;
 /// Default maximum results returned by [`CommandPalette::search`].
 pub const DEFAULT_PALETTE_LIMIT: usize = 32;
 
+/// Maximum UTF-8 character length accepted by [`CommandPalette::search`].
+pub const MAX_PALETTE_QUERY_CHARS: usize = 256;
+
+/// Maximum total actions retained in a [`CommandPalette`] registry.
+pub const MAX_PALETTE_ACTIONS: usize = 4_096;
+
+fn is_disallowed_query_char(c: char) -> bool {
+    c.is_ascii_control()
+        || matches!(
+            c,
+            '\u{0080}'..='\u{009F}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 /// One command registered in the Sharbh Command Palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionEntry {
@@ -200,8 +221,11 @@ impl CommandPalette {
         }
     }
 
-    /// Registers an additional action entry.
+    /// Registers an additional action entry unless its ID is blank, duplicate, or the cap is reached.
     pub fn register(&mut self, entry: ActionEntry) {
+        if entry.id.trim().is_empty() || self.actions.len() >= MAX_PALETTE_ACTIONS {
+            return;
+        }
         if !self.actions.iter().any(|a| a.id == entry.id) {
             self.actions.push(entry);
         }
@@ -237,6 +261,11 @@ impl CommandPalette {
             return Vec::new();
         }
         let trimmed = query.trim();
+        if trimmed.chars().count() > MAX_PALETTE_QUERY_CHARS
+            || trimmed.chars().any(is_disallowed_query_char)
+        {
+            return Vec::new();
+        }
         let mut results: Vec<(&ActionEntry, i64)> = self
             .actions
             .iter()
@@ -262,8 +291,9 @@ impl CommandPalette {
             self.selected_index = 0;
             return;
         }
-        let cur = self.selected_index.min(result_len - 1) as isize;
-        let next = (cur + delta).rem_euclid(result_len as isize) as usize;
+        let len = result_len as i128;
+        let cur = self.selected_index.min(result_len - 1) as i128;
+        let next = (cur + delta as i128).rem_euclid(len) as usize;
         self.selected_index = next;
     }
 
@@ -272,5 +302,65 @@ impl CommandPalette {
         let hits = self.search(&self.query, active_flags, DEFAULT_PALETTE_LIMIT);
         let idx = self.selected_index.min(hits.len().saturating_sub(1));
         hits.get(idx).map(|(entry, _)| entry.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_selection_handles_extreme_isize_deltas_without_overflow() {
+        let mut palette = CommandPalette::new();
+        palette.selected_index = 2;
+        palette.move_selection(isize::MAX, 5);
+        assert!(palette.selected_index < 5);
+
+        palette.selected_index = 0;
+        palette.move_selection(isize::MIN, 5);
+        assert!(palette.selected_index < 5);
+
+        palette.move_selection(-1, 5);
+        assert!(palette.selected_index < 5);
+
+        palette.move_selection(1, 0);
+        assert_eq!(palette.selected_index, 0);
+    }
+
+    #[test]
+    fn search_rejects_oversized_and_control_char_queries() {
+        let palette = CommandPalette::new();
+        let flags = BTreeSet::new();
+
+        let huge = "a".repeat(MAX_PALETTE_QUERY_CHARS + 1);
+        assert!(
+            palette
+                .search(&huge, &flags, DEFAULT_PALETTE_LIMIT)
+                .is_empty()
+        );
+        assert!(
+            palette
+                .search("save\x1b[31m", &flags, DEFAULT_PALETTE_LIMIT)
+                .is_empty()
+        );
+        assert!(
+            palette
+                .search("save\u{202E}", &flags, DEFAULT_PALETTE_LIMIT)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn register_ignores_blank_action_id() {
+        let mut palette = CommandPalette::new();
+        let before = palette.actions().len();
+        palette.register(ActionEntry {
+            id: "   ",
+            title: "Blank",
+            category: "Test",
+            keybinding: None,
+            when: None,
+        });
+        assert_eq!(palette.actions().len(), before);
     }
 }

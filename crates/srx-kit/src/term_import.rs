@@ -105,15 +105,49 @@ const UNSAFE_KEYS: &[&str] = &[
     "map",
 ];
 
+const fn is_extra_invisible(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{034F}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{2028}'..='\u{2029}'
+            | '\u{2065}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn is_unsafe_char(ch: char) -> bool {
+    ch.is_control()
+        || crate::secret_compat::is_bidi_or_invisible_control(ch)
+        || is_extra_invisible(ch)
+}
+
+fn normalize_key_for_check(raw: &str) -> String {
+    let stripped = crate::secret_compat::strip_unsafe_before_redact(raw);
+    stripped
+        .chars()
+        .filter(|c| !is_unsafe_char(*c))
+        .collect::<String>()
+        .trim()
+        .to_ascii_lowercase()
+}
+
 fn is_unsafe_key(key: &str) -> bool {
-    let lower = key.trim().to_ascii_lowercase();
-    UNSAFE_KEYS.contains(&lower.as_str())
+    let normalized = normalize_key_for_check(key);
+    UNSAFE_KEYS.contains(&normalized.as_str())
 }
 
 fn contains_shell_subst(val: &str) -> bool {
-    let stripped: String = val
+    let ansi_stripped = crate::secret_compat::strip_unsafe_before_redact(val);
+    let stripped: String = ansi_stripped
         .chars()
-        .filter(|c| !crate::secret_compat::is_bidi_or_invisible_control(*c))
+        .filter(|c| !is_unsafe_char(*c))
         .collect();
     let check = |s: &str| {
         s.contains("$(")
@@ -140,11 +174,7 @@ fn normalize_hex(val: &str) -> Option<String> {
 
 fn clean_str(val: &str) -> Option<String> {
     let trimmed = val.trim().trim_matches(|c| c == '"' || c == '\'').trim();
-    if trimmed.is_empty()
-        || trimmed
-            .chars()
-            .any(|c| c.is_control() || crate::secret_compat::is_bidi_or_invisible_control(c))
-    {
+    if trimmed.is_empty() || trimmed.chars().any(is_unsafe_char) {
         None
     } else {
         Some(trimmed.chars().take(64).collect())
@@ -182,21 +212,12 @@ pub fn import_terminal_config(
         };
         let key_trimmed = raw_key.trim();
         let key_unlisted = key_trimmed.strip_prefix("- ").unwrap_or(key_trimmed).trim();
-        let key = key_unlisted
-            .trim_matches(|c| c == '"' || c == '\'')
-            .trim()
-            .to_ascii_lowercase();
+        let key = normalize_key_for_check(key_unlisted.trim_matches(|c| c == '"' || c == '\''));
         let val = raw_val.trim();
 
         if is_unsafe_key(&key) || contains_shell_subst(val) {
             if cfg.ignored_unsafe_keys.len() < MAX_IGNORED_UNSAFE_KEYS {
-                let sanitized: String = key
-                    .chars()
-                    .filter(|c| {
-                        !c.is_control() && !crate::secret_compat::is_bidi_or_invisible_control(*c)
-                    })
-                    .take(64)
-                    .collect();
+                let sanitized: String = key.chars().take(64).collect();
                 cfg.ignored_unsafe_keys.push(sanitized);
             }
             continue;
@@ -246,5 +267,22 @@ fn split_kv(format: TerminalImportFormat, line: &str) -> Option<(&str, &str)> {
         TerminalImportFormat::Kitty => line.split_once(char::is_whitespace),
         TerminalImportFormat::Warp | TerminalImportFormat::OrcaYaml => line.split_once(':'),
         TerminalImportFormat::Conductor => line.split_once(':').or_else(|| line.split_once('=')),
+    }
+}
+
+#[cfg(test)]
+mod term_import_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn catches_invisible_split_unsafe_keys_ansi_subst_and_unicode_tags()
+    -> Result<(), TerminalImportError> {
+        let raw = "co\u{200B}mmand = /bin/sh\nfont-family = JetBrains\u{E0001}Mono\ntheme = ok$\x1b[31m(id)\n";
+        let cfg = import_terminal_config(TerminalImportFormat::Ghostty, raw)?;
+        assert!(cfg.ignored_unsafe_keys.contains(&"command".to_owned()));
+        assert!(cfg.ignored_unsafe_keys.contains(&"theme".to_owned()));
+        assert!(cfg.font_family.is_none());
+        assert!(cfg.theme_name.is_none());
+        Ok(())
     }
 }
