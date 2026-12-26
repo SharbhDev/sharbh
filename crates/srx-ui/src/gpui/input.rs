@@ -93,7 +93,7 @@ impl TextInputImeState {
 
     fn ensure_shaped_line(&mut self, text: &str, window: &Window) -> &ShapedLine {
         // GPUI's `shape_line` asserts there are no newlines in the shaped segment.
-        let single_line = text.split('\n').next().unwrap_or("");
+        let single_line = first_display_line(text);
         if self.cached_line.is_none() || self.cached_text != single_line {
             let font = window.text_style().font();
             let run = TextRun {
@@ -121,6 +121,38 @@ impl TextInputImeState {
             None => unreachable!("cached_line populated before read"),
         }
     }
+}
+
+#[must_use]
+fn first_display_line(text: &str) -> &str {
+    text.split(['\r', '\n']).next().unwrap_or("")
+}
+
+#[must_use]
+fn truncate_preedit_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+#[must_use]
+fn normalize_preedit_cursor(
+    range: Option<Range<usize>>,
+    preedit_u16_len: usize,
+) -> Option<(u32, u32)> {
+    range.map(|r| {
+        let lo = r.start.min(r.end).min(preedit_u16_len);
+        let hi = r.start.max(r.end).min(preedit_u16_len);
+        (
+            u32::try_from(lo).unwrap_or(u32::MAX),
+            u32::try_from(hi).unwrap_or(u32::MAX),
+        )
+    })
 }
 
 /// Returns the UTF-16 code unit length of `text`.
@@ -460,12 +492,13 @@ impl EntityInputHandler for SharbhDesktopView {
             .as_deref()
             .map(utf16_len)
             .unwrap_or(0);
+        let bounded_text = truncate_preedit_utf8(new_text, MAX_INPUT_BUF_BYTES);
         let start_u16 = range.map_or(base_utf16, |r| r.start.min(base_utf16));
-        let preedit_len = utf16_len(new_text);
-        let cursor = new_selected_range.map(|r| (r.start as u32, r.end as u32));
+        let preedit_len = utf16_len(bounded_text);
+        let cursor = normalize_preedit_cursor(new_selected_range, preedit_len);
         self.ime_state.preedit = Some(ImePreedit {
             anchor: CharOffset(start_u16 as u64),
-            text: new_text.to_owned(),
+            text: bounded_text.to_owned(),
             cursor_range: cursor,
         });
         self.ime_state.marked_utf16_range = Some(start_u16..start_u16.saturating_add(preedit_len));
@@ -486,7 +519,7 @@ impl EntityInputHandler for SharbhDesktopView {
     ) -> Option<Bounds<Pixels>> {
         let text = self.active_input_text()?;
         self.ime_state.last_element_bounds.set(Some(element_bounds));
-        let single_line = text.split('\n').next().unwrap_or("");
+        let single_line = first_display_line(&text);
         let start_byte = utf16_to_byte_offset(single_line, range_utf16.start);
         let end_byte = utf16_to_byte_offset(single_line, range_utf16.end).max(start_byte);
         let line = self.ime_state.ensure_shaped_line(single_line, window);
@@ -506,7 +539,7 @@ impl EntityInputHandler for SharbhDesktopView {
         _cx: &mut Context<'_, Self>,
     ) -> Option<usize> {
         let text = self.active_input_text()?;
-        let single_line = text.split('\n').next().unwrap_or("");
+        let single_line = first_display_line(&text);
         let origin = self
             .ime_state
             .last_element_bounds
@@ -613,5 +646,25 @@ mod tests {
             panic!("active doc missing");
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn preedit_helpers_bound_utf8_normalize_cursor_and_strip_crlf() {
+        assert_eq!(first_display_line("hello\r\nworld"), "hello");
+        assert_eq!(first_display_line("line1\nline2"), "line1");
+        assert_eq!(first_display_line("single"), "single");
+
+        let sample = "a日🦀z";
+        assert_eq!(truncate_preedit_utf8(sample, 100), sample);
+        assert_eq!(truncate_preedit_utf8(sample, 6), "a日");
+        assert_eq!(truncate_preedit_utf8(sample, 0), "");
+
+        assert_eq!(normalize_preedit_cursor(None, 10), None);
+        let inverted = std::ops::Range { start: 8, end: 2 };
+        assert_eq!(normalize_preedit_cursor(Some(inverted), 5), Some((2, 5)));
+        assert_eq!(
+            normalize_preedit_cursor(Some(usize::MAX..usize::MAX), 4),
+            Some((4, 4))
+        );
     }
 }
