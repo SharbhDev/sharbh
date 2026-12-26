@@ -2175,3 +2175,102 @@ fn srx_hub_status_and_diff_cached_brand_checks() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn plugin_pull_oci_dry_run_emits_pqc_strict_tls_only_when_requested() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("srx-plugin-oci-pqc-{}", Uuid::now_v7()));
+    std::fs::create_dir_all(&dir)?;
+    let out_path = dir.join("plugin.wasm");
+    let oci_uri = format!("oci://ghcr.io/sharbhdev/echo@sha256:{}", "a".repeat(64));
+
+    let default_json = srx_bin()
+        .args(["plugin", "pull-oci", &oci_uri, "--out"])
+        .arg(&out_path)
+        .args([
+            "--egress",
+            "internet",
+            "--allow-registry",
+            "ghcr.io",
+            "--dry-run",
+            "--json",
+        ])
+        .output()?;
+    assert!(
+        default_json.status.success(),
+        "default dry-run --json failed: {}",
+        String::from_utf8_lossy(&default_json.stderr)
+    );
+    let default_val: Value = serde_json::from_slice(&default_json.stdout)?;
+    assert!(
+        default_val
+            .get("spec")
+            .and_then(|s| s.get("pqc_strict_tls"))
+            .is_none(),
+        "expected pqc_strict_tls omitted by default, got {default_val}"
+    );
+
+    let pqc_json = srx_bin()
+        .args(["plugin", "pull-oci", &oci_uri, "--out"])
+        .arg(&out_path)
+        .args([
+            "--egress",
+            "internet",
+            "--allow-registry",
+            "ghcr.io",
+            "--pqc-strict-tls",
+            "--dry-run",
+            "--json",
+        ])
+        .output()?;
+    assert!(
+        pqc_json.status.success(),
+        "pqc dry-run --json failed: {}",
+        String::from_utf8_lossy(&pqc_json.stderr)
+    );
+    let pqc_val: Value = serde_json::from_slice(&pqc_json.stdout)?;
+    assert_eq!(
+        pqc_val
+            .get("spec")
+            .and_then(|s| s.get("pqc_strict_tls"))
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+
+    let default_text = srx_bin()
+        .args(["plugin", "pull-oci", &oci_uri, "--out"])
+        .arg(&out_path)
+        .args([
+            "--egress",
+            "internet",
+            "--allow-registry",
+            "ghcr.io",
+            "--dry-run",
+        ])
+        .output()?;
+    assert!(default_text.status.success());
+    assert!(
+        !String::from_utf8_lossy(&default_text.stdout).contains("pqc_strict_tls=true"),
+        "expected default text dry-run to omit pqc_strict_tls=true"
+    );
+
+    let pqc_text = srx_bin()
+        .args(["plugin", "pull-oci", &oci_uri, "--out"])
+        .arg(&out_path)
+        .args([
+            "--egress",
+            "internet",
+            "--allow-registry",
+            "ghcr.io",
+            "--pqc-strict-tls",
+            "--dry-run",
+        ])
+        .output()?;
+    assert!(pqc_text.status.success());
+    assert!(
+        String::from_utf8_lossy(&pqc_text.stdout).contains("pqc_strict_tls=true"),
+        "expected pqc text dry-run to include pqc_strict_tls=true"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

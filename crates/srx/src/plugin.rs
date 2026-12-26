@@ -750,6 +750,9 @@ pub enum PluginAction {
         /// Optional path to `srx-proxy` binary (defaults to sibling `srx-proxy` or PATH).
         #[arg(long)]
         proxy_bin: Option<PathBuf>,
+        /// Require TLS 1.3 X25519MLKEM768 via srx-proxy (fails closed unless pqc-tls archive is linked).
+        #[arg(long)]
+        pqc_strict_tls: bool,
         /// Validate OCI ref, allowlist, and emit the srx-proxy spec JSON without spawning network I/O.
         #[arg(long)]
         dry_run: bool,
@@ -3414,6 +3417,7 @@ fn run_plugin(action: PluginAction, safe_mode: bool) -> Result<(), String> {
             max_redirects,
             timeout_secs,
             proxy_bin,
+            pqc_strict_tls,
             dry_run,
             json,
         } => {
@@ -3462,6 +3466,7 @@ fn run_plugin(action: PluginAction, safe_mode: bool) -> Result<(), String> {
                 dest_path: out_str.to_owned(),
                 egress_tier,
                 allow_lan_rfc1918: false,
+                pqc_strict_tls,
                 max_artifact_bytes: max_bytes,
                 allowed_registries: allow_registries,
                 allowed_redirect_hosts: allow_redirect_hosts,
@@ -3478,8 +3483,13 @@ fn run_plugin(action: PluginAction, safe_mode: bool) -> Result<(), String> {
                         "spec": spec,
                     }))?;
                 } else {
+                    let pqc_suffix = if pqc_strict_tls {
+                        " pqc_strict_tls=true"
+                    } else {
+                        ""
+                    };
                     println!(
-                        "DRY-RUN OCI pull registry={} repository={} digest=sha256:{} egress={:?}",
+                        "DRY-RUN OCI pull registry={} repository={} digest=sha256:{} egress={:?}{pqc_suffix}",
                         parsed_ref.registry,
                         parsed_ref.repository,
                         parsed_ref.digest_sha256,
@@ -3551,6 +3561,8 @@ struct OciPullSpecPayload {
     dest_path: String,
     egress_tier: EgressTier,
     allow_lan_rfc1918: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pqc_strict_tls: bool,
     max_artifact_bytes: u64,
     allowed_registries: Vec<String>,
     allowed_redirect_hosts: Vec<String>,
@@ -3846,6 +3858,7 @@ fn stage_hub_coordinate_bundle(
                 mode: "artifact",
                 egress_tier: tier,
                 allow_lan_rfc1918: false,
+                pqc_strict_tls: false,
                 allowlist: vec![allow_rule],
                 redirect_host_allowlist: Vec::new(),
                 max_redirects: 0,
@@ -3949,6 +3962,7 @@ fn stage_hub_coordinate_bundle(
         mode: "artifact",
         egress_tier: tier,
         allow_lan_rfc1918: false,
+        pqc_strict_tls: false,
         allowlist: vec![mirror_allow],
         redirect_host_allowlist: Vec::new(),
         max_redirects: 0,

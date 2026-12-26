@@ -80,6 +80,9 @@ pub struct HubWebseedPullArgs {
     /// Allow RFC 1918 LAN IPs (valid only with --egress-tier lan_vpn_mesh).
     #[arg(long)]
     pub allow_lan_rfc1918: bool,
+    /// Require TLS 1.3 X25519MLKEM768 via srx-proxy (fails closed unless pqc-tls archive is linked).
+    #[arg(long)]
+    pub pqc_strict_tls: bool,
     /// Repeatable allowlisted HTTPS CDN redirect hostname (unauthenticated).
     #[arg(long = "redirect-host")]
     pub redirect_hosts: Vec<String>,
@@ -162,6 +165,9 @@ pub struct HubPullArgs {
     /// Allow RFC 1918 LAN IPs (valid only with --egress-tier lan_vpn_mesh).
     #[arg(long)]
     pub allow_lan_rfc1918: bool,
+    /// Require TLS 1.3 X25519MLKEM768 via srx-proxy (fails closed unless pqc-tls archive is linked).
+    #[arg(long)]
+    pub pqc_strict_tls: bool,
     /// Repeatable allowlisted HTTPS CDN redirect hostname (unauthenticated).
     #[arg(long = "redirect-host")]
     pub redirect_hosts: Vec<String>,
@@ -255,6 +261,9 @@ pub struct HubSyncArgs {
     /// Allow RFC 1918 LAN IPs (valid only with --egress-tier lan_vpn_mesh).
     #[arg(long)]
     pub allow_lan_rfc1918: bool,
+    /// Require TLS 1.3 X25519MLKEM768 via srx-proxy (fails closed unless pqc-tls archive is linked).
+    #[arg(long)]
+    pub pqc_strict_tls: bool,
     /// Repeatable allowlisted HTTPS CDN redirect hostname (unauthenticated).
     #[arg(long = "redirect-host")]
     pub redirect_hosts: Vec<String>,
@@ -918,6 +927,9 @@ pub enum HubAction {
         /// Allow RFC 1918 LAN IPs (valid only with --egress-tier lan_vpn_mesh).
         #[arg(long)]
         allow_lan_rfc1918: bool,
+        /// Require TLS 1.3 X25519MLKEM768 via srx-proxy (fails closed unless pqc-tls archive is linked).
+        #[arg(long)]
+        pqc_strict_tls: bool,
         /// Repeatable allowlisted HTTPS CDN redirect hostname (unauthenticated).
         #[arg(long = "redirect-host")]
         redirect_hosts: Vec<String>,
@@ -1011,6 +1023,8 @@ pub(crate) struct ProxyHubFetchSpec {
     pub(crate) mode: &'static str,
     pub(crate) egress_tier: &'static str,
     pub(crate) allow_lan_rfc1918: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) pqc_strict_tls: bool,
     pub(crate) allowlist: Vec<PinnedAllowRule>,
     pub(crate) redirect_host_allowlist: Vec<PinnedAllowRule>,
     pub(crate) max_redirects: u8,
@@ -1087,6 +1101,7 @@ struct SyncParams<'a> {
     state: Option<&'a Path>,
     egress_tier: &'a str,
     allow_lan_rfc1918: bool,
+    pqc_strict_tls: bool,
     redirect_hosts: &'a [String],
     auth_bearer_env: Option<&'a str>,
     now_utc: Option<i64>,
@@ -1120,6 +1135,7 @@ struct PinPullParams<'a> {
     org_mdm: bool,
     egress_tier: &'a str,
     allow_lan_rfc1918: bool,
+    pqc_strict_tls: bool,
     redirect_hosts: &'a [String],
     auth_bearer_env: Option<&'a str>,
     now_utc: Option<i64>,
@@ -1147,6 +1163,7 @@ struct WebseedPullParams<'a> {
     dest: &'a Path,
     egress_tier: &'a str,
     allow_lan_rfc1918: bool,
+    pqc_strict_tls: bool,
     redirect_hosts: &'a [String],
     auth_bearer_env: Option<&'a str>,
 }
@@ -1160,6 +1177,7 @@ struct PullParams<'a> {
     mirror_index: usize,
     egress_tier: &'a str,
     allow_lan_rfc1918: bool,
+    pqc_strict_tls: bool,
     redirect_hosts: &'a [String],
     auth_bearer_env: Option<&'a str>,
     now_utc: Option<i64>,
@@ -2019,6 +2037,7 @@ where
         mode: "artifact",
         egress_tier: tier,
         allow_lan_rfc1918: params.allow_lan_rfc1918,
+        pqc_strict_tls: params.pqc_strict_tls,
         allowlist: vec![allow_rule],
         redirect_host_allowlist,
         max_redirects: DEFAULT_MAX_REDIRECTS,
@@ -2117,6 +2136,7 @@ where
             mode: "weight",
             egress_tier: tier,
             allow_lan_rfc1918: params.allow_lan_rfc1918,
+            pqc_strict_tls: params.pqc_strict_tls,
             allowlist: vec![allow_rule],
             redirect_host_allowlist,
             max_redirects: DEFAULT_MAX_REDIRECTS,
@@ -2137,6 +2157,7 @@ where
             mode: "artifact",
             egress_tier: tier,
             allow_lan_rfc1918: params.allow_lan_rfc1918,
+            pqc_strict_tls: params.pqc_strict_tls,
             allowlist: vec![allow_rule],
             redirect_host_allowlist,
             max_redirects: DEFAULT_MAX_REDIRECTS,
@@ -2236,6 +2257,7 @@ where
         mode: "weight",
         egress_tier: tier,
         allow_lan_rfc1918: params.allow_lan_rfc1918,
+        pqc_strict_tls: params.pqc_strict_tls,
         allowlist: vec![allow_rule],
         redirect_host_allowlist,
         max_redirects: DEFAULT_MAX_REDIRECTS,
@@ -2354,6 +2376,7 @@ where
         mode: "webseed",
         egress_tier: tier,
         allow_lan_rfc1918: params.allow_lan_rfc1918,
+        pqc_strict_tls: params.pqc_strict_tls,
         allowlist: vec![allow_rule],
         redirect_host_allowlist,
         max_redirects: DEFAULT_MAX_REDIRECTS,
@@ -2913,6 +2936,7 @@ pub fn cmd_hub(action: HubAction) -> ExitCode {
                 state,
                 egress_tier,
                 allow_lan_rfc1918,
+                pqc_strict_tls,
                 redirect_hosts,
                 auth_bearer_env,
                 proxy_bin,
@@ -2948,6 +2972,7 @@ pub fn cmd_hub(action: HubAction) -> ExitCode {
                             state: Some(&tap_state),
                             egress_tier: &egress_tier,
                             allow_lan_rfc1918,
+                            pqc_strict_tls,
                             redirect_hosts: &redirect_hosts,
                             auth_bearer_env: auth_bearer_env.as_deref(),
                             now_utc,
@@ -3025,6 +3050,7 @@ pub fn cmd_hub(action: HubAction) -> ExitCode {
                 state: state.as_deref(),
                 egress_tier: &egress_tier,
                 allow_lan_rfc1918,
+                pqc_strict_tls,
                 redirect_hosts: &redirect_hosts,
                 auth_bearer_env: auth_bearer_env.as_deref(),
                 now_utc,
@@ -3072,6 +3098,7 @@ pub fn cmd_hub(action: HubAction) -> ExitCode {
                 mirror_index,
                 egress_tier,
                 allow_lan_rfc1918,
+                pqc_strict_tls,
                 redirect_hosts,
                 auth_bearer_env,
                 proxy_bin,
@@ -3104,6 +3131,7 @@ pub fn cmd_hub(action: HubAction) -> ExitCode {
                 mirror_index,
                 egress_tier: &egress_tier,
                 allow_lan_rfc1918,
+                pqc_strict_tls,
                 redirect_hosts: &redirect_hosts,
                 auth_bearer_env: auth_bearer_env.as_deref(),
                 now_utc,
@@ -3147,6 +3175,7 @@ pub fn cmd_hub(action: HubAction) -> ExitCode {
             org_mdm,
             egress_tier,
             allow_lan_rfc1918,
+            pqc_strict_tls,
             redirect_hosts,
             auth_bearer_env,
             proxy_bin,
@@ -3164,6 +3193,7 @@ pub fn cmd_hub(action: HubAction) -> ExitCode {
                 org_mdm,
                 egress_tier: &egress_tier,
                 allow_lan_rfc1918,
+                pqc_strict_tls,
                 redirect_hosts: &redirect_hosts,
                 auth_bearer_env: auth_bearer_env.as_deref(),
                 now_utc,
@@ -3203,6 +3233,7 @@ pub fn cmd_hub(action: HubAction) -> ExitCode {
                 dest,
                 egress_tier,
                 allow_lan_rfc1918,
+                pqc_strict_tls,
                 redirect_hosts,
                 auth_bearer_env,
                 proxy_bin,
@@ -3217,6 +3248,7 @@ pub fn cmd_hub(action: HubAction) -> ExitCode {
                 dest: &dest,
                 egress_tier: &egress_tier,
                 allow_lan_rfc1918,
+                pqc_strict_tls,
                 redirect_hosts: &redirect_hosts,
                 auth_bearer_env: auth_bearer_env.as_deref(),
             };
@@ -4279,6 +4311,7 @@ mod tests {
             state: Some(&state_path),
             egress_tier: "internet_relay",
             allow_lan_rfc1918: false,
+            pqc_strict_tls: false,
             redirect_hosts: &redirect_hosts,
             auth_bearer_env: None,
             now_utc: Some(1_900_000_000),
@@ -4497,6 +4530,7 @@ mod tests {
             mirror_index: 0,
             egress_tier: "internet_relay",
             allow_lan_rfc1918: false,
+            pqc_strict_tls: false,
             redirect_hosts: &[],
             auth_bearer_env: None,
             now_utc: Some(1_900_000_000),
@@ -4593,6 +4627,7 @@ mod tests {
             org_mdm: false,
             egress_tier: "internet_relay",
             allow_lan_rfc1918: false,
+            pqc_strict_tls: false,
             redirect_hosts: &redirect_hosts,
             auth_bearer_env: None,
             now_utc: Some(1_900_000_000),
@@ -4726,6 +4761,7 @@ mod tests {
             dest: &dest,
             egress_tier: "internet_relay",
             allow_lan_rfc1918: false,
+            pqc_strict_tls: false,
             redirect_hosts: &redirects,
             auth_bearer_env: None,
         };
@@ -5253,5 +5289,40 @@ mod tests {
         let (capped, trunc_over) = drain_bounded_stream(std::io::Cursor::new(b"{\"ok\":true}"), 4);
         assert_eq!(capped, b"{\"ok");
         assert!(trunc_over);
+    }
+
+    #[test]
+    fn proxy_hub_fetch_spec_omits_pqc_strict_tls_when_false_and_forwards_true() {
+        let base_spec = ProxyHubFetchSpec {
+            mode: "artifact",
+            egress_tier: "internet_relay",
+            allow_lan_rfc1918: false,
+            pqc_strict_tls: false,
+            allowlist: Vec::new(),
+            redirect_host_allowlist: Vec::new(),
+            max_redirects: 0,
+            auth_bearer_env: None,
+            url: "https://hub.sharbh.dev/snapshots/latest.json".to_owned(),
+            dest_path: "/tmp/snap.json".to_owned(),
+            max_bytes: Some(1024),
+            expected_sha256: None,
+            expected_bytes: None,
+            chunk_size: None,
+            chunk_sha256s: Vec::new(),
+            piece_length: None,
+            piece_hashes: Vec::new(),
+            expected_merkle_root: None,
+        };
+        let v_false =
+            serde_json::to_value(&base_spec).unwrap_or_else(|e| panic!("encode false spec: {e}"));
+        assert!(v_false.get("pqc_strict_tls").is_none());
+
+        let pqc_spec = ProxyHubFetchSpec {
+            pqc_strict_tls: true,
+            ..base_spec
+        };
+        let v_true =
+            serde_json::to_value(&pqc_spec).unwrap_or_else(|e| panic!("encode true spec: {e}"));
+        assert_eq!(v_true.get("pqc_strict_tls"), Some(&serde_json::json!(true)));
     }
 }

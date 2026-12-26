@@ -687,6 +687,7 @@ where
         mode: "artifact",
         egress_tier: tier,
         allow_lan_rfc1918: params.allow_lan_rfc1918,
+        pqc_strict_tls: false,
         allowlist: vec![allow_rule],
         redirect_host_allowlist: Vec::new(),
         max_redirects: 0,
