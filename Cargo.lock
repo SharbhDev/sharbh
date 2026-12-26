@@ -10309,6 +10309,7 @@ name = "srx-tui"
 version = "0.0.1"
 dependencies = [
  "crossterm",
+ "postcard",
  "ratatui",
  "serde",
  "serde_json",

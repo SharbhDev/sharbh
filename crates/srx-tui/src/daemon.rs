@@ -3490,6 +3490,69 @@ impl DaemonBridge {
             Ok(())
         })
     }
+
+    #[cfg(unix)]
+    fn call_postcard<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
+        &self,
+        kind: u16,
+        req: &Req,
+    ) -> Result<Resp, String> {
+        let body = postcard::to_allocvec(req).map_err(|e| e.to_string())?;
+        self.with_client(|client| {
+            let raw = client
+                .call_raw(kind, body.clone())
+                .map_err(|e| e.to_string())?;
+            postcard::from_bytes(&raw).map_err(|e| format!("invalid srxd postcard response: {e}"))
+        })
+    }
+
+    /// Queries active `srx-ptc` worker status over Client-plane IPC (`0x0333`).
+    #[cfg(unix)]
+    pub fn ptc_status(
+        &self,
+        req: &srx_proto::PtcStatusReq,
+    ) -> Result<srx_proto::PtcStatusRep, String> {
+        self.call_postcard(srx_proto::CMD_PTC_STATUS, req)
+    }
+
+    /// Cancels an active `srx-ptc` script over Client-plane IPC (`0x0332`).
+    #[cfg(unix)]
+    pub fn ptc_cancel(&self, req: &srx_proto::PtcCancelReq) -> Result<(), String> {
+        let body = postcard::to_allocvec(req).map_err(|e| e.to_string())?;
+        self.with_client(|client| {
+            let _ = client
+                .call_raw(srx_proto::CMD_PTC_CANCEL, body.clone())
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+    }
+
+    /// Resumes or denies a suspended `srx-ptc` checkpoint over Client-plane IPC (`0x0331`).
+    #[cfg(unix)]
+    pub fn ptc_resume(
+        &self,
+        req: &srx_proto::PtcResumeReq,
+    ) -> Result<srx_proto::PtcRunRep, String> {
+        self.call_postcard(srx_proto::CMD_PTC_RESUME, req)
+    }
+
+    /// Rolls back a completed mutating `srx-ptc` run over Client-plane IPC (`0x033D`).
+    #[cfg(unix)]
+    pub fn ptc_rollback(
+        &self,
+        req: &srx_proto::PtcRollbackReq,
+    ) -> Result<srx_proto::PtcRollbackRep, String> {
+        self.call_postcard(srx_proto::CMD_PTC_ROLLBACK, req)
+    }
+
+    /// Reads one scrubbed spilled `CAS` output span over Client-plane IPC (`0x033E`).
+    #[cfg(unix)]
+    pub fn ptc_read_span(
+        &self,
+        req: &srx_proto::PtcReadSpanReq,
+    ) -> Result<srx_proto::PtcReadSpanRep, String> {
+        self.call_postcard(srx_proto::CMD_PTC_READ_SPAN, req)
+    }
 }
 
 fn parse_worktree_card_state(raw: &str) -> Result<WorktreeCardState, String> {

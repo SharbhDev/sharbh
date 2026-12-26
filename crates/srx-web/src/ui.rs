@@ -1734,12 +1734,38 @@ pub fn render_identity_operator_controls_html(
     )
 }
 
-/// Renders a zero-JS HTML card for [`srx_kit::PtcTraceViewModel`] (`v0.2.0`).
+fn format_hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(char::from(HEX[(b >> 4) as usize]));
+        out.push(char::from(HEX[(b & 0x0f) as usize]));
+    }
+    out
+}
+
+/// Renders a zero-JS HTML card for [`srx_kit::PtcTraceViewModel`] (`v0.2.0`) with read-only posture.
 ///
 /// Enforces `INV-SURF-10` pill-only output on TV kiosks and zero `<button>`/`<form>` controls
 /// on read-only `WEB_SHARE_READONLY_V1` links.
 #[must_use]
 pub fn render_ptc_trace_card_html(view: &srx_kit::PtcTraceViewModel) -> String {
+    render_ptc_trace_card_html_with_controls(view, None, "", false, None)
+}
+
+/// Renders a zero-JS HTML card for [`srx_kit::PtcTraceViewModel`] (`v0.2.0`), emitting
+/// Operator-only `<form>` controls strictly for interactive authenticated Operator sessions.
+///
+/// Emits zero `<button>` and zero `<form>` elements on `WEB_SHARE_READONLY_V1`, non-Operator,
+/// and `TvKiosk` (`INV-SURF-10`) views.
+#[must_use]
+pub fn render_ptc_trace_card_html_with_controls(
+    view: &srx_kit::PtcTraceViewModel,
+    session_token: Option<&str>,
+    current_dir: &str,
+    is_operator: bool,
+    ptc_session_id: Option<srx_proto::SessionId>,
+) -> String {
     if view.is_tv_readonly() {
         return format!(
             "<div class=\"card\" id=\"ptc-status-pill\" data-readonly=\"true\">\
@@ -1748,6 +1774,9 @@ pub fn render_ptc_trace_card_html(view: &srx_kit::PtcTraceViewModel) -> String {
             badge = html_escape(&view.status_pill.badge_text),
         );
     }
+    let show_forms =
+        is_operator && !view.read_only_share && !view.is_tv_readonly() && session_token.is_some();
+    let dir_esc = html_escape(current_dir);
     let step_rows = if view.steps.is_empty() {
         "<li>No host tool calls recorded.</li>".to_owned()
     } else {
@@ -1798,12 +1827,58 @@ pub fn render_ptc_trace_card_html(view: &srx_kit::PtcTraceViewModel) -> String {
         } else {
             ""
         };
+        let forms_html = if show_forms && let Some(tok) = session_token {
+            let tok_esc = html_escape(tok);
+            let ckpt_hex = format_hex_lower(&banner.checkpoint_id);
+            let nonce_hex = format_hex_lower(&banner.approval_nonce);
+            let resolved_sid = ptc_session_id.filter(|s| s.0 != [0u8; 16]).or_else(|| {
+                view.rollback_action
+                    .as_ref()
+                    .map(|r| r.session_id)
+                    .filter(|s| s.0 != [0u8; 16])
+            });
+            let sid_input = match resolved_sid {
+                Some(sid) => format!(
+                    "<input type=\"hidden\" name=\"session_id\" value=\"{}\">",
+                    format_hex_lower(&sid.0)
+                ),
+                None => {
+                    "<input type=\"text\" name=\"session_id\" placeholder=\"32-hex session_id\">"
+                        .to_owned()
+                }
+            };
+            format!(
+                "<div class=\"btn-row\">\
+<form class=\"file-form\" method=\"post\" action=\"/workspace/daemon/ptc/resume\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok_esc}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{dir_esc}\">\
+<input type=\"hidden\" name=\"checkpoint_id\" value=\"{ckpt_hex}\">\
+<input type=\"hidden\" name=\"approval_nonce\" value=\"{nonce_hex}\">\
+{sid_input}\
+<input type=\"hidden\" name=\"decision\" value=\"approve\">\
+<button class=\"btn btn-primary\" type=\"submit\">Allow</button>\
+</form>\
+<form class=\"file-form\" method=\"post\" action=\"/workspace/daemon/ptc/resume\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok_esc}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{dir_esc}\">\
+<input type=\"hidden\" name=\"checkpoint_id\" value=\"{ckpt_hex}\">\
+<input type=\"hidden\" name=\"approval_nonce\" value=\"{nonce_hex}\">\
+{sid_input}\
+<input type=\"hidden\" name=\"decision\" value=\"deny\">\
+<button class=\"btn\" type=\"submit\">Deny</button>\
+</form>\
+</div>"
+            )
+        } else {
+            String::new()
+        };
         format!(
             "<div class=\"card card-spacer\" id=\"ptc-approval-banner\">\
 <h3>Pending Approval{rev_badge}</h3>\
 <p><code>{tool}</code> on <code>{path}</code> (Origin: {origin})</p>\
 <p>{reason}</p>\
 <p class=\"muted\">{hint}</p>\
+{forms_html}\
 </div>\n",
             tool = html_escape(&banner.tool_name),
             path = html_escape(&banner.resource_path),
@@ -1818,8 +1893,24 @@ pub fn render_ptc_trace_card_html(view: &srx_kit::PtcTraceViewModel) -> String {
         view.rollback_action
             .as_ref()
             .map(|act| {
+                let form_html = if show_forms && let Some(tok) = session_token {
+                    let tok_esc = html_escape(tok);
+                    let handle_json = serde_json::to_string(&act.handle).unwrap_or_default();
+                    let handle_esc = html_escape(&handle_json);
+                    format!(
+                        "<form class=\"file-form\" method=\"post\" action=\"/workspace/daemon/ptc/rollback\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok_esc}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{dir_esc}\">\
+<input type=\"hidden\" name=\"handle_json\" value=\"{handle_esc}\">\
+<button class=\"btn\" type=\"submit\">{label}</button>\
+</form>",
+                        label = html_escape(&act.label),
+                    )
+                } else {
+                    String::new()
+                };
                 format!(
-                    "<p class=\"muted\" id=\"ptc-rollback-summary\">{label} ({count} paths)</p>",
+                    "<p class=\"muted\" id=\"ptc-rollback-summary\">{label} ({count} paths)</p>{form_html}",
                     label = html_escape(&act.label),
                     count = act.paths.len(),
                 )
@@ -2501,7 +2592,13 @@ pub fn render_workspace_page_with_ptc_trace(
     let Some(trace) = ptc_trace else {
         return html;
     };
-    let card = render_ptc_trace_card_html(trace);
+    let card = render_ptc_trace_card_html_with_controls(
+        trace,
+        Some(&view.session.session_token),
+        view.current_dir,
+        view.session.role == "Operator",
+        None,
+    );
     if let Some(pos) = html.rfind("</main>") {
         let mut out = String::with_capacity(html.len() + card.len());
         out.push_str(&html[..pos]);
@@ -6620,7 +6717,42 @@ mod plugin_ui_tests {
         assert!(html.contains("read&lt;file&gt;"));
         assert!(html.contains("ptc-approval-banner"));
         assert!(html.contains("ptc-rollback-summary"));
+        assert!(!html.contains("<form"));
+        assert!(!html.contains("<button"));
         assert!(!html.contains("<script>"));
+
+        let op_html = render_ptc_trace_card_html_with_controls(
+            &interactive,
+            Some("tok-op"),
+            "src",
+            true,
+            Some(srx_proto::SessionId([0x04; 16])),
+        );
+        assert!(op_html.contains("action=\"/workspace/daemon/ptc/resume\""));
+        assert!(op_html.contains("action=\"/workspace/daemon/ptc/rollback\""));
+        assert!(op_html.contains("name=\"decision\" value=\"approve\""));
+        assert!(op_html.contains("name=\"decision\" value=\"deny\""));
+        assert!(!op_html.contains("<script>"));
+
+        let viewer_html = render_ptc_trace_card_html_with_controls(
+            &interactive,
+            Some("tok-view"),
+            "src",
+            false,
+            Some(srx_proto::SessionId([0x04; 16])),
+        );
+        assert!(!viewer_html.contains("<form"));
+        assert!(!viewer_html.contains("<button"));
+
+        let share_op_html = render_ptc_trace_card_html_with_controls(
+            &srx_kit::PtcTraceViewModel::from_run_rep(&rep, srx_proto::SurfaceKind::Web, true),
+            Some("tok-op"),
+            "src",
+            true,
+            Some(srx_proto::SessionId([0x04; 16])),
+        );
+        assert!(!share_op_html.contains("<form"));
+        assert!(!share_op_html.contains("<button"));
 
         let share =
             srx_kit::PtcTraceViewModel::from_run_rep(&rep, srx_proto::SurfaceKind::Web, true);

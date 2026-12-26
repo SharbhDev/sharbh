@@ -23,6 +23,7 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm_0
 crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste", "windows"] }
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
+postcard.workspace = true
 thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]

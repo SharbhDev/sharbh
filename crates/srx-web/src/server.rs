@@ -2466,6 +2466,237 @@ fn dispatch(
                 Some((notice_res.0, &notice_res.1)),
             )
         }
+        ("POST", "/workspace/daemon/ptc/resume") => {
+            let form = parse_form(&req.body);
+            let token = form.get("session_token").map(String::as_str).unwrap_or("");
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_html(
+                    cfg.egress,
+                    &WebError::Unauthorized("Session expired or logged out.".to_owned()),
+                );
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "ptc_resume_form",
+                    &session.role,
+                    "tv_kiosk_blocked",
+                    "DENY",
+                );
+                return HttpResponse::err_html(
+                    cfg.egress,
+                    &WebError::Forbidden(
+                        "Only Operator sessions can resume Code Mode approvals.".to_owned(),
+                    ),
+                );
+            }
+            let dir = form.get("dir").map(String::as_str).unwrap_or("");
+            let entries = load_dir_entries(cfg, dir).unwrap_or_default();
+            let probe = PolicyProbeInput::default();
+            let notice_res = (|| -> Result<(&'static str, String), String> {
+                let checkpoint_id = parse_fixed_hex::<16>(
+                    form.get("checkpoint_id").map(String::as_str).unwrap_or(""),
+                    "checkpoint_id",
+                )?;
+                let session_id = srx_proto::SessionId(parse_fixed_hex::<16>(
+                    form.get("session_id").map(String::as_str).unwrap_or(""),
+                    "session_id",
+                )?);
+                let approval_nonce = parse_fixed_hex::<32>(
+                    form.get("approval_nonce").map(String::as_str).unwrap_or(""),
+                    "approval_nonce",
+                )?;
+                let approved = match form.get("decision").map(String::as_str) {
+                    Some("approve" | "1") => true,
+                    Some("deny" | "0") => false,
+                    _ => return Err("Invalid decision (expected approve or deny).".to_owned()),
+                };
+                let resume_req = srx_proto::PtcResumeReq {
+                    checkpoint_id,
+                    session_id,
+                    approval_nonce,
+                    approved,
+                    approval_receipt: None,
+                    declassification: None,
+                };
+                resume_req.validate()?;
+                let sd = cfg.state_dir.as_deref().ok_or_else(|| {
+                    "Standalone mode: pass --state-dir to bridge srxd.".to_owned()
+                })?;
+                match invoke_daemon_ptc_resume(sd, &resume_req) {
+                    Ok(rep) => {
+                        record_audit(
+                            auth,
+                            now_ns,
+                            "ptc_resume_form",
+                            &session.role,
+                            if approved { "approve" } else { "deny" },
+                            "OK",
+                        );
+                        let outcome = match rep.outcome {
+                            srx_proto::PtcScriptOutcome::Completed { .. } => "completed",
+                            srx_proto::PtcScriptOutcome::Suspended { .. } => "suspended",
+                            srx_proto::PtcScriptOutcome::Failed { .. } => "failed",
+                            srx_proto::PtcScriptOutcome::PolicyBlocked { .. } => "policy_blocked",
+                            srx_proto::PtcScriptOutcome::BudgetExceeded { .. } => "budget_exceeded",
+                            srx_proto::PtcScriptOutcome::Cancelled { .. } => "cancelled",
+                        };
+                        Ok(("alert-ok", format!("Code Mode resume finished: {outcome}.")))
+                    }
+                    Err(e) => {
+                        record_audit(
+                            auth,
+                            now_ns,
+                            "ptc_resume_form",
+                            &session.role,
+                            "ipc",
+                            "DENY",
+                        );
+                        Err(e.to_string())
+                    }
+                }
+            })()
+            .unwrap_or_else(|msg| {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "ptc_resume_form",
+                    &session.role,
+                    "invalid",
+                    "DENY",
+                );
+                ("alert-bad", msg)
+            });
+            render_ws_html(
+                cfg,
+                auth,
+                now_ns,
+                &session,
+                dir,
+                &entries,
+                None,
+                None,
+                None,
+                None,
+                None,
+                "",
+                false,
+                &[],
+                &probe,
+                None,
+                None,
+                Some((notice_res.0, &notice_res.1)),
+            )
+        }
+        ("POST", "/workspace/daemon/ptc/rollback") => {
+            let form = parse_form(&req.body);
+            let token = form.get("session_token").map(String::as_str).unwrap_or("");
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_html(
+                    cfg.egress,
+                    &WebError::Unauthorized("Session expired or logged out.".to_owned()),
+                );
+            };
+            if session.role != "Operator" {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "ptc_rollback_form",
+                    &session.role,
+                    "tv_kiosk_blocked",
+                    "DENY",
+                );
+                return HttpResponse::err_html(
+                    cfg.egress,
+                    &WebError::Forbidden(
+                        "Only Operator sessions can roll back Code Mode edits.".to_owned(),
+                    ),
+                );
+            }
+            let dir = form.get("dir").map(String::as_str).unwrap_or("");
+            let entries = load_dir_entries(cfg, dir).unwrap_or_default();
+            let probe = PolicyProbeInput::default();
+            let notice_res = (|| -> Result<(&'static str, String), String> {
+                let raw_handle = form.get("handle_json").map(String::as_str).unwrap_or("");
+                let handle: srx_proto::TurnRollbackHandle = serde_json::from_str(raw_handle)
+                    .map_err(|e| format!("Invalid rollback handle JSON: {e}"))?;
+                let rollback_req = srx_proto::PtcRollbackReq { handle };
+                rollback_req.validate()?;
+                let sd = cfg.state_dir.as_deref().ok_or_else(|| {
+                    "Standalone mode: pass --state-dir to bridge srxd.".to_owned()
+                })?;
+                match invoke_daemon_ptc_rollback(sd, &rollback_req) {
+                    Ok(rep) => {
+                        record_audit(
+                            auth,
+                            now_ns,
+                            "ptc_rollback_form",
+                            &session.role,
+                            &format!("{} paths", rep.rolled_back_paths.len()),
+                            "OK",
+                        );
+                        Ok((
+                            "alert-ok",
+                            format!(
+                                "Rolled back {} Code Mode path(s).",
+                                rep.rolled_back_paths.len()
+                            ),
+                        ))
+                    }
+                    Err(e) => {
+                        record_audit(
+                            auth,
+                            now_ns,
+                            "ptc_rollback_form",
+                            &session.role,
+                            "ipc",
+                            "DENY",
+                        );
+                        Err(e.to_string())
+                    }
+                }
+            })()
+            .unwrap_or_else(|msg| {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "ptc_rollback_form",
+                    &session.role,
+                    "invalid",
+                    "DENY",
+                );
+                ("alert-bad", msg)
+            });
+            render_ws_html(
+                cfg,
+                auth,
+                now_ns,
+                &session,
+                dir,
+                &entries,
+                None,
+                None,
+                None,
+                None,
+                None,
+                "",
+                false,
+                &[],
+                &probe,
+                None,
+                None,
+                Some((notice_res.0, &notice_res.1)),
+            )
+        }
         ("POST", "/workspace/daemon/run") => {
             let form = parse_form(&req.body);
             let token = form.get("session_token").map(String::as_str).unwrap_or("");
@@ -15932,6 +16163,24 @@ fn parse_web_action_risk(raw: &str) -> Result<ActionRisk, WebError> {
     }
 }
 
+fn parse_fixed_hex<const N: usize>(raw: &str, field: &str) -> Result<[u8; N], String> {
+    let trimmed = raw.trim();
+    if trimmed.len() != N * 2 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("{field} must be {} hex characters.", N * 2));
+    }
+    let mut out = [0u8; N];
+    let raw_bytes = trimmed.as_bytes();
+    for (idx, slot) in out.iter_mut().enumerate() {
+        let pair = core::str::from_utf8(&raw_bytes[idx * 2..idx * 2 + 2])
+            .map_err(|_| format!("{field} must be ASCII hex."))?;
+        *slot = u8::from_str_radix(pair, 16).map_err(|_| format!("{field} must be valid hex."))?;
+    }
+    if out.iter().all(|&b| b == 0) {
+        return Err(format!("{field} must be non-zero."));
+    }
+    Ok(out)
+}
+
 fn parse_form(body: &[u8]) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     let text = String::from_utf8_lossy(body);
@@ -16399,6 +16648,56 @@ mod editor_web_tests {
             assert_eq!(
                 bad.status, 400,
                 "{method} {path} must reject bad input/no state_dir"
+            );
+        }
+
+        let make_form_req = |path: &str, body: &str| {
+            let mut headers = BTreeMap::new();
+            headers.insert("host".to_owned(), "127.0.0.1:8080".to_owned());
+            headers.insert("origin".to_owned(), "http://127.0.0.1:8080".to_owned());
+            headers.insert(
+                "content-type".to_owned(),
+                "application/x-www-form-urlencoded".to_owned(),
+            );
+            HttpRequest {
+                method: "POST".to_owned(),
+                path: path.to_owned(),
+                query: BTreeMap::new(),
+                headers,
+                body: body.as_bytes().to_vec(),
+            }
+        };
+
+        for path in [
+            "/workspace/daemon/ptc/resume",
+            "/workspace/daemon/ptc/rollback",
+        ] {
+            let unauth = dispatch(&make_form_req(path, ""), peer, &cfg, &auth, &[], &[]);
+            assert_eq!(
+                unauth.status, 401,
+                "{path} must require valid session_token"
+            );
+
+            let viewer_body = format!("session_token={}", viewer.session_token);
+            let denied = dispatch(
+                &make_form_req(path, &viewer_body),
+                peer,
+                &cfg,
+                &auth,
+                &[],
+                &[],
+            );
+            assert_eq!(denied.status, 403, "{path} must reject Viewer/TV");
+
+            let op_body = format!(
+                "session_token={}&checkpoint_id=bad&handle_json=not-json",
+                op.session_token
+            );
+            let bad_html = dispatch(&make_form_req(path, &op_body), peer, &cfg, &auth, &[], &[]);
+            assert_eq!(bad_html.status, 200, "{path} renders workspace notice HTML");
+            assert!(
+                String::from_utf8_lossy(&bad_html.body).contains("alert-bad"),
+                "{path} must emit alert-bad on malformed input"
             );
         }
     }

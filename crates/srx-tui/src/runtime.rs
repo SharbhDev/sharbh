@@ -4120,6 +4120,9 @@ pub fn dispatch_submitted_line(
             SlashCommandResult::IdentityCmd(arg) => {
                 handle_identity_slash_cmd(app, &arg, bridge);
             }
+            SlashCommandResult::PtcCmd(arg) => {
+                handle_ptc_slash_cmd(app, &arg, bridge);
+            }
             SlashCommandResult::BrowserCmd(arg) => {
                 app.push_chat_line(&format!("[browser] {arg}"));
                 #[cfg(unix)]
@@ -4680,6 +4683,261 @@ fn parse_tui_surface_kind(raw: &str) -> Result<srx_proto::SurfaceKind, &'static 
         "tablet" => Ok(srx_proto::SurfaceKind::Tablet),
         "tv" | "tv-kiosk" => Ok(srx_proto::SurfaceKind::TvKiosk),
         _ => Err("surface must be cli|tui|desktop|web|mobile|tablet|tv"),
+    }
+}
+
+fn parse_ptc_session_id_hex(raw: &str) -> Result<srx_proto::SessionId, String> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 32 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("session_id must be 32 hex characters".to_owned());
+    }
+    let mut bytes = [0u8; 16];
+    let raw_bytes = trimmed.as_bytes();
+    for (idx, slot) in bytes.iter_mut().enumerate() {
+        let pair = core::str::from_utf8(&raw_bytes[idx * 2..idx * 2 + 2])
+            .map_err(|_| "session_id must be ASCII hex".to_owned())?;
+        *slot =
+            u8::from_str_radix(pair, 16).map_err(|_| "session_id must be valid hex".to_owned())?;
+    }
+    if bytes == [0u8; 16] {
+        return Err("session_id must be non-zero".to_owned());
+    }
+    Ok(srx_proto::SessionId(bytes))
+}
+
+fn resolve_tui_ptc_session_id(
+    app: &TuiApp,
+    explicit: Option<&str>,
+) -> Result<srx_proto::SessionId, String> {
+    if let Some(raw) = explicit {
+        return parse_ptc_session_id_hex(raw);
+    }
+    if let Some(ref active) = app.active_chat_session_id
+        && let Ok(sid) = parse_ptc_session_id_hex(active)
+    {
+        return Ok(sid);
+    }
+    if let Some(sid) = app
+        .ptc_trace
+        .as_ref()
+        .and_then(|vm| vm.rollback_action.as_ref())
+        .map(|act| act.session_id)
+        .filter(|s| s.0 != [0u8; 16])
+    {
+        return Ok(sid);
+    }
+    Err("missing session_id; pass 32-hex session_id".to_owned())
+}
+
+fn format_offline_ptc_status(app: &TuiApp) -> String {
+    let Some(vm) = app.ptc_trace.as_ref() else {
+        return "[ptc] No active Code Mode trace.".to_owned();
+    };
+    let approval = if vm.can_approve() { "yes" } else { "no" };
+    let rollback_paths = vm
+        .rollback_action
+        .as_ref()
+        .map_or(0usize, |act| act.paths.len());
+    format!(
+        "[ptc] Offline trace: {} steps={} approval_pending={approval} rollback_paths={rollback_paths}",
+        vm.status_pill.badge_text,
+        vm.steps.len()
+    )
+}
+
+/// Handles `/ptc <subcmd>` operator controls over Client-plane IPC without losing offline state.
+pub(crate) fn handle_ptc_slash_cmd(app: &mut TuiApp, arg: &str, bridge: Option<&DaemonBridge>) {
+    const USAGE: &str = "[ptc] Usage: /ptc <status [exec_id]|approve [session_hex]|deny [session_hex]|undo|span <step> [session_hex]|cancel <exec_id> [session_hex]>";
+    #[cfg(not(unix))]
+    let _ = bridge;
+
+    let parts: Vec<&str> = arg.split_whitespace().collect();
+    match parts.as_slice() {
+        [] | ["status"] | ["status", _] => {
+            let exec_id = match parts.get(1) {
+                Some(raw) => match raw.parse::<u64>() {
+                    Ok(v) if v != 0 => Some(v),
+                    _ => {
+                        app.push_chat_line("[ptc] exec_id must be a positive integer.");
+                        return;
+                    }
+                },
+                None => None,
+            };
+            #[cfg(unix)]
+            if let Some(b) = bridge {
+                match b.ptc_status(&srx_proto::PtcStatusReq { exec_id }) {
+                    Ok(rep) => app.push_chat_line(&format!(
+                        "[ptc] workers={}/{} ops={} calls={} peak_heap={} B",
+                        rep.active_workers,
+                        rep.max_workers,
+                        rep.vm_ops_used,
+                        rep.host_calls_used,
+                        rep.peak_heap_bytes
+                    )),
+                    Err(e) => app.push_chat_line(&format!("[ptc] status failed: {e}")),
+                }
+                return;
+            }
+            app.push_chat_line(&format_offline_ptc_status(app));
+        }
+        ["approve"] | ["approve", _] | ["deny"] | ["deny", _] => {
+            let approved = parts[0] == "approve";
+            let sid = match resolve_tui_ptc_session_id(app, parts.get(1).copied()) {
+                Ok(v) => v,
+                Err(msg) => {
+                    app.push_chat_line(&format!("[ptc] {msg}"));
+                    return;
+                }
+            };
+            if !app
+                .ptc_trace
+                .as_ref()
+                .is_some_and(srx_kit::PtcTraceViewModel::can_approve)
+            {
+                app.push_chat_line("[ptc] No pending Code Mode approval.");
+                return;
+            }
+            #[cfg(unix)]
+            {
+                let Some(b) = bridge else {
+                    app.push_chat_line("[ptc] Daemon not connected; approval stays pending.");
+                    return;
+                };
+                let Some(req) = app.take_ptc_resume_request(sid, approved) else {
+                    app.push_chat_line("[ptc] No pending Code Mode approval.");
+                    return;
+                };
+                match b.ptc_resume(&req) {
+                    Ok(rep) => {
+                        app.apply_ptc_run_rep(&rep);
+                        let badge = app
+                            .ptc_trace
+                            .as_ref()
+                            .map_or("OK", |vm| vm.status_pill.badge_text.as_str());
+                        app.push_chat_line(&format!("[ptc] Resume completed: {badge}"));
+                    }
+                    Err(e) => app.push_chat_line(&format!("[ptc] resume failed: {e}")),
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (sid, approved);
+                app.push_chat_line("[ptc] Daemon IPC is unavailable on this platform.");
+            }
+        }
+        ["undo"] | ["rollback"] => {
+            if !app
+                .ptc_trace
+                .as_ref()
+                .is_some_and(srx_kit::PtcTraceViewModel::can_rollback)
+            {
+                app.push_chat_line("[ptc] No reversible Code Mode rollback handle.");
+                return;
+            }
+            #[cfg(unix)]
+            {
+                let Some(b) = bridge else {
+                    app.push_chat_line("[ptc] Daemon not connected; rollback handle kept.");
+                    return;
+                };
+                let Some(req) = app.take_ptc_rollback_request() else {
+                    app.push_chat_line("[ptc] No reversible Code Mode rollback handle.");
+                    return;
+                };
+                match b.ptc_rollback(&req) {
+                    Ok(rep) => {
+                        let count = rep.rolled_back_paths.len();
+                        let joined = rep.rolled_back_paths.join(", ");
+                        app.push_chat_line(&format!("[ptc] Rolled back {count} path(s): {joined}"));
+                    }
+                    Err(e) => app.push_chat_line(&format!("[ptc] rollback failed: {e}")),
+                }
+            }
+            #[cfg(not(unix))]
+            app.push_chat_line("[ptc] Daemon IPC is unavailable on this platform.");
+        }
+        ["span", idx_str] | ["span", idx_str, _] => {
+            let Ok(step_index) = idx_str.parse::<u32>() else {
+                app.push_chat_line("[ptc] step index must be a non-negative integer.");
+                return;
+            };
+            let sid = match resolve_tui_ptc_session_id(app, parts.get(2).copied()) {
+                Ok(v) => v,
+                Err(msg) => {
+                    app.push_chat_line(&format!("[ptc] {msg}"));
+                    return;
+                }
+            };
+            let Some(req) = app.build_ptc_read_span_request(sid, step_index) else {
+                app.push_chat_line("[ptc] Step has no spilled CAS output slot.");
+                return;
+            };
+            #[cfg(unix)]
+            {
+                let Some(b) = bridge else {
+                    app.push_chat_line("[ptc] Daemon not connected.");
+                    return;
+                };
+                match b.ptc_read_span(&req) {
+                    Ok(rep) => {
+                        if let Some(vm) = app.ptc_trace.as_mut() {
+                            vm.apply_cas_span(req.slot_id, &rep.data_utf8, !rep.eof);
+                        }
+                        app.push_chat_line(&format!(
+                            "[ptc] Loaded span for step #{step_index} ({} B, eof={}).",
+                            rep.data_utf8.len(),
+                            rep.eof
+                        ));
+                    }
+                    Err(e) => app.push_chat_line(&format!("[ptc] read-span failed: {e}")),
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = req;
+                app.push_chat_line("[ptc] Daemon IPC is unavailable on this platform.");
+            }
+        }
+        ["cancel", exec_str] | ["cancel", exec_str, _] => {
+            let Ok(exec_id) = exec_str.parse::<u64>() else {
+                app.push_chat_line("[ptc] exec_id must be a positive integer.");
+                return;
+            };
+            if exec_id == 0 {
+                app.push_chat_line("[ptc] exec_id must be a positive integer.");
+                return;
+            }
+            let sid = match resolve_tui_ptc_session_id(app, parts.get(2).copied()) {
+                Ok(v) => v,
+                Err(msg) => {
+                    app.push_chat_line(&format!("[ptc] {msg}"));
+                    return;
+                }
+            };
+            #[cfg(unix)]
+            {
+                let Some(b) = bridge else {
+                    app.push_chat_line("[ptc] Daemon not connected.");
+                    return;
+                };
+                match b.ptc_cancel(&srx_proto::PtcCancelReq {
+                    exec_id,
+                    session_id: sid,
+                }) {
+                    Ok(()) => {
+                        app.push_chat_line(&format!("[ptc] Cancelled Code Mode run #{exec_id}."));
+                    }
+                    Err(e) => app.push_chat_line(&format!("[ptc] cancel failed: {e}")),
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (exec_id, sid);
+                app.push_chat_line("[ptc] Daemon IPC is unavailable on this platform.");
+            }
+        }
+        _ => app.push_chat_line(USAGE),
     }
 }
 
@@ -5283,5 +5541,100 @@ mod sublime_runtime_tests {
                 "expected valid command `{cmd}` to reach daemon guard"
             );
         }
+    }
+
+    #[test]
+    fn ptc_slash_cmd_offline_guards_preserve_state() {
+        let mut app = TuiApp::new();
+        handle_ptc_slash_cmd(&mut app, "help", None);
+        assert!(
+            app.chat_lines
+                .last()
+                .is_some_and(|l| l.contains("Usage: /ptc"))
+        );
+
+        handle_ptc_slash_cmd(&mut app, "status", None);
+        assert!(
+            app.chat_lines
+                .last()
+                .is_some_and(|l| l.contains("No active Code Mode trace"))
+        );
+
+        handle_ptc_slash_cmd(&mut app, "approve not-hex", None);
+        assert!(
+            app.chat_lines
+                .last()
+                .is_some_and(|l| l.contains("32 hex characters"))
+        );
+
+        handle_ptc_slash_cmd(&mut app, "approve 00000000000000000000000000000000", None);
+        assert!(
+            app.chat_lines
+                .last()
+                .is_some_and(|l| l.contains("non-zero"))
+        );
+
+        let sid = srx_proto::SessionId([0xab; 16]);
+        let rep = srx_proto::PtcRunRep {
+            outcome: srx_proto::PtcScriptOutcome::Suspended {
+                checkpoint_id: [0x11; 16],
+                approval_nonce: [0x22; 32],
+                tool_name: "deploy".to_owned(),
+                server_id: None,
+                resource_path: "prod".to_owned(),
+                action_risk: srx_proto::ActionRisk::ExternalMutation,
+                non_reversible: true,
+                reason: "confirm".to_owned(),
+                expires_ns: 99,
+            },
+            log_utf8: Vec::new(),
+            trace: srx_proto::PtcExecutionTrace {
+                exec_id: 9,
+                script_sha256: srx_proto::ContentDigest([0x33; 32]),
+                vm_ops_used: 10,
+                host_calls_used: 1,
+                peak_heap_bytes: 512,
+                wall_ms: 4,
+                taint_rank_in: srx_proto::TrustRank::VerifiedArtifact,
+                taint_rank_out: srx_proto::TrustRank::VerifiedArtifact,
+                rule_id: None,
+                redacted_hits: 0,
+                completed_calls: Vec::new(),
+                rolled_back_paths: Vec::new(),
+                rollback_handle: Some(srx_proto::TurnRollbackHandle {
+                    exec_id: 9,
+                    session_id: sid,
+                    entries: vec![srx_proto::PtcPreimageEntry {
+                        rel_path: "src/lib.rs".to_owned(),
+                        pre_digest: None,
+                        post_digest: None,
+                    }],
+                }),
+            },
+        };
+        app.apply_ptc_run_rep(&rep);
+
+        handle_ptc_slash_cmd(&mut app, "status", None);
+        assert!(
+            app.chat_lines
+                .last()
+                .is_some_and(|l| l.contains("Offline trace:") && l.contains("rollback_paths=1"))
+        );
+
+        handle_ptc_slash_cmd(&mut app, "approve", None);
+        assert!(app.has_pending_approval());
+        assert!(
+            app.chat_lines
+                .last()
+                .is_some_and(|l| l.contains("stays pending"))
+        );
+
+        handle_ptc_slash_cmd(&mut app, "undo", None);
+        assert!(app.diff_review.active_toast.is_some());
+        assert!(
+            app.chat_lines
+                .last()
+                .is_some_and(|l| l.contains("rollback handle kept"))
+        );
     }
 }

@@ -318,6 +318,7 @@ pub enum SlashCommandResult {
     OpenedEvalGate,
     OpenedIdentity,
     IdentityCmd(String),
+    PtcCmd(String),
     OpenedTool(srx_kit::ToolId),
     ZenModeToggled(bool),
     UsageCmd,
@@ -2095,6 +2096,7 @@ impl TuiApp {
             }
             "/schedule" => SlashCommandResult::ScheduleCmd(rest.to_owned()),
             "/fork" => SlashCommandResult::ForkCmd(rest.to_owned()),
+            "/ptc" => SlashCommandResult::PtcCmd(rest.to_owned()),
             "/learn" => SlashCommandResult::LearnCmd(rest.to_owned()),
             "/grill-me" => SlashCommandResult::GrillMeCmd(rest.to_owned()),
             "/teamwork" => {
@@ -2949,5 +2951,22 @@ mod ide_dx_tests {
         assert!(!app.has_pending_approval());
         assert!(app.take_ptc_rollback_request().is_some());
         assert!(app.diff_review.active_toast.is_none());
+    }
+
+    #[test]
+    fn ptc_slash_command_routes_subcommands() {
+        let mut app = TuiApp::new();
+        assert_eq!(
+            app.handle_slash_command("/ptc status", PathRedactionContext::default()),
+            SlashCommandResult::PtcCmd("status".to_owned())
+        );
+        assert_eq!(
+            app.handle_slash_command("/ptc approve", PathRedactionContext::default()),
+            SlashCommandResult::PtcCmd("approve".to_owned())
+        );
+        assert_eq!(
+            app.handle_slash_command("/ptc undo", PathRedactionContext::default()),
+            SlashCommandResult::PtcCmd("undo".to_owned())
+        );
     }
 }

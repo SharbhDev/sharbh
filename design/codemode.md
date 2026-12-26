@@ -5,7 +5,7 @@
 * **Status:** Accepted
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Date:** `2026-12-26`
-* **Scope:** `v0.2.0` extensions to pure-Rust `srx-ptc` `Code Mode` (`FF-039`, [ADR-0029](../adr/0029-ptc.md), [ADR-0032](../adr/0032-codemode.md)): sequential in-script mutations with atomic local rollback, OS-keychain-backed AEAD `srx-ptc-ckpt-v1` resume on `CMD_PTC_RESUME` (`0x0331`), five-surface headless `srx-kit` trace UI, opt-in inbound BYO MCP, and local `llguidance` grammar guidance.
+* **Scope:** `v0.2.0` extensions to pure-Rust `srx-ptc` `Code Mode` (`FF-039`, [ADR-0029](../adr/0029-ptc.md), [ADR-0032](../adr/0032-codemode.md)): sequential in-script mutations with atomic local rollback, OS-keychain-backed AEAD `srx-ptc-ckpt-v1` resume on `CMD_PTC_RESUME` (`0x0331`), Client-plane operator controls (`0x033D`, `0x033E`), five-surface headless `srx-kit` trace UI, opt-in inbound BYO MCP (`srx mcp serve-ptc`), and local `llguidance` grammar guidance.
 * **Cross-References:** [ADR-0029: Pure-Rust PTC](../adr/0029-ptc.md) | [ADR-0007: PTC and Extension Boundary](../adr/0007-sandbox.md) | [ADR-0015: Unified Plugin Ecosystem](../adr/0015-plugin.md) | [PTC 0G Design](./ptc.md) | [Design Index](./README.md) | [Roadmap](./roadmap.md) | [Proto Spec](../specs/proto.md) | [Sandbox Spec](../specs/sandbox.md) | [Agent Spec](../specs/agent.md) | [Surfaces Spec](../specs/surfaces.md)
 
 ---
@@ -97,8 +97,8 @@ flowchart LR
 
 ### 2. Encrypted `CAS` Suspend and Resume (`srx-ptc-ckpt-v1`, `CMD_PTC_RESUME`, `NG-2`)
 
-* **Capability flag:** Allocate `CapFlags::PTC_V2 = 1 << 33` in `crates/srx-proto/src/version.rs` after `OUTLINER_GRAPH_V1` (`1 << 32`). Activate reserved opcode `CMD_PTC_RESUME` (`0x0331`).
-* **VM snapshot (`crates/srx-wasm/src/ptc/checkpoint.rs`):** Serialize explicit-stack `Vm` fields (`ip`, `stack`, `scopes`, `plan_slots`, `frames`, `loops`, `iters`, `tries`, `pc_taint`, `control_latch`, `heap`, `fuel`, `active_bindings`, `host_calls_used`, `batch_id`, `try_catches_used`, `global_min_trust`, `completed_calls`, `log_buf`) with `postcard` plus `script_sha256` and `BLAKE3` `pending_call_hash`. Cap plaintext snapshot size at `16 MiB` (`max_heap_bytes` bounded).
+* **Capability flag:** Allocate `CapFlags::PTC_V2 = 1 << 33` in `crates/srx-proto/src/version.rs` after `OUTLINER_GRAPH_V1` (`1 << 32`). Activate reserved opcode `CMD_PTC_RESUME` (`0x0331`). Add Client-plane opcodes `CMD_PTC_ROLLBACK` (`0x033D`) and `CMD_PTC_READ_SPAN` (`0x033E`, `32 KiB` span cap).
+* **VM snapshot (`crates/srx-wasm/src/ptc/checkpoint.rs`):** Serialize explicit-stack `Vm` fields (`ip`, `stack`, `scopes`, `plan_slots`, `frames`, `loops`, `iters`, `tries`, `pc_taint`, `control_latch`, `heap`, `fuel`, `active_bindings`, `host_calls_used`, `batch_id`, `try_catches_used`, `global_min_trust`, `completed_calls`, `log_buf`) with `postcard` plus `script_sha256` and `BLAKE3` `pending_call_hash`. Cap plaintext snapshot size at `15 MiB` (`PTC_MAX_CHECKPOINT_BYTES`).
 * **AEAD envelope and key custody:** Store one 32-byte daemon seal key in the OS Keychain (macOS Keychain, Linux `oo7`, or Windows Credential Manager) through the existing broker keyring seam. Load it into `zeroize`-wrapped daemon memory. Derive a per-resume key with `ring::hkdf::HKDF_SHA256` (salt `b"srx:ptc:ckpt:v1"`, info `session_id || exec_id || resume_seq`). Seal with `ring::aead::AES_256_GCM` and AAD `session_id || exec_id || resume_seq || script_sha256 || workspace_head_oid || pending_call_hash || expires_ns`.
 * **Storage migration (`KERNEL_V11_DDL` in `crates/srx-store/src/ddl.rs`):** Add one `STRICT` table `ptc_checkpoints` after `KERNEL_V10_USER_VERSION`:
 
@@ -137,7 +137,8 @@ flowchart TD
 
 ### 3. Five-Surface Headless Trace UI (`srx-kit`, `NG-3`)
 
-* **View model (`crates/srx-kit/src/ptc_trace.rs`):** Define `PtcTraceViewModel`, `PtcStepRow`, `PtcApprovalBanner`, and `PtcRollbackAction`. Load spilled step bodies lazily through `read_cas_span` so memory stays bounded.
+* **View model (`crates/srx-kit/src/ptc_trace.rs`):** Define `PtcTraceViewModel`, `PtcStepRow`, `PtcApprovalBanner`, and `PtcRollbackAction`. Strip ANSI, OSC, control, and bidi characters before secret redaction. Load spilled step bodies lazily through `CMD_PTC_READ_SPAN` (`0x033E`) so memory stays bounded.
+* **Client-plane controls:** Expose `srx ptc <status|cancel|resume|rollback|read-span>` on `SocketPlane::Client`. Expose TUI `/ptc <status|approve|deny|undo|span|cancel>` over `DaemonBridge`. Expose Operator-only Web routes `/api/v1/ptc/*` and zero-JS `/workspace/daemon/ptc/{resume,rollback}` forms. Keep `CMD_PTC_RUN` (`0x0330`) strictly on `Worker | Admin`.
 * **Surface mapping:**
 
 | Surface | Trace View | Approval / Undo Surface | Safety Rule |
@@ -150,8 +151,9 @@ flowchart TD
 
 ### 4. Opt-In Inbound BYO MCP and Local `llguidance` Grammar Guidance (`NG-4`)
 
-* **Opt-in inbound BYO MCP:** Gate behind tighten-only `ptc.inbound_mcp_enabled = false` in `crates/srx-kernel/src/config.rs`. Expose `search_tools` and `execute_code` over owner-only local UDS or stdio MCP for external CLI agents. Stamp every inbound call `TrustRank::UntrustedExternal`, restrict to `ActionRisk::ReadOnly` unless the operator grants explicit per-session write opt-in plus `ApprovalCard`, and record caller identity in `srx-audit.db`.
-* **Local `llguidance` grammar guidance:** Add a compact static `ptc-js/v1` Lark grammar in `crates/srx-llm/src/ptc_grammar.lark`. Pass it via existing `GrammarConstraint::Ebnf` into `crates/srx-llm/src/gguf_engine.rs` (`TopLevelGrammar::from_lark_or_grammar_list`) for `--features local-infer` models. Keep grammar strictly syntax-only to cut `PTC_E001` fallback turns; security stays enforced by `srx-ptc`, `srx-jail`, and `Cedar` `AgentPolicyGate` ([`2606.11817v3`](https://arxiv.org/abs/2606.11817v3)).
+* **Opt-in inbound BYO MCP:** Gate behind tighten-only `ptc.inbound_mcp_enabled = false` in `crates/srx-kernel/src/config.rs` and `srx mcp serve-ptc`. Use CRLF-safe bounded NDJSON framing and `srx_sys` confined reads (`64 KiB` cap). Strip control and bidi characters before `scrub_mcp_text`. Stamp every inbound call `TrustRank::UntrustedExternal`, restrict to `ActionRisk::ReadOnly` unless the operator grants explicit per-session write opt-in plus `ApprovalCard`, and record caller identity in `srx-audit.db`.
+* **Local `llguidance` grammar guidance:** Add a compact static `ptc-js/v1` Lark grammar in `crates/srx-llm/src/ptc_grammar.lark` (with `try_stmt` parity and `try/finally` rejection). Pass it via existing `GrammarConstraint::Ebnf` into `crates/srx-llm/src/gguf_engine.rs` (`TopLevelGrammar::from_lark_or_grammar_list`) for `--features local-infer` models. Keep grammar strictly syntax-only to cut `PTC_E001` fallback turns; security stays enforced by `srx-ptc`, `srx-jail`, and `Cedar` `AgentPolicyGate` ([`2606.11817v3`](https://arxiv.org/abs/2606.11817v3)).
+* **Seven-fixture benchmark receipts (`cargo xtask bench codemode --json`):** Verify `multi_edit_checkpoint` (`36,270 -> 2,074` tokens, `0.057` ratio, `8 -> 3` round trips) and `rollback_guard` (`23,680 -> 1,448` tokens, `0.061` ratio, `6 -> 2` round trips).
 
 ---
 
@@ -170,7 +172,7 @@ flowchart TD
 | **Tampering** | Modified `srx-ptc-ckpt-v1` blob or silent repo edits while suspended | Bind AAD to `script_sha256`, `workspace_head_oid`, `pending_call_hash`, and `expires_ns`; check touched-file digests (`PTC_E011_CHECKPOINT_DRIFT`). |
 | **Repudiation** | Disputed partial edits after mid-script abort | Record `rolled_back_paths`, pre/post digests, and `ApprovalReceipt` digest in append-only `srx-audit.db`. |
 | **Information Disclosure** | Plaintext secrets inside persisted VM heap checkpoint | Scrub before spill, encrypt with `AES-256-GCM` using OS-keychain key, zeroize key material, and expire after `24 h`. |
-| **Denial of Service** | Checkpoint storage flood or zombie suspended runs | Cap active checkpoints per session, enforce `16 MiB` snapshot ceiling, `24 h` TTL reaper, and `on_crl_revoke` unpinning. |
+| **Denial of Service** | Checkpoint storage flood or zombie suspended runs | Cap active checkpoints per session, enforce `15 MiB` snapshot ceiling, `24 h` TTL reaper, and `on_crl_revoke` unpinning. |
 | **Elevation of Privilege** | `TvKiosk` approval bypass or BYO MCP taint laundering | Keep TV read-only (`INV-SURF-10`); stamp inbound BYO MCP `TrustRank::UntrustedExternal` and keep writes off by default. |
 
 ## Competitive Positioning and TCO
@@ -238,7 +240,7 @@ Lower TCO comes from keeping all state in existing SQLite + `CAS` storage with z
    * Create `crates/srx-kit/src/ptc_trace.rs` (`PtcTraceViewModel`, `PtcStepRow`, `PtcApprovalBanner`, `PtcRollbackAction`).
    * Wire Desktop, TUI, read-only Web share, Mobile `ApprovalReady`, and read-only TV `StatusBar` pill (`INV-SURF-10`).
 4. **Phase 4 — Opt-In BYO MCP, Local Grammar, Tests, and `ADR-0032`:**
-   * Add opt-in inbound MCP server adapter stamping `TrustRank::UntrustedExternal`.
+   * Add opt-in inbound MCP server adapter (`srx mcp serve-ptc`) that stamps `TrustRank::UntrustedExternal`.
    * Add `crates/srx-llm/src/ptc_grammar.lark` wired via `GrammarConstraint::Ebnf` (`--features local-infer`) plus parser parity test.
-   * Add crash-restart resume, nonce replay, drift reject, LIFO rollback, `UndoToast`, and TV read-only tests.
+   * Add crash-restart resume, nonce replay, drift reject, LIFO rollback, `UndoToast`, Client-plane IPC, and TV read-only tests.
    * Accept [ADR-0032](../adr/0032-codemode.md) and sync specs and `features/freeze.md`.
