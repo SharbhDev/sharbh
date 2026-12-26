@@ -56,7 +56,6 @@ pub fn validate_report_draft(
     if draft.surface == SurfaceKind::TvKiosk {
         return Err(ReportPolicyError::TvKioskDenied);
     }
-    draft.validate_bounds()?;
 
     let mut total_hits: u32 = 0;
     for field in [draft.title.as_str(), draft.rendered_body.as_str()] {
@@ -74,6 +73,8 @@ pub fn validate_report_draft(
             match_count: total_hits,
         });
     }
+
+    draft.validate_bounds()?;
 
     let mut warnings = Vec::new();
     if draft.symptom_kind == Some(ReportSymptomKind::SecurityPolicy) {

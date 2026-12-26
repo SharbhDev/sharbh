@@ -10,7 +10,8 @@ pub fn is_protected_path(rel_path: &str) -> bool {
         return true;
     }
     if rel_path.trim() != rel_path {
-        return false;
+        // Fail closed on leading or trailing whitespace evasion.
+        return true;
     }
     let trimmed = rel_path;
     if trimmed.is_empty()
@@ -300,7 +301,8 @@ pub fn is_sensitive_search_path(rel_path: &str) -> bool {
         return true;
     }
     if rel_path.trim() != rel_path {
-        return false;
+        // Fail closed on leading or trailing whitespace evasion.
+        return true;
     }
     let trimmed = rel_path;
     if trimmed.is_empty()

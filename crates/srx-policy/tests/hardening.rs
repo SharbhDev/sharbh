@@ -192,6 +192,9 @@ fn protected_paths_block_ntfs_trailing_dots_bidi_controls_and_gemini_creds() {
     let blocked = [
         "AGENTS.md.",
         "src/Cargo.toml ",
+        " Cargo.toml",
+        " .env",
+        " .git/config",
         ".git./config",
         "src/\u{202E}ok.rs",
         "src/ok\n.rs",
@@ -210,6 +213,8 @@ fn protected_paths_block_ntfs_trailing_dots_bidi_controls_and_gemini_creds() {
     }
     assert!(!is_protected_path("src/lib.rs"));
     assert!(!is_protected_path("docs/guide.md"));
+    assert!(is_sensitive_search_path(" .env"));
+    assert!(is_sensitive_search_path(".ssh/id_ed25519 "));
 }
 
 #[test]
