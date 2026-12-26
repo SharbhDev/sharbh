@@ -1061,10 +1061,12 @@ pub fn scan_suspicious_chars(text: &str, max_spans: usize) -> Vec<SuspiciousChar
     let mut out = Vec::new();
     for (byte_idx, ch) in text.char_indices() {
         let kind = match ch {
-            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => {
+            '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => {
                 Some(SuspiciousCharKind::BidiOverride)
             }
-            '\u{200B}'..='\u{200F}' | '\u{2060}' => Some(SuspiciousCharKind::ZeroWidthInvisible),
+            '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{E0000}'..='\u{E007F}' => {
+                Some(SuspiciousCharKind::ZeroWidthInvisible)
+            }
             '\u{FEFF}' if byte_idx > 0 => Some(SuspiciousCharKind::ZeroWidthInvisible),
             '\u{2028}' | '\u{2029}' => Some(SuspiciousCharKind::UnusualLineTerminator),
             c if c.is_control() && c != '\t' && c != '\n' && c != '\r' => {
@@ -1142,6 +1144,14 @@ pub fn compile_safe_regex(pattern: &str, case_sensitive: bool) -> Result<Regex, 
 
 /// Expands replacement syntax supporting `$$`, `$0`/`${0}`, `$1`/`${1}`, and `\U`/`\L`/`\u`/`\l`/`\E`.
 pub fn expand_regex_replacement(caps: &Captures<'_>, template: &str) -> String {
+    expand_regex_replacement_capped(caps, template, usize::MAX).unwrap_or_default()
+}
+
+fn expand_regex_replacement_capped(
+    caps: &Captures<'_>,
+    template: &str,
+    max_bytes: usize,
+) -> Result<String, FindError> {
     #[derive(Clone, Copy)]
     enum CaseMode {
         None,
@@ -1151,25 +1161,56 @@ pub fn expand_regex_replacement(caps: &Captures<'_>, template: &str) -> String {
         LowerNext,
     }
 
-    let mut out = String::with_capacity(template.len());
+    let mut out = String::with_capacity(template.len().min(max_bytes).min(4_096));
     let mut mode = CaseMode::None;
-    let push_with_mode = |out: &mut String, text: &str, mode: &mut CaseMode| {
-        for ch in text.chars() {
-            match *mode {
-                CaseMode::None => out.push(ch),
-                CaseMode::UpperAll => out.extend(ch.to_uppercase()),
-                CaseMode::LowerAll => out.extend(ch.to_lowercase()),
-                CaseMode::UpperNext => {
-                    out.extend(ch.to_uppercase());
-                    *mode = CaseMode::None;
-                }
-                CaseMode::LowerNext => {
-                    out.extend(ch.to_lowercase());
-                    *mode = CaseMode::None;
+    let push_with_mode =
+        |out: &mut String, text: &str, mode: &mut CaseMode| -> Result<(), FindError> {
+            for ch in text.chars() {
+                match *mode {
+                    CaseMode::None => {
+                        if out.len().saturating_add(ch.len_utf8()) > max_bytes {
+                            return Err(FindError::ExpansionLimitExceeded { limit: max_bytes });
+                        }
+                        out.push(ch);
+                    }
+                    CaseMode::UpperAll => {
+                        for uc in ch.to_uppercase() {
+                            if out.len().saturating_add(uc.len_utf8()) > max_bytes {
+                                return Err(FindError::ExpansionLimitExceeded { limit: max_bytes });
+                            }
+                            out.push(uc);
+                        }
+                    }
+                    CaseMode::LowerAll => {
+                        for lc in ch.to_lowercase() {
+                            if out.len().saturating_add(lc.len_utf8()) > max_bytes {
+                                return Err(FindError::ExpansionLimitExceeded { limit: max_bytes });
+                            }
+                            out.push(lc);
+                        }
+                    }
+                    CaseMode::UpperNext => {
+                        for uc in ch.to_uppercase() {
+                            if out.len().saturating_add(uc.len_utf8()) > max_bytes {
+                                return Err(FindError::ExpansionLimitExceeded { limit: max_bytes });
+                            }
+                            out.push(uc);
+                        }
+                        *mode = CaseMode::None;
+                    }
+                    CaseMode::LowerNext => {
+                        for lc in ch.to_lowercase() {
+                            if out.len().saturating_add(lc.len_utf8()) > max_bytes {
+                                return Err(FindError::ExpansionLimitExceeded { limit: max_bytes });
+                            }
+                            out.push(lc);
+                        }
+                        *mode = CaseMode::None;
+                    }
                 }
             }
-        }
-    };
+            Ok(())
+        };
 
     let mut chars = template.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -1197,24 +1238,24 @@ pub fn expand_regex_replacement(caps: &Captures<'_>, template: &str) -> String {
                 }
                 Some('n') => {
                     chars.next();
-                    push_with_mode(&mut out, "\n", &mut mode);
+                    push_with_mode(&mut out, "\n", &mut mode)?;
                 }
                 Some('t') => {
                     chars.next();
-                    push_with_mode(&mut out, "\t", &mut mode);
+                    push_with_mode(&mut out, "\t", &mut mode)?;
                 }
                 Some('\\') => {
                     chars.next();
-                    push_with_mode(&mut out, "\\", &mut mode);
+                    push_with_mode(&mut out, "\\", &mut mode)?;
                 }
-                _ => push_with_mode(&mut out, "\\", &mut mode),
+                _ => push_with_mode(&mut out, "\\", &mut mode)?,
             }
             continue;
         }
         if ch == '$' {
             if chars.peek() == Some(&'$') {
                 chars.next();
-                push_with_mode(&mut out, "$", &mut mode);
+                push_with_mode(&mut out, "$", &mut mode)?;
                 continue;
             }
             if chars.peek() == Some(&'{') {
@@ -1232,7 +1273,7 @@ pub fn expand_regex_replacement(caps: &Captures<'_>, template: &str) -> String {
                 } else {
                     caps.name(&key).map(|m| m.as_str()).unwrap_or("")
                 };
-                push_with_mode(&mut out, captured, &mut mode);
+                push_with_mode(&mut out, captured, &mut mode)?;
                 continue;
             }
             let mut digits = String::new();
@@ -1251,14 +1292,14 @@ pub fn expand_regex_replacement(caps: &Captures<'_>, template: &str) -> String {
                     .and_then(|idx| caps.get(idx))
                     .map(|m| m.as_str())
                     .unwrap_or("");
-                push_with_mode(&mut out, captured, &mut mode);
+                push_with_mode(&mut out, captured, &mut mode)?;
                 continue;
             }
         }
         let mut buf = [0u8; 4];
-        push_with_mode(&mut out, ch.encode_utf8(&mut buf), &mut mode);
+        push_with_mode(&mut out, ch.encode_utf8(&mut buf), &mut mode)?;
     }
-    out
+    Ok(out)
 }
 
 /// Finds non-overlapping regex matches inside `buf` using `64 KiB` overlap windows deduplicated
@@ -1283,7 +1324,10 @@ pub fn find_regex_in_buffer(
     let mut pos = 0u64;
 
     while pos < total && out.len() < limit {
-        let end = pos.saturating_add(chunk_size).min(total);
+        let mut end = pos.saturating_add(chunk_size).min(total);
+        while end < total && buf.byte_to_char(ByteOffset(end)).is_err() {
+            end = end.saturating_add(1);
+        }
         let text = buf
             .slice_utf8(ByteOffset(pos)..ByteOffset(end))
             .map_err(|e| FindError::Io(e.to_string()))?;
@@ -1332,17 +1376,53 @@ pub fn build_regex_replace_edits(
         let Some(m) = caps.get(0) else {
             continue;
         };
-        let repl = expand_regex_replacement(&caps, replacement);
+        let remaining = max_expanded_bytes.saturating_sub(total_expanded);
+        let repl =
+            expand_regex_replacement_capped(&caps, replacement, remaining).map_err(|_| {
+                FindError::ExpansionLimitExceeded {
+                    limit: max_expanded_bytes,
+                }
+            })?;
         total_expanded = total_expanded.saturating_add(repl.len());
-        if total_expanded > max_expanded_bytes {
-            return Err(FindError::ExpansionLimitExceeded {
-                limit: max_expanded_bytes,
-            });
-        }
         edits.push(TextEdit {
             range: ByteOffset(m.start() as u64)..ByteOffset(m.end() as u64),
             replacement: repl,
         });
     }
     Ok(edits)
+}
+
+#[cfg(test)]
+mod editing_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn find_regex_handles_multibyte_utf8_at_window_boundary() -> Result<(), FindError> {
+        // Place a 4-byte emoji straddling byte offset 131_072 (REGEX_WINDOW_OVERLAP_BYTES * 2).
+        let boundary = REGEX_WINDOW_OVERLAP_BYTES * 2;
+        let mut doc = "a".repeat(boundary - 1);
+        doc.push('🦀');
+        doc.push_str("needle");
+        let buf = RopeBuffer::from_str(&doc);
+        let matches = find_regex_in_buffer(&buf, "needle", true, 10)?;
+        assert_eq!(matches.len(), 1);
+        assert_eq!(
+            matches[0].range.start.0 as usize,
+            boundary - 1 + '🦀'.len_utf8()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn build_regex_replace_enforces_cap_during_expansion_and_flags_tags() {
+        let buf = RopeBuffer::from_str(&"x".repeat(256));
+        let res = build_regex_replace_edits(&buf, "x+", "$0$0$0$0$0$0$0$0", true, 512);
+        assert_eq!(res, Err(FindError::ExpansionLimitExceeded { limit: 512 }));
+
+        let spans = scan_suspicious_chars("ok\u{061C}mid\u{2062}tag\u{E0001}", 10);
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].kind, SuspiciousCharKind::BidiOverride);
+        assert_eq!(spans[1].kind, SuspiciousCharKind::ZeroWidthInvisible);
+        assert_eq!(spans[2].kind, SuspiciousCharKind::ZeroWidthInvisible);
+    }
 }
