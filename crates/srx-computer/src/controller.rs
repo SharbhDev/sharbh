@@ -131,13 +131,18 @@ where
         Ok(())
     }
 
-    /// Replaces the active `Cedar` policy context and timestamp.
+    /// Replaces the active `Cedar` policy context and monotonic timestamp.
     pub fn update_policy_context(
         &self,
         policy_ctx: PolicyContext,
         now_ns: i64,
     ) -> Result<(), ComputerError> {
         let mut st = self.lock_state()?;
+        if now_ns < st.now_ns {
+            return Err(ComputerError::PolicyDenied(
+                "policy timestamp cannot move backwards".to_owned(),
+            ));
+        }
         st.policy_ctx = policy_ctx;
         st.now_ns = now_ns;
         Ok(())
@@ -195,7 +200,7 @@ where
         )?;
         {
             let st = self.lock_state()?;
-            st.gate.check_active()?;
+            st.gate.check_active_and_window(&window)?;
         }
         self.backend.dispatch_input(target_window_id, &event)
     }
@@ -245,6 +250,14 @@ where
             &format!("emulator:{}", kind.expected_helper_name()),
             now_ns,
         )?;
+        if self.pinned_release_key == [0u8; 32] {
+            return Err(ComputerError::HelperSignatureInvalid);
+        }
+        if self.allowlisted_origins.is_empty() {
+            return Err(ComputerError::UntrustedHelperOrigin(
+                "no allowlisted release origins configured".to_owned(),
+            ));
+        }
         let origins: Vec<&str> = self
             .allowlisted_origins
             .iter()
@@ -295,5 +308,65 @@ where
     ) -> Result<(), SurfaceError> {
         self.launch_emulator_sync(kind, manifest)
             .map_err(SurfaceError::from)
+    }
+}
+
+#[cfg(test)]
+mod controller_hardening_tests {
+    use super::*;
+    use crate::{DryRunAccessibilityBackend, DryRunEmulatorRunner, OsPlatform};
+    use srx_policy::CedarPolicyEngine;
+    use srx_proto::{
+        ActionRisk, AgentMode, AutonomyMode, EgressTier, SandboxTier, SessionId, SurfaceKind,
+        TrustRank,
+    };
+
+    fn sample_ctx() -> PolicyContext {
+        PolicyContext {
+            session_id: SessionId([9u8; 16]),
+            autonomy_mode: AutonomyMode::SupervisedWave,
+            sandbox_tier: SandboxTier::Tier2OsSandbox,
+            egress_tier: EgressTier::AirgapLocal,
+            agent_mode: AgentMode::Build,
+            tainted_by_untrusted_read: false,
+            action_consumes_tainted_input: false,
+            target_is_pinned_llm_provider: false,
+            source_trust_rank: TrustRank::VerifiedArtifact,
+            action_risk: ActionRisk::LocalReversible,
+            human_approved: false,
+            hardware_biometric_verified: false,
+            voice_confirmed: false,
+            has_verified_tier3_override: false,
+            pinned_allowlist_match: false,
+            room_shared: false,
+            scrubbed_clean: true,
+            surface_kind: SurfaceKind::DesktopGui,
+            peer_role: "Operator".to_owned(),
+            peer_verified: true,
+            peer_revoked: false,
+            target_url_scheme: None,
+            target_url_host: None,
+            target_url_path: None,
+            expected_source_digest: None,
+            declassification: None,
+        }
+    }
+
+    #[test]
+    fn update_policy_context_rejects_backward_clock_regression() -> Result<(), ComputerError> {
+        let engine = CedarPolicyEngine::new([0x11; 32])
+            .map_err(|e| ComputerError::PolicyDenied(e.to_string()))?;
+        let ctrl = GuardedComputerController::new(
+            DryRunAccessibilityBackend::new(OsPlatform::LinuxAtSpi),
+            DryRunEmulatorRunner::new(),
+            engine,
+            sample_ctx(),
+            500,
+            [1u8; 32],
+        );
+        assert!(ctrl.update_policy_context(sample_ctx(), 499).is_err());
+        ctrl.update_policy_context(sample_ctx(), 500)?;
+        ctrl.update_policy_context(sample_ctx(), 501)?;
+        Ok(())
     }
 }
