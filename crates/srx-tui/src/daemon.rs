@@ -24,15 +24,16 @@ use srx_proto::{
 use srx_proto::{
     CMD_APPROVAL_DECIDE, CMD_APPROVAL_LIST, CMD_GATE_LIST, CMD_GATE_RESOLVE, CMD_GRAPH_BACKLINKS,
     CMD_GRAPH_NEIGHBORS, CMD_GRAPH_PAGE_LIST, CMD_GRAPH_QUERY, CMD_GRAPH_REINDEX_PATH,
-    CMD_GRAPH_RESOLVE_REF, CMD_GRAPH_STATUS, CMD_ID_DEVICE_LIST, CMD_ID_FEDERATION_LIST,
-    CMD_ID_PROFILE_LIST, CMD_ID_STATUS, CMD_INDEX_STATUS, CMD_MAILBOX_CHECK, CMD_MAILBOX_SEND,
-    CMD_MCP_CALL, CMD_MCP_GRANT, CMD_MCP_GRANTS_LIST, CMD_MCP_PROBE, CMD_MCP_REVOKE,
-    CMD_MCP_STATUS, CMD_OUTLINER_PATCH_FILE, CMD_PING, CMD_PLAN_GRAPH, CMD_RELAY_PROBE,
-    CMD_RELAY_STATUS, CMD_RUN_CREATE, CMD_RUN_LIST, CMD_RUN_UPDATE, CMD_SESSION_KILL,
-    CMD_SESSION_LIST, CMD_SESSION_READ, CMD_SESSION_SPAWN, CMD_SESSION_WRITE, CMD_TASK_LIST,
-    CMD_VERIFY_SELF_TEST, CMD_VERIFY_STATUS, CMD_WORKER_START, CMD_WORKTREE_CREATE,
-    CMD_WORKTREE_DIFF, CMD_WORKTREE_LIST, CMD_WORKTREE_REMOVE, CMD_WORKTREE_UPDATE_CARD,
-    GateListReq, LocalRpcClient, McpProbeReq, SocketPlane, rpc_kind,
+    CMD_GRAPH_RESOLVE_REF, CMD_GRAPH_STATUS, CMD_ID_DEVICE_ADD, CMD_ID_DEVICE_LIST,
+    CMD_ID_DEVICE_REVOKE, CMD_ID_FEDERATION_BIND, CMD_ID_FEDERATION_LIST,
+    CMD_ID_FEDERATION_REVOKE, CMD_ID_LINK_TV, CMD_ID_PROFILE_LIST, CMD_ID_STATUS,
+    CMD_INDEX_STATUS, CMD_MAILBOX_CHECK, CMD_MAILBOX_SEND, CMD_MCP_CALL, CMD_MCP_GRANT,
+    CMD_MCP_GRANTS_LIST, CMD_MCP_PROBE, CMD_MCP_REVOKE, CMD_MCP_STATUS, CMD_OUTLINER_PATCH_FILE,
+    CMD_PING, CMD_PLAN_GRAPH, CMD_RELAY_PROBE, CMD_RELAY_STATUS, CMD_RUN_CREATE, CMD_RUN_LIST,
+    CMD_RUN_UPDATE, CMD_SESSION_KILL, CMD_SESSION_LIST, CMD_SESSION_READ, CMD_SESSION_SPAWN,
+    CMD_SESSION_WRITE, CMD_TASK_LIST, CMD_VERIFY_SELF_TEST, CMD_VERIFY_STATUS, CMD_WORKER_START,
+    CMD_WORKTREE_CREATE, CMD_WORKTREE_DIFF, CMD_WORKTREE_LIST, CMD_WORKTREE_REMOVE,
+    CMD_WORKTREE_UPDATE_CARD, GateListReq, LocalRpcClient, McpProbeReq, SocketPlane, rpc_kind,
 };
 use std::path::{Path, PathBuf};
 
@@ -2651,6 +2652,91 @@ impl DaemonBridge {
 
     #[cfg(not(unix))]
     pub fn list_identity_profiles(&self) -> Result<srx_proto::IdProfileListResp, String> {
+        Err("live UDS TUI client requires Unix".to_owned())
+    }
+
+    /// Dispatches `CMD_ID_DEVICE_ADD` (`0x0D74`) against `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn add_identity_device(
+        &self,
+        req: &srx_proto::IdDeviceAddReq,
+    ) -> Result<srx_proto::IdDeviceAddResp, String> {
+        self.call_json(CMD_ID_DEVICE_ADD, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn add_identity_device(
+        &self,
+        _req: &srx_proto::IdDeviceAddReq,
+    ) -> Result<srx_proto::IdDeviceAddResp, String> {
+        Err("live UDS TUI client requires Unix".to_owned())
+    }
+
+    /// Dispatches `CMD_ID_DEVICE_REVOKE` (`0x0D75`) against `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn revoke_identity_device(
+        &self,
+        req: &srx_proto::IdDeviceRevokeReq,
+    ) -> Result<srx_proto::IdDeviceRevokeResp, String> {
+        self.call_json(CMD_ID_DEVICE_REVOKE, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn revoke_identity_device(
+        &self,
+        _req: &srx_proto::IdDeviceRevokeReq,
+    ) -> Result<srx_proto::IdDeviceRevokeResp, String> {
+        Err("live UDS TUI client requires Unix".to_owned())
+    }
+
+    /// Dispatches `CMD_ID_LINK_TV` (`0x0D76`) against `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn link_identity_tv(
+        &self,
+        req: &srx_proto::IdLinkTvReq,
+    ) -> Result<srx_proto::IdLinkTvResp, String> {
+        self.call_json(CMD_ID_LINK_TV, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn link_identity_tv(
+        &self,
+        _req: &srx_proto::IdLinkTvReq,
+    ) -> Result<srx_proto::IdLinkTvResp, String> {
+        Err("live UDS TUI client requires Unix".to_owned())
+    }
+
+    /// Dispatches `CMD_ID_FEDERATION_BIND` (`0x0D7C`) against `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn bind_identity_federation(
+        &self,
+        req: &srx_proto::IdFederationBindReq,
+    ) -> Result<srx_proto::IdFederationBindResp, String> {
+        self.call_json(CMD_ID_FEDERATION_BIND, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn bind_identity_federation(
+        &self,
+        _req: &srx_proto::IdFederationBindReq,
+    ) -> Result<srx_proto::IdFederationBindResp, String> {
+        Err("live UDS TUI client requires Unix".to_owned())
+    }
+
+    /// Dispatches `CMD_ID_FEDERATION_REVOKE` (`0x0D7E`) against `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn revoke_identity_federation(
+        &self,
+        req: &srx_proto::IdFederationRevokeReq,
+    ) -> Result<srx_proto::IdFederationRevokeResp, String> {
+        self.call_json(CMD_ID_FEDERATION_REVOKE, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn revoke_identity_federation(
+        &self,
+        _req: &srx_proto::IdFederationRevokeReq,
+    ) -> Result<srx_proto::IdFederationRevokeResp, String> {
         Err("live UDS TUI client requires Unix".to_owned())
     }
 

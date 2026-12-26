@@ -19,6 +19,7 @@ const MAX_ATTESTATION_ID_SHORT_CHARS: usize = 12;
 const MAX_FED_FIELD_CHARS: usize = 96;
 const MAX_DEVICE_LABEL_CHARS: usize = 64;
 const MAX_NODE_ID_SHORT_CHARS: usize = 12;
+const MAX_HEX_ID_CHARS: usize = 64;
 /// Maximum device rows retained inside [`IdentityDetailView`].
 pub const MAX_IDENTITY_DETAIL_DEVICES: usize = 32;
 /// Maximum federation rows retained inside [`IdentityDetailView`].
@@ -85,6 +86,21 @@ fn sanitize_fed_text(raw: &str, max_chars: usize) -> String {
     }
 }
 
+fn sanitize_hex_id(raw: &str) -> String {
+    let cleaned = strip_unsafe_before_redact(raw);
+    if cleaned.to_ascii_uppercase().contains(RECOVERY_KIT_MARKER) {
+        return String::new();
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_HEX_ID_CHARS
+        || !trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return String::new();
+    }
+    trimmed.to_ascii_lowercase()
+}
+
 fn federation_kind_label(kind: FederationKind) -> &'static str {
     match kind {
         FederationKind::OidcJwks => "OIDC/JWKS",
@@ -127,6 +143,8 @@ fn vault_id_label(id: VaultId) -> &'static str {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdentityDeviceItemView {
+    #[serde(default)]
+    pub node_id_hex: String,
     pub node_id_short: String,
     pub device_label: String,
     pub surface_label: String,
@@ -139,6 +157,7 @@ impl IdentityDeviceItemView {
     /// Converts an [`IdDeviceRecord`] into a secret-scrubbed UI item view.
     pub fn from_record(record: &IdDeviceRecord) -> Self {
         Self {
+            node_id_hex: sanitize_hex_id(&record.node_id_hex),
             node_id_short: sanitize_fed_text(&record.node_id_hex, MAX_NODE_ID_SHORT_CHARS),
             device_label: sanitize_fed_text(&record.device_label, MAX_DEVICE_LABEL_CHARS),
             surface_label: surface_kind_label(record.surface_kind).to_owned(),
@@ -177,6 +196,8 @@ impl IdentityVaultEpochView {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdentityFederationItemView {
+    #[serde(default)]
+    pub attestation_id_hex: String,
     pub attestation_id_short: String,
     pub kind_label: String,
     pub issuer: String,
@@ -188,6 +209,7 @@ impl IdentityFederationItemView {
     /// Converts a [`FederatedAttestationRecord`] into a secret-scrubbed UI item view.
     pub fn from_record(record: &FederatedAttestationRecord) -> Self {
         Self {
+            attestation_id_hex: sanitize_hex_id(&record.attestation_id_hex),
             attestation_id_short: sanitize_fed_text(
                 &record.attestation_id_hex,
                 MAX_ATTESTATION_ID_SHORT_CHARS,
@@ -831,5 +853,13 @@ mod tests {
         assert_eq!(sanitize_profile_slug("srx-rk1-secret"), None);
         assert_eq!(sanitize_fed_text("srx-rk1-secret", 64), "[REDACTED]");
         assert_eq!(sanitize_short_srx_id("Srx-Rk1-secret"), None);
+        assert_eq!(sanitize_hex_id("AABBCC001122"), "aabbcc001122");
+        assert_eq!(sanitize_hex_id("srx-rk1-deadbeef"), "");
+        assert_eq!(sanitize_hex_id("SRX-RK1-DEADBEEF"), "");
+        assert_eq!(sanitize_hex_id("not-hex!"), "");
+        assert_eq!(sanitize_hex_id(&"a".repeat(65)), "");
+        assert_eq!(sanitize_hex_id(&"A".repeat(64)), "a".repeat(64));
+        assert_eq!(detail.devices[0].node_id_hex, "aabbccddeeff0011");
+        assert_eq!(detail.federation[0].attestation_id_hex, "fed1234567890000");
     }
 }

@@ -4117,6 +4117,9 @@ pub fn dispatch_submitted_line(
             | SlashCommandResult::OpenedIdentity
             | SlashCommandResult::OpenedTool(_)
             | SlashCommandResult::ZenModeToggled(_) => {}
+            SlashCommandResult::IdentityCmd(arg) => {
+                handle_identity_slash_cmd(app, &arg, bridge);
+            }
             SlashCommandResult::BrowserCmd(arg) => {
                 app.push_chat_line(&format!("[browser] {arg}"));
                 #[cfg(unix)]
@@ -4632,6 +4635,201 @@ fn format_pool_exhaustion_line(
     ))
 }
 
+fn validate_tui_hex_64(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.to_ascii_uppercase().contains("SRX-RK1-") {
+        return Err("refusing recovery-kit text in identity identifier");
+    }
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("identifier must be 64 ASCII hex characters");
+    }
+    Ok(trimmed.to_ascii_lowercase())
+}
+
+fn validate_tui_identity_label(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err("label must be 1..=64 bytes");
+    }
+    if trimmed.to_ascii_uppercase().contains("SRX-RK1-") {
+        return Err("refusing recovery-kit text in label");
+    }
+    if trimmed.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    }) {
+        return Err("label contains disallowed control or bidi characters");
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn parse_tui_surface_kind(raw: &str) -> Result<srx_proto::SurfaceKind, &'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cli" => Ok(srx_proto::SurfaceKind::Cli),
+        "tui" => Ok(srx_proto::SurfaceKind::Tui),
+        "desktop" | "desktop-gui" => Ok(srx_proto::SurfaceKind::DesktopGui),
+        "web" => Ok(srx_proto::SurfaceKind::Web),
+        "mobile" => Ok(srx_proto::SurfaceKind::Mobile),
+        "tablet" => Ok(srx_proto::SurfaceKind::Tablet),
+        "tv" | "tv-kiosk" => Ok(srx_proto::SurfaceKind::TvKiosk),
+        _ => Err("surface must be cli|tui|desktop|web|mobile|tablet|tv"),
+    }
+}
+
+/// Handles `/id <subcmd>` identity management actions with strict validation and `AirgapLocal` guards.
+pub(crate) fn handle_identity_slash_cmd(
+    app: &mut TuiApp,
+    arg: &str,
+    bridge: Option<&DaemonBridge>,
+) {
+    let parts: Vec<&str> = arg.split_whitespace().collect();
+    match parts.as_slice() {
+        ["add", hex, label] | ["add", hex, label, _] => {
+            let node_id_hex = match validate_tui_hex_64(hex) {
+                Ok(v) => v,
+                Err(msg) => {
+                    app.push_chat_line(&format!("[id] {msg}"));
+                    return;
+                }
+            };
+            let device_label = match validate_tui_identity_label(label) {
+                Ok(v) => v,
+                Err(msg) => {
+                    app.push_chat_line(&format!("[id] {msg}"));
+                    return;
+                }
+            };
+            let surface_kind = if let Some(raw_surface) = parts.get(3) {
+                match parse_tui_surface_kind(raw_surface) {
+                    Ok(s) => s,
+                    Err(msg) => {
+                        app.push_chat_line(&format!("[id] {msg}"));
+                        return;
+                    }
+                }
+            } else {
+                srx_proto::SurfaceKind::DesktopGui
+            };
+            let Some(b) = bridge else {
+                app.push_chat_line("[id] Daemon not connected.");
+                return;
+            };
+            match b.add_identity_device(&srx_proto::IdDeviceAddReq {
+                node_id_hex,
+                device_label,
+                surface_kind,
+                vault_mask: None,
+            }) {
+                Ok(resp) => app.push_chat_line(&format!(
+                    "[id] Enrolled device {} ({}).",
+                    resp.device.device_label,
+                    &resp.device.node_id_hex[..resp.device.node_id_hex.len().min(12)]
+                )),
+                Err(e) => app.push_chat_line(&format!("[id] add failed: {e}")),
+            }
+        }
+        ["revoke", hex] => {
+            let node_id_hex = match validate_tui_hex_64(hex) {
+                Ok(v) => v,
+                Err(msg) => {
+                    app.push_chat_line(&format!("[id] {msg}"));
+                    return;
+                }
+            };
+            let Some(b) = bridge else {
+                app.push_chat_line("[id] Daemon not connected.");
+                return;
+            };
+            match b.revoke_identity_device(&srx_proto::IdDeviceRevokeReq {
+                node_id_hex,
+                reason: Some("revoked-from-tui".to_owned()),
+            }) {
+                Ok(resp) => app.push_chat_line(&format!(
+                    "[id] Revoked device {}.",
+                    &resp.revoked_node_id_hex[..resp.revoked_node_id_hex.len().min(12)]
+                )),
+                Err(e) => app.push_chat_line(&format!("[id] revoke failed: {e}")),
+            }
+        }
+        ["link-tv", code, label] => {
+            let pairing_code = code.trim();
+            if pairing_code.is_empty()
+                || pairing_code.len() > 64
+                || pairing_code.to_ascii_uppercase().contains("SRX-RK1-")
+                || pairing_code.chars().any(char::is_control)
+            {
+                app.push_chat_line("[id] invalid TV pairing code.");
+                return;
+            }
+            let device_label = match validate_tui_identity_label(label) {
+                Ok(v) => v,
+                Err(msg) => {
+                    app.push_chat_line(&format!("[id] {msg}"));
+                    return;
+                }
+            };
+            let Some(b) = bridge else {
+                app.push_chat_line("[id] Daemon not connected.");
+                return;
+            };
+            match b.link_identity_tv(&srx_proto::IdLinkTvReq {
+                pairing_code: pairing_code.to_owned(),
+                device_label,
+                tv_node_id_hex: None,
+            }) {
+                Ok(resp) => app.push_chat_line(&format!(
+                    "[id] Linked read-only TV {} (vault_mask={}).",
+                    &resp.tv_node_id_hex[..resp.tv_node_id_hex.len().min(12)],
+                    resp.vault_mask
+                )),
+                Err(e) => app.push_chat_line(&format!("[id] link-tv failed: {e}")),
+            }
+        }
+        ["fed", "revoke", hex] => {
+            let attestation_id_hex = match validate_tui_hex_64(hex) {
+                Ok(v) => v,
+                Err(msg) => {
+                    app.push_chat_line(&format!("[id] {msg}"));
+                    return;
+                }
+            };
+            let Some(b) = bridge else {
+                app.push_chat_line("[id] Daemon not connected.");
+                return;
+            };
+            match b.revoke_identity_federation(&srx_proto::IdFederationRevokeReq {
+                attestation_id_hex,
+            }) {
+                Ok(resp) => app.push_chat_line(&format!(
+                    "[id] Revoked federation binding {} (revoked={}).",
+                    &resp.attestation_id_hex[..resp.attestation_id_hex.len().min(12)],
+                    resp.revoked
+                )),
+                Err(e) => app.push_chat_line(&format!("[id] fed revoke failed: {e}")),
+            }
+        }
+        ["fed", "bind", ..] => {
+            if app.airgap_view.egress_tier == srx_proto::EgressTier::AirgapLocal {
+                app.push_chat_line("[id] Federation bind blocked under AirgapLocal.");
+                return;
+            }
+            app.push_chat_line("[id] Run `srx id fed bind` with verified JWT and JWKS file paths.");
+        }
+        _ => {
+            app.push_chat_line(
+                "[id] Usage: /id [add <hex64> <label> [surface] | revoke <hex64> | link-tv <code> <label> | fed revoke <hex64>]",
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod sublime_runtime_tests {
     use super::*;
@@ -5015,5 +5213,75 @@ mod sublime_runtime_tests {
             multi_line_pool.contains("earliest reset in 15m 0s"),
             "got: {multi_line_pool}"
         );
+    }
+
+    #[test]
+    fn identity_slash_commands_validate_inputs_and_enforce_airgap() {
+        let mut app = TuiApp::new();
+        // Bare /id keeps opening the read-only overlay.
+        assert_eq!(
+            app.handle_slash_command("/id", srx_kernel::PathRedactionContext::default()),
+            SlashCommandResult::OpenedIdentity
+        );
+        // Subcommand routes through IdentityCmd.
+        let hex = "ab".repeat(32);
+        assert_eq!(
+            app.handle_slash_command(
+                &format!("/id revoke {hex}"),
+                srx_kernel::PathRedactionContext::default(),
+            ),
+            SlashCommandResult::IdentityCmd(format!("revoke {hex}"))
+        );
+
+        handle_identity_slash_cmd(&mut app, "revoke short", None);
+        assert!(
+            app.chat_lines
+                .last()
+                .is_some_and(|l| l.contains("64 ASCII hex"))
+        );
+
+        handle_identity_slash_cmd(&mut app, "revoke srx-rk1-secret", None);
+        assert!(
+            app.chat_lines
+                .last()
+                .is_some_and(|l| l.contains("recovery-kit"))
+        );
+
+        app.set_airgap_posture(
+            srx_proto::EgressTier::AirgapLocal,
+            srx_proto::HostRadioAdvisory::Partial,
+        );
+        handle_identity_slash_cmd(&mut app, "fed bind https://idp.example.com", None);
+        assert!(
+            app.chat_lines
+                .last()
+                .is_some_and(|l| l.contains("AirgapLocal"))
+        );
+
+        app.set_airgap_posture(
+            srx_proto::EgressTier::LanVpnMesh,
+            srx_proto::HostRadioAdvisory::Partial,
+        );
+        handle_identity_slash_cmd(&mut app, "fed bind https://idp.example.com", None);
+        assert!(
+            app.chat_lines
+                .last()
+                .is_some_and(|l| l.contains("srx id fed bind"))
+        );
+
+        for cmd in [
+            format!("add {hex} tablet-1 tablet"),
+            format!("revoke {hex}"),
+            "link-tv PAIR-1234 living-room-tv".to_owned(),
+            format!("fed revoke {hex}"),
+        ] {
+            handle_identity_slash_cmd(&mut app, &cmd, None);
+            assert!(
+                app.chat_lines
+                    .last()
+                    .is_some_and(|l| l.contains("Daemon not connected")),
+                "expected valid command `{cmd}` to reach daemon guard"
+            );
+        }
     }
 }

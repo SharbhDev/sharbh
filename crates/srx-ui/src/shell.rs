@@ -1048,6 +1048,13 @@ impl DesktopShell {
         {
             return Err(SurfaceError::TvKioskReadOnly);
         }
+        if self.airgap_view.egress_tier == srx_proto::EgressTier::AirgapLocal
+            && matches!(action, DesktopLiveAction::IdFederationBind(_))
+        {
+            return Err(SurfaceError::Platform(
+                "Federation bind is blocked under AirgapLocal egress tier.".to_owned(),
+            ));
+        }
         let Some(client) = self.daemon_client.clone() else {
             return Err(SurfaceError::Platform("daemon not attached".to_owned()));
         };
@@ -1912,6 +1919,60 @@ mod mesh_tests {
             ".srx/blobs/model.toml".to_owned(),
         ));
         assert!(matches!(explain_err, Err(SurfaceError::TvKioskReadOnly)));
+    }
+
+    #[test]
+    fn desktop_shell_identity_actions_enforce_kiosk_and_airgap_guards() {
+        let mut kiosk = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            true,
+            ThemeId::ShunyaDark,
+        );
+        let hex = "aa".repeat(32);
+        let add = DesktopLiveAction::IdDeviceAdd(srx_proto::IdDeviceAddReq {
+            node_id_hex: hex.clone(),
+            device_label: "tablet".to_owned(),
+            surface_kind: srx_proto::SurfaceKind::Tablet,
+            vault_mask: None,
+        });
+        let revoke = DesktopLiveAction::IdDeviceRevoke(srx_proto::IdDeviceRevokeReq {
+            node_id_hex: hex.clone(),
+            reason: None,
+        });
+        let link_tv = DesktopLiveAction::IdLinkTv(srx_proto::IdLinkTvReq {
+            pairing_code: "123456".to_owned(),
+            device_label: "living-room-tv".to_owned(),
+            tv_node_id_hex: None,
+        });
+        let fed_bind = DesktopLiveAction::IdFederationBind(srx_proto::IdFederationBindReq {
+            jwt: "jwt".to_owned(),
+            jwks_json: "{}".to_owned(),
+            expected_issuer: "https://idp.example.com".to_owned(),
+            expected_audience: "sharbh".to_owned(),
+            expected_did_web: None,
+            actor_surface: Some(srx_proto::SurfaceKind::DesktopGui),
+            source_trust_rank: 4,
+        });
+        let fed_revoke = DesktopLiveAction::IdFederationRevoke(srx_proto::IdFederationRevokeReq {
+            attestation_id_hex: hex,
+        });
+        for action in [&add, &revoke, &link_tv, &fed_bind, &fed_revoke] {
+            assert!(action.is_mutating());
+            assert_eq!(action.ipc_lane(), crate::daemon::IpcLane::SafetyInput);
+            assert!(matches!(
+                kiosk.dispatch_live_action(action.clone()),
+                Err(SurfaceError::TvKioskReadOnly)
+            ));
+        }
+
+        let mut airgap = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            false,
+            ThemeId::ShunyaDark,
+        );
+        airgap.set_airgap_posture(EgressTier::AirgapLocal, HostRadioAdvisory::Partial);
+        let err = airgap.dispatch_live_action(fed_bind);
+        assert!(matches!(err, Err(SurfaceError::Platform(msg)) if msg.contains("AirgapLocal")));
     }
 
     #[test]

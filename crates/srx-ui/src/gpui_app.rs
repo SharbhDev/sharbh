@@ -4421,6 +4421,77 @@ impl SharbhDesktopView {
         }
     }
 
+    /// Validates a 64-character ASCII hex identity identifier and rejects recovery-kit markers.
+    fn validate_identity_hex_64(raw: &str) -> Result<String, SurfaceError> {
+        let trimmed = raw.trim();
+        if trimmed.to_ascii_uppercase().contains("SRX-RK1-") {
+            return Err(SurfaceError::Platform(
+                "Refusing recovery-kit text in identity identifier.".to_owned(),
+            ));
+        }
+        if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(SurfaceError::Platform(
+                "Identity identifier must be 64 ASCII hex characters.".to_owned(),
+            ));
+        }
+        Ok(trimmed.to_ascii_lowercase())
+    }
+
+    /// Revokes one paired `SrxId` device from the desktop identity popover.
+    pub fn revoke_identity_device_from_popover(
+        &mut self,
+        node_id_hex: &str,
+    ) -> Result<srx_proto::IdDeviceRevokeResp, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let clean = Self::validate_identity_hex_64(node_id_hex)?;
+        let resp = match self
+            .shell
+            .dispatch_live_action(DesktopLiveAction::IdDeviceRevoke(
+                srx_proto::IdDeviceRevokeReq {
+                    node_id_hex: clean,
+                    reason: Some("revoked-from-desktop".to_owned()),
+                },
+            ))? {
+            DesktopLiveResult::IdDeviceRevoked(resp) => resp,
+            other => {
+                return Err(SurfaceError::Platform(format!(
+                    "unexpected device revoke response: {other:?}"
+                )));
+            }
+        };
+        let _ = self.shell.dispatch_live_action(DesktopLiveAction::Refresh);
+        Ok(resp)
+    }
+
+    /// Revokes one federated identity attestation from the desktop identity popover.
+    pub fn revoke_identity_federation_from_popover(
+        &mut self,
+        attestation_id_hex: &str,
+    ) -> Result<srx_proto::IdFederationRevokeResp, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let clean = Self::validate_identity_hex_64(attestation_id_hex)?;
+        let resp = match self
+            .shell
+            .dispatch_live_action(DesktopLiveAction::IdFederationRevoke(
+                srx_proto::IdFederationRevokeReq {
+                    attestation_id_hex: clean,
+                },
+            ))? {
+            DesktopLiveResult::IdFederationRevoked(resp) => resp,
+            other => {
+                return Err(SurfaceError::Platform(format!(
+                    "unexpected federation revoke response: {other:?}"
+                )));
+            }
+        };
+        let _ = self.shell.dispatch_live_action(DesktopLiveAction::Refresh);
+        Ok(resp)
+    }
+
     /// Selects the active rolling quota window and persists sidecar `quota-panel.v1.json`.
     pub fn select_quota_window(&mut self, window: &str) {
         let mut next = self.quota_panel.clone();

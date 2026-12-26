@@ -30,13 +30,14 @@ use srx_proto::{
     CMD_CUSTOMIZATION_LIST, CMD_EDITOR_AUDIT_SAVE, CMD_EDITOR_OPEN, CMD_EDITOR_WAIT_EVENT,
     CMD_GATE_CREATE, CMD_GATE_LIST, CMD_GATE_RESOLVE, CMD_GRAPH_BACKLINKS, CMD_GRAPH_NEIGHBORS,
     CMD_GRAPH_PAGE_LIST, CMD_GRAPH_QUERY, CMD_GRAPH_REINDEX_PATH, CMD_GRAPH_RESOLVE_REF,
-    CMD_GRAPH_STATUS, CMD_ID_DEVICE_LIST, CMD_ID_FEDERATION_LIST, CMD_ID_PROFILE_LIST,
-    CMD_ID_STATUS, CMD_INDEX_STATUS, CMD_INLINE_EDIT_CANCEL, CMD_INLINE_EDIT_START,
-    CMD_LEARN_APPLY, CMD_LEARN_DRAFT, CMD_MAILBOX_CHECK, CMD_MAILBOX_SEND, CMD_MCP_CALL,
-    CMD_MCP_GRANT, CMD_MCP_GRANTS_LIST, CMD_MCP_PROBE, CMD_MCP_REVOKE, CMD_MCP_STATUS,
-    CMD_OUTLINER_PATCH_FILE, CMD_PAIR_APPROVE, CMD_PAIR_CREATE, CMD_PAIR_LIST, CMD_PAIR_REVOKE,
-    CMD_PING, CMD_PLAN_GRAPH, CMD_RELAY_PROBE, CMD_RELAY_STATUS, CMD_RUN_CREATE, CMD_RUN_LIST,
-    CMD_RUN_UPDATE, CMD_SCHEDULE_CREATE, CMD_SCHEDULE_DELETE, CMD_SCHEDULE_LIST,
+    CMD_GRAPH_STATUS, CMD_ID_DEVICE_ADD, CMD_ID_DEVICE_LIST, CMD_ID_DEVICE_REVOKE,
+    CMD_ID_FEDERATION_BIND, CMD_ID_FEDERATION_LIST, CMD_ID_FEDERATION_REVOKE, CMD_ID_LINK_TV,
+    CMD_ID_PROFILE_LIST, CMD_ID_STATUS, CMD_INDEX_STATUS, CMD_INLINE_EDIT_CANCEL,
+    CMD_INLINE_EDIT_START, CMD_LEARN_APPLY, CMD_LEARN_DRAFT, CMD_MAILBOX_CHECK, CMD_MAILBOX_SEND,
+    CMD_MCP_CALL, CMD_MCP_GRANT, CMD_MCP_GRANTS_LIST, CMD_MCP_PROBE, CMD_MCP_REVOKE,
+    CMD_MCP_STATUS, CMD_OUTLINER_PATCH_FILE, CMD_PAIR_APPROVE, CMD_PAIR_CREATE, CMD_PAIR_LIST,
+    CMD_PAIR_REVOKE, CMD_PING, CMD_PLAN_GRAPH, CMD_RELAY_PROBE, CMD_RELAY_STATUS, CMD_RUN_CREATE,
+    CMD_RUN_LIST, CMD_RUN_UPDATE, CMD_SCHEDULE_CREATE, CMD_SCHEDULE_DELETE, CMD_SCHEDULE_LIST,
     CMD_SCHEDULE_RUN_NOW, CMD_SCHEDULE_TOGGLE, CMD_SESSION_FORK, CMD_SESSION_KILL,
     CMD_SESSION_LIST, CMD_SESSION_READ, CMD_SESSION_RESIZE, CMD_SESSION_SPAWN, CMD_SESSION_WRITE,
     CMD_SETTINGS_GET, CMD_SETTINGS_UPDATE, CMD_SUBAGENT_KILL, CMD_SUBAGENT_LIST,
@@ -1172,6 +1173,11 @@ pub enum DesktopLiveAction {
     BlobStatus(Option<String>),
     BlobStop(String),
     BlobExplain(String),
+    IdDeviceAdd(srx_proto::IdDeviceAddReq),
+    IdDeviceRevoke(srx_proto::IdDeviceRevokeReq),
+    IdLinkTv(srx_proto::IdLinkTvReq),
+    IdFederationBind(srx_proto::IdFederationBindReq),
+    IdFederationRevoke(srx_proto::IdFederationRevokeReq),
 }
 
 impl DesktopLiveAction {
@@ -1262,6 +1268,11 @@ impl DesktopLiveAction {
             | Self::MeshIntent(_)
             | Self::PoolAction(_)
             | Self::BlobStop(_)
+            | Self::IdDeviceAdd(_)
+            | Self::IdDeviceRevoke(_)
+            | Self::IdLinkTv(_)
+            | Self::IdFederationBind(_)
+            | Self::IdFederationRevoke(_)
             | Self::OutlinerPatchFile(_)
             | Self::GraphReindexPath(_) => true,
             Self::GraphStatus(_)
@@ -1629,6 +1640,11 @@ pub enum DesktopLiveResult {
     BlobSurface(srx_kit::BlobSurfaceView),
     BlobStopped { id: String, stopped: bool },
     BlobExplain(srx_kit::BlobExplainView),
+    IdDeviceAdded(srx_proto::IdDeviceAddResp),
+    IdDeviceRevoked(srx_proto::IdDeviceRevokeResp),
+    IdTvLinked(srx_proto::IdLinkTvResp),
+    IdFederationBound(srx_proto::IdFederationBindResp),
+    IdFederationRevoked(srx_proto::IdFederationRevokeResp),
     Ack,
 }
 
@@ -2695,6 +2711,25 @@ fn execute_on_client(
                 srx_kit::BlobExplainView::from_response(&resp),
             ))
         }
+        DesktopLiveAction::IdDeviceAdd(req) => Ok(DesktopLiveResult::IdDeviceAdded(call_json(
+            client,
+            CMD_ID_DEVICE_ADD,
+            &req,
+        )?)),
+        DesktopLiveAction::IdDeviceRevoke(req) => Ok(DesktopLiveResult::IdDeviceRevoked(
+            call_json(client, CMD_ID_DEVICE_REVOKE, &req)?,
+        )),
+        DesktopLiveAction::IdLinkTv(req) => Ok(DesktopLiveResult::IdTvLinked(call_json(
+            client,
+            CMD_ID_LINK_TV,
+            &req,
+        )?)),
+        DesktopLiveAction::IdFederationBind(req) => Ok(DesktopLiveResult::IdFederationBound(
+            call_json(client, CMD_ID_FEDERATION_BIND, &req)?,
+        )),
+        DesktopLiveAction::IdFederationRevoke(req) => Ok(DesktopLiveResult::IdFederationRevoked(
+            call_json(client, CMD_ID_FEDERATION_REVOKE, &req)?,
+        )),
     }
 }
 
@@ -3575,6 +3610,106 @@ impl DesktopDaemonClient {
 
     #[cfg(not(unix))]
     pub fn list_identity_profiles(&self) -> Result<srx_proto::IdProfileListResp, SurfaceError> {
+        Err(SurfaceError::Platform(
+            "live UDS desktop client requires Unix".to_owned(),
+        ))
+    }
+
+    /// Dispatches `CMD_ID_DEVICE_ADD` (`0x0D74`) against `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn add_identity_device(
+        &self,
+        req: &srx_proto::IdDeviceAddReq,
+    ) -> Result<srx_proto::IdDeviceAddResp, SurfaceError> {
+        let mut client = self.connect()?;
+        call_json(&mut client, CMD_ID_DEVICE_ADD, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn add_identity_device(
+        &self,
+        _req: &srx_proto::IdDeviceAddReq,
+    ) -> Result<srx_proto::IdDeviceAddResp, SurfaceError> {
+        Err(SurfaceError::Platform(
+            "live UDS desktop client requires Unix".to_owned(),
+        ))
+    }
+
+    /// Dispatches `CMD_ID_DEVICE_REVOKE` (`0x0D75`) against `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn revoke_identity_device(
+        &self,
+        req: &srx_proto::IdDeviceRevokeReq,
+    ) -> Result<srx_proto::IdDeviceRevokeResp, SurfaceError> {
+        let mut client = self.connect()?;
+        call_json(&mut client, CMD_ID_DEVICE_REVOKE, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn revoke_identity_device(
+        &self,
+        _req: &srx_proto::IdDeviceRevokeReq,
+    ) -> Result<srx_proto::IdDeviceRevokeResp, SurfaceError> {
+        Err(SurfaceError::Platform(
+            "live UDS desktop client requires Unix".to_owned(),
+        ))
+    }
+
+    /// Dispatches `CMD_ID_LINK_TV` (`0x0D76`) against `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn link_identity_tv(
+        &self,
+        req: &srx_proto::IdLinkTvReq,
+    ) -> Result<srx_proto::IdLinkTvResp, SurfaceError> {
+        let mut client = self.connect()?;
+        call_json(&mut client, CMD_ID_LINK_TV, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn link_identity_tv(
+        &self,
+        _req: &srx_proto::IdLinkTvReq,
+    ) -> Result<srx_proto::IdLinkTvResp, SurfaceError> {
+        Err(SurfaceError::Platform(
+            "live UDS desktop client requires Unix".to_owned(),
+        ))
+    }
+
+    /// Dispatches `CMD_ID_FEDERATION_BIND` (`0x0D7C`) against `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn bind_identity_federation(
+        &self,
+        req: &srx_proto::IdFederationBindReq,
+    ) -> Result<srx_proto::IdFederationBindResp, SurfaceError> {
+        let mut client = self.connect()?;
+        call_json(&mut client, CMD_ID_FEDERATION_BIND, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn bind_identity_federation(
+        &self,
+        _req: &srx_proto::IdFederationBindReq,
+    ) -> Result<srx_proto::IdFederationBindResp, SurfaceError> {
+        Err(SurfaceError::Platform(
+            "live UDS desktop client requires Unix".to_owned(),
+        ))
+    }
+
+    /// Dispatches `CMD_ID_FEDERATION_REVOKE` (`0x0D7E`) against `srxd`'s `client.sock`.
+    #[cfg(unix)]
+    pub fn revoke_identity_federation(
+        &self,
+        req: &srx_proto::IdFederationRevokeReq,
+    ) -> Result<srx_proto::IdFederationRevokeResp, SurfaceError> {
+        let mut client = self.connect()?;
+        call_json(&mut client, CMD_ID_FEDERATION_REVOKE, req)
+    }
+
+    #[cfg(not(unix))]
+    pub fn revoke_identity_federation(
+        &self,
+        _req: &srx_proto::IdFederationRevokeReq,
+    ) -> Result<srx_proto::IdFederationRevokeResp, SurfaceError> {
         Err(SurfaceError::Platform(
             "live UDS desktop client requires Unix".to_owned(),
         ))

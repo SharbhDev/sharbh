@@ -3965,6 +3965,37 @@ fn identity_popover_toggles_closes_on_escape_filters_tv_kiosk_and_preempts_for_a
     assert!(!tv_lines.contains("idp.example.com"));
     assert!(!tv_lines.contains("work-eu"));
     assert!(!tv_lines.contains("Secrets"));
+
+    // TV kiosk blocks device and federation revoke actions.
+    let valid_dev = "aa".repeat(32);
+    let valid_fed = "bb".repeat(32);
+    assert!(matches!(
+        kiosk.revoke_identity_device_from_popover(&valid_dev),
+        Err(srx_kit::SurfaceError::TvKioskReadOnly)
+    ));
+    assert!(matches!(
+        kiosk.revoke_identity_federation_from_popover(&valid_fed),
+        Err(srx_kit::SurfaceError::TvKioskReadOnly)
+    ));
+
+    // Non-kiosk rejects short and recovery-kit identifiers before touching daemon.
+    assert!(matches!(
+        view.revoke_identity_device_from_popover("short"),
+        Err(srx_kit::SurfaceError::Platform(_))
+    ));
+    assert!(matches!(
+        view.revoke_identity_federation_from_popover("srx-rk1-secret"),
+        Err(srx_kit::SurfaceError::Platform(_))
+    ));
+    // Valid 64-hex passes validation and hits daemon-not-attached guard.
+    assert!(matches!(
+        view.revoke_identity_device_from_popover(&valid_dev),
+        Err(srx_kit::SurfaceError::Platform(ref msg)) if msg.contains("daemon not attached")
+    ));
+    assert!(matches!(
+        view.revoke_identity_federation_from_popover(&valid_fed),
+        Err(srx_kit::SurfaceError::Platform(ref msg)) if msg.contains("daemon not attached")
+    ));
 }
 
 #[test]

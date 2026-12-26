@@ -3148,6 +3148,75 @@ pub fn render_identity_popover(
         );
     }
 
+    let actions_section = if view.shell.is_kiosk_tv() {
+        div()
+            .text_xs()
+            .text_color(rgba8(chrome.fg_muted))
+            .child("Read-only TV kiosk — identity actions disabled.")
+    } else {
+        let mut col = div().flex().flex_col().gap_1();
+        for (idx, dev) in view.shell.identity_detail.devices.iter().enumerate() {
+            if dev.revoked
+                || dev.node_id_hex.len() != 64
+                || !dev.node_id_hex.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                continue;
+            }
+            let target_hex = dev.node_id_hex.clone();
+            let label = format!("Revoke {}", dev.device_label);
+            col = col.child(
+                div()
+                    .id(("btn-identity-revoke-device", idx))
+                    .px_2()
+                    .py_1()
+                    .rounded(px(chip_r))
+                    .border_1()
+                    .border_color(rgba8(chrome.border_subtle))
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_primary))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.revoke_identity_device_from_popover(&target_hex);
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+        for (idx, fed) in view.shell.identity_detail.federation.iter().enumerate() {
+            if fed.revoked
+                || fed.attestation_id_hex.len() != 64
+                || !fed
+                    .attestation_id_hex
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit())
+            {
+                continue;
+            }
+            let target_hex = fed.attestation_id_hex.clone();
+            let label = format!("Revoke {}", fed.attestation_id_short);
+            col = col.child(
+                div()
+                    .id(("btn-identity-revoke-fed", idx))
+                    .px_2()
+                    .py_1()
+                    .rounded(px(chip_r))
+                    .border_1()
+                    .border_color(rgba8(chrome.border_subtle))
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_primary))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.revoke_identity_federation_from_popover(&target_hex);
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+        col
+    };
+
     div()
         .id("identity-popover-overlay")
         .debug_selector(|| "identity-popover-overlay".to_owned())
@@ -3193,4 +3262,5 @@ pub fn render_identity_popover(
                 ),
         )
         .child(rows)
+        .child(actions_section)
 }

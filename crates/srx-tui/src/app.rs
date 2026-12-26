@@ -317,6 +317,7 @@ pub enum SlashCommandResult {
     OpenedIdeWorkbench(IdeOverlayTab),
     OpenedEvalGate,
     OpenedIdentity,
+    IdentityCmd(String),
     OpenedTool(srx_kit::ToolId),
     ZenModeToggled(bool),
     UsageCmd,
@@ -2178,9 +2179,13 @@ impl TuiApp {
                 SlashCommandResult::OpenedEvalGate
             }
             "/id" | "/identity" => {
-                self.overlay = TuiOverlay::Identity;
-                self.push_chat_line("[id] Opened read-only Sharbh Identity overlay.");
-                SlashCommandResult::OpenedIdentity
+                if rest.trim().is_empty() {
+                    self.overlay = TuiOverlay::Identity;
+                    self.push_chat_line("[id] Opened read-only Sharbh Identity overlay.");
+                    SlashCommandResult::OpenedIdentity
+                } else {
+                    SlashCommandResult::IdentityCmd(rest.trim().to_owned())
+                }
             }
             "/usage" => SlashCommandResult::UsageCmd,
             "/quota" => SlashCommandResult::QuotaCmd,
