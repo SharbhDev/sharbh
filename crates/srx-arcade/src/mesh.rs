@@ -55,19 +55,21 @@ impl MeshData {
 
     /// Encode this mesh as a `CmdOp::UploadMesh` record.
     pub fn encode_upload(&self, out: &mut Vec<u8>) {
+        let v_count = self.vertex_count().min(usize::from(u16::MAX));
+        let tri_count = self.tris.len().min(usize::from(u16::MAX));
+        let line_count = self.lines.len().min(usize::from(u16::MAX));
         out.push(CmdOp::UploadMesh as u8);
         out.push(self.id as u8);
-        for v in [
-            self.vertex_count() as u16,
-            self.tris.len() as u16,
-            self.lines.len() as u16,
-        ] {
+        for v in [v_count as u16, tri_count as u16, line_count as u16] {
             out.extend_from_slice(&v.to_le_bytes());
         }
-        for &v in &self.verts {
+        for &v in &self.verts[..v_count * 6] {
             push_f32(out, v);
         }
-        for &i in self.tris.iter().chain(self.lines.iter()) {
+        for &i in self.tris[..tri_count]
+            .iter()
+            .chain(self.lines[..line_count].iter())
+        {
             out.extend_from_slice(&i.to_le_bytes());
         }
     }
@@ -191,4 +193,41 @@ pub fn build_all_meshes() -> Vec<MeshData> {
         add_prism(MeshId::Shard, 3, 0.16, 0.14, 2.2),
         floor,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_upload_matches_header_counts_even_with_trailing_partial_vertex() {
+        let mesh = MeshData {
+            id: MeshId::Shard,
+            verts: vec![1.0, 2.0, 3.0, 0.0, 1.0, 0.0, 99.0, 100.0],
+            tris: vec![0, 0, 0],
+            lines: vec![0, 0],
+        };
+        let mut out = Vec::new();
+        mesh.encode_upload(&mut out);
+        assert_eq!(out[0], CmdOp::UploadMesh as u8);
+        assert_eq!(out[1], MeshId::Shard as u8);
+        let vc = u16::from_le_bytes([out[2], out[3]]) as usize;
+        let tc = u16::from_le_bytes([out[4], out[5]]) as usize;
+        let lc = u16::from_le_bytes([out[6], out[7]]) as usize;
+        assert_eq!((vc, tc, lc), (1, 3, 2));
+        assert_eq!(out.len(), 8 + vc * 24 + (tc + lc) * 2);
+    }
+
+    #[test]
+    fn all_procedural_meshes_encode_with_consistent_framing() {
+        for mesh in build_all_meshes() {
+            let mut out = Vec::new();
+            mesh.encode_upload(&mut out);
+            let vc = u16::from_le_bytes([out[2], out[3]]) as usize;
+            let tc = u16::from_le_bytes([out[4], out[5]]) as usize;
+            let lc = u16::from_le_bytes([out[6], out[7]]) as usize;
+            assert_eq!(vc, mesh.vertex_count());
+            assert_eq!(out.len(), 8 + vc * 24 + (tc + lc) * 2);
+        }
+    }
 }
