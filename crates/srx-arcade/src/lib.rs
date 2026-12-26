@@ -41,6 +41,9 @@ impl ArcadeEngine {
         let Some(kind) = GameKind::from_id(game_id) else {
             return Err(RC_INVALID_GAME);
         };
+        let mut input_buf = [0u8; INPUT_BUF_LEN];
+        input_buf[1] = 255;
+        input_buf[2] = 255;
         Ok(Self {
             width: width.clamp(1, MAX_VIEWPORT_DIM),
             height: height.clamp(1, MAX_VIEWPORT_DIM),
@@ -48,7 +51,7 @@ impl ArcadeEngine {
             dirty_gpu: true,
             game: CedarGame::new_for(kind, utc_day, flags as u8),
             meshes: build_all_meshes(),
-            input_buf: [0u8; INPUT_BUF_LEN],
+            input_buf,
             cmd_buf: Vec::with_capacity(32 * 1024),
             audio_events: Vec::with_capacity(MAX_AUDIO_EVENTS),
         })
@@ -841,5 +844,19 @@ mod tests {
         fc.apply_action(Action::Forbid, &mut Vec::new());
         assert_eq!((fc.streak, fc.focus), (10, 100));
         assert_eq!(fc.score - pre_m, 200 * 4 + 300);
+    }
+
+    #[test]
+    fn fresh_engine_tick_does_not_fire_spurious_lane_click_or_preset() {
+        let mut e = ArcadeEngine::new(GAME_ID_CEDAR, 20_809, 960, 540, 0)
+            .unwrap_or_else(|err| panic!("init failed: {err}"));
+        assert_eq!(e.game.player_lane, 1);
+        assert_eq!(e.game.active_preset, None);
+        assert_eq!(e.tick(8_333), RC_OK);
+        assert_eq!(e.game.player_lane, 1);
+        assert_eq!(e.game.active_preset, None);
+        assert_eq!(e.tick(TICK_US), RC_OK);
+        assert_eq!(e.game.player_lane, 1);
+        assert_eq!(e.game.active_preset, None);
     }
 }
