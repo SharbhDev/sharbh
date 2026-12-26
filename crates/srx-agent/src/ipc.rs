@@ -939,6 +939,12 @@ impl AgentIpcClient {
         })
     }
 
+    pub async fn ptc_resume(&self, _req: &PtcResumeReq) -> Result<PtcRunRep, AgentError> {
+        Err(AgentError::TransportFailed {
+            detail: "local worker IPC transport is currently supported on Unix only".to_owned(),
+        })
+    }
+
     pub async fn ptc_cancel(&self, _req: &PtcCancelReq) -> Result<bool, AgentError> {
         Err(AgentError::TransportFailed {
             detail: "local worker IPC transport is currently supported on Unix only".to_owned(),
