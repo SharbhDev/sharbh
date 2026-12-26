@@ -125,6 +125,13 @@ fn is_valid_host(host: &str) -> bool {
     {
         return false;
     }
+    if host
+        .rsplit('.')
+        .next()
+        .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
     host.split('.').all(|label| {
         (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-')
     })
@@ -158,7 +165,10 @@ fn is_well_formed_https_origin(url: &str) -> bool {
     }
     let host = match authority.split_once(':') {
         Some((h, port_str)) => {
-            if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            if port_str.is_empty()
+                || port_str.starts_with('0')
+                || !port_str.bytes().all(|b| b.is_ascii_digit())
+            {
                 return false;
             }
             let Ok(port) = port_str.parse::<u16>() else {
@@ -219,7 +229,7 @@ pub fn verify_helper_manifest(
             manifest.version
         )));
     }
-    if manifest.sha256.0 == [0u8; 32] {
+    if bool::from(manifest.sha256.0.ct_eq(&[0u8; 32])) {
         return Err(ComputerError::InvalidHelperManifest(
             "helper manifest sha256 must not be all-zero".to_owned(),
         ));
@@ -229,7 +239,9 @@ pub fn verify_helper_manifest(
             manifest.allowlisted_origin.clone(),
         ));
     }
-    if pinned_verifying_key == &[0u8; 32] || manifest.ed25519_sig == [0u8; 64] {
+    if bool::from(pinned_verifying_key.ct_eq(&[0u8; 32]))
+        || bool::from(manifest.ed25519_sig.ct_eq(&[0u8; 64]))
+    {
         return Err(ComputerError::HelperSignatureInvalid);
     }
     let key = VerifyingKey::from_bytes(pinned_verifying_key)
@@ -250,14 +262,20 @@ pub fn verify_helper_binary_under(
     expected_sha256: &Sha256Digest,
     max_bytes: u64,
 ) -> Result<usize, ComputerError> {
-    if expected_sha256.0 == [0u8; 32] {
+    if bool::from(expected_sha256.0.ct_eq(&[0u8; 32])) {
         return Err(ComputerError::HelperBinaryTampered(
             "expected sha256 must not be all-zero".to_owned(),
         ));
     }
     if rel_path.is_empty()
+        || rel_path.trim() != rel_path
         || rel_path.len() > 256
+        || rel_path.starts_with('/')
+        || rel_path.contains('\\')
         || rel_path.contains(':')
+        || rel_path
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
         || rel_path
             .chars()
             .any(|c| c.is_control() || crate::is_invisible_format(c))

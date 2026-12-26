@@ -16,8 +16,10 @@ pub(crate) const fn is_invisible_format(ch: char) -> bool {
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
     )
 }
@@ -36,7 +38,7 @@ pub use emulator::{
     verify_helper_binary_under, verify_helper_manifest,
 };
 pub use guard::{
-    ChordGuard, ComputerSessionGate, MAX_ALLOWLIST_ENTRIES, MAX_GRANT_ID_BYTES,
+    ChordGuard, ComputerSessionGate, MAX_ALLOWLIST_ENTRIES, MAX_GRANT_ID_BYTES, MAX_POINTER_COORD,
     authorize_computer_policy, is_blocked_window,
 };
 pub use types::{

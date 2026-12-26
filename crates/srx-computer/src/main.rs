@@ -204,6 +204,80 @@ fn run_self_test() -> Result<String, String> {
     )
 }
 
+const MAX_CLI_ERR_DISPLAY_CHARS: usize = 128;
+
+const fn is_invisible_format_cli(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn sanitize_cli_args(args: &[&str]) -> String {
+    let raw = args.join(" ");
+    let mut chars = raw.chars().peekable();
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('\u{0040}'..='\u{007E}').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if ch.is_control() || is_invisible_format_cli(ch) {
+            continue;
+        }
+        if count >= MAX_CLI_ERR_DISPLAY_CHARS {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    if truncated {
+        out.push_str("...");
+    }
+    out
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -227,7 +301,10 @@ fn main() -> ExitCode {
             }
         },
         _ => {
-            eprintln!("error: unrecognized arguments: {}", refs.join(" "));
+            eprintln!(
+                "error: unrecognized arguments: {}",
+                sanitize_cli_args(&refs)
+            );
             ExitCode::from(2)
         }
     }

@@ -8,17 +8,22 @@ use sha2::{Digest, Sha256};
 use srx_computer::{
     AccessibilityBackend, ChordGuard, ComputerError, ComputerSessionGate,
     DEFAULT_ALLOWLISTED_ORIGINS, DryRunEmulatorRunner, EmulatorKind, GuardedComputerController,
-    InputEvent, KEY_ESC, KEY_F4, KEY_Q, KEY_TAB, MAX_ALLOWLIST_ENTRIES, MAX_GRANT_ID_BYTES,
-    MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, OsPlatform, WindowInfo, authorize_computer_policy,
-    is_blocked_window, sign_helper_manifest, verify_helper_binary_under, verify_helper_manifest,
+    InputEvent, KEY_ESC, KEY_F4, KEY_L, KEY_Q, KEY_TAB, MAX_ALLOWLIST_ENTRIES, MAX_GRANT_ID_BYTES,
+    MAX_POINTER_COORD, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, OsPlatform, WindowInfo,
+    authorize_computer_policy, is_blocked_window, sign_helper_manifest, verify_helper_binary_under,
+    verify_helper_manifest,
 };
-use srx_policy::{CedarPolicyEngine, PolicyContext};
+use srx_policy::{
+    CedarPolicyEngine, PolicyContext, PolicyDecision, PolicyEngine, PolicyError, PolicyRequest,
+};
 use srx_proto::{
     ActionRisk, AgentMode, AutonomyMode, EgressTier, SandboxTier, SessionId, Sha256Digest,
     SurfaceKind, TrustRank,
 };
 use srx_sys::ConfinedDir;
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn policy_ctx() -> PolicyContext {
@@ -592,4 +597,268 @@ fn guard_rejects_invisible_chars_oversized_text_zero_window_spoof_id_and_weak_ke
         Err(ComputerError::HelperBinaryTampered(_))
     ));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct CountingDispatchBackend {
+    dispatches: AtomicUsize,
+    target: WindowInfo,
+}
+
+impl AccessibilityBackend for CountingDispatchBackend {
+    fn platform(&self) -> OsPlatform {
+        OsPlatform::LinuxAtSpi
+    }
+
+    fn lookup_window(&self, window_id: u64) -> Result<WindowInfo, ComputerError> {
+        if window_id == self.target.window_id {
+            Ok(self.target.clone())
+        } else {
+            Err(ComputerError::WindowNotAllowlisted(window_id))
+        }
+    }
+
+    fn dispatch_input(&self, _window_id: u64, _event: &InputEvent) -> Result<(), ComputerError> {
+        self.dispatches.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn capture_png(&self, _max_bytes: u32) -> Result<Vec<u8>, ComputerError> {
+        Ok(Vec::new())
+    }
+}
+
+type RevokeHook = Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>>;
+
+struct RevokingPolicyEngine {
+    inner: CedarPolicyEngine,
+    hook: RevokeHook,
+}
+
+impl PolicyEngine for RevokingPolicyEngine {
+    fn evaluate(
+        &self,
+        request: &PolicyRequest,
+        now_ns: i64,
+    ) -> Result<PolicyDecision, PolicyError> {
+        let decision = self.inner.evaluate(request, now_ns)?;
+        if let Some(f) = self
+            .hook
+            .lock()
+            .unwrap_or_else(|e| panic!("hook lock: {e}"))
+            .as_ref()
+        {
+            f();
+        }
+        Ok(decision)
+    }
+
+    fn reload_bundle(&self, bundle_digest: [u8; 32]) -> Result<(), PolicyError> {
+        self.inner.reload_bundle(bundle_digest)
+    }
+}
+
+#[test]
+fn computer_pass2_invisibles_anonymous_chords_coords_origin_revocation_and_cli_hardening() {
+    for ch in ['\u{3164}', '\u{FFF9}'] {
+        let bad_title = window(30, "Notes", "com.example.Notes", &format!("ok{ch}title"));
+        let bad_owner = window(31, &format!("No{ch}tes"), "com.example.Notes", "Doc");
+        assert_eq!(
+            is_blocked_window(&bad_title),
+            Some(ComputerError::OsSecurityDialogBlocked(30))
+        );
+        assert_eq!(
+            is_blocked_window(&bad_owner),
+            Some(ComputerError::OsSecurityDialogBlocked(31))
+        );
+        let mut gate = ComputerSessionGate::new();
+        assert!(matches!(
+            gate.enable_with_operator_opt_in(format!("grant{ch}bad")),
+            Err(ComputerError::PolicyDenied(_))
+        ));
+    }
+
+    for title in ["Cedar-Approval", "Cedar_Approval", "cedar  approval"] {
+        let w = window(32, "Notes", "com.example.Notes", title);
+        assert_eq!(is_blocked_window(&w), Some(ComputerError::CedarModalPaused));
+    }
+
+    let anon = window(33, "  ", "", "Untitled");
+    assert_eq!(
+        is_blocked_window(&anon),
+        Some(ComputerError::OsSecurityDialogBlocked(33))
+    );
+
+    for (owner, bundle) in [
+        ("ScreenSaverEngine", "com.apple.ScreenSaver.Engine"),
+        ("AuthorizationHost", "com.apple.security.AuthorizationHost"),
+        ("kdesudo", "org.kde.kdesudo"),
+    ] {
+        let w = window(34, owner, bundle, "Prompt");
+        assert_eq!(
+            is_blocked_window(&w),
+            Some(ComputerError::OsSecurityDialogBlocked(34))
+        );
+    }
+
+    let mut chord = ChordGuard::new();
+    assert_eq!(
+        chord.check_event(&InputEvent::PointerMove { x: 0, y: 0 }),
+        Ok(())
+    );
+    assert_eq!(
+        chord.check_event(&InputEvent::PointerMove {
+            x: -MAX_POINTER_COORD,
+            y: MAX_POINTER_COORD,
+        }),
+        Ok(())
+    );
+    for (x, y) in [
+        (i32::MIN, 0),
+        (MAX_POINTER_COORD + 1, 0),
+        (0, -MAX_POINTER_COORD - 1),
+    ] {
+        assert_eq!(
+            chord.check_event(&InputEvent::PointerMove { x, y }),
+            Err(ComputerError::DestructiveChordBlocked(
+                "InvalidPointerCoords"
+            ))
+        );
+    }
+    assert_eq!(
+        chord.check_event(&InputEvent::KeyPress {
+            key_code: KEY_ESC,
+            mods: MOD_ALT,
+        }),
+        Err(ComputerError::DestructiveChordBlocked("Alt+Esc"))
+    );
+    assert_eq!(
+        chord.check_event(&InputEvent::KeyPress {
+            key_code: KEY_L,
+            mods: MOD_CTRL | MOD_ALT,
+        }),
+        Err(ComputerError::DestructiveChordBlocked("Ctrl+Alt+L"))
+    );
+    assert_eq!(
+        chord.check_event(&InputEvent::KeyPress {
+            key_code: 0x0008,
+            mods: MOD_CTRL | MOD_ALT,
+        }),
+        Err(ComputerError::DestructiveChordBlocked("Ctrl+Alt+Backspace"))
+    );
+    assert_eq!(
+        chord.check_event(&InputEvent::KeyPress {
+            key_code: KEY_ESC,
+            mods: MOD_CTRL | MOD_ALT | MOD_SHIFT,
+        }),
+        Err(ComputerError::EmergencyStopped)
+    );
+    assert_eq!(
+        chord.check_event(&InputEvent::KeyPress {
+            key_code: KEY_ESC,
+            mods: MOD_META | MOD_ALT,
+        }),
+        Err(ComputerError::DestructiveChordBlocked("Cmd+Option+Esc"))
+    );
+
+    let sk = SigningKey::from_bytes(&[0x77u8; 32]);
+    let vk = sk.verifying_key().to_bytes();
+    let engine = CedarPolicyEngine::new(vk).unwrap_or_else(|e| panic!("cedar: {e}"));
+    for bad_res in [" window:1", "window:1 ", "window:1 extra"] {
+        assert!(matches!(
+            authorize_computer_policy(&engine, &policy_ctx(), bad_res, 100),
+            Err(ComputerError::PolicyDenied(_))
+        ));
+    }
+
+    let digest = sha256_digest(b"helper-pass2");
+    for bad_origin in [
+        "https://releases.sharbh.dev:0443/scrcpy",
+        "https://127.0.0.1/scrcpy",
+        "https://evil.123/scrcpy",
+    ] {
+        let m = sign_helper_manifest(
+            &sk,
+            "scrcpy".to_owned(),
+            "3.1.0".to_owned(),
+            digest,
+            bad_origin.to_owned(),
+        );
+        assert!(matches!(
+            verify_helper_manifest(
+                EmulatorKind::AndroidScrcpy,
+                &m,
+                &vk,
+                &[
+                    "https://releases.sharbh.dev",
+                    "https://127.0.0.1",
+                    "https://evil.123",
+                ]
+            ),
+            Err(ComputerError::UntrustedHelperOrigin(_))
+        ));
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("srx-computer-pass2-{}-{nanos}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    let root = ConfinedDir::open(&dir).unwrap_or_else(|e| panic!("open confined dir: {e}"));
+    for bad_rel in [" scrcpy", "/scrcpy", "bin\\scrcpy", "../scrcpy", "a//b"] {
+        assert!(matches!(
+            verify_helper_binary_under(&root, bad_rel, &digest, 64),
+            Err(ComputerError::HelperBinaryTampered(_))
+        ));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let hook: RevokeHook = Arc::new(Mutex::new(None));
+    let revoking_engine = RevokingPolicyEngine {
+        inner: CedarPolicyEngine::new(vk).unwrap_or_else(|e| panic!("cedar: {e}")),
+        hook: Arc::clone(&hook),
+    };
+    let app = window(77, "Editor", "org.example.Editor", "Work");
+    let backend = CountingDispatchBackend {
+        dispatches: AtomicUsize::new(0),
+        target: app.clone(),
+    };
+    let ctrl = Arc::new(GuardedComputerController::new(
+        backend,
+        DryRunEmulatorRunner::new(),
+        revoking_engine,
+        policy_ctx(),
+        100,
+        vk,
+    ));
+    ctrl.enable_with_operator_opt_in("grant-toctou".to_owned())
+        .unwrap_or_else(|e| panic!("enable: {e}"));
+    ctrl.allow_window(&app)
+        .unwrap_or_else(|e| panic!("allow: {e}"));
+    let weak_ctrl = Arc::downgrade(&ctrl);
+    *hook.lock().unwrap_or_else(|e| panic!("hook lock: {e}")) = Some(Box::new(move || {
+        if let Some(c) = weak_ctrl.upgrade() {
+            let _ = c.revoke_window(77);
+        }
+    }));
+    assert_eq!(
+        ctrl.send_input_sync(77, InputEvent::PointerClick { button: 1 }),
+        Err(ComputerError::WindowNotAllowlisted(77))
+    );
+    assert_eq!(ctrl.backend().dispatches.load(Ordering::Relaxed), 0);
+
+    let evil_arg = format!("\x1b[31mred\u{202E}\u{3164}{}", "x".repeat(220));
+    let output = Command::new(env!("CARGO_BIN_EXE_srx-computer"))
+        .arg(evil_arg)
+        .output()
+        .unwrap_or_else(|e| panic!("spawn srx-computer: {e}"));
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains('\x1b'));
+    assert!(!stderr.contains('\u{202E}'));
+    assert!(!stderr.contains('\u{3164}'));
+    assert!(stderr.trim_end().ends_with("..."));
+    assert!(stderr.len() <= 200);
 }

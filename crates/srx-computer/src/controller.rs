@@ -98,6 +98,13 @@ where
         st.gate.allow_window(window)
     }
 
+    /// Removes a window identifier from the allowlist.
+    pub fn revoke_window(&self, window_id: u64) -> Result<(), ComputerError> {
+        let mut st = self.lock_state()?;
+        st.gate.revoke_window(window_id);
+        Ok(())
+    }
+
     /// Updates held modifier state for stateful destructive chord filtering.
     pub fn set_held_mods(&self, mods: u8) -> Result<(), ComputerError> {
         let mut st = self.lock_state()?;
@@ -195,7 +202,7 @@ where
         )?;
         {
             let st = self.lock_state()?;
-            st.gate.check_active()?;
+            st.gate.check_active_and_window(&window)?;
         }
         self.backend.dispatch_input(target_window_id, &event)
     }

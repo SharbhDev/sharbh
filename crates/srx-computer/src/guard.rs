@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 pub const MAX_GRANT_ID_BYTES: usize = 128;
 /// Maximum number of explicit window entries allowed in one [`ComputerSessionGate`].
 pub const MAX_ALLOWLIST_ENTRIES: usize = 256;
+/// Maximum absolute pointer coordinate permitted in [`InputEvent::PointerMove`].
+pub const MAX_POINTER_COORD: i32 = 65_536;
 
 const MAX_WINDOW_TEXT_BYTES: usize = 1024;
 const MAX_RESOURCE_ID_BYTES: usize = 256;
@@ -53,6 +55,9 @@ fn is_os_security_or_tcc_owner(owner: &str, bundle_or_class: &str, title: &str) 
         "coreautha",
         "coreauthui",
         "localauthenticationuiagent",
+        "com.apple.localauthentication",
+        "screensaverengine",
+        "authorizationhost",
         "securityagent",
         "com.apple.security",
         "keychainaccess",
@@ -69,6 +74,7 @@ fn is_os_security_or_tcc_owner(owner: &str, bundle_or_class: &str, title: &str) 
         "pinentry",
         "ssh-askpass",
         "pkexec",
+        "kdesudo",
         "kdesu",
         "gksu",
         "gcr-prompter",
@@ -103,13 +109,20 @@ pub fn is_blocked_window(window: &WindowInfo) -> Option<ComputerError> {
     {
         return Some(ComputerError::OsSecurityDialogBlocked(window.window_id));
     }
-    if window.is_cedar_approval_modal
-        || window.title.to_ascii_lowercase().contains("cedar approval")
-    {
+    let title_alnum: String = window
+        .title
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if window.is_cedar_approval_modal || title_alnum.contains("cedarapproval") {
         return Some(ComputerError::CedarModalPaused);
     }
     if window.is_sharbh_window || is_sharbh_owner(&window.owner_app, &window.bundle_or_class_id) {
         return Some(ComputerError::SharbhWindowBlocked(window.window_id));
+    }
+    if window.owner_app.trim().is_empty() && window.bundle_or_class_id.trim().is_empty() {
+        return Some(ComputerError::OsSecurityDialogBlocked(window.window_id));
     }
     if window.is_os_security_or_tcc_dialog
         || is_os_security_or_tcc_owner(&window.owner_app, &window.bundle_or_class_id, &window.title)
@@ -325,14 +338,22 @@ impl ChordGuard {
     /// Validates an [`InputEvent`] against stateful modifiers and destructive chord rules.
     pub fn check_event(&mut self, event: &InputEvent) -> Result<(), ComputerError> {
         let InputEvent::KeyPress { key_code, mods } = *event else {
-            if let InputEvent::PointerClick { button } = *event
-                && (button == 0 || button > 8)
-            {
-                return Err(ComputerError::DestructiveChordBlocked(
-                    "InvalidPointerButton",
-                ));
+            match *event {
+                InputEvent::PointerMove { x, y }
+                    if !(-MAX_POINTER_COORD..=MAX_POINTER_COORD).contains(&x)
+                        || !(-MAX_POINTER_COORD..=MAX_POINTER_COORD).contains(&y) =>
+                {
+                    return Err(ComputerError::DestructiveChordBlocked(
+                        "InvalidPointerCoords",
+                    ));
+                }
+                InputEvent::PointerClick { button } if button == 0 || button > 8 => {
+                    return Err(ComputerError::DestructiveChordBlocked(
+                        "InvalidPointerButton",
+                    ));
+                }
+                _ => return Ok(()),
             }
-            return Ok(());
         };
         if key_code == 0 {
             return Err(ComputerError::DestructiveChordBlocked("InvalidKeyCode"));
@@ -359,6 +380,15 @@ impl ChordGuard {
         }
         if has_meta && has_alt && key_code == KEY_ESC {
             return Err(ComputerError::DestructiveChordBlocked("Cmd+Option+Esc"));
+        }
+        if has_alt && key_code == KEY_ESC {
+            return Err(ComputerError::DestructiveChordBlocked("Alt+Esc"));
+        }
+        if has_ctrl && has_alt && key_code == KEY_L {
+            return Err(ComputerError::DestructiveChordBlocked("Ctrl+Alt+L"));
+        }
+        if has_ctrl && has_alt && key_code == 0x0008 {
+            return Err(ComputerError::DestructiveChordBlocked("Ctrl+Alt+Backspace"));
         }
         if has_ctrl && has_alt && key_code == KEY_DELETE {
             return Err(ComputerError::DestructiveChordBlocked("Ctrl+Alt+Delete"));
@@ -399,10 +429,11 @@ pub fn authorize_computer_policy(
     now_ns: i64,
 ) -> Result<(), ComputerError> {
     if resource_id.is_empty()
+        || resource_id.trim() != resource_id
         || resource_id.len() > MAX_RESOURCE_ID_BYTES
         || resource_id
             .chars()
-            .any(|c| c.is_control() || crate::is_invisible_format(c))
+            .any(|c| c.is_control() || c.is_whitespace() || crate::is_invisible_format(c))
     {
         return Err(ComputerError::PolicyDenied(format!(
             "resource_id must be 1..={MAX_RESOURCE_ID_BYTES} non-control bytes"
