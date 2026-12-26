@@ -203,9 +203,24 @@ pub fn plugin_lease_request(
     now_ns: i64,
     pid: Option<u32>,
 ) -> Result<ResourceRequest, KernelError> {
+    if holder_id.0.is_nil() {
+        return Err(KernelError::PolicyDenied(
+            "plugin lease holder_id must not be nil".to_owned(),
+        ));
+    }
     if ttl_ns <= 0 || now_ns <= 0 {
         return Err(KernelError::PolicyDenied(
             "plugin lease ttl_ns and now_ns must be positive".to_owned(),
+        ));
+    }
+    if now_ns.checked_add(ttl_ns).is_none() {
+        return Err(KernelError::PolicyDenied(
+            "plugin lease expiry timestamp overflows i64".to_owned(),
+        ));
+    }
+    if pid == Some(0) {
+        return Err(KernelError::PolicyDenied(
+            "plugin lease pid must be non-zero".to_owned(),
         ));
     }
     let cap = kind.max_rss_bytes();
@@ -256,6 +271,11 @@ pub fn validate_plugin_cache_budget(
     if total_cache_bytes > PLUGIN_CACHE_MAX_TOTAL_BYTES {
         return Err(KernelError::PolicyDenied(format!(
             "total plugin cache size {total_cache_bytes} exceeds cap {PLUGIN_CACHE_MAX_TOTAL_BYTES}"
+        )));
+    }
+    if plugin_bytes > total_cache_bytes {
+        return Err(KernelError::PolicyDenied(format!(
+            "plugin cache size {plugin_bytes} exceeds total cache size {total_cache_bytes}"
         )));
     }
     Ok(())
@@ -405,6 +425,41 @@ mod tests {
         )?;
         assert!(validate_plugin_cache_budget(PLUGIN_CACHE_MAX_BYTES_PER_PLUGIN + 1, 1024).is_err());
         assert!(validate_plugin_cache_budget(1024, PLUGIN_CACHE_MAX_TOTAL_BYTES + 1).is_err());
+        assert!(validate_plugin_cache_budget(2048, 1024).is_err());
+
+        assert!(
+            plugin_lease_request(
+                WorkerId(Uuid::nil()),
+                PluginResourceKind::Generic,
+                1024,
+                1_000,
+                1_000,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            plugin_lease_request(
+                holder,
+                PluginResourceKind::Generic,
+                1024,
+                i64::MAX,
+                1_000,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            plugin_lease_request(
+                holder,
+                PluginResourceKind::Generic,
+                1024,
+                1_000,
+                1_000,
+                Some(0),
+            )
+            .is_err()
+        );
         Ok(())
     }
 }
