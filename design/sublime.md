@@ -645,6 +645,7 @@ All three residual post-Wave 4 gaps across Desktop, SSH TUI, and CLI are now wir
 * **Web (`srx-web`):** Added `WebEditorIsland::expand_snippet_template` (`64 KiB` cap) and additive `srx_web_editor_expand_snippet` C-ABI export. Kept `WEB_EDITOR_ABI_VERSION = 1` and zero browser storage.
 * **Website (`srx-site`):** Added `.sublime-snippet` and `.sublime-color-scheme` flags and passive safety rows to the `0 B JS` `/migrate/sublime/` page.
 * **`srx-drive` (`VER-SURF-73`):** Added `snippet_xxe_rejected` and `color_scheme_guards_ok` checks to `VerSurf73Report`.
+* **Bundle reload and live canvas (`srx-kit`, `srx-ui`, `srx-tui`):** Added `parse_imported_sublime_bundle_toml` to re-verify `SafetyCapsuleLock` chords and WCAG AA contrast. Applied verified foreground and background colors in Desktop `render_code_pane` and TrueColor SSH TUI `render_editor`.
 * **Kept excluded:** Embedded Python `3.8`, `onig` regex, `memmap2`, and `.sublime-build` execution stay excluded.
 
 Allocate new post-Wave 4 verification gates from `VER-SURF-79` upward to avoid overlap with `specs/surfaces.md` §6.12 (`VER-SURF-69`–`78`).
