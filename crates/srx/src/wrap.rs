@@ -854,11 +854,19 @@ mod tests {
         ];
 
         let result = build_confined_env(&parent, &[], false)?;
-        assert_eq!(
-            result.forwarded_keys,
-            vec!["PATH".to_owned(), "TERM".to_owned()]
-        );
-        assert_eq!(result.omitted_ambient_count, 1);
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                result.forwarded_keys,
+                vec!["PATH".to_owned(), "TERM".to_owned()]
+            );
+            assert_eq!(result.omitted_ambient_count, 1);
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(result.forwarded_keys, vec!["PATH".to_owned()]);
+            assert_eq!(result.omitted_ambient_count, 2);
+        }
         for expected in [
             "ANTHROPIC_API_KEY",
             "AWS_SECRET_ACCESS_KEY",
