@@ -213,20 +213,22 @@ pub fn render_code_pane(
                 }))
                 .child(file_icon(rel, false, false, 12.0, syn, chrome))
                 .child(if is_dirty { format!("{name} *") } else { name })
-                .child(
-                    div()
-                        .id(SharedString::from(format!("code-tab-close-{rel}")))
-                        .debug_selector(move || format!("code-tab-close-{rel_dbg}"))
-                        .p_1()
-                        .rounded(px(chip_r))
-                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.close_editor_tab(&rel_close);
-                            cx.notify();
-                        }))
-                        .child(icon("x", 10.0, chrome.fg_muted)),
-                ),
+                .when(!kiosk, |el| {
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!("code-tab-close-{rel}")))
+                            .debug_selector(move || format!("code-tab-close-{rel_dbg}"))
+                            .p_1()
+                            .rounded(px(chip_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_editor_tab(&rel_close);
+                                cx.notify();
+                            }))
+                            .child(icon("x", 10.0, chrome.fg_muted)),
+                    )
+                }),
         );
     }
 
@@ -383,12 +385,16 @@ pub fn render_code_pane(
                                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                 .text_xs()
                                 .text_color(rgba8(chrome.accent_primary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let res = this.execute_palette_action(next_keymap_action);
-                                    this.apply_action_status(res);
-                                    cx.notify();
-                                }))
+                                .when(!kiosk, |el| {
+                                    el.cursor_pointer().on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            let res =
+                                                this.execute_palette_action(next_keymap_action);
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        },
+                                    ))
+                                })
                                 .child(keymap_label),
                         )
                         .child(
@@ -419,13 +425,14 @@ pub fn render_code_pane(
                                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                 .text_xs()
                                 .text_color(rgba8(chrome.fg_secondary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let res =
-                                        this.execute_palette_action("zed: toggle layout style");
-                                    this.apply_action_status(res);
-                                    cx.notify();
-                                }))
+                                .when(!kiosk, |el| {
+                                    el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                        let res =
+                                            this.execute_palette_action("zed: toggle layout style");
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                })
                                 .child(view.zed_delta.settings.layout_style.label()),
                         )
                         .child(
@@ -538,12 +545,14 @@ pub fn render_code_pane(
                                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                 .text_xs()
                                 .text_color(rgba8(chrome.fg_secondary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let res = this.execute_palette_action("workspace: split right");
-                                    this.apply_action_status(res);
-                                    cx.notify();
-                                }))
+                                .when(!kiosk, |el| {
+                                    el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                        let res =
+                                            this.execute_palette_action("workspace: split right");
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                })
                                 .child(format!("Split ({pane_count})")),
                         )
                         .child(
@@ -1186,14 +1195,17 @@ pub fn render_code_pane(
                                         div()
                                             .id("code-pdf-prev")
                                             .px_1()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let res = this.execute_palette_action(
-                                                    "preview: pdf prev page",
-                                                );
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
+                                            .when(!kiosk, |el| {
+                                                el.cursor_pointer().on_click(cx.listener(
+                                                    |this, _, _, cx| {
+                                                        let res = this.execute_palette_action(
+                                                            "preview: pdf prev page",
+                                                        );
+                                                        this.apply_action_status(res);
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                            })
                                             .child("Prev"),
                                     )
                                     .child(format!("p.{}/{}", pdf.current_page, pdf.total_pages))
@@ -1201,28 +1213,34 @@ pub fn render_code_pane(
                                         div()
                                             .id("code-pdf-next")
                                             .px_1()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let res = this.execute_palette_action(
-                                                    "preview: pdf next page",
-                                                );
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
+                                            .when(!kiosk, |el| {
+                                                el.cursor_pointer().on_click(cx.listener(
+                                                    |this, _, _, cx| {
+                                                        let res = this.execute_palette_action(
+                                                            "preview: pdf next page",
+                                                        );
+                                                        this.apply_action_status(res);
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                            })
                                             .child("Next"),
                                     )
                                     .child(
                                         div()
                                             .id("code-pdf-zout")
                                             .px_1()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let res = this.execute_palette_action(
-                                                    "preview: pdf zoom out",
-                                                );
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
+                                            .when(!kiosk, |el| {
+                                                el.cursor_pointer().on_click(cx.listener(
+                                                    |this, _, _, cx| {
+                                                        let res = this.execute_palette_action(
+                                                            "preview: pdf zoom out",
+                                                        );
+                                                        this.apply_action_status(res);
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                            })
                                             .child("-"),
                                     )
                                     .child(format!("{}%", pdf.zoom_pct))
@@ -1230,13 +1248,17 @@ pub fn render_code_pane(
                                         div()
                                             .id("code-pdf-zin")
                                             .px_1()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let res = this
-                                                    .execute_palette_action("preview: pdf zoom in");
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
+                                            .when(!kiosk, |el| {
+                                                el.cursor_pointer().on_click(cx.listener(
+                                                    |this, _, _, cx| {
+                                                        let res = this.execute_palette_action(
+                                                            "preview: pdf zoom in",
+                                                        );
+                                                        this.apply_action_status(res);
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                            })
                                             .child("+"),
                                     )
                                     .into_any_element()
