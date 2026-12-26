@@ -43,6 +43,29 @@ pub fn render_titlebar(
     } else {
         chrome.status_warn
     };
+    const TIGHT_TITLEBAR_THRESHOLD_PX: f32 = 960.0;
+    const WIDE_TITLEBAR_THRESHOLD_PX: f32 = 1320.0;
+    let viewport_w = view.viewport_size_px().0;
+    let compact = viewport_w < WIDE_TITLEBAR_THRESHOLD_PX;
+    let tight = viewport_w < TIGHT_TITLEBAR_THRESHOLD_PX;
+    let right_gap = if compact { 4.0 } else { dm.item_gap_px as f32 };
+    let pill_pad_x = if compact { 6.0 } else { dm.row_px as f32 };
+    let pill_pad_y = if compact { 2.0 } else { dm.row_py as f32 };
+    let ws_max_chars = if tight {
+        8
+    } else if compact {
+        10
+    } else {
+        14
+    };
+    let branch_max_chars = if compact { 10 } else { 14 };
+    let palette_w = if tight {
+        96.0
+    } else if compact {
+        124.0
+    } else {
+        180.0
+    };
     let ws_name = view
         .workspace
         .root
@@ -50,14 +73,14 @@ pub fn render_titlebar(
         .and_then(|p| p.file_name())
         .and_then(|n| n.to_str())
         .unwrap_or("sharbh");
-    let ws_label = truncate_titlebar_label(ws_name, 14);
+    let ws_label = truncate_titlebar_label(ws_name, ws_max_chars);
     let branch = view
         .selected_worktree
         .as_deref()
         .and_then(|id| live.worktrees.iter().find(|w| w.id == id))
         .map(|w| w.branch.as_str())
         .unwrap_or("main");
-    let branch_label = truncate_titlebar_label(branch, 14);
+    let branch_label = truncate_titlebar_label(branch, branch_max_chars);
     let left_pad = if cfg!(target_os = "macos") && !is_fullscreen {
         MACOS_TRAFFIC_LIGHT_INSET
     } else {
@@ -71,51 +94,83 @@ pub fn render_titlebar(
     } else {
         "split-h"
     };
+    let multiplayer_label = multiplayer_pill_label(
+        view.zed_collab.peers().len(),
+        view.zed_collab.in_call,
+        view.zed_collab.following_peer.as_deref(),
+    );
+    let compact_multiplayer = viewport_w < 1440.0;
 
     div()
+        .id("titlebar-root")
+        .debug_selector(|| "titlebar-root".to_owned())
         .flex()
         .flex_row()
         .items_center()
-        .justify_between()
+        .w_full()
         .h(px(TITLEBAR_H))
         .pl(px(left_pad))
         .pr_3()
+        .gap_2()
+        .overflow_hidden()
         .bg(morph_chrome_bg_palette(spec, intent))
         .border_b_1()
         .border_color(rgba8(zone1_accent_border_ref(theme_id, chrome, intent)))
-        .window_control_area(WindowControlArea::Drag)
         .child(
             div()
+                .id("titlebar-left")
+                .debug_selector(|| "titlebar-left".to_owned())
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(icon("sharbh-mono", 16.0, chrome.accent_primary))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgba8(chrome.fg_primary))
-                        .child(ws_label),
-                )
+                .flex_shrink_1()
+                .min_w_0()
+                .overflow_hidden()
+                .window_control_area(WindowControlArea::Drag)
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(pill_r))
-                        .bg(rgba8(chrome.bg_elevated))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgba8(chrome.fg_secondary))
-                        .child(icon("git-branch", 12.0, chrome.fg_muted))
-                        .child(branch_label),
+                        .gap_2()
+                        .flex_shrink_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(icon("sharbh-mono", 16.0, chrome.accent_primary))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgba8(chrome.fg_primary))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(ws_label),
+                        )
+                        .when(!tight, |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(pill_r))
+                                    .bg(rgba8(chrome.bg_elevated))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgba8(chrome.fg_secondary))
+                                    .whitespace_nowrap()
+                                    .child(icon("git-branch", 12.0, chrome.fg_muted))
+                                    .child(branch_label),
+                            )
+                        }),
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .w(px(8.0))
                         .h(px(8.0))
                         .rounded_full()
@@ -137,10 +192,18 @@ pub fn render_titlebar(
                             .border_color(rgba8(cap.border()))
                             .text_xs()
                             .text_color(rgba8(cap.fg()))
+                            .whitespace_nowrap()
                             .child(icon("shield", 12.0, cap.fg()))
                             .child("[TV READ-ONLY]"),
                     )
                 }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(4.0))
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
         )
         .child(
             div()
@@ -150,9 +213,10 @@ pub fn render_titlebar(
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .w(px(180.0))
+                .flex_shrink_0()
+                .w(px(palette_w))
                 .h(px(28.0))
-                .px_3()
+                .px(px(if compact { 8.0 } else { 12.0 }))
                 .rounded(px(pill_r))
                 .bg(rgba8(chrome.bg_elevated))
                 .border_1()
@@ -163,6 +227,7 @@ pub fn render_titlebar(
                 })
                 .text_xs()
                 .text_color(rgba8(chrome.fg_muted))
+                .whitespace_nowrap()
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.open_palette();
@@ -173,9 +238,9 @@ pub fn render_titlebar(
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap_2()
+                        .gap(px(if compact { 4.0 } else { 8.0 }))
                         .child(icon("search", 12.0, chrome.fg_muted))
-                        .child("Search..."),
+                        .child(if tight { "Search" } else { "Search..." }),
                 )
                 .child(
                     div()
@@ -190,13 +255,26 @@ pub fn render_titlebar(
         )
         .child(
             div()
+                .flex_1()
+                .min_w(px(4.0))
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
+        )
+        .child(
+            div()
+                .id("titlebar-right")
+                .debug_selector(|| "titlebar-right".to_owned())
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(dm.item_gap_px as f32))
+                .flex_shrink_0()
+                .gap(px(right_gap))
                 .when(!kiosk, |el| {
                     let thread_active = view.shell.layout.mode == WorkspaceMode::ThreadFirst;
                     let ide_active = !thread_active;
+                    let show_ide_canvas_tools = !compact
+                        && ide_active
+                        && (multiplayer_label.is_none() || viewport_w >= 1440.0);
                     el.child(
                         div()
                             .flex()
@@ -227,6 +305,7 @@ pub fn render_titlebar(
                                     } else {
                                         chrome.fg_muted
                                     }))
+                                    .whitespace_nowrap()
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.set_workspace_mode(WorkspaceMode::ThreadFirst);
@@ -254,6 +333,7 @@ pub fn render_titlebar(
                                     } else {
                                         chrome.fg_muted
                                     }))
+                                    .whitespace_nowrap()
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.set_workspace_mode(WorkspaceMode::IdeFull);
@@ -262,7 +342,7 @@ pub fn render_titlebar(
                                     .child("IDE"),
                             ),
                     )
-                    .when(ide_active, |el| {
+                    .when(show_ide_canvas_tools, |el| {
                         el.child(
                             div()
                                 .flex()
@@ -298,7 +378,7 @@ pub fn render_titlebar(
                                 ))
                                 .child(canvas_tool_btn(
                                     "btn-tool-files",
-                                    "Files",
+                                    "Editor",
                                     view.active_stage_overlay.is_none()
                                         && view.shell.layout.mode == WorkspaceMode::IdeFull,
                                     chip_r,
@@ -316,19 +396,21 @@ pub fn render_titlebar(
                     let active_pending = pending > 0;
                     let cap = cedar_capsule_palette(spec);
                     let (bg, border_col, fg, label) = if active_pending {
-                        (
-                            cap.bg(),
-                            cap.border(),
-                            cap.fg(),
-                            format!("{pending} pending · Alt+A"),
-                        )
+                        let txt = if tight {
+                            format!("{pending}!")
+                        } else if compact {
+                            format!("{pending} · Alt+A")
+                        } else {
+                            format!("{pending} pending · Alt+A")
+                        };
+                        (cap.bg(), cap.border(), cap.fg(), txt)
                     } else {
-                        (
-                            chrome.bg_elevated,
-                            border,
-                            chrome.fg_muted,
-                            "0 pending".to_owned(),
-                        )
+                        let txt = if compact {
+                            "0".to_owned()
+                        } else {
+                            "0 pending".to_owned()
+                        };
+                        (chrome.bg_elevated, border, chrome.fg_muted, txt)
                     };
                     div()
                         .id("btn-titlebar-approval-beacon")
@@ -336,9 +418,17 @@ pub fn render_titlebar(
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(dm.capsule_gap_px as f32))
+                        .gap(px(if compact {
+                            4.0
+                        } else {
+                            dm.capsule_gap_px as f32
+                        }))
                         .h(px(28.0))
-                        .px(px(dm.capsule_pad_px as f32))
+                        .px(px(if compact {
+                            6.0
+                        } else {
+                            dm.capsule_pad_px as f32
+                        }))
                         .rounded(px(pill_r))
                         .bg(rgba8(bg))
                         .border_1()
@@ -346,6 +436,7 @@ pub fn render_titlebar(
                         .text_xs()
                         .when(active_pending, |b| b.font_weight(FontWeight::SEMIBOLD))
                         .text_color(rgba8(fg))
+                        .whitespace_nowrap()
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.open_approval_capsule();
@@ -354,134 +445,144 @@ pub fn render_titlebar(
                         .child(icon("shield", 12.0, fg))
                         .child(label)
                 })
-                .when_some(
-                    multiplayer_pill_label(
-                        view.zed_collab.peers().len(),
-                        view.zed_collab.in_call,
-                        view.zed_collab.following_peer.as_deref(),
-                    ),
-                    |el, label| {
-                        let accent =
-                            crate::gpui::code::parse_hex_rgba8(view.zed_delta.player_color_hex(0))
-                                .map(|[r, g, b, a]| srx_icons::theme::Rgba8 { r, g, b, a })
-                                .unwrap_or(chrome.accent_primary);
-                        let muted = view.zed_collab.local_muted;
-                        let deafened = view.zed_collab.local_deafened;
-                        let following = view.zed_collab.following_peer.is_some();
-                        el.child(
-                            div()
-                                .id("btn-titlebar-multiplayer-pill")
-                                .debug_selector(|| "btn-titlebar-multiplayer-pill".to_owned())
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(dm.capsule_gap_px as f32))
-                                .h(px(28.0))
-                                .px(px(dm.capsule_pad_px as f32))
-                                .rounded(px(pill_r))
-                                .bg(rgba8(chrome.bg_elevated))
-                                .border_1()
-                                .border_color(rgba8(accent))
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgba8(accent))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_inspector(Some(InspectorTab::Agents));
-                                    cx.notify();
-                                }))
-                                .child(label)
-                                .when(!kiosk, |pill| {
-                                    pill.child(
-                                        div()
-                                            .id("mp-pill-follow")
-                                            .px_1()
-                                            .rounded(px(chip_r))
-                                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                            .text_color(rgba8(if following {
-                                                chrome.accent_primary
-                                            } else {
-                                                chrome.fg_secondary
-                                            }))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                let res = this.execute_palette_action(
-                                                    "collab: toggle follow",
-                                                );
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
-                                            .child(if following { "Unfollow" } else { "Follow" }),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("mp-pill-mute")
-                                            .px_1()
-                                            .rounded(px(chip_r))
-                                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                            .text_color(rgba8(if muted {
-                                                chrome.status_warn
-                                            } else {
-                                                chrome.fg_secondary
-                                            }))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                let res = this
-                                                    .execute_palette_action("collab: toggle mute");
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
-                                            .child(if muted { "Unmute" } else { "Mute" }),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("mp-pill-deafen")
-                                            .px_1()
-                                            .rounded(px(chip_r))
-                                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                            .text_color(rgba8(if deafened {
-                                                chrome.status_warn
-                                            } else {
-                                                chrome.fg_secondary
-                                            }))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                let res = this.execute_palette_action(
-                                                    "collab: toggle deafen",
-                                                );
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
-                                            .child("Deafen"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("mp-pill-leave")
-                                            .px_1()
-                                            .rounded(px(chip_r))
-                                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                            .text_color(rgba8(chrome.status_fail))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                let res = this
-                                                    .execute_palette_action("collab: leave room");
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }))
-                                            .child("Leave"),
-                                    )
-                                }),
-                        )
-                    },
-                )
+                .when_some(multiplayer_label, |el, label| {
+                    let accent =
+                        crate::gpui::code::parse_hex_rgba8(view.zed_delta.player_color_hex(0))
+                            .map(|[r, g, b, a]| srx_icons::theme::Rgba8 { r, g, b, a })
+                            .unwrap_or(chrome.accent_primary);
+                    let muted = view.zed_collab.local_muted;
+                    let deafened = view.zed_collab.local_deafened;
+                    let following = view.zed_collab.following_peer.is_some();
+                    let pill_label = if compact_multiplayer {
+                        let peers = view.zed_collab.peers().len();
+                        if peers > 0 {
+                            format!("MP · {peers}")
+                        } else {
+                            "MP".to_owned()
+                        }
+                    } else {
+                        label
+                    };
+                    el.child(
+                        div()
+                            .id("btn-titlebar-multiplayer-pill")
+                            .debug_selector(|| "btn-titlebar-multiplayer-pill".to_owned())
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(if compact_multiplayer {
+                                4.0
+                            } else {
+                                dm.capsule_gap_px as f32
+                            }))
+                            .h(px(28.0))
+                            .px(px(if compact_multiplayer {
+                                6.0
+                            } else {
+                                dm.capsule_pad_px as f32
+                            }))
+                            .rounded(px(pill_r))
+                            .bg(rgba8(chrome.bg_elevated))
+                            .border_1()
+                            .border_color(rgba8(accent))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgba8(accent))
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_inspector(Some(InspectorTab::Agents));
+                                cx.notify();
+                            }))
+                            .child(pill_label)
+                            .when(!kiosk && !compact_multiplayer, |pill| {
+                                pill.child(
+                                    div()
+                                        .id("mp-pill-follow")
+                                        .px_1()
+                                        .rounded(px(chip_r))
+                                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                        .text_color(rgba8(if following {
+                                            chrome.accent_primary
+                                        } else {
+                                            chrome.fg_secondary
+                                        }))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let res = this
+                                                .execute_palette_action("collab: toggle follow");
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child(if following { "Unfollow" } else { "Follow" }),
+                                )
+                                .child(
+                                    div()
+                                        .id("mp-pill-mute")
+                                        .px_1()
+                                        .rounded(px(chip_r))
+                                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                        .text_color(rgba8(if muted {
+                                            chrome.status_warn
+                                        } else {
+                                            chrome.fg_secondary
+                                        }))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let res =
+                                                this.execute_palette_action("collab: toggle mute");
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child(if muted { "Unmute" } else { "Mute" }),
+                                )
+                                .child(
+                                    div()
+                                        .id("mp-pill-deafen")
+                                        .px_1()
+                                        .rounded(px(chip_r))
+                                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                        .text_color(rgba8(if deafened {
+                                            chrome.status_warn
+                                        } else {
+                                            chrome.fg_secondary
+                                        }))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let res = this
+                                                .execute_palette_action("collab: toggle deafen");
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child("Deafen"),
+                                )
+                                .child(
+                                    div()
+                                        .id("mp-pill-leave")
+                                        .px_1()
+                                        .rounded(px(chip_r))
+                                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                        .text_color(rgba8(chrome.status_fail))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let res =
+                                                this.execute_palette_action("collab: leave room");
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child("Leave"),
+                                )
+                            }),
+                    )
+                })
                 .child(drawer_pill(
                     "btn-rail-toggle",
                     "panel-left",
-                    "Files",
+                    if tight { "" } else { "Explorer" },
                     !view.sidebar_collapsed,
                     pill_r,
-                    dm.row_px as f32,
-                    dm.row_py as f32,
+                    pill_pad_x,
+                    pill_pad_y,
                     chrome,
                     border,
                     cx.listener(|this, _, _, cx| {
@@ -493,11 +594,15 @@ pub fn render_titlebar(
                 .child(drawer_pill(
                     "btn-inspector-toggle",
                     "diff",
-                    &format!("Diff +{diff_add}/-{diff_del}"),
+                    &if compact {
+                        "Diff".to_owned()
+                    } else {
+                        format!("Diff +{diff_add}/-{diff_del}")
+                    },
                     view.inspector_open && view.inspector_tab == InspectorTab::Diff,
                     pill_r,
-                    dm.row_px as f32,
-                    dm.row_py as f32,
+                    pill_pad_x,
+                    pill_pad_y,
                     chrome,
                     border,
                     cx.listener(|this, _, _, cx| {
@@ -507,12 +612,25 @@ pub fn render_titlebar(
                 ))
                 .when(!kiosk, |el| {
                     let badges = view.tool_badge_counts();
-                    let tools_label = if badges.failed_tasks > 0 {
+                    let tools_label = if tight {
+                        if badges.failed_tasks > 0 {
+                            format!("!{}", badges.failed_tasks)
+                        } else if badges.active_tasks > 0 {
+                            format!("{}", badges.active_tasks)
+                        } else {
+                            String::new()
+                        }
+                    } else if badges.failed_tasks > 0 {
                         format!("Tools · !{}", badges.failed_tasks)
                     } else if badges.active_tasks > 0 {
                         format!("Tools · {}", badges.active_tasks)
                     } else {
                         "Tools".to_owned()
+                    };
+                    let term_label = if tight {
+                        format!("{term_count}")
+                    } else {
+                        format!("Term ({term_count})")
                     };
                     el.child(
                         div()
@@ -521,9 +639,14 @@ pub fn render_titlebar(
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(dm.capsule_gap_px as f32))
+                            .justify_center()
+                            .gap(px(if compact {
+                                4.0
+                            } else {
+                                dm.capsule_gap_px as f32
+                            }))
                             .h(px(28.0))
-                            .px(px(dm.row_px as f32))
+                            .px(px(pill_pad_x))
                             .rounded(px(pill_r))
                             .bg(rgba8(chrome.bg_elevated))
                             .border_1()
@@ -539,6 +662,7 @@ pub fn render_titlebar(
                             } else {
                                 chrome.fg_secondary
                             }))
+                            .whitespace_nowrap()
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_palette();
@@ -553,16 +677,16 @@ pub fn render_titlebar(
                                     chrome.fg_muted
                                 },
                             ))
-                            .child(tools_label),
+                            .when(!tools_label.is_empty(), |b| b.child(tools_label)),
                     )
                     .child(drawer_pill(
                         "btn-new-pty",
                         "terminal",
-                        &format!("Term ({term_count})"),
+                        &term_label,
                         view.terminal_drawer_open,
                         pill_r,
-                        dm.row_px as f32,
-                        dm.row_py as f32,
+                        pill_pad_x,
+                        pill_pad_y,
                         chrome,
                         border,
                         cx.listener(|this, _, _, cx| {
@@ -630,10 +754,13 @@ fn drawer_pill(
         .flex()
         .flex_row()
         .items_center()
+        .justify_center()
         .gap_1()
         .h(px(28.0))
-        .px(px(pad_x))
-        .py(px(pad_y.min(4.0)))
+        .when(label.is_empty(), |el| el.w(px(28.0)))
+        .when(!label.is_empty(), |el| {
+            el.px(px(pad_x)).py(px(pad_y.min(4.0)))
+        })
         .rounded(px(radius_px))
         .bg(if active {
             rgba8(chrome.bg_selection)
@@ -646,6 +773,7 @@ fn drawer_pill(
         .text_xs()
         .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
         .text_color(rgba8(fg))
+        .whitespace_nowrap()
         .cursor_pointer()
         .on_click(handler)
         .child(icon_id_styled(
@@ -658,7 +786,7 @@ fn drawer_pill(
             },
             fg,
         ))
-        .child(label.to_owned())
+        .when(!label.is_empty(), |el| el.child(label.to_owned()))
 }
 
 fn icon_btn(
@@ -796,13 +924,28 @@ pub fn render_status_bar(
         })
         .unwrap_or_else(|| "no shell".to_owned());
 
+    const TIGHT_STATUSBAR_THRESHOLD_PX: f32 = 960.0;
+    const WIDE_STATUSBAR_THRESHOLD_PX: f32 = 1440.0;
+    let viewport_w = view.viewport_size_px().0;
+    let tight = viewport_w < TIGHT_STATUSBAR_THRESHOLD_PX;
+    let crowded_wide = viewport_w < WIDE_STATUSBAR_THRESHOLD_PX;
+    let show_mesh = !narrow_desktop || mesh_alert;
+    let show_identity = !narrow_desktop || id_airgap;
+    let show_blob = !narrow_desktop || blob_truncated;
+    let show_low_priority_static = !narrow_desktop && !crowded_wide;
+
     div()
+        .id("statusbar-root")
+        .debug_selector(|| "statusbar-root".to_owned())
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
+        .w_full()
         .h(px(STATUSBAR_H))
         .px_3()
+        .gap_2()
+        .overflow_hidden()
         .bg(rgba8(chrome.bg_recessed))
         .border_t_1()
         .border_color(rgba8(border))
@@ -810,12 +953,17 @@ pub fn render_status_bar(
         .text_color(rgba8(chrome.fg_muted))
         .child(
             div()
+                .id("status-left-cluster")
+                .debug_selector(|| "status-left-cluster".to_owned())
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap_3()
-                .child(native_backend_label())
-                .child(shell_meta)
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .gap(px(if narrow_desktop { 8.0 } else { 12.0 }))
+                .when(!narrow_desktop, |el| {
+                    el.child(native_backend_label()).child(shell_meta)
+                })
                 .child(
                     div()
                         .id("status-trust-badge")
@@ -867,16 +1015,34 @@ pub fn render_status_bar(
         )
         .child(
             div()
+                .id("status-message")
+                .debug_selector(|| "status-message".to_owned())
+                .flex_1()
+                .min_w_0()
+                .px_2()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgba8(chrome.fg_secondary))
                 .child(view.status_message.clone()),
         )
         .child(
             div()
+                .id("status-right-cluster")
+                .debug_selector(|| "status-right-cluster".to_owned())
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(dm.item_gap_px as f32))
+                .flex_shrink_0()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .gap(px(if narrow_desktop {
+                    6.0
+                } else {
+                    dm.item_gap_px as f32
+                }))
                 .when(live.plugins_safe_mode, |el| {
                     el.child(
                         div()
@@ -901,7 +1067,7 @@ pub fn render_status_bar(
                             .child("Plugins: SAFE"),
                     )
                 })
-                .when(valid_slot_count > 0, |el| {
+                .when(!narrow_desktop && valid_slot_count > 0, |el| {
                     el.child(
                         div()
                             .id("status-plugin-slots")
@@ -922,7 +1088,7 @@ pub fn render_status_bar(
                             .child(format!("{valid_slot_count} slots")),
                     )
                 })
-                .when_some(mesh_badge, |el, label| {
+                .when_some(mesh_badge.filter(|_| show_mesh), |el, label| {
                     el.child(
                         div()
                             .id("status-mesh-badge")
@@ -955,7 +1121,7 @@ pub fn render_status_bar(
                             .child(label),
                     )
                 })
-                .when_some(id_badge, |el, label| {
+                .when_some(id_badge.filter(|_| show_identity), |el, label| {
                     el.child(
                         div()
                             .id("status-identity-badge")
@@ -988,7 +1154,7 @@ pub fn render_status_bar(
                             .child(label),
                     )
                 })
-                .when_some(blob_badge, |el, label| {
+                .when_some(blob_badge.filter(|_| show_blob), |el, label| {
                     el.child(
                         div()
                             .id("status-blob-badge")
@@ -1072,25 +1238,29 @@ pub fn render_status_bar(
                             .child(label),
                     )
                 })
-                .child(
-                    div()
-                        .id("status-profile-badge")
-                        .px_1()
-                        .rounded(px(status_chip_r))
-                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let res = this.execute_palette_action("profile: cycle");
-                            this.apply_action_status(res);
-                            cx.notify();
-                        }))
-                        .child(active_profile),
-                )
-                .when(view.workspace.active_doc.is_none(), |el| {
-                    el.child(cursor_meta)
+                .when(!narrow_desktop, |el| {
+                    el.child(
+                        div()
+                            .id("status-profile-badge")
+                            .px_1()
+                            .rounded(px(status_chip_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.execute_palette_action("profile: cycle");
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                            .child(active_profile),
+                    )
                 })
-                .child("UTF-8 · LF · 4")
-                .child(locale_tag)
+                .when(
+                    !narrow_desktop && view.workspace.active_doc.is_none(),
+                    |el| el.child(cursor_meta),
+                )
+                .when(show_low_priority_static, |el| {
+                    el.child("UTF-8 · LF · 4").child(locale_tag)
+                })
                 .child(
                     div()
                         .id("status-morph-chip")
@@ -1140,52 +1310,61 @@ pub fn render_status_bar(
                     } else {
                         ""
                     };
-                    el.child(div().text_color(rgba8(chrome.fg_secondary)).child(format!(
-                        "Ln {}, Col {} · {km}{rec}",
-                        doc.cursor_line + 1,
-                        doc.cursor_col + 1
-                    )))
+                    let label = if tight {
+                        format!("Ln {}:{}", doc.cursor_line + 1, doc.cursor_col + 1)
+                    } else {
+                        format!(
+                            "Ln {}, Col {} · {km}{rec}",
+                            doc.cursor_line + 1,
+                            doc.cursor_col + 1
+                        )
+                    };
+                    el.child(div().text_color(rgba8(chrome.fg_secondary)).child(label))
                 })
-                .child(
-                    div()
-                        .id("status-zed-agent")
-                        .px_1()
-                        .rounded(px(status_chip_r))
-                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .text_color(rgba8(chrome.fg_secondary))
-                        .when(!view.shell.is_kiosk_tv(), |el| {
-                            el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                let res = this.execute_palette_action("agent: cycle profile");
+                .when(show_low_priority_static, |el| {
+                    el.child(
+                        div()
+                            .id("status-zed-agent")
+                            .px_1()
+                            .rounded(px(status_chip_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .text_color(rgba8(chrome.fg_secondary))
+                            .when(!view.shell.is_kiosk_tv(), |el| {
+                                el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.execute_palette_action("agent: cycle profile");
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                            })
+                            .child(format!("Agent: {}", view.oc.agent_profile.label())),
+                    )
+                    .child(
+                        div()
+                            .id("status-zed-delta")
+                            .px_1()
+                            .rounded(px(status_chip_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .text_color(rgba8(chrome.accent_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.execute_palette_action("zed: toggle layout style");
                                 this.apply_action_status(res);
                                 cx.notify();
                             }))
-                        })
-                        .child(format!("Agent: {}", view.oc.agent_profile.label())),
-                )
-                .child(
-                    div()
-                        .id("status-zed-delta")
-                        .px_1()
-                        .rounded(px(status_chip_r))
-                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .text_color(rgba8(chrome.accent_primary))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let res = this.execute_palette_action("zed: toggle layout style");
-                            this.apply_action_status(res);
-                            cx.notify();
-                        }))
-                        .child(format!(
-                            "Worktree: {} ({} ops)",
-                            view.zed_delta.active_worktree_id,
-                            view.zed_delta.ops().len()
-                        )),
-                )
-                .child(view.shell.theme_ref().slug())
-                .child(if cfg!(target_os = "macos") {
-                    "Cmd+K  Cmd+\\"
-                } else {
-                    "Ctrl+K  Ctrl+\\"
+                            .child(format!(
+                                "Worktree: {} ({} ops)",
+                                view.zed_delta.active_worktree_id,
+                                view.zed_delta.ops().len()
+                            )),
+                    )
+                    .child(view.shell.theme_ref().slug())
+                })
+                .when(show_low_priority_static, |el| {
+                    el.child(if cfg!(target_os = "macos") {
+                        "Cmd+K  Cmd+\\"
+                    } else {
+                        "Ctrl+K  Ctrl+\\"
+                    })
                 }),
         )
 }

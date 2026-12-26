@@ -547,12 +547,17 @@ pub fn render_rail(
                 .bg(rgba8(health_col)),
         );
 
+    let rail_w = view.effective_rail_width_px();
     div()
+        .id("workbench-rail")
+        .debug_selector(|| "workbench-rail".to_owned())
         .flex()
         .flex_col()
-        .w(px(view.rail_width_px))
+        .w(px(rail_w))
         .flex_shrink_0()
+        .min_w_0()
         .min_h_0()
+        .overflow_hidden()
         .bg(morph_chrome_bg_palette(spec, intent))
         .child(scroll_body)
         .child(footer)

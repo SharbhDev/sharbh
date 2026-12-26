@@ -1077,3 +1077,506 @@ fn wave3_browser_and_media_right_drawer_render_headless_e2e() {
         "opening Media tool in right drawer must not hijack active_tab"
     );
 }
+
+#[test]
+fn issue_1282_viewport_width_budget_titlebar_and_statusbar_at_880x560_and_1024x600() {
+    use srx_ui::gpui::splits::ResizeHandle;
+    use srx_ui::{MAX_INSPECTOR_WIDTH_PX, MAX_RAIL_WIDTH_PX, MIN_CENTER_STAGE_WIDTH_PX};
+
+    let eps = px(1.0);
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+
+    for (vw, vh) in [
+        (880.0_f32, 560.0_f32),
+        (1024.0_f32, 600.0_f32),
+        (1080.0_f32, 600.0_f32),
+    ] {
+        vcx.simulate_resize(size(px(vw), px(vh)));
+        vcx.run_until_parked();
+
+        for mode in [WorkspaceMode::ThreadFirst, WorkspaceMode::IdeFull] {
+            view.update(vcx, |v, cx| {
+                v.set_workspace_mode(mode);
+                v.sidebar_collapsed = false;
+                v.inspector_open = true;
+                v.rail_width_px = MAX_RAIL_WIDTH_PX;
+                v.inspector_width_px = MAX_INSPECTOR_WIDTH_PX;
+                v.status_message = "Long operational status message that truncates with ellipsis inside narrow viewports".to_owned();
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            assert!(vcx.refresh().is_ok());
+
+            let root = must_some(
+                vcx.debug_bounds("sharbh-desktop-root"),
+                "sharbh-desktop-root",
+            );
+            assert_bounds_stable(
+                root,
+                Bounds::new(point(px(0.0), px(0.0)), size(px(vw), px(vh))),
+                eps,
+                "root viewport bounds",
+            );
+
+            // Center stage keeps >= 320 px width and inspector stays inside viewport width.
+            let rail = must_some(vcx.debug_bounds("workbench-rail"), "workbench-rail");
+            let center = must_some(vcx.debug_bounds("workbench-center"), "workbench-center");
+            let inspector = must_some(
+                vcx.debug_bounds("workbench-inspector"),
+                "workbench-inspector",
+            );
+            assert_non_zero_bounds(rail, "workbench-rail");
+            assert_non_zero_bounds(center, "workbench-center");
+            assert_non_zero_bounds(inspector, "workbench-inspector");
+            assert!(
+                f32::from(center.size.width) >= MIN_CENTER_STAGE_WIDTH_PX - 1.0,
+                "center width must stay >= {MIN_CENTER_STAGE_WIDTH_PX} at {vw}x{vh} ({mode:?}), got {center:?}"
+            );
+            assert_bounds_contained(rail, root, eps, "workbench-rail");
+            assert_bounds_contained(center, root, eps, "workbench-center");
+            assert_bounds_contained(inspector, root, eps, "workbench-inspector");
+            assert_siblings_disjoint(rail, center, eps, "rail vs center");
+            assert_siblings_disjoint(center, inspector, eps, "center vs inspector");
+
+            // Dragging sash-rail right from a compressed layout must widen rail monotonically.
+            if (vw - 880.0).abs() < 1.0 && mode == WorkspaceMode::ThreadFirst {
+                let sash = must_some(vcx.debug_bounds("sash-rail"), "sash-rail");
+                let start_pt = bounds_center(sash);
+                let before_rail_w = f32::from(rail.size.width);
+                vcx.simulate_mouse_down(start_pt, gpui::MouseButton::Left, Modifiers::none());
+                vcx.simulate_mouse_move(
+                    point(start_pt.x + px(40.0), start_pt.y),
+                    Some(gpui::MouseButton::Left),
+                    Modifiers::none(),
+                );
+                vcx.simulate_mouse_up(
+                    point(start_pt.x + px(40.0), start_pt.y),
+                    gpui::MouseButton::Left,
+                    Modifiers::none(),
+                );
+                vcx.run_until_parked();
+                assert!(vcx.refresh().is_ok());
+                let rail_after_drag =
+                    must_some(vcx.debug_bounds("workbench-rail"), "rail after sash drag");
+                let center_after_drag = must_some(
+                    vcx.debug_bounds("workbench-center"),
+                    "center after sash drag",
+                );
+                assert!(
+                    f32::from(rail_after_drag.size.width) > before_rail_w + 10.0,
+                    "rightward rail drag must widen rail from {before_rail_w}, got {:?}",
+                    rail_after_drag.size.width
+                );
+                assert!(
+                    f32::from(center_after_drag.size.width) >= MIN_CENTER_STAGE_WIDTH_PX - 1.0,
+                    "center width after sash drag must stay >= {MIN_CENTER_STAGE_WIDTH_PX}, got {center_after_drag:?}"
+                );
+            }
+
+            // Stepping resize with finite or non-finite deltas must preserve valid bounds.
+            view.update(vcx, |v, cx| {
+                v.step_resize(ResizeHandle::Rail, f32::NAN);
+                v.step_resize(ResizeHandle::Inspector, f32::INFINITY);
+                v.step_resize(ResizeHandle::CenterSplit, f32::NAN);
+                v.step_resize(ResizeHandle::Rail, 400.0);
+                v.step_resize(ResizeHandle::Inspector, 400.0);
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            assert!(vcx.refresh().is_ok());
+            let (stored_rail, stored_insp, stored_split) = view.read_with(vcx, |v, _| {
+                (v.rail_width_px, v.inspector_width_px, v.split_ratio)
+            });
+            assert!(stored_rail.is_finite(), "rail_width_px must stay finite");
+            assert!(
+                stored_insp.is_finite(),
+                "inspector_width_px must stay finite"
+            );
+            assert!(stored_split.is_finite(), "split_ratio must stay finite");
+            let center_after_step = must_some(
+                vcx.debug_bounds("workbench-center"),
+                "workbench-center after step_resize",
+            );
+            let insp_after_step = must_some(
+                vcx.debug_bounds("workbench-inspector"),
+                "workbench-inspector after step_resize",
+            );
+            assert!(
+                f32::from(center_after_step.size.width) >= MIN_CENTER_STAGE_WIDTH_PX - 1.0,
+                "center width after step_resize must stay >= {MIN_CENTER_STAGE_WIDTH_PX} at {vw}x{vh}, got {center_after_step:?}"
+            );
+            assert_bounds_contained(insp_after_step, root, eps, "inspector after step_resize");
+
+            // 2 & 3. Titlebar groups and trailing buttons (including Settings) stay disjoint and inside [0, vw].
+            let titlebar = must_some(vcx.debug_bounds("titlebar-root"), "titlebar-root");
+            let tb_left = must_some(vcx.debug_bounds("titlebar-left"), "titlebar-left");
+            let tb_palette = must_some(
+                vcx.debug_bounds("btn-titlebar-palette"),
+                "btn-titlebar-palette",
+            );
+            let tb_right = must_some(vcx.debug_bounds("titlebar-right"), "titlebar-right");
+            assert_bounds_contained(tb_left, titlebar, eps, "titlebar-left");
+            assert_bounds_contained(tb_palette, titlebar, eps, "btn-titlebar-palette");
+            assert_bounds_contained(tb_right, titlebar, eps, "titlebar-right");
+            assert_siblings_disjoint(tb_left, tb_palette, eps, "titlebar-left vs palette");
+            assert_siblings_disjoint(tb_palette, tb_right, eps, "palette vs titlebar-right");
+
+            let right_btn_ids = [
+                "btn-mode-thread",
+                "btn-mode-ide",
+                "btn-titlebar-approval-beacon",
+                "btn-rail-toggle",
+                "btn-inspector-toggle",
+                "btn-titlebar-tools",
+                "btn-new-pty",
+                "btn-split-cycle",
+                "btn-settings-toggle",
+            ];
+            let mut btn_bounds = Vec::with_capacity(right_btn_ids.len());
+            for id in right_btn_ids {
+                let b = must_some(vcx.debug_bounds(id), id);
+                assert_non_zero_bounds(b, id);
+                assert_bounds_contained(b, root, eps, id);
+                btn_bounds.push((id, b));
+            }
+            for i in 0..btn_bounds.len() {
+                for j in (i + 1)..btn_bounds.len() {
+                    let (ia, ba) = btn_bounds[i];
+                    let (ib, bb) = btn_bounds[j];
+                    assert_siblings_disjoint(ba, bb, eps, &format!("{ia} vs {ib} at {vw}x{vh}"));
+                }
+            }
+
+            // Status bar clusters and key chips stay disjoint and contained inside [0, vw].
+            let statusbar = must_some(vcx.debug_bounds("statusbar-root"), "statusbar-root");
+            let st_left = must_some(
+                vcx.debug_bounds("status-left-cluster"),
+                "status-left-cluster",
+            );
+            let st_msg = must_some(vcx.debug_bounds("status-message"), "status-message");
+            let st_right = must_some(
+                vcx.debug_bounds("status-right-cluster"),
+                "status-right-cluster",
+            );
+            assert_bounds_contained(st_left, statusbar, eps, "status-left-cluster");
+            assert_bounds_contained(st_msg, statusbar, eps, "status-message");
+            assert_bounds_contained(st_right, statusbar, eps, "status-right-cluster");
+            assert_siblings_disjoint(st_left, st_msg, eps, "status-left vs status-message");
+            assert_siblings_disjoint(st_msg, st_right, eps, "status-message vs status-right");
+            assert_siblings_disjoint(st_left, st_right, eps, "status-left vs status-right");
+
+            let trust = must_some(vcx.debug_bounds("status-trust-badge"), "status-trust-badge");
+            let probs = must_some(
+                vcx.debug_bounds("status-problems-count"),
+                "status-problems-count",
+            );
+            let morph = must_some(vcx.debug_bounds("status-morph-chip"), "status-morph-chip");
+            assert_bounds_contained(trust, statusbar, eps, "status-trust-badge");
+            assert_bounds_contained(probs, statusbar, eps, "status-problems-count");
+            assert_bounds_contained(morph, statusbar, eps, "status-morph-chip");
+            assert_siblings_disjoint(trust, probs, eps, "trust vs problems");
+            assert_siblings_disjoint(probs, morph, eps, "problems vs morph");
+        }
+    }
+}
+
+#[test]
+fn issue_1284_modals_and_overlays_unclipped_and_non_trapping_at_880x560() {
+    use srx_proto::PendingApprovalRecord;
+    use srx_ui::gpui_app::SettingsSection;
+
+    let eps = px(1.0);
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+    vcx.simulate_resize(size(px(880.0), px(560.0)));
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+
+    let root = Bounds::new(point(px(0.0), px(0.0)), size(px(880.0), px(560.0)));
+
+    // 1. SafetyCapsule with 1 decided + 10 pending approvals stays inside 880x560, scrolls to
+    // the selected pending item, preserves card height across selection, and allows Minimize.
+    view.update(vcx, |v, cx| {
+        let mut live = v.shell.live_state().clone();
+        let mut approvals = vec![PendingApprovalRecord {
+            id: "ap-decided-0".to_owned(),
+            session_id: Some("sess-1".to_owned()),
+            title: "Completed approval record before pending items".to_owned(),
+            scope: "tool.exec.completed".to_owned(),
+            status: "approved".to_owned(),
+            created_ns: 900,
+            decided_ns: Some(950),
+            thread_id: Some("th-1".to_owned()),
+            action_digest: None,
+            action_risk: Some("read".to_owned()),
+            payload_blake3: None,
+        }];
+        approvals.extend((0..10).map(|i| PendingApprovalRecord {
+            id: format!("ap-{i}"),
+            session_id: Some("sess-1".to_owned()),
+            title: format!("Approval action #{i} for explicit review"),
+            scope: format!("tool.exec.step_{i}"),
+            status: "pending".to_owned(),
+            created_ns: 1_000 + i as i64,
+            decided_ns: None,
+            thread_id: Some("th-1".to_owned()),
+            action_digest: None,
+            action_risk: Some("mutating".to_owned()),
+            payload_blake3: None,
+        }));
+        live.approvals = approvals;
+        live.pending_approval_count = 10;
+        let _ = v.shell.apply_live_state_snapshot(live);
+        v.open_approval_capsule();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+
+    let cap_card = must_some(
+        vcx.debug_bounds("safety-capsule-card"),
+        "safety-capsule-card with 10 approvals",
+    );
+    let cap_min = must_some(
+        vcx.debug_bounds("capsule-btn-minimize"),
+        "capsule-btn-minimize with 10 approvals",
+    );
+    let ap0_selected_h = must_some(
+        vcx.debug_bounds("cap-ap-card-ap-0"),
+        "cap-ap-card-ap-0 selected",
+    )
+    .size
+    .height;
+    assert_non_zero_bounds(cap_card, "safety-capsule-card");
+    assert_non_zero_bounds(cap_min, "capsule-btn-minimize");
+    assert_bounds_contained(cap_card, root, eps, "safety-capsule-card at 880x560");
+    assert_bounds_contained(cap_min, cap_card, eps, "capsule-btn-minimize inside card");
+    assert_bounds_contained(cap_min, root, eps, "capsule-btn-minimize at 880x560");
+
+    // Moving selection off ap-0 preserves card height (constant border width).
+    view.update(vcx, |v, cx| {
+        let _ = v.handle_key_input_full("down", None, false, false, false, false);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    let ap0_unselected_h = must_some(
+        vcx.debug_bounds("cap-ap-card-ap-0"),
+        "cap-ap-card-ap-0 unselected",
+    )
+    .size
+    .height;
+    assert!(
+        (f32::from(ap0_selected_h) - f32::from(ap0_unselected_h)).abs() <= 0.5,
+        "approval card height must stay constant across selection: {ap0_selected_h:?} vs {ap0_unselected_h:?}"
+    );
+
+    // Stepping down to the last pending approval scrolls cap-ap-card-ap-9 inside the card.
+    for _ in 0..8 {
+        view.update(vcx, |v, cx| {
+            let _ = v.handle_key_input_full("down", None, false, false, false, false);
+            cx.notify();
+        });
+    }
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    let ap9_card = must_some(
+        vcx.debug_bounds("cap-ap-card-ap-9"),
+        "cap-ap-card-ap-9 scrolled into view",
+    );
+    assert_bounds_contained(
+        ap9_card,
+        cap_card,
+        eps,
+        "cap-ap-card-ap-9 inside safety-capsule-card",
+    );
+
+    // Click Minimize to close the capsule (never trapped).
+    vcx.simulate_click(bounds_center(cap_min), Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        view.read_with(vcx, |v, _| !v.approval_capsule_open),
+        "click on capsule-btn-minimize must minimize SafetyCapsule"
+    );
+
+    // 2. Settings modal: all 10 nav sections including Diagnostics & Report stay inside settings-card.
+    view.update(vcx, |v, cx| {
+        v.open_settings();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+
+    let set_card = must_some(
+        vcx.debug_bounds("settings-card"),
+        "settings-card at 880x560",
+    );
+    let set_diag = must_some(
+        vcx.debug_bounds("set-sec-Diagnostics"),
+        "set-sec-Diagnostics",
+    );
+    let set_report = must_some(vcx.debug_bounds("set-sec-Report"), "set-sec-Report");
+    assert_bounds_contained(set_card, root, eps, "settings-card at 880x560");
+    assert_bounds_contained(set_diag, set_card, eps, "set-sec-Diagnostics inside card");
+    assert_bounds_contained(set_report, set_card, eps, "set-sec-Report inside card");
+
+    vcx.simulate_click(bounds_center(set_report), Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.settings_section),
+        SettingsSection::Report,
+        "clicking set-sec-Report must activate SettingsSection::Report"
+    );
+
+    // 3. Command Palette at 880x560: pressing Down 15 times scrolls pal-item-15 inside palette-card.
+    view.update(vcx, |v, cx| {
+        v.close_overlays();
+        v.open_palette();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+
+    let entry_count = view.read_with(vcx, |v, _| v.filtered_palette_entries().len());
+    assert!(
+        entry_count > 15,
+        "expected > 15 default palette entries, got {entry_count}"
+    );
+    for _ in 0..15 {
+        view.update(vcx, |v, cx| {
+            let _ = v.handle_key_input_full("down", None, false, false, false, false);
+            cx.notify();
+        });
+    }
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    // Run one more frame after layout-triggered scroll adjustment.
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+
+    assert_eq!(view.read_with(vcx, |v, _| v.palette_selected), 15);
+    let pal_card = must_some(vcx.debug_bounds("palette-card"), "palette-card at 880x560");
+    let pal_item_15 = must_some(
+        vcx.debug_bounds("pal-item-15"),
+        "pal-item-15 scrolled into view",
+    );
+    assert_bounds_contained(pal_card, root, eps, "palette-card at 880x560");
+    assert_bounds_contained(
+        pal_item_15,
+        pal_card,
+        eps,
+        "pal-item-15 inside palette-card",
+    );
+
+    // 4. Morph popover: fits inside 880x560, stays open on inner click, dismisses on outside click.
+    view.update(vcx, |v, cx| {
+        v.close_overlays();
+        v.open_morph_popover();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+
+    let morph_pop = must_some(
+        vcx.debug_bounds("morph-popover-overlay"),
+        "morph-popover-overlay at 880x560",
+    );
+    assert_bounds_contained(morph_pop, root, eps, "morph-popover-overlay at 880x560");
+    // Clicking inside popover header does not dismiss it.
+    vcx.simulate_click(
+        point(morph_pop.origin.x + px(24.0), morph_pop.origin.y + px(14.0)),
+        Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    assert!(
+        view.read_with(vcx, |v, _| v.morph_popover_open),
+        "clicking inside morph-popover-overlay must keep it open"
+    );
+    // Click outside morph popover to dismiss it.
+    vcx.simulate_click(point(px(20.0), px(20.0)), Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        view.read_with(vcx, |v, _| !v.morph_popover_open),
+        "click outside morph-popover-overlay must dismiss it"
+    );
+
+    // 5. Quota popover: fits inside 880x560, stays open on inner click, dismisses on outside click.
+    view.update(vcx, |v, cx| {
+        v.close_overlays();
+        v.open_quota_popover();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+
+    let quota_pop = must_some(
+        vcx.debug_bounds("quota-popover-overlay"),
+        "quota-popover-overlay at 880x560",
+    );
+    assert_bounds_contained(quota_pop, root, eps, "quota-popover-overlay at 880x560");
+    vcx.simulate_click(
+        point(quota_pop.origin.x + px(24.0), quota_pop.origin.y + px(14.0)),
+        Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    assert!(
+        view.read_with(vcx, |v, _| v.quota_panel.popover_open),
+        "click inside quota-popover-overlay must keep it open"
+    );
+    vcx.simulate_click(point(px(20.0), px(20.0)), Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        view.read_with(vcx, |v, _| !v.quota_panel.popover_open),
+        "click outside quota-popover-overlay must dismiss it"
+    );
+
+    // 6. Identity popover: fits inside 880x560, stays open on inner click, dismisses on Escape and outside click.
+    view.update(vcx, |v, cx| {
+        v.close_overlays();
+        v.shell.identity_view.active = true;
+        v.open_identity_popover();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+
+    let id_pop = must_some(
+        vcx.debug_bounds("identity-popover-overlay"),
+        "identity-popover-overlay at 880x560",
+    );
+    assert_bounds_contained(id_pop, root, eps, "identity-popover-overlay at 880x560");
+    vcx.simulate_click(
+        point(id_pop.origin.x + px(24.0), id_pop.origin.y + px(14.0)),
+        Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    assert!(
+        view.read_with(vcx, |v, _| v.identity_popover_open),
+        "click inside identity-popover-overlay must keep it open"
+    );
+    view.update(vcx, |v, cx| {
+        let _ = v.handle_key_input_full("escape", None, false, false, false, false);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(
+        view.read_with(vcx, |v, _| !v.identity_popover_open),
+        "Escape must dismiss identity-popover-overlay"
+    );
+
+    view.update(vcx, |v, cx| {
+        v.open_identity_popover();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    vcx.simulate_click(point(px(20.0), px(20.0)), Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        view.read_with(vcx, |v, _| !v.identity_popover_open),
+        "click outside identity-popover-overlay must dismiss it"
+    );
+}

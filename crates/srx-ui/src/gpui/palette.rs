@@ -9,10 +9,11 @@ use crate::gpui::tokens::{
 use crate::gpui_app::{MainStageOverlay, SettingsSection, SharbhDesktopView};
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, uniform_list,
 };
 use srx_kit::BackdropMode;
 use srx_proto::FidelityProfile;
+use std::ops::Range;
 
 /// Renders the centered `Cmd+K` Command Palette overlay.
 pub fn render_palette(
@@ -24,67 +25,126 @@ pub fn render_palette(
     let spec = &spec;
     let chrome = spec.chrome();
     let intent = view.shell.active_effect_intent();
-    let row_r = morph_card_radius_px(intent).min(8.0);
     let dm = view.effective_density_metrics();
     let shadows_allowed = allows_elevation_shadow_for_intent_ref(theme_id, intent);
     let hc = theme_id.is_high_contrast();
     let pal_display = view.ime_state.display_with_preedit(&view.palette_query);
-    let entries = view.filtered_palette_entries();
+    let entries = std::rc::Rc::new(view.filtered_palette_entries());
+    let entry_count = entries.len();
+    let (viewport_w, viewport_h) = view.viewport_size_px();
+    let top_pad = if viewport_h < 640.0 { 24.0 } else { 64.0 };
+    let card_w = 560.0_f32.min((viewport_w - 32.0).max(280.0));
+    let max_card_h = (viewport_h - top_pad - 24.0).max(200.0);
+    let pad = dm.item_gap_px as f32;
+    let max_list_h = (max_card_h - 48.0 - pad * 2.0).max(96.0);
+    let list_h = ((entry_count.max(1) as f32) * 34.0).min(max_list_h);
 
-    let mut list = div()
-        .flex()
-        .flex_col()
-        .gap(px((dm.item_gap_px / 2).max(2) as f32))
-        .p(px(dm.item_gap_px as f32));
-    for (idx, (label, hint, glyph)) in entries.iter().take(12).enumerate() {
-        let is_sel = idx == view.palette_selected;
-        list = list.child(
-            div()
-                .id(SharedString::from(format!("pal-item-{idx}")))
-                .debug_selector(move || format!("pal-item-{idx}"))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .px_3()
-                .py_2()
-                .rounded(px(row_r))
-                .bg(rgba8(if is_sel {
-                    chrome.bg_selection
-                } else {
-                    chrome.bg_overlay
-                }))
-                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                .text_xs()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.execute_palette_index(idx);
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(icon(
-                            glyph,
-                            13.0,
-                            if is_sel {
-                                chrome.accent_primary
+    let list_body = if entry_count == 0 {
+        div()
+            .p(px(pad))
+            .text_xs()
+            .text_color(rgba8(chrome.fg_muted))
+            .child("No commands or files match.")
+            .into_any_element()
+    } else {
+        let entries_for_list = std::rc::Rc::clone(&entries);
+        let list_el = uniform_list(
+            "palette-list",
+            entry_count,
+            cx.processor(move |this, range: Range<usize>, _window, cx| {
+                let spec = this.shell.active_palette();
+                let chrome = spec.chrome();
+                let intent = this.shell.active_effect_intent();
+                let row_r = morph_card_radius_px(intent).min(8.0);
+                let end = range.end.min(entries_for_list.len());
+                let start = range.start.min(end);
+                entries_for_list[start..end]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, (label, hint, glyph))| {
+                        let idx = start + offset;
+                        let is_sel = idx == this.palette_selected;
+                        div()
+                            .id(SharedString::from(format!("pal-item-{idx}")))
+                            .debug_selector(move || format!("pal-item-{idx}"))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .w_full()
+                            .min_w_0()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(row_r))
+                            .bg(rgba8(if is_sel {
+                                chrome.bg_selection
                             } else {
-                                chrome.fg_muted
-                            },
-                        ))
-                        .child(
-                            div()
-                                .text_color(rgba8(chrome.fg_primary))
-                                .child(label.clone()),
-                        ),
-                )
-                .child(div().text_color(rgba8(chrome.fg_muted)).child(hint.clone())),
-        );
-    }
+                                chrome.bg_overlay
+                            }))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.execute_palette_index(idx);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(icon(
+                                        glyph,
+                                        13.0,
+                                        if is_sel {
+                                            chrome.accent_primary
+                                        } else {
+                                            chrome.fg_muted
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_color(rgba8(chrome.fg_primary))
+                                            .child(label.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .text_color(rgba8(chrome.fg_muted))
+                                    .child(hint.clone()),
+                            )
+                            .into_any_element()
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&view.palette_scroll)
+        .w_full()
+        .h(px(list_h));
+        div()
+            .id("palette-list-wrap")
+            .debug_selector(|| "palette-list-wrap".to_owned())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .p(px(pad))
+            .overflow_hidden()
+            .child(list_el)
+            .into_any_element()
+    };
 
     div()
         .id("palette-scrim")
@@ -93,7 +153,9 @@ pub fn render_palette(
         .flex()
         .flex_col()
         .items_center()
-        .pt(px(80.0))
+        .pt(px(top_pad))
+        .px_4()
+        .pb_4()
         .bg(gpui::Rgba {
             r: 0.0,
             g: 0.0,
@@ -110,7 +172,8 @@ pub fn render_palette(
                 .debug_selector(|| "palette-card".to_owned())
                 .flex()
                 .flex_col()
-                .w(px(560.0))
+                .w(px(card_w))
+                .max_h(px(max_card_h))
                 .rounded(px(morph_card_radius_px(intent)))
                 .bg(zone1_overlay_bg_palette(spec, intent))
                 .when(hc, |el| el.border_2())
@@ -125,6 +188,7 @@ pub fn render_palette(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_shrink_0()
                         .items_center()
                         .gap_2()
                         .px_4()
@@ -135,6 +199,10 @@ pub fn render_palette(
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
                                 .text_sm()
                                 .text_color(rgba8(if pal_display.is_empty() {
                                     chrome.fg_muted
@@ -149,12 +217,13 @@ pub fn render_palette(
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .text_xs()
                                 .text_color(rgba8(chrome.fg_muted))
                                 .child("ESC"),
                         ),
                 )
-                .child(list),
+                .child(list_body),
         )
 }
 
@@ -187,12 +256,23 @@ pub fn render_settings(
         (SettingsSection::Report, "Report"),
     ];
 
+    let (viewport_w, viewport_h) = view.viewport_size_px();
+    let card_w = 680.0_f32.min((viewport_w - 32.0).max(320.0));
+    let card_h = 520.0_f32.min((viewport_h - 32.0).max(240.0));
+    let nav_w = if card_w < 520.0 { 136.0 } else { 160.0 };
+
     let mut nav = div()
+        .id("settings-nav-scroll")
+        .debug_selector(|| "settings-nav-scroll".to_owned())
         .flex()
         .flex_col()
+        .flex_shrink_0()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&view.settings_nav_scroll)
         .gap_1()
-        .w(px(160.0))
-        .p_3()
+        .w(px(nav_w))
+        .p_2()
         .border_r_1()
         .border_color(rgba8(border));
     for (sec, label) in sections {
@@ -201,8 +281,9 @@ pub fn render_settings(
             div()
                 .id(SharedString::from(format!("set-sec-{label}")))
                 .debug_selector(move || format!("set-sec-{label}"))
+                .flex_shrink_0()
                 .px_3()
-                .py_2()
+                .py(px(6.0))
                 .rounded(px(card_r))
                 .bg(rgba8(if active {
                     chrome.bg_selection
@@ -217,6 +298,7 @@ pub fn render_settings(
                 } else {
                     chrome.fg_secondary
                 }))
+                .whitespace_nowrap()
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_section = sec;
@@ -2214,6 +2296,7 @@ pub fn render_settings(
         .id("settings-scrim")
         .absolute()
         .inset_0()
+        .p_4()
         .flex()
         .items_center()
         .justify_center()
@@ -2233,8 +2316,8 @@ pub fn render_settings(
                 .debug_selector(|| "settings-card".to_owned())
                 .flex()
                 .flex_col()
-                .w(px(680.0))
-                .h(px(440.0))
+                .w(px(card_w))
+                .h(px(card_h))
                 .rounded(px(morph_card_radius_px(intent)))
                 .bg(zone1_overlay_bg_palette(spec, intent))
                 .when(hc, |el| el.border_2())
@@ -2249,6 +2332,7 @@ pub fn render_settings(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_shrink_0()
                         .items_center()
                         .justify_between()
                         .px_4()
@@ -2281,6 +2365,7 @@ pub fn render_settings(
                         .id("settings-search-box")
                         .flex()
                         .flex_row()
+                        .flex_shrink_0()
                         .items_center()
                         .gap_2()
                         .px_4()
@@ -2297,6 +2382,10 @@ pub fn render_settings(
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
                                 .text_xs()
                                 .text_color(rgba8(if search_display.is_empty() {
                                     chrome.fg_muted
@@ -2317,6 +2406,7 @@ pub fn render_settings(
                             .flex()
                             .flex_col()
                             .flex_1()
+                            .min_w_0()
                             .min_h_0()
                             .overflow_y_scroll()
                             .p(px(dm.card_pad_px as f32))
@@ -2486,68 +2576,90 @@ pub fn render_morph_popover(
         "Shader breaker: {breaker_label} · Offscreen: {offscreen_kib} KiB (reclaims: {reclaims})"
     );
 
+    let (viewport_w, viewport_h) = view.viewport_size_px();
+    let pop_w = 340.0_f32.min((viewport_w - 24.0).max(220.0));
+    let max_pop_h = (viewport_h - 48.0).max(160.0);
+
     div()
-        .id("morph-popover-overlay")
-        .debug_selector(|| "morph-popover-overlay".to_owned())
+        .id("morph-popover-scrim")
+        .debug_selector(|| "morph-popover-scrim".to_owned())
         .absolute()
-        .bottom(px(34.0))
-        .right(px(12.0))
-        .w(px(340.0))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded(px(morph_card_radius_px(intent)))
-        .bg(zone1_overlay_bg_palette(spec, intent))
-        .border_1()
-        .border_color(rgba8(border))
-        .when(shadows_allowed, |el| el.shadow_lg())
+        .inset_0()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.close_overlays();
+            cx.notify();
+        }))
         .child(
             div()
+                .id("morph-popover-overlay")
+                .debug_selector(|| "morph-popover-overlay".to_owned())
+                .absolute()
+                .bottom(px(34.0))
+                .right(px(12.0))
+                .w(px(pop_w))
+                .max_h(px(max_pop_h))
+                .overflow_y_scroll()
                 .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded(px(morph_card_radius_px(intent)))
+                .bg(zone1_overlay_bg_palette(spec, intent))
+                .border_1()
+                .border_color(rgba8(border))
+                .when(shadows_allowed, |el| el.shadow_lg())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| {
+                    cx.stop_propagation();
+                })
                 .child(
                     div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgba8(chrome.fg_primary))
-                        .child("Adaptive Fidelity (Morph)"),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgba8(chrome.fg_primary))
+                                .child("Adaptive Fidelity (Morph)"),
+                        )
+                        .child(
+                            div()
+                                .id("morph-pop-close")
+                                .px_1()
+                                .rounded(px(chip_r))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_overlays();
+                                    cx.notify();
+                                }))
+                                .child(icon("x", 13.0, chrome.fg_muted)),
+                        ),
                 )
                 .child(
                     div()
-                        .id("morph-pop-close")
-                        .px_1()
-                        .rounded(px(chip_r))
-                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_overlays();
-                            cx.notify();
-                        }))
-                        .child(icon("x", 13.0, chrome.fg_muted)),
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .child(view.shell.morph_summary_line()),
+                )
+                .child(level_row)
+                .child(backdrop_row)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(phase_b_line),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child("Backdrop applies on next window open."),
                 ),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgba8(chrome.fg_secondary))
-                .child(view.shell.morph_summary_line()),
-        )
-        .child(level_row)
-        .child(backdrop_row)
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgba8(chrome.fg_muted))
-                .child(phase_b_line),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgba8(chrome.fg_muted))
-                .child("Backdrop applies on next window open."),
         )
 }
 
@@ -3038,89 +3150,108 @@ pub fn render_quota_popover(
         );
     }
 
+    let (viewport_w, viewport_h) = view.viewport_size_px();
+    let pop_w = 380.0_f32.min((viewport_w - 24.0).max(240.0));
+    let max_pop_h = (viewport_h - 48.0).max(180.0);
+
     div()
-        .id("quota-popover-overlay")
-        .debug_selector(|| "quota-popover-overlay".to_owned())
+        .id("quota-popover-scrim")
+        .debug_selector(|| "quota-popover-scrim".to_owned())
         .absolute()
-        .bottom(px(34.0))
-        .right(px(12.0))
-        .w(px(380.0))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded(px(morph_card_radius_px(intent)))
-        .bg(zone1_overlay_bg_palette(spec, intent))
-        .border_1()
-        .border_color(rgba8(border))
-        .when(shadows_allowed, |el| el.shadow_lg())
+        .inset_0()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.close_overlays();
+            cx.notify();
+        }))
         .child(
             div()
+                .id("quota-popover-overlay")
+                .debug_selector(|| "quota-popover-overlay".to_owned())
+                .absolute()
+                .bottom(px(34.0))
+                .right(px(12.0))
+                .w(px(pop_w))
+                .max_h(px(max_pop_h))
+                .overflow_y_scroll()
                 .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded(px(morph_card_radius_px(intent)))
+                .bg(zone1_overlay_bg_palette(spec, intent))
+                .border_1()
+                .border_color(rgba8(border))
+                .when(shadows_allowed, |el| el.shadow_lg())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap_2()
+                        .justify_between()
                         .child(
                             div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgba8(chrome.fg_primary))
-                                .child("Subscription Quota & Pool"),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgba8(chrome.fg_primary))
+                                        .child("Subscription Quota & Pool"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.fg_muted))
+                                        .child(format!("rev {rev}")),
+                                ),
                         )
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(rgba8(chrome.fg_muted))
-                                .child(format!("rev {rev}")),
+                                .id("btn-quota-popover-close")
+                                .px_1()
+                                .rounded(px(chip_r))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_overlays();
+                                    cx.notify();
+                                }))
+                                .child(icon("x", 13.0, chrome.fg_muted)),
                         ),
                 )
+                .child(win_row)
+                .child(windows_col)
+                .when_some(exhausted_banner, |el, msg| {
+                    el.child(
+                        div()
+                            .id("quota-exhausted-banner")
+                            .p_2()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.bg_elevated))
+                            .border_1()
+                            .border_color(rgba8(chrome.status_fail))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgba8(chrome.status_warn))
+                            .child(msg),
+                    )
+                })
                 .child(
                     div()
-                        .id("btn-quota-popover-close")
-                        .px_1()
-                        .rounded(px(chip_r))
-                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_overlays();
-                            cx.notify();
-                        }))
-                        .child(icon("x", 13.0, chrome.fg_muted)),
-                ),
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .child("Account Pool"),
+                )
+                .when_some(scope_row, |el, row| el.child(row))
+                .child(accounts_col),
         )
-        .child(win_row)
-        .child(windows_col)
-        .when_some(exhausted_banner, |el, msg| {
-            el.child(
-                div()
-                    .id("quota-exhausted-banner")
-                    .p_2()
-                    .rounded(px(chip_r))
-                    .bg(rgba8(chrome.bg_elevated))
-                    .border_1()
-                    .border_color(rgba8(chrome.status_fail))
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgba8(chrome.status_warn))
-                    .child(msg),
-            )
-        })
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgba8(chrome.fg_secondary))
-                .child("Account Pool"),
-        )
-        .when_some(scope_row, |el, row| el.child(row))
-        .child(accounts_col)
 }
 
 /// Renders the read-only Sovereign Identity detail popover anchored bottom-right.
@@ -3148,49 +3279,68 @@ pub fn render_identity_popover(
         );
     }
 
+    let (viewport_w, viewport_h) = view.viewport_size_px();
+    let pop_w = 380.0_f32.min((viewport_w - 24.0).max(240.0));
+    let max_pop_h = (viewport_h - 48.0).max(160.0);
+
     div()
-        .id("identity-popover-overlay")
-        .debug_selector(|| "identity-popover-overlay".to_owned())
+        .id("identity-popover-scrim")
+        .debug_selector(|| "identity-popover-scrim".to_owned())
         .absolute()
-        .bottom(px(34.0))
-        .right(px(12.0))
-        .w(px(380.0))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded(px(morph_card_radius_px(intent)))
-        .bg(zone1_overlay_bg_palette(spec, intent))
-        .border_1()
-        .border_color(rgba8(border))
-        .when(shadows_allowed, |el| el.shadow_lg())
+        .inset_0()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.close_overlays();
+            cx.notify();
+        }))
         .child(
             div()
+                .id("identity-popover-overlay")
+                .debug_selector(|| "identity-popover-overlay".to_owned())
+                .absolute()
+                .bottom(px(34.0))
+                .right(px(12.0))
+                .w(px(pop_w))
+                .max_h(px(max_pop_h))
+                .overflow_y_scroll()
                 .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded(px(morph_card_radius_px(intent)))
+                .bg(zone1_overlay_bg_palette(spec, intent))
+                .border_1()
+                .border_color(rgba8(border))
+                .when(shadows_allowed, |el| el.shadow_lg())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
                     div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgba8(chrome.fg_primary))
-                        .child("Sharbh Identity (Read-Only)"),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgba8(chrome.fg_primary))
+                                .child("Sharbh Identity (Read-Only)"),
+                        )
+                        .child(
+                            div()
+                                .id("btn-identity-popover-close")
+                                .px_1()
+                                .rounded(px(chip_r))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_overlays();
+                                    cx.notify();
+                                }))
+                                .child(icon("x", 13.0, chrome.fg_muted)),
+                        ),
                 )
-                .child(
-                    div()
-                        .id("btn-identity-popover-close")
-                        .px_1()
-                        .rounded(px(chip_r))
-                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_overlays();
-                            cx.notify();
-                        }))
-                        .child(icon("x", 13.0, chrome.fg_muted)),
-                ),
+                .child(rows),
         )
-        .child(rows)
 }
