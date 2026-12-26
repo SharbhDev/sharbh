@@ -123,13 +123,7 @@ impl GpuCircuitBreaker {
 
     fn prune(&mut self, now_sec: u64) {
         let cutoff = now_sec.saturating_sub(GPU_RESET_WINDOW_SECS);
-        while let Some(&oldest) = self.resets.front() {
-            if oldest < cutoff {
-                self.resets.pop_front();
-            } else {
-                break;
-            }
-        }
+        self.resets.retain(|&ts| ts >= cutoff && ts <= now_sec);
     }
 }
 
@@ -617,5 +611,23 @@ mod tests {
             .unwrap_or_else(|e| panic!("gpui backend render_frame failed: {e}"));
         assert_eq!(frame.width, 1360);
         assert_eq!(frame.height, 860);
+    }
+
+    #[test]
+    fn circuit_breaker_prunes_stale_entries_under_out_of_order_timestamps() {
+        let mut breaker = GpuCircuitBreaker::for_os("linux");
+        assert!(!breaker.record_reset(100));
+        // Out-of-order earlier timestamp must not pin stale resets past the 60s window.
+        assert!(!breaker.record_reset(10));
+        assert_eq!(breaker.reset_count_in_window(120), 0);
+        assert!(!breaker.is_tripped());
+
+        let mut zero_backend = HeadlessDesktopBackend::new(0, 10, GpuBackend::VulkanLavapipe);
+        let theme = spec_for(ThemeId::SharbhDark, false);
+        assert!(
+            zero_backend
+                .render_frame(0, theme, WorkspaceMode::ThreadFirst)
+                .is_err()
+        );
     }
 }
