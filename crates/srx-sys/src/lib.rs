@@ -75,9 +75,10 @@ pub use fs::{
 pub use hardware::{
     RawGpuKind, RawHostProbes, RawPowerState, RawProbeStatus, RawRemoteState, RawThermalState,
     classify_gpu_probe, classify_remote_env, detect_host_probes, detect_host_probes_fast,
-    detect_self_pss_kib, detect_self_rss_bytes, is_software_rasterizer_name,
-    is_virtual_display_driver_name, parse_macos_defaults_bool, parse_proc_smaps_rollup_pss_kib,
-    parse_proc_status_vm_rss_bytes, parse_ps_rss_kib_bytes, parse_windows_tasklist_rss_bytes,
+    detect_pid_pss_kib, detect_pid_rss_bytes, detect_self_pss_kib, detect_self_rss_bytes,
+    is_software_rasterizer_name, is_virtual_display_driver_name, parse_macos_defaults_bool,
+    parse_proc_smaps_rollup_pss_kib, parse_proc_status_vm_rss_bytes, parse_ps_rss_kib_bytes,
+    parse_windows_tasklist_rss_bytes,
 };
 pub use libexec::{
     is_safe_helper_file, is_safe_path_executable, platform_bin_name, resolve_helper_bin,

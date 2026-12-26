@@ -349,22 +349,26 @@ pub fn parse_windows_tasklist_rss_bytes(stdout: &str) -> Option<u64> {
     digits.parse::<u64>().ok()?.checked_mul(1_024)
 }
 
-/// Samples the current process resident set size (RSS) in bytes without `unsafe`.
-pub fn detect_self_rss_bytes() -> Option<u64> {
+/// Samples the resident set size (RSS) in bytes for `pid` without `unsafe`.
+pub fn detect_pid_rss_bytes(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
     #[cfg(target_os = "linux")]
     {
         use std::io::Read;
-        let file = std::fs::File::open("/proc/self/status").ok()?;
+        let path = format!("/proc/{pid}/status");
+        let file = std::fs::File::open(path).ok()?;
         let mut buf = String::new();
         file.take(16_384).read_to_string(&mut buf).ok()?;
         parse_proc_status_vm_rss_bytes(&buf)
     }
     #[cfg(target_os = "macos")]
     {
-        let pid = std::process::id().to_string();
+        let pid_str = pid.to_string();
         let out = run_cmd_stdout_bounded(
             "/bin/ps",
-            &["-o", "rss=", "-p", &pid],
+            &["-o", "rss=", "-p", &pid_str],
             std::time::Duration::from_millis(500),
             256,
         )?;
@@ -374,7 +378,7 @@ pub fn detect_self_rss_bytes() -> Option<u64> {
     {
         let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
         let bin = format!(r"{sys_root}\System32\tasklist.exe");
-        let filter = format!("PID eq {}", std::process::id());
+        let filter = format!("PID eq {pid}");
         let out = run_cmd_stdout_bounded(
             &bin,
             &["/FI", &filter, "/FO", "CSV", "/NH"],
@@ -389,6 +393,11 @@ pub fn detect_self_rss_bytes() -> Option<u64> {
     }
 }
 
+/// Samples the current process resident set size (RSS) in bytes without `unsafe`.
+pub fn detect_self_rss_bytes() -> Option<u64> {
+    detect_pid_rss_bytes(std::process::id())
+}
+
 /// Parses Linux `/proc/self/smaps_rollup` `Pss: <N> kB` into KiB.
 pub fn parse_proc_smaps_rollup_pss_kib(text: &str) -> Option<u64> {
     text.lines().find_map(|line| {
@@ -398,12 +407,16 @@ pub fn parse_proc_smaps_rollup_pss_kib(text: &str) -> Option<u64> {
     })
 }
 
-/// Samples the current process proportional set size (PSS) in KiB, falling back to RSS KiB.
-pub fn detect_self_pss_kib() -> Option<u64> {
+/// Samples proportional set size (PSS) in KiB for `pid`, falling back to RSS KiB.
+pub fn detect_pid_pss_kib(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
     #[cfg(target_os = "linux")]
     {
         use std::io::Read;
-        if let Ok(file) = std::fs::File::open("/proc/self/smaps_rollup") {
+        let path = format!("/proc/{pid}/smaps_rollup");
+        if let Ok(file) = std::fs::File::open(path) {
             let mut buf = String::new();
             if file.take(16_384).read_to_string(&mut buf).is_ok()
                 && let Some(pss_kib) = parse_proc_smaps_rollup_pss_kib(&buf)
@@ -411,12 +424,17 @@ pub fn detect_self_pss_kib() -> Option<u64> {
                 return Some(pss_kib);
             }
         }
-        detect_self_rss_bytes().map(|b| b / 1_024)
+        detect_pid_rss_bytes(pid).map(|b| b / 1_024)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        detect_self_rss_bytes().map(|b| b / 1_024)
+        detect_pid_rss_bytes(pid).map(|b| b / 1_024)
     }
+}
+
+/// Samples the current process proportional set size (PSS) in KiB, falling back to RSS KiB.
+pub fn detect_self_pss_kib() -> Option<u64> {
+    detect_pid_pss_kib(std::process::id())
 }
 
 /// Samples available safe OS probes without `unsafe` or GPU crate dependencies.
@@ -965,8 +983,12 @@ Pages purgeable:                                 240.
             Some(31_240)
         );
         assert_eq!(parse_proc_smaps_rollup_pss_kib("Rss:\t50000 kB\n"), None);
+        assert_eq!(detect_pid_rss_bytes(0), None);
+        assert_eq!(detect_pid_pss_kib(0), None);
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
+            assert!(detect_pid_rss_bytes(std::process::id()).is_some_and(|b| b > 0));
+            assert!(detect_pid_pss_kib(std::process::id()).is_some_and(|k| k > 0));
             assert!(detect_self_rss_bytes().is_some_and(|b| b > 0));
             assert!(detect_self_pss_kib().is_some_and(|k| k > 0));
         }

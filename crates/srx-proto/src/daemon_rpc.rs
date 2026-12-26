@@ -153,6 +153,9 @@ pub const CMD_INLINE_EDIT_START: u16 = 0x00D5;
 pub const CMD_INLINE_EDIT_CHUNK: u16 = 0x00D6;
 pub const CMD_INLINE_EDIT_CANCEL: u16 = 0x00D7;
 
+/// Out-of-process media preview rasterization RPC (`0x00D8`, routed via `srx-webview --mode media`).
+pub const CMD_MEDIA_RENDER_PREVIEW: u16 = 0x00D8;
+
 /// Maximum inline edit context window size sent in `InlineEditStartReq` (`64 KiB`).
 pub const MAX_INLINE_EDIT_CONTEXT_BYTES: usize = 64 * 1024;
 /// Maximum inline edit prompt size sent in `InlineEditStartReq` (`4 KiB`).
@@ -4302,6 +4305,40 @@ pub struct InlineEditCancelResp {
     pub canceled: bool,
 }
 
+fn default_media_preview_dim() -> u32 {
+    512
+}
+
+/// Request payload for `CMD_MEDIA_RENDER_PREVIEW` (`0x00D8`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MediaRenderPreviewReq {
+    #[serde(default)]
+    pub worktree_id: String,
+    pub rel_path: String,
+    #[serde(default = "default_media_preview_dim")]
+    pub max_width: u32,
+    #[serde(default = "default_media_preview_dim")]
+    pub max_height: u32,
+    #[serde(default)]
+    pub page_index: usize,
+}
+
+/// Response payload for `CMD_MEDIA_RENDER_PREVIEW` (`0x00D8`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MediaRenderPreviewResp {
+    pub rel_path: String,
+    pub format: String,
+    pub width: u32,
+    pub height: u32,
+    pub png_bytes: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub png_base64: Option<String>,
+    pub blake3_hex: String,
+    pub os_handoff_required: bool,
+}
+
 #[cfg(test)]
 mod opencode_phase1_tests {
     use super::*;
@@ -5122,6 +5159,37 @@ mod collab_live_v1_tests {
         assert_eq!(
             serde_json::from_str::<PdfAnnotationUpsertResp>(&pdf_resp_json).ok(),
             Some(pdf_resp)
+        );
+    }
+
+    #[test]
+    fn media_render_preview_opcode_and_serde_roundtrip() {
+        assert_eq!(CMD_MEDIA_RENDER_PREVIEW, 0x00D8);
+        let req: MediaRenderPreviewReq = serde_json::from_str(r#"{"rel_path":"assets/logo.svg"}"#)
+            .unwrap_or_else(|e| panic!("deserialize req: {e}"));
+        assert_eq!(req.max_width, 512);
+        assert_eq!(req.max_height, 512);
+        assert_eq!(req.page_index, 0);
+        assert!(req.worktree_id.is_empty());
+        assert!(
+            serde_json::from_str::<MediaRenderPreviewReq>(r#"{"rel_path":"a.svg","unknown":1}"#)
+                .is_err()
+        );
+
+        let resp = MediaRenderPreviewResp {
+            rel_path: "assets/logo.svg".to_owned(),
+            format: "svg".to_owned(),
+            width: 32,
+            height: 32,
+            png_bytes: 128,
+            png_base64: Some("iVBORw0KGgo=".to_owned()),
+            blake3_hex: "00".repeat(32),
+            os_handoff_required: false,
+        };
+        let encoded = serde_json::to_string(&resp).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<MediaRenderPreviewResp>(&encoded).ok(),
+            Some(resp)
         );
     }
 }

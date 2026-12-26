@@ -29,16 +29,31 @@ use std::time::{Duration, Instant};
 pub(crate) const WEBVIEW_IDLE_REAP: Duration = Duration::from_secs(60);
 /// Idle duration after which `srxd` reaps the stateless `srx-webview --mode media` worker (`30 s`).
 pub(crate) const WEBVIEW_MEDIA_IDLE_REAP: Duration = Duration::from_secs(30);
+/// Resident-memory watchdog cap for `srx-webview --mode media` (`256 MiB`).
+pub(crate) const WEBVIEW_MEDIA_RSS_CAP_BYTES: u64 = 256 * 1024 * 1024;
+/// Resident-memory watchdog cap for `srx-webview --mode browser` (`512 MiB`).
+pub(crate) const WEBVIEW_BROWSER_RSS_CAP_BYTES: u64 = 512 * 1024 * 1024;
+/// Binary IPC frame tag for UTF-8 JSON metadata (`0x01`).
+#[cfg(unix)]
+const WEBVIEW_IPC_TAG_JSON: u8 = 0x01;
+/// Binary IPC frame tag for raw PNG/WebP media payloads (`0x02`).
+#[cfg(unix)]
+const WEBVIEW_IPC_TAG_BINARY_MEDIA: u8 = 0x02;
+/// Maximum tagged binary IPC payload size (`1 MiB`).
+#[cfg(unix)]
+const MAX_TAGGED_IPC_BYTES: usize = 1_048_576;
 /// Read/write timeout for stateless `srx-webview --mode media` IPC calls (`500 ms`).
 #[cfg(unix)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const WEBVIEW_MEDIA_IPC_TIMEOUT: Duration = Duration::from_millis(500);
 /// Rolling window for the `srx-webview` crash circuit breaker (`60 s`).
 pub(crate) const WEBVIEW_CRASH_WINDOW: Duration = Duration::from_secs(60);
+/// Tagged IPC reply pairing JSON metadata (`0x01`) with optional binary media bytes (`0x02`).
+pub(crate) type TaggedWebviewReply = (serde_json::Value, Option<Vec<u8>>);
+
 /// Maximum `srx-webview` crashes inside [`WEBVIEW_CRASH_WINDOW`] before opening the breaker.
 pub(crate) const WEBVIEW_MAX_CRASHES: usize = 3;
 
-/// Supervised lazy `srx-webview` child handle, configurable idle reaper, and `3`-crash breaker.
+/// Supervised lazy `srx-webview` child handle, configurable idle reaper, RSS cap, and `3`-crash breaker.
 pub(crate) struct WebviewSupervisor {
     child: Option<std::process::Child>,
     last_activity: Option<Instant>,
@@ -46,11 +61,12 @@ pub(crate) struct WebviewSupervisor {
     circuit_open_until: Option<Instant>,
     total_trips: u32,
     idle_reap: Duration,
+    rss_cap_bytes: u64,
 }
 
 impl Default for WebviewSupervisor {
     fn default() -> Self {
-        Self::with_idle_reap(WEBVIEW_IDLE_REAP)
+        Self::with_limits(WEBVIEW_IDLE_REAP, WEBVIEW_BROWSER_RSS_CAP_BYTES)
     }
 }
 
@@ -59,7 +75,12 @@ impl WebviewSupervisor {
         Self::default()
     }
 
+    #[cfg(test)]
     pub(crate) fn with_idle_reap(idle_reap: Duration) -> Self {
+        Self::with_limits(idle_reap, WEBVIEW_MEDIA_RSS_CAP_BYTES)
+    }
+
+    pub(crate) fn with_limits(idle_reap: Duration, rss_cap_bytes: u64) -> Self {
         Self {
             child: None,
             last_activity: None,
@@ -67,12 +88,30 @@ impl WebviewSupervisor {
             circuit_open_until: None,
             total_trips: 0,
             idle_reap,
+            rss_cap_bytes,
         }
     }
 
     #[cfg(test)]
     pub(crate) const fn idle_reap(&self) -> Duration {
         self.idle_reap
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn sample_child_rss_bytes(&self) -> Option<u64> {
+        self.child
+            .as_ref()
+            .and_then(|c| srx_sys::detect_pid_rss_bytes(c.id()))
+    }
+
+    /// Kills the worker and records a crash if sampled RSS exceeds `self.rss_cap_bytes`.
+    pub(crate) fn enforce_rss_cap(&mut self, now: Instant, sampled_rss_bytes: Option<u64>) -> bool {
+        if self.child.is_some() && sampled_rss_bytes.is_some_and(|rss| rss > self.rss_cap_bytes) {
+            self.kill_child();
+            let _ = self.record_crash(now);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn has_child_or_trip(&self) -> bool {
@@ -1400,6 +1439,8 @@ impl DaemonRuntime {
         let sock = self.media_webview_sock_path();
         if let Ok(mut sup) = self.media_webview_sup.lock() {
             let _ = sup.reap_if_idle(now);
+            let rss = sup.sample_child_rss_bytes();
+            let _ = sup.enforce_rss_cap(now, rss);
             if sup.is_circuit_open(now) {
                 return None;
             }
@@ -1551,6 +1592,135 @@ impl DaemonRuntime {
             ));
         }
         Err(DaemonError::Io(last_err))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn forward_media_webview_tagged(
+        &self,
+        payload: &serde_json::Value,
+    ) -> Result<Option<TaggedWebviewReply>, DaemonError> {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+
+        let req_bytes = serde_json::to_vec(payload).map_err(|e| {
+            DaemonError::BadRequest(format!("encode media webview tagged IPC failed: {e}"))
+        })?;
+        if req_bytes.len() > MAX_TAGGED_IPC_BYTES {
+            return Err(DaemonError::BadRequest(format!(
+                "media webview IPC request exceeds {MAX_TAGGED_IPC_BYTES} bytes"
+            )));
+        }
+        let req_len = u32::try_from(req_bytes.len())
+            .map_err(|_| DaemonError::BadRequest("media webview IPC length overflow".to_owned()))?;
+        let mut frame = Vec::with_capacity(5 + req_bytes.len());
+        frame.push(WEBVIEW_IPC_TAG_JSON);
+        frame.extend_from_slice(&req_len.to_be_bytes());
+        frame.extend_from_slice(&req_bytes);
+
+        let read_frame = |stream: &mut UnixStream, expected_tag: u8| -> Result<Vec<u8>, String> {
+            let mut hdr = [0u8; 5];
+            stream
+                .read_exact(&mut hdr)
+                .map_err(|e| format!("read srx-webview tagged header failed: {e}"))?;
+            if hdr[0] != expected_tag {
+                return Err(format!(
+                    "unexpected srx-webview frame tag 0x{:02x}, expected 0x{:02x}",
+                    hdr[0], expected_tag
+                ));
+            }
+            let len = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
+            if len == 0 || len > MAX_TAGGED_IPC_BYTES {
+                return Err(format!(
+                    "srx-webview tagged frame length {len} outside 1..={MAX_TAGGED_IPC_BYTES}"
+                ));
+            }
+            let mut buf = vec![0u8; len];
+            stream
+                .read_exact(&mut buf)
+                .map_err(|e| format!("read srx-webview tagged payload failed: {e}"))?;
+            Ok(buf)
+        };
+
+        let mut last_err = String::new();
+        for attempt in 0..2 {
+            let Some(sock) = self.ensure_media_webview_worker() else {
+                if attempt == 0 {
+                    return Ok(None);
+                }
+                return Err(DaemonError::Io(last_err));
+            };
+            let exchange = (|| -> Result<TaggedWebviewReply, String> {
+                let mut stream = UnixStream::connect(&sock)
+                    .map_err(|e| format!("connect srx-webview media socket failed: {e}"))?;
+                let _ = stream.set_read_timeout(Some(WEBVIEW_MEDIA_IPC_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(WEBVIEW_MEDIA_IPC_TIMEOUT));
+                stream
+                    .write_all(&frame)
+                    .map_err(|e| format!("write srx-webview tagged frame failed: {e}"))?;
+                stream
+                    .flush()
+                    .map_err(|e| format!("flush srx-webview tagged frame failed: {e}"))?;
+                let resp_bytes = read_frame(&mut stream, WEBVIEW_IPC_TAG_JSON)?;
+                let resp: serde_json::Value = serde_json::from_slice(&resp_bytes)
+                    .map_err(|e| format!("invalid srx-webview tagged JSON response: {e}"))?;
+                let ok = resp.get("ok").and_then(serde_json::Value::as_bool) == Some(true);
+                let expects_binary = ok
+                    && resp
+                        .get("payload")
+                        .and_then(|p| p.get("binary_media_following"))
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true);
+                let binary = if expects_binary {
+                    Some(read_frame(&mut stream, WEBVIEW_IPC_TAG_BINARY_MEDIA)?)
+                } else {
+                    None
+                };
+                Ok((resp, binary))
+            })();
+            let (resp, binary) = match exchange {
+                Ok(pair) => pair,
+                Err(err) => {
+                    last_err = err;
+                    let tripped = if let Ok(mut sup) = self.media_webview_sup.lock() {
+                        sup.kill_child();
+                        sup.record_crash(Instant::now())
+                    } else {
+                        true
+                    };
+                    let _ = fs::remove_file(&sock);
+                    if attempt == 0 && !tripped {
+                        continue;
+                    }
+                    return Err(DaemonError::Io(last_err));
+                }
+            };
+            if let Ok(mut sup) = self.media_webview_sup.lock() {
+                let rss = sup.sample_child_rss_bytes();
+                let _ = sup.enforce_rss_cap(Instant::now(), rss);
+            }
+            if resp.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+                let err_msg = resp
+                    .get("error")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("srx-webview media returned an error");
+                return Err(DaemonError::BadRequest(err_msg.to_owned()));
+            }
+            return Ok(Some((
+                resp.get("payload")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+                binary,
+            )));
+        }
+        Err(DaemonError::Io(last_err))
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn forward_media_webview_tagged(
+        &self,
+        _payload: &serde_json::Value,
+    ) -> Result<Option<TaggedWebviewReply>, DaemonError> {
+        Ok(None)
     }
 
     #[cfg(not(unix))]
@@ -4303,5 +4473,36 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn webview_supervisor_enforces_os_rss_cap_and_kills_over_budget_child() {
+        let mut sup =
+            WebviewSupervisor::with_limits(WEBVIEW_MEDIA_IDLE_REAP, WEBVIEW_MEDIA_RSS_CAP_BYTES);
+        let now = Instant::now();
+        let spawn_sleeper = || {
+            std::process::Command::new("sleep")
+                .arg("60")
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn sleep: {e}"))
+        };
+
+        // Below cap: child remains alive.
+        sup.set_child(spawn_sleeper(), now);
+        assert!(!sup.enforce_rss_cap(now, Some(WEBVIEW_MEDIA_RSS_CAP_BYTES)));
+        assert_eq!(
+            sup.health_snapshot(now).0,
+            srx_proto::WebviewHealthState::Ready
+        );
+
+        // Above cap 3 times: killed each time, circuit opens on 3rd trip.
+        for trip in 1..=3 {
+            if trip > 1 {
+                sup.set_child(spawn_sleeper(), now);
+            }
+            assert!(sup.enforce_rss_cap(now, Some(WEBVIEW_MEDIA_RSS_CAP_BYTES + 1)));
+            assert_eq!(sup.health_snapshot(now).1, None);
+        }
+        assert!(sup.is_circuit_open(now));
     }
 }

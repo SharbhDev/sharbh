@@ -11,11 +11,11 @@ use srx_policy::{LinearSecretMatcher, SecretMatcher};
 use srx_proto::{
     BgTaskRollupEntry, BgTaskRollupKind, BgTasksSummaryReq, BgTasksSummaryResp,
     MAX_BG_TASK_ROLLUP_ENTRIES, MAX_INLINE_MEDIA_BYTES, MAX_SHELL_RPC_INLINE_BYTES,
-    MediaStatRangeReq, MediaStatRangeResp, OrchTaskStatus, WebviewHealthResp, WebviewHealthState,
-    WebviewRestartReq, WebviewRestartResp, WorkspaceFileEntry, WorkspaceFileListReq,
-    WorkspaceFileListResp, WorkspaceFileReadReq, WorkspaceFileReadResp, WorktreeDiffFileReq,
-    WorktreeDiffFileResp, WorktreeDiffFileSummary, WorktreeDiffHunk, WorktreeDiffReq,
-    WorktreeDiffSummaryReq, WorktreeDiffSummaryResp,
+    MediaRenderPreviewReq, MediaRenderPreviewResp, MediaStatRangeReq, MediaStatRangeResp,
+    OrchTaskStatus, WebviewHealthResp, WebviewHealthState, WebviewRestartReq, WebviewRestartResp,
+    WorkspaceFileEntry, WorkspaceFileListReq, WorkspaceFileListResp, WorkspaceFileReadReq,
+    WorkspaceFileReadResp, WorktreeDiffFileReq, WorktreeDiffFileResp, WorktreeDiffFileSummary,
+    WorktreeDiffHunk, WorktreeDiffReq, WorktreeDiffSummaryReq, WorktreeDiffSummaryResp,
 };
 use srx_sys::{ConfinedDir, NativeFs};
 
@@ -502,6 +502,164 @@ impl DaemonRuntime {
         })
     }
 
+    /// Rasterizes a confined SVG, raster image, or PDF metadata preview via `srx-webview --mode media` (`CMD_MEDIA_RENDER_PREVIEW`, `0x00D8`).
+    pub fn handle_media_render_preview(
+        &self,
+        req: &MediaRenderPreviewReq,
+    ) -> Result<MediaRenderPreviewResp, DaemonError> {
+        const MAX_PREVIEW_DIM: u32 = 2048;
+        const MAX_SVG_BYTES: u64 = 1024 * 1024;
+        const MAX_INLINE_B64_PNG_BYTES: usize = 32 * 1024;
+
+        if req.max_width == 0
+            || req.max_height == 0
+            || req.max_width > MAX_PREVIEW_DIM
+            || req.max_height > MAX_PREVIEW_DIM
+        {
+            return Err(DaemonError::BadRequest(format!(
+                "preview dimensions {}x{} must be in 1..={MAX_PREVIEW_DIM}",
+                req.max_width, req.max_height
+            )));
+        }
+        let root = self.resolve_shell_worktree_root(&req.worktree_id)?;
+        let rel_path = validate_safe_rel_path(&req.rel_path, false)?;
+        if rel_path.to_ascii_lowercase().ends_with(".svgz") {
+            return Err(DaemonError::BadRequest(
+                "compressed SVGZ previews are not supported".to_owned(),
+            ));
+        }
+        let confined = ConfinedDir::open(&root)
+            .map_err(|e| DaemonError::BadRequest(format!("cannot open worktree root: {e}")))?;
+        let mut file = NativeFs
+            .open_read_nofollow_under(&confined, &rel_path)
+            .map_err(|e| DaemonError::BadRequest(format!("cannot open media '{rel_path}': {e}")))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| DaemonError::BadRequest(format!("cannot stat media: {e}")))?;
+        if !meta.is_file() {
+            return Err(DaemonError::BadRequest(
+                "target path is not a regular file".to_owned(),
+            ));
+        }
+        let size_bytes = meta.len();
+        let mut magic = [0u8; 16];
+        let n = file.read(&mut magic).unwrap_or(0);
+        let (mime_type, _is_safe_raster) = classify_media_mime(&rel_path, &magic[..n]);
+        let max_bytes = match mime_type {
+            "image/svg+xml" => MAX_SVG_BYTES,
+            "image/png" | "image/jpeg" | "image/webp" | "application/pdf" => MAX_INLINE_MEDIA_BYTES,
+            other => {
+                return Err(DaemonError::BadRequest(format!(
+                    "media preview rendering unsupported for MIME '{other}'"
+                )));
+            }
+        };
+        if size_bytes == 0 || size_bytes > max_bytes {
+            return Err(DaemonError::BadRequest(format!(
+                "media file size {size_bytes} outside 1..={max_bytes}"
+            )));
+        }
+        file.seek(SeekFrom::Start(0))
+            .map_err(|e| DaemonError::Io(format!("rewind media file failed: {e}")))?;
+        let mut bytes = Vec::new();
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|e| DaemonError::Io(format!("read media file failed: {e}")))?;
+        if (bytes.len() as u64) > max_bytes {
+            return Err(DaemonError::BadRequest(
+                "media file grew past allowed cap during read".to_owned(),
+            ));
+        }
+
+        let ipc = match mime_type {
+            "image/svg+xml" => serde_json::json!({
+                "op": "RenderSvgPreview",
+                "svg_bytes": bytes,
+                "max_width": req.max_width,
+                "max_height": req.max_height,
+            }),
+            "image/png" | "image/jpeg" | "image/webp" => serde_json::json!({
+                "op": "DecodeRasterPreview",
+                "image_bytes": bytes,
+            }),
+            "application/pdf" => serde_json::json!({
+                "op": "RenderPdfPreview",
+                "pdf_bytes": bytes,
+                "page_index": req.page_index,
+                "width": req.max_width,
+                "height": req.max_height,
+            }),
+            _ => unreachable!(),
+        };
+
+        let Some((payload, binary_opt)) = self.forward_media_webview_tagged(&ipc)? else {
+            return Err(DaemonError::Io(
+                "srx-webview media worker is unavailable".to_owned(),
+            ));
+        };
+
+        if mime_type == "application/pdf" {
+            let width = payload
+                .get("width")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(req.max_width);
+            let height = payload
+                .get("height")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(req.max_height);
+            return Ok(MediaRenderPreviewResp {
+                rel_path,
+                format: "pdf".to_owned(),
+                width,
+                height,
+                png_bytes: 0,
+                png_base64: None,
+                blake3_hex: blake3::hash(&bytes).to_hex().to_string(),
+                os_handoff_required: true,
+            });
+        }
+
+        let Some(png_bytes) = binary_opt else {
+            return Err(DaemonError::Io(
+                "srx-webview media worker omitted 0x02 binary PNG frame".to_owned(),
+            ));
+        };
+        let format = payload
+            .get("format")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("png")
+            .to_owned();
+        let width = payload
+            .get("width")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        let height = payload
+            .get("height")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        let png_len = u32::try_from(png_bytes.len())
+            .map_err(|_| DaemonError::Io("PNG payload length overflow".to_owned()))?;
+        let png_base64 = if png_bytes.len() <= MAX_INLINE_B64_PNG_BYTES {
+            Some(encode_base64_std(&png_bytes))
+        } else {
+            None
+        };
+        Ok(MediaRenderPreviewResp {
+            rel_path,
+            format,
+            width,
+            height,
+            png_bytes: png_len,
+            png_base64,
+            blake3_hex: blake3::hash(&png_bytes).to_hex().to_string(),
+            os_handoff_required: false,
+        })
+    }
+
     /// Unified read-only background-task rollup (`CMD_BG_TASKS_SUMMARY`, `0x00CB`).
     pub fn handle_bg_tasks_summary(
         &self,
@@ -651,7 +809,7 @@ impl DaemonRuntime {
             pid,
             last_heartbeat_ms: 0,
             crash_trips: u8::try_from(crash_trips).unwrap_or(u8::MAX),
-            pss_kib: 0,
+            pss_kib: pid.and_then(srx_sys::detect_pid_pss_kib).unwrap_or(0),
             available_in_build: has_live_worker,
         })
     }
@@ -718,6 +876,37 @@ impl DaemonRuntime {
             state,
         })
     }
+}
+
+fn encode_base64_std(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let (chunks, rem) = input.as_chunks::<3>();
+    for chunk in chunks {
+        let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        out.push(TABLE[(n & 0x3F) as usize] as char);
+    }
+    match rem.len() {
+        1 => {
+            let n = u32::from(rem[0]) << 16;
+            out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        2 => {
+            let n = (u32::from(rem[0]) << 16) | (u32::from(rem[1]) << 8);
+            out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
+    out
 }
 
 #[cfg(test)]
@@ -919,5 +1108,135 @@ mod tests {
 
         drop(rt);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cmd_media_render_preview_live_tagged_0x01_0x02_svg_and_png_roundtrip()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::FileTypeExt;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let exe = std::env::current_exe()?;
+        let webview_bin = exe
+            .ancestors()
+            .map(|dir| dir.join("srx-webview"))
+            .find(|p| p.is_file())
+            .ok_or("missing srx-webview binary near test exe; run `cargo build -p srx-webview --bin srx-webview`")?;
+
+        let short = &uuid::Uuid::now_v7().simple().to_string()[..12];
+        let base = PathBuf::from(format!("/tmp/srxd-mrp-{short}"));
+        let state_dir = base.join("s");
+        let ws_dir = base.join("w");
+        std::fs::create_dir_all(&state_dir)?;
+        std::fs::create_dir_all(&ws_dir)?;
+        std::fs::write(
+            ws_dir.join("ok.svg"),
+            br##"<svg width="16" height="16"><rect width="16" height="16" fill="#00aa55"/></svg>"##,
+        )?;
+        std::fs::write(
+            ws_dir.join("evil.svg"),
+            b"<svg width=\"8\" height=\"8\"><script>alert(1)</script></svg>",
+        )?;
+        let sock = state_dir.join("srx-webview-media.sock");
+
+        let mut child = Command::new(webview_bin)
+            .args([
+                "serve",
+                "--sock",
+                &sock.to_string_lossy(),
+                "--mode",
+                "media",
+                "--egress",
+                "airgap",
+                "--requests",
+                "0",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+
+        let mut ready = false;
+        for _ in 0..40 {
+            if std::fs::symlink_metadata(&sock).is_ok_and(|m| m.file_type().is_socket()) {
+                ready = true;
+                break;
+            }
+            if let Some(status) = child.try_wait()? {
+                let _ = std::fs::remove_dir_all(&base);
+                return Err(format!("srx-webview media exited early ({status})").into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !ready {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&base);
+            return Err("timed out waiting for srx-webview-media.sock".into());
+        }
+
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(state_dir, ws_dir))?;
+        if let Ok(mut sup) = rt.media_webview_sup.lock() {
+            sup.set_child(child, Instant::now());
+        }
+
+        // Valid SVG renders via 0x01/0x02 binary PNG framing.
+        let ok = rt.handle_media_render_preview(&MediaRenderPreviewReq {
+            worktree_id: String::new(),
+            rel_path: "ok.svg".to_owned(),
+            max_width: 16,
+            max_height: 16,
+            page_index: 0,
+        })?;
+        assert_eq!(ok.format, "svg");
+        assert_eq!(ok.width, 16);
+        assert_eq!(ok.height, 16);
+        assert!(ok.png_bytes > 0);
+        assert!(ok.png_base64.is_some());
+        assert_eq!(ok.blake3_hex.len(), 64);
+        assert!(!ok.os_handoff_required);
+
+        // Malicious SVG fails closed.
+        assert!(
+            rt.handle_media_render_preview(&MediaRenderPreviewReq {
+                worktree_id: String::new(),
+                rel_path: "evil.svg".to_owned(),
+                max_width: 16,
+                max_height: 16,
+                page_index: 0,
+            })
+            .is_err()
+        );
+
+        // Traversal fails closed before worker IPC.
+        assert!(
+            rt.handle_media_render_preview(&MediaRenderPreviewReq {
+                worktree_id: String::new(),
+                rel_path: "../evil.svg".to_owned(),
+                max_width: 16,
+                max_height: 16,
+                page_index: 0,
+            })
+            .is_err()
+        );
+
+        // Health reports live child PSS > 0 when a child is attached.
+        let sleeper = Command::new("sleep").arg("60").spawn()?;
+        if let Ok(mut sup) = rt.webview_sup.lock() {
+            sup.set_child(sleeper, Instant::now());
+        }
+        let health = rt.handle_webview_health()?;
+        assert!(health.available_in_build);
+        assert!(health.pss_kib > 0, "expected live child pss_kib > 0");
+        if let Ok(mut sup) = rt.webview_sup.lock() {
+            sup.kill_child();
+        }
+        if let Ok(mut sup) = rt.media_webview_sup.lock() {
+            sup.kill_child();
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
     }
 }

@@ -963,3 +963,80 @@ fn media_role_allows_svg_preview_and_still_blocks_browser_ops() {
         denied.error
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn uds_tagged_0x01_0x02_binary_png_roundtrip_and_ndjson_compat() {
+    use srx_webview::{WebviewIpcClient, WebviewIpcRequest, WebviewIpcServer, WebviewRole};
+
+    let sock_path = std::env::temp_dir().join(format!("srx-wv-tag-{}.sock", Uuid::now_v7()));
+    let server = WebviewIpcServer::bind(&sock_path).unwrap_or_else(|e| panic!("bind: {e}"));
+    let handle = std::thread::spawn(move || {
+        let engine = IsolatedWebviewEngine::default();
+        for _ in 0..4 {
+            if let Err(e) = server.serve_one_for_role(&engine, WebviewRole::Media) {
+                panic!("serve_one_for_role: {e}");
+            }
+        }
+    });
+
+    // 1. Tagged SVG render returns 0x01 metadata + 0x02 PNG bytes.
+    let svg =
+        br##"<svg width="16" height="16"><rect width="16" height="16" fill="#0088ff"/></svg>"##;
+    let (resp, media) = WebviewIpcClient::send_tagged(
+        &sock_path,
+        &WebviewIpcRequest::RenderSvgPreview {
+            svg_bytes: svg.to_vec(),
+            max_width: 16,
+            max_height: 16,
+        },
+    )
+    .unwrap_or_else(|e| panic!("send_tagged svg: {e}"));
+    assert!(resp.ok, "svg tagged resp err: {:?}", resp.error);
+    let payload = resp.payload.unwrap_or_default();
+    assert_eq!(payload["format"], "svg");
+    assert_eq!(payload["width"], 16);
+    assert_eq!(payload["height"], 16);
+    assert_eq!(payload["binary_media_following"], true);
+    let png = media.unwrap_or_else(|| panic!("expected 0x02 PNG frame"));
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(payload["png_bytes"], png.len());
+
+    // 2. Tagged Ping returns 0x01 only.
+    let (ping, ping_media) = WebviewIpcClient::send_tagged(&sock_path, &WebviewIpcRequest::Ping)
+        .unwrap_or_else(|e| panic!("send_tagged ping: {e}"));
+    assert!(ping.ok);
+    assert!(ping_media.is_none());
+    let pp = ping.payload.unwrap_or_default();
+    assert_eq!(pp["role"], "media");
+
+    // 3. Tagged browser op denied in Media role as 0x01 error.
+    let profile = BrowserProfileId::parse("tag-denied").unwrap_or_else(|e| panic!("profile: {e}"));
+    let (denied, denied_media) = WebviewIpcClient::send_tagged(
+        &sock_path,
+        &WebviewIpcRequest::OpenProfile {
+            policy: WebviewPolicy {
+                profile,
+                user_agent_override: None,
+                allow_downloads: false,
+                preview_proxy_only: true,
+            },
+        },
+    )
+    .unwrap_or_else(|e| panic!("send_tagged denied: {e}"));
+    assert!(!denied.ok);
+    assert!(denied_media.is_none());
+    assert!(
+        denied
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("denied in srx-webview 'media' role"))
+    );
+
+    // 4. Legacy NDJSON request still works on the same server.
+    let legacy = WebviewIpcClient::send(&sock_path, &WebviewIpcRequest::Ping)
+        .unwrap_or_else(|e| panic!("legacy send: {e}"));
+    assert!(legacy.ok);
+
+    handle.join().unwrap_or_else(|_| panic!("server panicked"));
+}
