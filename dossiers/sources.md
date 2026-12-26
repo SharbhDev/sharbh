@@ -266,6 +266,10 @@ Map alternate, renamed, sub-repo, and grouped entries to canonical Sharbh dossie
 | `plunder-app/kube-vip` | [kube-vip](./kube-vip/README.md) | Transferred to `kube-vip/kube-vip` (verified 2026-12-26) |
 | `kinvolk/inspektor-gadget` | [inspektor-gadget](./inspektor-gadget/README.md) | Transferred to `inspektor-gadget/inspektor-gadget` (verified 2026-12-26) |
 | `kubecost/opencost` | [opencost](./opencost/README.md) | Transferred to `opencost/opencost` (verified 2026-12-26) |
+| `intel/multus-cni` | [multus](./multus/README.md) | Transferred to `k8snetworkplumbingwg/multus-cni` (verified 2026-12-26) |
+| `digitalocean/netbox` | [netbox](./netbox/README.md) | Transferred to `netbox-community/netbox` (verified 2026-12-26) |
+| `jptosso/coraza-waf` | [coraza](./coraza/README.md) | Transferred to `corazawaf/coraza` (verified 2026-12-26) |
+| `vmware-tanzu/pinniped` | [pinniped](./pinniped/README.md) | Transferred to `vmware/pinniped` (verified 2026-12-26) |
 
 ---
 

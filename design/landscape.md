@@ -1076,6 +1076,14 @@
 | **OpenCost** (`opencost`) | Open-source, **Apache-2.0** | Go/TS K8s FinOps | `spec/`, `protos/`, `ui/`, `PROMETHEUS.md` (`v1.122.0`, `6,869` stars). | **Interop** | Read-only billing creds; auth-gate `ui/` (see [opencost](../dossiers/opencost/README.md)). |
 | **Concourse** (`concourse`) | Open-source, **Apache-2.0** | Go container CI/CD | `atc/`, `fly/`, `tsa/`, `skymarshal/`, `tracing/` (`v8.3.4`, `7,950` stars). | **Interop** | Vault `vars/` secrets; scope team RBAC (see [concourse](../dossiers/concourse/README.md)). |
 | **Spinnaker** (`spinnaker`) | Open-source, **Apache-2.0** | Java/TS/Go CD suite | `clouddriver/`, `orca/`, `kayenta/`, `fiat/`, `spin/` (`spinnaker-release-2026.2.7`, `9,825` stars). | **Interop** | Enforce `fiat/` RBAC; isolate cloud IAM (see [spinnaker](../dossiers/spinnaker/README.md)). |
+| **Parca** (`parca`) | Open-source, **Apache-2.0** | Go/TS profiler | `proto/`, `ui/`, `parca.yaml`, `otel-buf.gen.yaml` (`v0.30.1`, `5,038` stars). | **Interop** | Auth-gate `ui/`; replaces `AGPL-3.0` `pyroscope` (see [parca](../dossiers/parca/README.md)). |
+| **Kepler** (`kepler`) | Open-source, **Apache-2.0** | Go power exporter | `DCO`, `LICENSES/`, `SECURITY.md`, GPU/VM watts (`v0.14.3`, `1,631` stars). | **Interop** | Read-only Prometheus; scope host `sysfs` (see [kepler](../dossiers/kepler/README.md)). |
+| **Tinkerbell** (`tinkerbell`) | Open-source, **Apache-2.0** | Go bare-metal | `smee/`, `tink/`, `rufio/`, `tootles/`, `secondstar/` (`v0.26.0`, `352` stars). | **Interop** | Vault BMC creds; gate disk wipes (see [tinkerbell](../dossiers/tinkerbell/README.md)). |
+| **Multus CNI** (`multus`) | Open-source, **Apache-2.0** | Go CNI meta-plugin | Multi-homed pods, `NOTICE`, `6` issues (`v4.3.2`, `2,987` stars). | **Interop** | Admin-only CRDs; audit policy bypasses (see [multus](../dossiers/multus/README.md)). |
+| **NetBox** (`netbox`) | Open-source, **Apache-2.0** | Python IPAM/DCIM | `THREAT_MODEL.md`, `SECURITY.md`, `AI_POLICY.md` (`v4.7.8`, `22,215` stars). | **Interop** | Read-only API default; vault tokens (see [netbox](../dossiers/netbox/README.md)). |
+| **Coraza** (`coraza`) | Open-source, **Apache-2.0** | Go OWASP WAF | `THREAT_MODEL.md`, `RATIONALE.md`, `.oss-scanner/` (`v3.9.0`, `4,146` stars). | **Interop** | Audit CRS exclusions; cap body limits (see [coraza](../dossiers/coraza/README.md)). |
+| **CrowdSec** (`crowdsec`) | Open-source, **MIT** | Go IDS/IPS + WAF | `cscli`, LAPI, bouncers, `SECURITY.md` (`v1.8.3`, `16,343` stars). | **Interop** | Seed allowlists; opt-in Central API (see [crowdsec](../dossiers/crowdsec/README.md)). |
+| **Pinniped** (`pinniped`) | Open-source, **Apache-2.0** | Go K8s OIDC auth | Supervisor/Concierge, `SCOPE.md`, `SECURITY.md` (`v0.48.0`, `743` stars). | **Interop** | Vault IdP secrets; drop static certs (see [pinniped](../dossiers/pinniped/README.md)). |
 
 ---
 

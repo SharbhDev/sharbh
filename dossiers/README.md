@@ -1106,3 +1106,11 @@
 | OpenCost | [opencost](./opencost/README.md) | Open-source, **Apache-2.0** *(formerly `kubecost/opencost`)* | **Interop** |
 | Concourse | [concourse](./concourse/README.md) | Open-source, **Apache-2.0** *(container-based CI/CD pipelines)* | **Interop** |
 | Spinnaker | [spinnaker](./spinnaker/README.md) | Open-source, **Apache-2.0** *(multi-cloud continuous delivery)* | **Interop** |
+| Parca | [parca](./parca/README.md) | Open-source, **Apache-2.0** *(continuous CPU/memory profiling)* | **Interop** |
+| Kepler | [kepler](./kepler/README.md) | Open-source, **Apache-2.0** *(CNCF power/energy telemetry)* | **Interop** |
+| Tinkerbell | [tinkerbell](./tinkerbell/README.md) | Open-source, **Apache-2.0** *(bare-metal provisioning engine)* | **Interop** |
+| Multus CNI | [multus](./multus/README.md) | Open-source, **Apache-2.0** *(formerly `intel/multus-cni`)* | **Interop** |
+| NetBox | [netbox](./netbox/README.md) | Open-source, **Apache-2.0** *(formerly `digitalocean/netbox`)* | **Interop** |
+| Coraza | [coraza](./coraza/README.md) | Open-source, **Apache-2.0** *(formerly `jptosso/coraza-waf`)* | **Interop** |
+| CrowdSec | [crowdsec](./crowdsec/README.md) | Open-source, **MIT** *(collaborative IDS/IPS and WAF)* | **Interop** |
+| Pinniped | [pinniped](./pinniped/README.md) | Open-source, **Apache-2.0** *(formerly `vmware-tanzu/pinniped`)* | **Interop** |
