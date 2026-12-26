@@ -1140,12 +1140,25 @@ fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         lines.push(Line::from("Read-only viewport pager active (> 4 MiB)."));
     }
 
+    let editor_style = if app.output_cap == OutputCapability::TrueColor {
+        ed.active_sublime_color_rgb().map(|(fg, bg)| {
+            Style::default()
+                .fg(Color::Rgb(fg[0], fg[1], fg[2]))
+                .bg(Color::Rgb(bg[0], bg[1], bg[2]))
+        })
+    } else {
+        None
+    };
+
     if ed.split_enabled && crate::editor::TuiEditorState::can_split_two_panes(area.width) {
         let panes = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
             .split(area);
-        let primary = Paragraph::new(lines).block(pane_block(TuiPane::Editor, app));
+        let mut primary = Paragraph::new(lines).block(pane_block(TuiPane::Editor, app));
+        if let Some(style) = editor_style {
+            primary = primary.style(style);
+        }
         frame.render_widget(primary, panes[0]);
         let secondary_label = ed.secondary_path.as_deref().unwrap_or("(empty split)");
         let secondary = Paragraph::new(Line::from(app.scrub_text(secondary_label))).block(
@@ -1160,7 +1173,10 @@ fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         );
         frame.render_widget(secondary, panes[1]);
     } else {
-        let widget = Paragraph::new(lines).block(pane_block(TuiPane::Editor, app));
+        let mut widget = Paragraph::new(lines).block(pane_block(TuiPane::Editor, app));
+        if let Some(style) = editor_style {
+            widget = widget.style(style);
+        }
         frame.render_widget(widget, area);
     }
 }

@@ -680,6 +680,9 @@ pub fn render_code_pane(
                     let rel_path = doc.rel_path.clone();
                     let cursor_line = doc.cursor_line;
                     let row_kiosk = this.shell.is_kiosk_tv();
+                    let code_colors = this.active_sublime_code_colors();
+                    let code_fg = code_colors.map_or(chrome.fg_primary, |(fg, _)| fg);
+                    let code_bg = code_colors.map_or(chrome.bg_canvas, |(_, bg)| bg);
                     let rel_nums = this.zed_delta.settings.relative_line_numbers;
                     let show_git_gutter = this.zed_delta.settings.git_gutter;
                     let show_blame = this.zed_delta.show_agent_blame;
@@ -755,7 +758,7 @@ pub fn render_code_pane(
                             Some(GutterMarkKind::Added) => chrome.status_pass,
                             Some(GutterMarkKind::Modified) => chrome.status_warn,
                             Some(GutterMarkKind::Deleted) => chrome.status_fail,
-                            None => chrome.bg_canvas,
+                            None => code_bg,
                         };
                         let has_open_comment = deco.open_comment_lines.contains_key(&line_no);
                         let bp_state = deco.breakpoints.get(&line_no).copied();
@@ -828,7 +831,7 @@ pub fn render_code_pane(
                                 .bg(rgba8(if is_cursor {
                                     chrome.bg_selection
                                 } else {
-                                    chrome.bg_canvas
+                                    code_bg
                                 }))
                                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                 .cursor_pointer()
@@ -898,7 +901,7 @@ pub fn render_code_pane(
                                         .items_center()
                                         .flex_1()
                                         .gap_2()
-                                        .text_color(rgba8(chrome.fg_primary))
+                                        .text_color(rgba8(code_fg))
                                         .child(StyledText::new(text).with_highlights(highlights))
                                         .when_some(ghost_here, |el, ghost| {
                                             el.child(
@@ -936,6 +939,7 @@ pub fn render_code_pane(
             .h_full()
             .track_scroll(&view.code_scroll);
 
+            let code_bg_override = view.active_sublime_code_colors().map(|(_, bg)| bg);
             let lines_el = div()
                 .id("code-scroll-container")
                 .flex()
@@ -943,6 +947,7 @@ pub fn render_code_pane(
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
+                .when_some(code_bg_override, |el, bg| el.bg(rgba8(bg)))
                 .py_2()
                 .font_family(mono)
                 .text_size(px(TERM_FONT_PX))

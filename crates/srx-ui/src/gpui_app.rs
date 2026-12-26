@@ -5383,6 +5383,55 @@ impl SharbhDesktopView {
         Ok(report)
     }
 
+    /// Loads a persisted `sublime.toml` bundle with re-validated safety and WCAG AA guards.
+    pub fn load_sublime_bundle_toml(&mut self, raw_toml: &str) -> Result<usize, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let bundle = srx_kit::parse_imported_sublime_bundle_toml(raw_toml)
+            .map_err(|e| SurfaceError::Platform(format!("sublime bundle load failed: {e}")))?;
+        self.imported_sublime_rules = bundle.keybindings;
+        for snippet in bundle.snippets {
+            self.imported_sublime_snippets
+                .retain(|s| s.tab_trigger != snippet.tab_trigger);
+            if self.imported_sublime_snippets.len() >= 128 {
+                self.imported_sublime_snippets.remove(0);
+            }
+            self.imported_sublime_snippets.push(snippet);
+        }
+        self.imported_sublime_color_scheme = bundle.color_schemes.into_iter().last();
+        let total = self.imported_sublime_rules.len()
+            + self.imported_sublime_snippets.len()
+            + usize::from(self.imported_sublime_color_scheme.is_some());
+        self.status_message = format!("Loaded Sublime bundle ({total} entries).");
+        Ok(total)
+    }
+
+    /// Returns WCAG AA-verified `(foreground, background)` overrides for the code canvas.
+    #[must_use]
+    pub fn active_sublime_code_colors(
+        &self,
+    ) -> Option<(srx_icons::theme::Rgba8, srx_icons::theme::Rgba8)> {
+        let (fg, bg) = self
+            .imported_sublime_color_scheme
+            .as_ref()
+            .and_then(srx_kit::SublimeColorScheme::verified_canvas_rgb)?;
+        Some((
+            srx_icons::theme::Rgba8 {
+                r: fg[0],
+                g: fg[1],
+                b: fg[2],
+                a: 255,
+            },
+            srx_icons::theme::Rgba8 {
+                r: bg[0],
+                g: bg[1],
+                b: bg[2],
+                a: 255,
+            },
+        ))
+    }
+
     /// Selects the active non-modal keymap preset (`Cua` or `Sublime`).
     pub fn set_keymap_preset(&mut self, preset: srx_kit::KeymapPreset) {
         self.keymap_preset = preset;

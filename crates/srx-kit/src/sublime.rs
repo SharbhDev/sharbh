@@ -407,6 +407,202 @@ pub struct SublimeColorScheme {
     pub wcag_aa_globals_ok: Option<bool>,
 }
 
+impl SublimeColorScheme {
+    /// Returns `(foreground_rgb, background_rgb)` only when WCAG AA globals pass (`>= 4.5`).
+    #[must_use]
+    pub fn verified_canvas_rgb(&self) -> Option<([u8; 3], [u8; 3])> {
+        if self.wcag_aa_globals_ok != Some(true) {
+            return None;
+        }
+        let fg = self
+            .globals
+            .get("foreground")
+            .and_then(|s| parse_rgb_triplet(s))?;
+        let bg = self
+            .globals
+            .get("background")
+            .and_then(|s| parse_rgb_triplet(s))?;
+        Some(([fg.r, fg.g, fg.b], [bg.r, bg.g, bg.b]))
+    }
+}
+
+/// Parsed `<config_dir>/sublime.toml` bundle with re-validated safety and WCAG guards.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportedSublimeBundle {
+    pub keybindings: Vec<KeybindingRule>,
+    pub settings: BTreeMap<String, Value>,
+    pub snippets: Vec<SublimeSnippet>,
+    pub color_schemes: Vec<SublimeColorScheme>,
+}
+
+fn toml_scalar_to_json(val: &toml_edit::Value) -> Option<Value> {
+    if let Some(b) = val.as_bool() {
+        Some(Value::Bool(b))
+    } else if let Some(i) = val.as_integer() {
+        Some(Value::from(i))
+    } else if let Some(f) = val.as_float() {
+        serde_json::Number::from_f64(f).map(Value::Number)
+    } else {
+        val.as_str().map(|s| Value::String(s.to_owned()))
+    }
+}
+
+/// Parses `<config_dir>/sublime.toml` and re-applies `SafetyCapsuleLock` and WCAG AA guards.
+pub fn parse_imported_sublime_bundle_toml(
+    raw: &str,
+) -> Result<ImportedSublimeBundle, SublimeImportError> {
+    if raw.len() > MAX_SUBLIME_IMPORT_BYTES {
+        return Err(SublimeImportError::TooLarge {
+            limit: MAX_SUBLIME_IMPORT_BYTES,
+        });
+    }
+    let doc = raw
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| SublimeImportError::Parse(e.to_string()))?;
+
+    let mut bundle = ImportedSublimeBundle::default();
+
+    if let Some(settings_tbl) = doc.get("settings").and_then(toml_edit::Item::as_table) {
+        for (k, item) in settings_tbl.iter().take(MAX_SUBLIME_ENTRIES) {
+            let key = sanitize_metadata_line(k, 128);
+            if key.is_empty() {
+                continue;
+            }
+            let Some(val) = item.as_value() else {
+                continue;
+            };
+            let json_val = if let Some(arr) = val.as_array() {
+                let elems: Vec<Value> = arr
+                    .iter()
+                    .take(MAX_SUBLIME_ENTRIES)
+                    .filter_map(toml_scalar_to_json)
+                    .collect();
+                Value::Array(elems)
+            } else if let Some(scalar) = toml_scalar_to_json(val) {
+                scalar
+            } else {
+                continue;
+            };
+            bundle.settings.insert(key, json_val);
+        }
+    }
+
+    if let Some(kb_list) = doc
+        .get("keybindings")
+        .and_then(toml_edit::Item::as_array_of_tables)
+    {
+        for tbl in kb_list.iter().take(MAX_SUBLIME_ENTRIES) {
+            let Some(raw_chord) = tbl.get("chord").and_then(toml_edit::Item::as_str) else {
+                continue;
+            };
+            let Some(raw_cmd) = tbl.get("command").and_then(toml_edit::Item::as_str) else {
+                continue;
+            };
+            let chord = sanitize_metadata_line(&normalize_sublime_chord(raw_chord), 128);
+            let command_id = sanitize_metadata_line(raw_cmd, 128);
+            if chord.is_empty() || command_id.is_empty() {
+                continue;
+            }
+            if SafetyCapsuleLock::is_reserved_safety_chord(raw_chord)
+                || SafetyCapsuleLock::is_reserved_safety_chord(&chord)
+            {
+                continue;
+            }
+            bundle.keybindings.push(KeybindingRule {
+                chord,
+                mode: None,
+                when: None,
+                command_id,
+            });
+        }
+    }
+
+    if let Some(snip_list) = doc
+        .get("snippets")
+        .and_then(toml_edit::Item::as_array_of_tables)
+    {
+        for tbl in snip_list.iter().take(MAX_SUBLIME_ENTRIES) {
+            let Some(raw_trigger) = tbl.get("tab_trigger").and_then(toml_edit::Item::as_str) else {
+                continue;
+            };
+            let Some(raw_content) = tbl.get("content").and_then(toml_edit::Item::as_str) else {
+                continue;
+            };
+            let tab_trigger = sanitize_metadata_line(raw_trigger, 64);
+            if tab_trigger.is_empty()
+                || raw_content.is_empty()
+                || raw_content.len() > MAX_SUBLIME_SNIPPET_CONTENT_BYTES
+                || contains_forbidden_body_char(raw_content)
+            {
+                continue;
+            }
+            let scope = tbl
+                .get("scope")
+                .and_then(toml_edit::Item::as_str)
+                .map(|s| sanitize_metadata_line(s, 128))
+                .filter(|s| !s.is_empty());
+            let description = tbl
+                .get("description")
+                .and_then(toml_edit::Item::as_str)
+                .map(|s| sanitize_metadata_line(s, 256))
+                .filter(|s| !s.is_empty());
+            bundle.snippets.push(SublimeSnippet {
+                content: raw_content.to_owned(),
+                tab_trigger,
+                scope,
+                description,
+            });
+        }
+    }
+
+    if let Some(scheme_list) = doc
+        .get("color_schemes")
+        .and_then(toml_edit::Item::as_array_of_tables)
+    {
+        for tbl in scheme_list.iter().take(MAX_SUBLIME_ENTRIES) {
+            let Some(raw_name) = tbl.get("name").and_then(toml_edit::Item::as_str) else {
+                continue;
+            };
+            let name = sanitize_metadata_line(raw_name, 128);
+            if name.is_empty() {
+                continue;
+            }
+            let mut globals = BTreeMap::new();
+            if let Some(globals_tbl) = tbl.get("globals").and_then(toml_edit::Item::as_table) {
+                for (k, item) in globals_tbl.iter().take(MAX_SUBLIME_ENTRIES) {
+                    let key = sanitize_metadata_line(k, 64);
+                    if key.is_empty() {
+                        continue;
+                    }
+                    if let Some(val_str) = item.as_str()
+                        && let Some(hex) = normalize_hex_color(val_str)
+                    {
+                        globals.insert(key, hex);
+                    }
+                }
+            }
+            let wcag_aa_globals_ok = match (globals.get("foreground"), globals.get("background")) {
+                (Some(fg), Some(bg)) => match (parse_rgb_triplet(fg), parse_rgb_triplet(bg)) {
+                    (Some(fg_rgb), Some(bg_rgb)) => {
+                        Some(srx_icons::palette::contrast_ratio(fg_rgb, bg_rgb) >= 4.5)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            bundle.color_schemes.push(SublimeColorScheme {
+                name,
+                variables: BTreeMap::new(),
+                globals,
+                rules: Vec::new(),
+                wcag_aa_globals_ok,
+            });
+        }
+    }
+
+    Ok(bundle)
+}
+
 fn is_forbidden_control_or_bidi(ch: char) -> bool {
     ch.is_control()
         || matches!(
@@ -1291,5 +1487,70 @@ mod tests {
                 .iter()
                 .any(|s| s.starts_with("global:"))
         );
+    }
+
+    #[test]
+    fn parse_imported_sublime_bundle_toml_roundtrips_and_revalidates_guards() {
+        let rules = vec![KeybindingRule {
+            chord: "Primary+D".to_owned(),
+            mode: None,
+            when: None,
+            command_id: "editor.add_next_match".to_owned(),
+        }];
+        let mut settings = BTreeMap::new();
+        settings.insert("word_wrap".to_owned(), Value::String("auto".to_owned()));
+        settings.insert("rulers".to_owned(), serde_json::json!([80, 100]));
+        let snippets = vec![SublimeSnippet {
+            content: "fn ${1:demo}() {$0}".to_owned(),
+            tab_trigger: "fnd".to_owned(),
+            scope: Some("source.rust".to_owned()),
+            description: Some("Demo fn".to_owned()),
+        }];
+        let (scheme, _) = import_sublime_color_scheme_jsonc(
+            r##"{
+                "name": "RoundtripDark",
+                "globals": { "background": "#101010", "foreground": "#F0F0F0" },
+                "rules": []
+            }"##,
+        )
+        .unwrap_or_else(|e| panic!("scheme import: {e}"));
+        let rendered = render_imported_sublime_bundle_toml(&rules, &settings, &snippets, &[scheme]);
+
+        let parsed = parse_imported_sublime_bundle_toml(&rendered)
+            .unwrap_or_else(|e| panic!("bundle parse: {e}"));
+        assert_eq!(parsed.keybindings, rules);
+        assert_eq!(parsed.settings.get("word_wrap"), settings.get("word_wrap"));
+        assert_eq!(parsed.settings.get("rulers"), settings.get("rulers"));
+        assert_eq!(parsed.snippets, snippets);
+        assert_eq!(parsed.color_schemes.len(), 1);
+        assert_eq!(parsed.color_schemes[0].wcag_aa_globals_ok, Some(true));
+        assert_eq!(
+            parsed.color_schemes[0].verified_canvas_rgb(),
+            Some(([0xF0, 0xF0, 0xF0], [0x10, 0x10, 0x10]))
+        );
+
+        let tampered = r##"
+[[keybindings]]
+chord = "Alt+A"
+command = "editor.add_next_match"
+
+[[keybindings]]
+chord = "Primary+D"
+command = "editor.add_next_match"
+
+[[color_schemes]]
+name = "TamperedLowContrast"
+wcag_aa_globals_ok = true
+[color_schemes.globals]
+background = "#222222"
+foreground = "#333333"
+"##;
+        let reparsed = parse_imported_sublime_bundle_toml(tampered)
+            .unwrap_or_else(|e| panic!("tampered parse: {e}"));
+        assert_eq!(reparsed.keybindings.len(), 1);
+        assert_eq!(reparsed.keybindings[0].chord, "Primary+D");
+        assert_eq!(reparsed.color_schemes.len(), 1);
+        assert_eq!(reparsed.color_schemes[0].wcag_aa_globals_ok, Some(false));
+        assert_eq!(reparsed.color_schemes[0].verified_canvas_rgb(), None);
     }
 }

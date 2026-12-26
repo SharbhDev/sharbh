@@ -187,10 +187,11 @@ pub use srx_proto::{
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "editor"))]
 pub use sublime::{
-    ImportReport, MAX_SUBLIME_ENTRIES, MAX_SUBLIME_IMPORT_BYTES, MAX_SUBLIME_JSON_DEPTH,
-    MAX_SUBLIME_SNIPPET_CONTENT_BYTES, SublimeColorRule, SublimeColorScheme, SublimeImportError,
-    SublimeSnippet, import_sublime_color_scheme_jsonc, import_sublime_keymap_jsonc,
-    import_sublime_macro_jsonc, import_sublime_project_jsonc, import_sublime_snippet_xml,
+    ImportReport, ImportedSublimeBundle, MAX_SUBLIME_ENTRIES, MAX_SUBLIME_IMPORT_BYTES,
+    MAX_SUBLIME_JSON_DEPTH, MAX_SUBLIME_SNIPPET_CONTENT_BYTES, SublimeColorRule,
+    SublimeColorScheme, SublimeImportError, SublimeSnippet, import_sublime_color_scheme_jsonc,
+    import_sublime_keymap_jsonc, import_sublime_macro_jsonc, import_sublime_project_jsonc,
+    import_sublime_snippet_xml, parse_imported_sublime_bundle_toml,
     render_imported_sublime_bundle_toml, render_imported_sublime_toml,
 };
 pub use term_import::{

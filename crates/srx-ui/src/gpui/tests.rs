@@ -4422,3 +4422,77 @@ fn gpui_sublime_wave5c_palette_snippets_and_color_scheme_actions() {
         Err(SurfaceError::TvKioskReadOnly)
     );
 }
+
+#[test]
+fn gpui_sublime_wave5d_bundle_toml_load_and_wcag_gated_code_colors() {
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    let rules = vec![srx_kit::KeybindingRule {
+        chord: "Primary+D".to_owned(),
+        mode: None,
+        when: None,
+        command_id: "editor.add_next_match".to_owned(),
+    }];
+    let snippets = vec![srx_kit::SublimeSnippet {
+        content: "fn ${1:wave}() {$0}".to_owned(),
+        tab_trigger: "w5d".to_owned(),
+        scope: Some("source.rust".to_owned()),
+        description: Some("Wave 5D".to_owned()),
+    }];
+    let (scheme, _) = srx_kit::import_sublime_color_scheme_jsonc(
+        r##"{
+            "name": "Wave5D Dark",
+            "globals": { "background": "#101010", "foreground": "#F0F0F0" },
+            "rules": []
+        }"##,
+    )
+    .unwrap_or_else(|e| panic!("scheme import: {e}"));
+    let rendered = srx_kit::render_imported_sublime_bundle_toml(
+        &rules,
+        &std::collections::BTreeMap::new(),
+        &snippets,
+        &[scheme],
+    );
+
+    let total = view
+        .load_sublime_bundle_toml(&rendered)
+        .unwrap_or_else(|e| panic!("bundle load: {e}"));
+    assert_eq!(total, 3);
+    assert_eq!(view.imported_sublime_rules.len(), 1);
+    assert_eq!(view.imported_sublime_snippets.len(), 1);
+    assert_eq!(
+        view.active_sublime_code_colors(),
+        Some((
+            srx_icons::theme::Rgba8 {
+                r: 0xF0,
+                g: 0xF0,
+                b: 0xF0,
+                a: 255,
+            },
+            srx_icons::theme::Rgba8 {
+                r: 0x10,
+                g: 0x10,
+                b: 0x10,
+                a: 255,
+            },
+        ))
+    );
+
+    let tampered = r##"
+[[color_schemes]]
+name = "Tampered"
+wcag_aa_globals_ok = true
+[color_schemes.globals]
+background = "#222222"
+foreground = "#333333"
+"##;
+    let _ = view
+        .load_sublime_bundle_toml(tampered)
+        .unwrap_or_else(|e| panic!("tampered load: {e}"));
+    assert_eq!(view.active_sublime_code_colors(), None);
+
+    let mut kiosk = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
+    assert_eq!(
+        kiosk.load_sublime_bundle_toml(&rendered),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+}
