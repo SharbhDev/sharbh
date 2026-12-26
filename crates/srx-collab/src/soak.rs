@@ -8,11 +8,12 @@ use crate::{
 use ed25519_dalek::SigningKey;
 use srx_kernel::{AuditCategory, AuditLedger, AuditOutboxEntry, BreakerConfig, OutboxSeq};
 use srx_store::AuditStore;
-use std::path::Path;
+use std::path::{Component, Path};
 use uuid::Uuid;
 
 /// Maximum synthetic cycles permitted in one `srx-collab` soak invocation.
 pub const MAX_COLLAB_SOAK_CYCLES: u32 = 10_000;
+const MAX_SOAK_PATH_BYTES: usize = 4_096;
 
 /// Summary metrics emitted by [`run_collab_soak_cycles`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +23,74 @@ pub struct CollabSoakStats {
     pub cob_ops_verified: u64,
     pub compacted_snapshots: u64,
     pub audit_rows_verified: u64,
+}
+
+fn is_disallowed_path_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn validate_soak_work_dir(work_dir: &Path) -> Result<(), CollabError> {
+    let raw = work_dir.to_string_lossy();
+    if raw.is_empty()
+        || raw.len() > MAX_SOAK_PATH_BYTES
+        || raw.chars().any(is_disallowed_path_char)
+        || work_dir
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(CollabError::Storage(
+            "soak work_dir contains invalid characters or parent traversal".to_owned(),
+        ));
+    }
+    for ancestor in work_dir.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(ancestor)
+            && meta.file_type().is_symlink()
+        {
+            return Err(CollabError::Storage(format!(
+                "soak work_dir ancestor '{}' must not be a symlink",
+                ancestor.display()
+            )));
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(work_dir)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(CollabError::Storage(format!(
+            "soak work_dir '{}' must be a real directory",
+            work_dir.display()
+        )));
+    }
+    Ok(())
+}
+
+fn reject_symlink_db_file(path: &Path) -> Result<(), CollabError> {
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(CollabError::Storage(format!(
+            "soak database path '{}' must not be a symlink or directory",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn op_id_for(tag: u8, cycle: u32) -> [u8; 32] {
@@ -41,19 +110,17 @@ pub fn run_collab_soak_cycles(
             "soak cycles must be in 1..={MAX_COLLAB_SOAK_CYCLES}"
         )));
     }
-    if let Ok(meta) = std::fs::symlink_metadata(work_dir)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
-    {
-        return Err(CollabError::Storage(format!(
-            "soak work_dir '{}' must be a real directory",
-            work_dir.display()
-        )));
-    }
+    validate_soak_work_dir(work_dir)?;
     std::fs::create_dir_all(work_dir)
         .map_err(|e| CollabError::Storage(format!("mkdir soak work_dir: {e}")))?;
 
-    let collab_db = CollabDb::open(&work_dir.join("srx-collab.db"))?;
-    let audit_db = AuditStore::open(&work_dir.join("srx-audit.db"), BreakerConfig::default())
+    let collab_path = work_dir.join("srx-collab.db");
+    let audit_path = work_dir.join("srx-audit.db");
+    reject_symlink_db_file(&collab_path)?;
+    reject_symlink_db_file(&audit_path)?;
+
+    let collab_db = CollabDb::open(&collab_path)?;
+    let audit_db = AuditStore::open(&audit_path, BreakerConfig::default())
         .map_err(|e| CollabError::Storage(format!("open soak audit db: {e}")))?;
 
     let signing_key = SigningKey::from_bytes(&[0x5Au8; 32]);
@@ -172,4 +239,25 @@ pub fn run_collab_soak_cycles(
         compacted_snapshots,
         audit_rows_verified,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_traversal_and_invisible_soak_work_dirs() {
+        for bad in [
+            Path::new(""),
+            Path::new("../escape"),
+            Path::new("tmp/dir\u{202E}evil"),
+            Path::new("tmp/dir\u{E0041}"),
+            Path::new("tmp/dir\x07"),
+        ] {
+            assert!(
+                matches!(run_collab_soak_cycles(1, bad), Err(CollabError::Storage(_))),
+                "expected Storage error for {bad:?}"
+            );
+        }
+    }
 }
