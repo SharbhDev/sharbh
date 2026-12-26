@@ -355,7 +355,7 @@ pub fn run_sessions(action: SessionsAction) -> Result<(), String> {
                         .parent_session_id
                         .as_deref()
                         .filter(|p| !p.is_empty())
-                        .map(|p| format!("  parent={}", &p[..p.len().min(8)]))
+                        .map(|p| format!("  parent={}", p.chars().take(8).collect::<String>()))
                         .unwrap_or_default();
                     let arch_tag = if r.archived { "  [archived]" } else { "" };
                     let title_tag = if r.title.is_empty() {
@@ -414,7 +414,7 @@ pub fn run_sessions(action: SessionsAction) -> Result<(), String> {
                     .parent_session_id
                     .as_deref()
                     .filter(|p| !p.is_empty())
-                    .map(|p| format!(" parent={}", &p[..p.len().min(8)]))
+                    .map(|p| format!(" parent={}", p.chars().take(8).collect::<String>()))
                     .unwrap_or_default();
                 println!(
                     "Session {} [{}]{} ({} node(s), {} queued)",
@@ -1009,11 +1009,27 @@ pub fn run_skill(action: SkillAction) -> Result<(), String> {
 }
 
 /// Renders a deterministic UTF-8 block QR-style pairing card (`srx pair-qr`).
+fn validate_pair_surface(surface: &str) -> Result<(), String> {
+    if surface.is_empty()
+        || surface.len() > 64
+        || !surface
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(
+            "invalid pairing surface: must be 1..=64 ASCII alphanumeric, '-', '_', or '.' characters"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 pub fn run_pair_qr(
     surface: String,
     ttl_secs: u32,
     state_dir: Option<PathBuf>,
 ) -> Result<(), String> {
+    validate_pair_surface(&surface)?;
     let dir = default_state_dir(state_dir);
     let rec: PairedDeviceRecord = client::rpc_call(
         &dir,
@@ -1612,12 +1628,28 @@ fn strip_jsonc_comments(input: &str) -> String {
     out
 }
 
+fn normalize_rule_text(raw: &str) -> String {
+    let stripped: String = raw
+        .chars()
+        .filter(|&c| {
+            !(c.is_control() && !c.is_whitespace())
+                && !crate::audit::is_unsafe_path_char(c)
+                && !('\u{E0000}'..='\u{E007F}').contains(&c)
+        })
+        .collect();
+    stripped
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
 fn is_weakening_allow_rule(action: &str, resource: &str, effect: &str) -> bool {
-    if !effect.eq_ignore_ascii_case("allow") {
+    if !effect.trim().eq_ignore_ascii_case("allow") {
         return false;
     }
-    let act = action.trim().to_ascii_lowercase();
-    let res = resource.trim().to_ascii_lowercase();
+    let act = normalize_rule_text(action);
+    let res = normalize_rule_text(resource);
     if act.contains('*') || res == "*" {
         return true;
     }
@@ -1635,28 +1667,56 @@ fn is_weakening_allow_rule(action: &str, resource: &str, effect: &str) -> bool {
     if BLOCKED_SUBSTRINGS.iter().any(|pat| res.contains(pat)) {
         return true;
     }
-    res.split(|c: char| c.is_whitespace() || matches!(c, '/' | ';' | '|' | '&' | '(' | ')'))
-        .any(|tok| {
-            matches!(
-                tok,
-                "rm" | "eval"
-                    | "exec"
-                    | "bash"
-                    | "zsh"
-                    | "python"
-                    | "python3"
-                    | "perl"
-                    | "ruby"
-                    | "node"
-                    | "mkfs"
-                    | "dd"
-                    | "kill"
-                    | "pkill"
-                    | "nc"
-                    | "curl"
-                    | "wget"
+    res.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '/' | '\\' | ';' | '|' | '&' | '(' | ')' | '"' | '\'' | '`' | '$' | '<' | '>' | '='
             )
-        })
+    })
+    .any(|tok| {
+        let base = tok.strip_suffix(".exe").unwrap_or(tok);
+        matches!(
+            base,
+            "rm" | "eval"
+                | "exec"
+                | "sh"
+                | "dash"
+                | "ash"
+                | "bash"
+                | "zsh"
+                | "fish"
+                | "ksh"
+                | "csh"
+                | "cmd"
+                | "powershell"
+                | "pwsh"
+                | "mshta"
+                | "wscript"
+                | "cscript"
+                | "rundll32"
+                | "regsvr32"
+                | "certutil"
+                | "python"
+                | "python3"
+                | "perl"
+                | "ruby"
+                | "node"
+                | "env"
+                | "xargs"
+                | "ssh"
+                | "scp"
+                | "rsync"
+                | "socat"
+                | "mkfs"
+                | "dd"
+                | "kill"
+                | "pkill"
+                | "nc"
+                | "curl"
+                | "wget"
+        )
+    })
 }
 
 fn parse_agent_frontmatter(stem: &str, raw: &str) -> (String, String, String) {
@@ -1981,7 +2041,7 @@ pub fn run_upgrade_check(manifest_path: Option<PathBuf>) -> Result<(), String> {
 mod tests {
     use super::{
         MAX_OPENCODE_IMPORT_FILE_BYTES, is_weakening_allow_rule, read_regular_bounded_utf8,
-        yaml_quote,
+        validate_pair_surface, yaml_quote,
     };
     use std::fs;
 
@@ -2004,6 +2064,25 @@ mod tests {
         assert!(is_weakening_allow_rule("shell", "eval foo", "allow"));
         assert!(!is_weakening_allow_rule("shell", "git status *", "allow"));
         assert!(!is_weakening_allow_rule("*", "*", "deny"));
+        assert!(is_weakening_allow_rule(
+            "shell",
+            "git   reset --hard",
+            " allow "
+        ));
+        assert!(is_weakening_allow_rule(
+            "shell",
+            "ba\u{200B}sh -c id",
+            "allow"
+        ));
+        assert!(is_weakening_allow_rule(
+            "shell",
+            r"C:\Windows\System32\powershell.exe -EncodedCommand AA",
+            "allow"
+        ));
+        assert!(is_weakening_allow_rule("shell", "sh evil.sh", "allow"));
+        assert!(validate_pair_surface("ios-phone_1.0").is_ok());
+        assert!(validate_pair_surface("ios&code=forged").is_err());
+        assert!(validate_pair_surface("").is_err());
     }
 
     #[test]
