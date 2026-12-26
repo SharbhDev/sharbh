@@ -8,11 +8,13 @@ use gpui::{
     px, size,
 };
 use proptest::prelude::*;
+use srx_editor::TextBuffer;
 use srx_icons::theme::ThemeId;
 use srx_kit::WorkspaceMode;
 use srx_ui::gpui::input::{
-    TextInputImeState, byte_to_utf16_offset, utf16_len, utf16_to_byte_offset,
+    TextInputImeState, TextInputSlot, byte_to_utf16_offset, utf16_len, utf16_to_byte_offset,
 };
+use srx_ui::gpui::tokens::TERM_LINE_H;
 use srx_ui::gpui_app::{InputTarget, InspectorTab, SharbhDesktopView};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1075,5 +1077,559 @@ fn wave3_browser_and_media_right_drawer_render_headless_e2e() {
     assert_eq!(
         after_media_tab, initial_tab,
         "opening Media tool in right drawer must not hijack active_tab"
+    );
+}
+
+fn assert_ime_bounds_inside(ime_rect: Bounds<Pixels>, host: Bounds<Pixels>, label: &str) {
+    let eps = 1.5_f32;
+    let ix: f32 = ime_rect.origin.x.into();
+    let iy: f32 = ime_rect.origin.y.into();
+    let iw: f32 = ime_rect.size.width.into();
+    let ih: f32 = ime_rect.size.height.into();
+    let hx: f32 = host.origin.x.into();
+    let hy: f32 = host.origin.y.into();
+    let hw: f32 = host.size.width.into();
+    let hh: f32 = host.size.height.into();
+
+    assert!(
+        iw > 0.0 && ih > 0.0,
+        "{label}: IME rect must have positive size, got {ime_rect:?}"
+    );
+    assert!(
+        !(ix.abs() < 0.5 && iy.abs() < 0.5),
+        "{label}: IME rect must not anchor at (0, 0), got {ime_rect:?}"
+    );
+    assert!(
+        ix >= hx - eps && iy >= hy - eps && ix + iw <= hx + hw + eps && iy + ih <= hy + hh + eps,
+        "{label}: IME rect {ime_rect:?} must lie inside host {host:?}"
+    );
+}
+
+#[test]
+fn issue_1287_ime_anchor_tracks_focused_inputs_and_never_zero_origin() {
+    let ws = make_temp_workspace("ime-anchor-1287");
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, Some(ws.clone()));
+
+    // 1. ChatComposer (`thread-composer-input`).
+    view.update(vcx, |v, cx| {
+        v.set_workspace_mode(WorkspaceMode::ThreadFirst);
+        v.close_overlays();
+        assert!(v.focus_input(InputTarget::ChatComposer).is_ok());
+        v.oc.chat_composer.input = "hello composer".to_owned();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let chat_host = must_some(
+        vcx.debug_bounds("thread-composer-input"),
+        "thread-composer-input bounds",
+    );
+    let chat_anchor = must_some(
+        view.read_with(vcx, |v, _| v.ime_state.registered_bounds()),
+        "ChatComposer registered IME bounds",
+    );
+    let chat_caret = vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let sel = must_some(v.selected_text_range(false, window, cx), "ChatComposer sel");
+            must_some(
+                v.bounds_for_range(sel.range, chat_anchor, window, cx),
+                "ChatComposer caret bounds",
+            )
+        })
+    });
+    assert_ime_bounds_inside(chat_anchor, chat_host, "ChatComposer anchor");
+    assert_ime_bounds_inside(chat_caret, chat_host, "ChatComposer caret");
+
+    // 2. Command Palette (`palette-search-input` inside `palette-card`).
+    view.update(vcx, |v, cx| {
+        v.open_palette();
+        v.palette_query = "theme".to_owned();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let pal_host = must_some(
+        vcx.debug_bounds("palette-search-input"),
+        "palette-search-input bounds",
+    );
+    let pal_anchor = must_some(
+        view.read_with(vcx, |v, _| v.ime_state.registered_bounds()),
+        "Palette registered IME bounds",
+    );
+    let pal_caret = vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let sel = must_some(v.selected_text_range(false, window, cx), "Palette sel");
+            must_some(
+                v.bounds_for_range(sel.range, pal_anchor, window, cx),
+                "Palette caret bounds",
+            )
+        })
+    });
+    assert_ime_bounds_inside(pal_anchor, pal_host, "Palette anchor");
+    assert_ime_bounds_inside(pal_caret, pal_host, "Palette caret");
+    assert_ne!(
+        chat_anchor.origin, pal_anchor.origin,
+        "Palette anchor must differ from ChatComposer anchor"
+    );
+
+    // 3. Settings Search (`settings-search-box`).
+    view.update(vcx, |v, cx| {
+        v.open_settings();
+        v.settings_desk.search = "keymap".to_owned();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let set_host = must_some(
+        vcx.debug_bounds("settings-search-box"),
+        "settings-search-box bounds",
+    );
+    let set_anchor = must_some(
+        view.read_with(vcx, |v, _| v.ime_state.registered_bounds()),
+        "SettingsSearch registered IME bounds",
+    );
+    let set_caret = vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let sel = must_some(v.selected_text_range(false, window, cx), "Settings sel");
+            must_some(
+                v.bounds_for_range(sel.range, set_anchor, window, cx),
+                "Settings caret bounds",
+            )
+        })
+    });
+    assert_ime_bounds_inside(set_anchor, set_host, "SettingsSearch anchor");
+    assert_ime_bounds_inside(set_caret, set_host, "SettingsSearch caret");
+
+    // 4. EditorFind (`code-find-input`) and EditorCanvas (`code-scroll-container`).
+    view.update(vcx, |v, cx| {
+        v.close_overlays();
+        assert!(v.open_workspace_file("a.rs").is_ok(), "open a.rs");
+        v.set_workspace_mode(WorkspaceMode::IdeFull);
+        v.close_stage_overlay();
+        assert!(v.focus_input(InputTarget::EditorFind).is_ok());
+        v.editor_find_buf = "alpha".to_owned();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let find_host = must_some(
+        vcx.debug_bounds("code-find-input"),
+        "code-find-input bounds",
+    );
+    let find_anchor = must_some(
+        view.read_with(vcx, |v, _| v.ime_state.registered_bounds()),
+        "EditorFind registered IME bounds",
+    );
+    assert_ime_bounds_inside(find_anchor, find_host, "EditorFind anchor");
+
+    view.update(vcx, |v, cx| {
+        assert!(v.focus_input(InputTarget::EditorCanvas).is_ok());
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let canvas_host = must_some(
+        vcx.debug_bounds("code-scroll-container"),
+        "code-scroll-container bounds",
+    );
+    let canvas_anchor = must_some(
+        view.read_with(vcx, |v, _| v.ime_state.registered_bounds()),
+        "EditorCanvas registered IME bounds",
+    );
+    let canvas_caret = vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let sel = must_some(v.selected_text_range(false, window, cx), "EditorCanvas sel");
+            must_some(
+                v.bounds_for_range(sel.range, canvas_anchor, window, cx),
+                "EditorCanvas caret bounds",
+            )
+        })
+    });
+    assert_ime_bounds_inside(canvas_anchor, canvas_host, "EditorCanvas anchor");
+    assert_ime_bounds_inside(canvas_caret, canvas_host, "EditorCanvas caret");
+
+    // 5. TerminalLive (`pty-live-viewport`).
+    view.update(vcx, |v, cx| {
+        v.open_tool(srx_kit::ToolId::Terminal).ok();
+        assert!(v.focus_input(InputTarget::TerminalLive).is_ok());
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let pty_host = must_some(
+        vcx.debug_bounds("pty-live-viewport"),
+        "pty-live-viewport bounds",
+    );
+    let pty_anchor = must_some(
+        view.read_with(vcx, |v, _| v.ime_state.registered_bounds()),
+        "TerminalLive registered IME bounds",
+    );
+    let pty_caret = vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            must_some(
+                v.bounds_for_range(0..0, pty_anchor, window, cx),
+                "TerminalLive caret bounds",
+            )
+        })
+    });
+    assert_ime_bounds_inside(pty_anchor, pty_host, "TerminalLive anchor");
+    assert_ime_bounds_inside(pty_caret, pty_host, "TerminalLive caret");
+
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn issue_1287_editor_canvas_multiline_ime_bounds_selection_and_adjacent_lines() {
+    let ws = make_temp_workspace("ime-multiline-1287");
+    let mut content = String::new();
+    for i in 0..220 {
+        content.push_str(&format!("let line_{i:03} = {i};\n"));
+    }
+    assert!(
+        std::fs::write(ws.join("multi.rs"), &content).is_ok(),
+        "write multi.rs"
+    );
+
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, Some(ws.clone()));
+
+    view.update(vcx, |v, cx| {
+        assert!(v.open_workspace_file("multi.rs").is_ok(), "open multi.rs");
+        v.set_workspace_mode(WorkspaceMode::IdeFull);
+        v.close_stage_overlay();
+        assert!(v.focus_input(InputTarget::EditorCanvas).is_ok());
+        if let Some(doc) = v.workspace.active_doc.as_mut() {
+            doc.cursor_line = 5;
+            doc.cursor_col = 4;
+            doc.sync_cursor_state_from_line_col();
+        }
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let canvas_host = must_some(
+        vcx.debug_bounds("code-scroll-container"),
+        "code-scroll-container bounds",
+    );
+    let canvas_anchor = must_some(
+        view.read_with(vcx, |v, _| v.ime_state.registered_bounds()),
+        "EditorCanvas registered bounds",
+    );
+
+    // Verify selected_text_range tracks line 5 col 4 rather than end of document.
+    let (sel_u16, doc_len_u16, b_line0, b_line5, roundtrip_u16) = vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let sel = must_some(v.selected_text_range(false, window, cx), "line 5 sel");
+            let total = must_some(v.text_length_utf16(window, cx), "doc len utf16");
+            let b0 = must_some(
+                v.bounds_for_range(0..1, canvas_anchor, window, cx),
+                "line 0 bounds",
+            );
+            let b5 = must_some(
+                v.bounds_for_range(
+                    sel.range.start..sel.range.start + 1,
+                    canvas_anchor,
+                    window,
+                    cx,
+                ),
+                "line 5 bounds",
+            );
+            let rt = must_some(
+                v.character_index_for_point(
+                    point(b5.origin.x + px(1.0), b5.origin.y + px(2.0)),
+                    window,
+                    cx,
+                ),
+                "line 5 char index",
+            );
+            (sel, total, b0, b5, rt)
+        })
+    });
+    assert!(
+        sel_u16.range.start > 0 && sel_u16.range.end < doc_len_u16,
+        "line 5 selection {sel_u16:?} must not snap to doc end ({doc_len_u16})"
+    );
+    let y0: f32 = b_line0.origin.y.into();
+    let y5: f32 = b_line5.origin.y.into();
+    assert!(
+        (y5 - y0 - 5.0 * TERM_LINE_H).abs() < 1.0,
+        "line 5 y ({y5}) must exceed line 0 y ({y0}) by 5 * TERM_LINE_H"
+    );
+    assert_ime_bounds_inside(b_line5, canvas_host, "line 5 IME bounds");
+    assert_eq!(
+        roundtrip_u16, sel_u16.range.start,
+        "character_index_for_point on line 5 must round-trip to line 5 UTF-16 offset"
+    );
+
+    // Jump to line 200, compose CJK IME preedit, and preserve lines 199 and 201.
+    let rev_before = view.update(vcx, |v, cx| {
+        let rev = if let Some(doc) = v.workspace.active_doc.as_mut() {
+            doc.cursor_line = 200;
+            doc.cursor_col = 4;
+            doc.sync_cursor_state_from_line_col();
+            doc.buffer.rev()
+        } else {
+            panic!("active doc missing");
+        };
+        let _ = v.select_editor_line(200);
+        assert!(v.focus_input(InputTarget::EditorCanvas).is_ok());
+        if let Some(doc) = v.workspace.active_doc.as_mut() {
+            doc.cursor_col = 4;
+            doc.sync_cursor_state_from_line_col();
+        }
+        cx.notify();
+        rev
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let (marked, preedit_bounds) = vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "にほん", Some(3..3), window, cx);
+            let m = must_some(v.marked_text_range(window, cx), "marked range on line 200");
+            let anchor = must_some(v.ime_state.registered_bounds(), "line 200 anchor");
+            let b = must_some(
+                v.bounds_for_range(m.clone(), anchor, window, cx),
+                "line 200 preedit bounds",
+            );
+            (m, b)
+        })
+    });
+    assert_ime_bounds_inside(preedit_bounds, canvas_host, "line 200 preedit bounds");
+    let rev_during = view.read_with(vcx, |v, _| {
+        v.workspace.active_doc.as_ref().map(|d| d.buffer.rev())
+    });
+    assert_eq!(
+        rev_during,
+        Some(rev_before),
+        "ephemeral IME preedit must not mutate committed BufferRev"
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.replace_text_in_range(Some(marked), "日本", window, cx);
+        });
+    });
+
+    let (l199, l200, l201) = view.read_with(vcx, |v, _| {
+        let doc = must_some(v.workspace.active_doc.as_ref(), "active doc");
+        let get_line = |idx: usize| -> String {
+            doc.visible_lines(idx, 1)
+                .into_iter()
+                .next()
+                .map(|(_, s)| s)
+                .unwrap_or_default()
+        };
+        (get_line(199), get_line(200), get_line(201))
+    });
+    assert_eq!(l199, "let line_199 = 199;", "line 199 must stay untouched");
+    assert_eq!(
+        l200, "let 日本line_200 = 200;",
+        "line 200 must insert committed IME text at column 4 and keep the suffix"
+    );
+    assert_eq!(l201, "let line_201 = 201;", "line 201 must stay untouched");
+
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn issue_1287_srx_text_input_caret_selection_clipboard_scroll_and_click() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+
+    view.update(vcx, |v, cx| {
+        v.set_workspace_mode(WorkspaceMode::ThreadFirst);
+        assert!(v.focus_input(InputTarget::ChatComposer).is_ok());
+        v.oc.chat_composer.input.clear();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    // Type text via IME input handler; buffer must contain zero literal pipe characters.
+    vcx.simulate_input("abcdef");
+    let text_after_type = view.read_with(vcx, |v, _| v.oc.chat_composer.input.clone());
+    assert_eq!(text_after_type, "abcdef");
+    assert!(!text_after_type.contains('|'));
+
+    // Move left twice, then Shift+Left twice to select "cd".
+    view.update(vcx, |v, cx| {
+        assert!(v.handle_key_input_full("left", None, false, false, false, false));
+        assert!(v.handle_key_input_full("left", None, false, false, false, false));
+        assert!(v.handle_key_input_full("left", None, false, false, true, false));
+        assert!(v.handle_key_input_full("left", None, false, false, true, false));
+        cx.notify();
+    });
+    let sel = vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            must_some(v.selected_text_range(false, window, cx), "selected range")
+        })
+    });
+    assert_eq!(sel.range, 2..4);
+    assert!(sel.reversed);
+
+    // Copy, cut, Home, paste at start, End, Cmd+A, Backspace.
+    let copied = view.update(vcx, |v, _| v.copy_active_text_input_selection());
+    assert_eq!(copied.as_deref(), Some("cd"));
+    let cut = view.update(vcx, |v, cx| {
+        let c = v.cut_active_text_input_selection();
+        cx.notify();
+        c
+    });
+    assert_eq!(cut.as_deref(), Some("cd"));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.oc.chat_composer.input.clone()),
+        "abef"
+    );
+
+    view.update(vcx, |v, cx| {
+        assert!(v.handle_key_input_full("home", None, false, false, false, false));
+        assert_eq!(v.paste_into_active_text_input("cd").ok(), Some(true));
+        cx.notify();
+    });
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.oc.chat_composer.input.clone()),
+        "cdabef"
+    );
+
+    view.update(vcx, |v, cx| {
+        assert!(v.handle_key_input_full("end", None, false, false, false, false));
+        assert!(v.handle_key_input_full("a", None, false, true, false, false));
+        assert!(v.handle_key_input_full("backspace", None, false, false, false, false));
+        cx.notify();
+    });
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.oc.chat_composer.input.clone()),
+        ""
+    );
+
+    // Horizontal scroll on text wider than input box, keeping IME bounds inside host.
+    let long_prompt = "0123456789abcdef".repeat(12);
+    view.update(vcx, |v, cx| {
+        v.oc.chat_composer.input = long_prompt.clone();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let host = must_some(
+        vcx.debug_bounds("thread-composer-input"),
+        "thread-composer-input bounds",
+    );
+    let anchor = must_some(
+        view.read_with(vcx, |v, _| v.ime_state.registered_bounds()),
+        "scrolled ChatComposer anchor",
+    );
+    let scroll_at_end = view.read_with(vcx, |v, _| {
+        v.ime_state.slot_scroll_x(TextInputSlot::ChatComposer)
+    });
+    assert!(
+        scroll_at_end > 0.0,
+        "long text must scroll horizontally (got scroll_x={scroll_at_end})"
+    );
+    let end_caret_bounds = vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let s = must_some(v.selected_text_range(false, window, cx), "end sel");
+            must_some(
+                v.bounds_for_range(s.range, anchor, window, cx),
+                "scrolled end caret bounds",
+            )
+        })
+    });
+    assert_ime_bounds_inside(end_caret_bounds, host, "scrolled caret bounds");
+
+    // Pressing Home scrolls back to x = 0.
+    view.update(vcx, |v, cx| {
+        assert!(v.handle_key_input_full("home", None, false, false, false, false));
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let scroll_at_home = view.read_with(vcx, |v, _| {
+        v.ime_state.slot_scroll_x(TextInputSlot::ChatComposer)
+    });
+    assert_eq!(scroll_at_home, 0.0, "Home must scroll back to x = 0");
+
+    // Click near start vs further right places caret at distinct positions.
+    view.update(vcx, |v, cx| {
+        v.oc.chat_composer.input = "alpha beta gamma".to_owned();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let left_pt = point(
+        host.origin.x + px(10.0),
+        host.origin.y + host.size.height * 0.5,
+    );
+    let right_pt = point(
+        host.origin.x + px(90.0),
+        host.origin.y + host.size.height * 0.5,
+    );
+    vcx.simulate_click(left_pt, Modifiers::none());
+    vcx.run_until_parked();
+    let left_sel = vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            must_some(v.selected_text_range(false, window, cx), "left click sel")
+        })
+    });
+    vcx.simulate_click(right_pt, Modifiers::none());
+    vcx.run_until_parked();
+    let right_sel = vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            must_some(v.selected_text_range(false, window, cx), "right click sel")
+        })
+    });
+    assert!(
+        right_sel.range.start > left_sel.range.start,
+        "a click further right must advance the caret: left={left_sel:?} right={right_sel:?}"
+    );
+
+    // Multiline paste normalizes newlines without panicking shape_line, and BiDi overrides fail.
+    view.update(vcx, |v, cx| {
+        assert!(
+            v.paste_into_active_text_input("line1\r\nline2\nline3")
+                .is_ok()
+        );
+        assert!(!v.oc.chat_composer.input.contains('\n'));
+        assert!(!v.oc.chat_composer.input.contains('\r'));
+        assert!(v.paste_into_active_text_input("evil\u{202E}bidi").is_err());
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+
+    // TV kiosk mode blocks single-line paste and cut mutations.
+    let mut kiosk_view = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
+    assert!(kiosk_view.paste_into_active_text_input("blocked").is_err());
+    assert!(kiosk_view.cut_active_text_input_selection().is_none());
+
+    // SrxTextInput key navigation also works in Palette and SettingsSearch.
+    view.update(vcx, |v, cx| {
+        v.open_palette();
+        v.palette_query = "theme".to_owned();
+        assert!(v.handle_key_input_full("left", None, false, false, false, false));
+        assert!(v.handle_key_input_full("left", None, false, false, true, false));
+        assert!(v.handle_key_input_full("backspace", None, false, false, false, false));
+        cx.notify();
+    });
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.palette_query.clone()),
+        "thee",
+        "Palette must delete selected char at caret via shared SrxTextInput"
+    );
+
+    view.update(vcx, |v, cx| {
+        v.open_settings();
+        v.settings_desk.search = "sandbox".to_owned();
+        assert!(v.handle_key_input_full("home", None, false, false, false, false));
+        assert!(v.handle_key_input_full("delete", None, false, false, false, false));
+        cx.notify();
+    });
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.settings_desk.search.clone()),
+        "andbox",
+        "SettingsSearch must support Home + Delete via shared SrxTextInput"
     );
 }

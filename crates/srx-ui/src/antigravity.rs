@@ -1045,6 +1045,7 @@ impl AntigravityDeskState {
 #[cfg(any(feature = "gpui-native", feature = "gpui-headless"))]
 mod gpui_views {
     use crate::daemon::{DesktopLiveAction, DesktopLiveResult};
+    use crate::gpui::input::{SrxTextInputConfig, TextInputSlot, render_text_input};
     use crate::gpui_app::{InputTarget, SharbhDesktopView, rgba8_to_gpui};
     use gpui::{Context, IntoElement, SharedString, div, prelude::*, px};
     use srx_editor::InlineCommandStatus;
@@ -1053,7 +1054,10 @@ mod gpui_views {
         pub(crate) fn render_browser_panel(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
             let chrome = self.shell.active_palette();
             let chrome = chrome.chrome();
-            let url_active = self.active_input == InputTarget::BrowserUrl;
+            let url_active = !self.palette_open
+                && !self.settings_open
+                && !self.approval_capsule_open
+                && self.active_input == InputTarget::BrowserUrl;
             let mut refs = div().flex().flex_col().gap_1();
             if self.browser_tool.refs.is_empty() {
                 refs = refs.child(
@@ -1223,32 +1227,36 @@ mod gpui_views {
                         .gap_2()
                         .items_center()
                         .child(
-                            div()
-                                .id("input-browser-url")
-                                .debug_selector(|| "input-browser-url".to_owned())
-                                .flex_1()
-                                .min_w(px(120.0))
-                                .p_2()
-                                .rounded_sm()
-                                .bg(rgba8_to_gpui(chrome.bg_recessed))
-                                .border_1()
-                                .border_color(rgba8_to_gpui(if url_active {
+                            render_text_input(
+                                self,
+                                SrxTextInputConfig {
+                                    id: "input-browser-url",
+                                    slot: TextInputSlot::BrowserUrl,
+                                    target: Some(InputTarget::BrowserUrl),
+                                    value: self.browser_tool.url.clone(),
+                                    placeholder: "https://...",
+                                    focused: url_active,
+                                    font_size_px: 12.0,
+                                    mono_family: None,
+                                    text_color: chrome.fg_primary,
+                                    placeholder_color: chrome.fg_muted,
+                                    caret_color: chrome.accent_primary,
+                                    selection_color: chrome.bg_selection,
+                                },
+                                cx,
+                            )
+                            .min_w(px(120.0))
+                            .p_2()
+                            .rounded_sm()
+                            .bg(rgba8_to_gpui(chrome.bg_recessed))
+                            .border_1()
+                            .border_color(rgba8_to_gpui(
+                                if url_active {
                                     chrome.accent_primary
                                 } else {
                                     chrome.border_subtle
-                                }))
-                                .text_xs()
-                                .text_color(rgba8_to_gpui(chrome.fg_primary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let _ = this.focus_input(InputTarget::BrowserUrl);
-                                    cx.notify();
-                                }))
-                                .child(if url_active {
-                                    format!("{}|", self.browser_tool.url)
-                                } else {
-                                    self.browser_tool.url.clone()
-                                }),
+                                },
+                            )),
                         )
                         .child(
                             div()
@@ -1427,17 +1435,34 @@ mod gpui_views {
                         .child(format!("Cmd+I: {status:?}")),
                 );
                 if self.active_input == InputTarget::InlineCommand {
+                    let inline_focused =
+                        !self.palette_open && !self.settings_open && !self.approval_capsule_open;
                     row = row.child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .bg(rgba8_to_gpui(chrome.bg_elevated))
-                            .border_1()
-                            .border_color(rgba8_to_gpui(chrome.accent_primary))
-                            .text_xs()
-                            .text_color(rgba8_to_gpui(chrome.fg_primary))
-                            .child(format!("{}|", self.ide_assist.inline_cmd_prompt)),
+                        render_text_input(
+                            self,
+                            SrxTextInputConfig {
+                                id: "ide-inline-cmd-input",
+                                slot: TextInputSlot::InlineCommand,
+                                target: Some(InputTarget::InlineCommand),
+                                value: self.ide_assist.inline_cmd_prompt.clone(),
+                                placeholder: "Describe inline edit...",
+                                focused: inline_focused,
+                                font_size_px: 12.0,
+                                mono_family: None,
+                                text_color: chrome.fg_primary,
+                                placeholder_color: chrome.fg_muted,
+                                caret_color: chrome.accent_primary,
+                                selection_color: chrome.bg_selection,
+                            },
+                            cx,
+                        )
+                        .min_w(px(180.0))
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgba8_to_gpui(chrome.bg_elevated))
+                        .border_1()
+                        .border_color(rgba8_to_gpui(chrome.accent_primary)),
                     );
                 }
                 if status == InlineCommandStatus::Previewing {

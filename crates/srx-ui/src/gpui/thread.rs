@@ -3,6 +3,7 @@
 
 use crate::antigravity::{ThreadCard, format_short_change_id};
 use crate::gpui::assets::icon;
+use crate::gpui::input::{SrxTextInputConfig, TextInputSlot, render_text_input};
 use crate::gpui::tokens::{
     chrome_border_ref, morph_card_radius_px, morph_chip_radius_px, morph_chrome_bg_palette,
     pane_border_ref, rgba8, zone1_accent_border_ref,
@@ -323,20 +324,10 @@ pub fn render_thread_stage(
         ChatMode::Plan => "Plan",
         ChatMode::Fast => "Fast",
     };
-    let composer_focused = view.active_input == InputTarget::ChatComposer;
-    let composer_display = if composer_focused {
-        view.ime_state
-            .display_with_preedit(&view.oc.chat_composer.input)
-    } else {
-        view.oc.chat_composer.input.clone()
-    };
-    let composer_text = if composer_display.is_empty() {
-        "Write a prompt, /plan, /fast, or /btw ...".to_owned()
-    } else if composer_focused {
-        format!("{composer_display}|")
-    } else {
-        composer_display
-    };
+    let composer_focused = !view.palette_open
+        && !view.settings_open
+        && !view.approval_capsule_open
+        && view.active_input == InputTarget::ChatComposer;
 
     let open_comments = view.zed_delta.open_comments_for_active_thread();
     let mut delta_comments_box = div().flex().flex_col().gap_1();
@@ -781,26 +772,28 @@ pub fn render_thread_stage(
                             .child(mode_label),
                     )
                     .child(
-                        div()
-                            .id("thread-composer-input")
-                            .flex_1()
-                            .min_w_0()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(chip_r))
-                            .bg(rgba8(chrome.bg_canvas))
-                            .text_xs()
-                            .text_color(rgba8(if view.oc.chat_composer.input.is_empty() {
-                                chrome.fg_muted
-                            } else {
-                                chrome.fg_primary
-                            }))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let _ = this.focus_input(InputTarget::ChatComposer);
-                                cx.notify();
-                            }))
-                            .child(composer_text),
+                        render_text_input(
+                            view,
+                            SrxTextInputConfig {
+                                id: "thread-composer-input",
+                                slot: TextInputSlot::ChatComposer,
+                                target: Some(InputTarget::ChatComposer),
+                                value: view.oc.chat_composer.input.clone(),
+                                placeholder: "Write a prompt, /plan, /fast, or /btw ...",
+                                focused: composer_focused,
+                                font_size_px: 12.0,
+                                mono_family: None,
+                                text_color: chrome.fg_primary,
+                                placeholder_color: chrome.fg_muted,
+                                caret_color: chrome.accent_primary,
+                                selection_color: chrome.bg_selection,
+                            },
+                            cx,
+                        )
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_canvas)),
                     )
                     .child(
                         div()

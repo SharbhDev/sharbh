@@ -2,6 +2,7 @@
 
 use crate::fonts::default_sidecar_font_dirs;
 use crate::gpui::assets::icon;
+use crate::gpui::input::{SrxTextInputConfig, TextInputSlot, render_text_input};
 use crate::gpui::tokens::{
     UiDensity, allows_elevation_shadow_for_intent_ref, chrome_border_ref, morph_card_radius_px,
     morph_chip_radius_px, rgba8, zone1_accent_border_ref, zone1_overlay_bg_palette,
@@ -28,7 +29,7 @@ pub fn render_palette(
     let dm = view.effective_density_metrics();
     let shadows_allowed = allows_elevation_shadow_for_intent_ref(theme_id, intent);
     let hc = theme_id.is_high_contrast();
-    let pal_display = view.ime_state.display_with_preedit(&view.palette_query);
+    let palette_focused = view.palette_open && !view.approval_capsule_open;
     let entries = view.filtered_palette_entries();
 
     let mut list = div()
@@ -132,21 +133,24 @@ pub fn render_palette(
                         .border_b_1()
                         .border_color(rgba8(chrome.focus_ring))
                         .child(icon("search", 14.0, chrome.accent_primary))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_sm()
-                                .text_color(rgba8(if pal_display.is_empty() {
-                                    chrome.fg_muted
-                                } else {
-                                    chrome.fg_primary
-                                }))
-                                .child(if pal_display.is_empty() {
-                                    "Type a command or file name...".to_owned()
-                                } else {
-                                    format!("{pal_display}|")
-                                }),
-                        )
+                        .child(render_text_input(
+                            view,
+                            SrxTextInputConfig {
+                                id: "palette-search-input",
+                                slot: TextInputSlot::Palette,
+                                target: None,
+                                value: view.palette_query.clone(),
+                                placeholder: "Type a command or file name...",
+                                focused: palette_focused,
+                                font_size_px: 14.0,
+                                mono_family: None,
+                                text_color: chrome.fg_primary,
+                                placeholder_color: chrome.fg_muted,
+                                caret_color: chrome.accent_primary,
+                                selection_color: chrome.bg_selection,
+                            },
+                            cx,
+                        ))
                         .child(
                             div()
                                 .text_xs()
@@ -2206,9 +2210,8 @@ pub fn render_settings(
         }
     };
 
-    let search_display = view
-        .ime_state
-        .display_with_preedit(&view.settings_desk.search);
+    let settings_search_focused =
+        view.settings_open && !view.palette_open && !view.approval_capsule_open;
 
     div()
         .id("settings-scrim")
@@ -2279,6 +2282,7 @@ pub fn render_settings(
                 .child(
                     div()
                         .id("settings-search-box")
+                        .debug_selector(|| "settings-search-box".to_owned())
                         .flex()
                         .flex_row()
                         .items_center()
@@ -2294,21 +2298,24 @@ pub fn render_settings(
                             cx.notify();
                         }))
                         .child(icon("search", 13.0, chrome.accent_primary))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_xs()
-                                .text_color(rgba8(if search_display.is_empty() {
-                                    chrome.fg_muted
-                                } else {
-                                    chrome.fg_primary
-                                }))
-                                .child(if search_display.is_empty() {
-                                    "Search settings (theme, sandbox, keymap)...".to_owned()
-                                } else {
-                                    format!("{search_display}|")
-                                }),
-                        ),
+                        .child(render_text_input(
+                            view,
+                            SrxTextInputConfig {
+                                id: "settings-search-input",
+                                slot: TextInputSlot::SettingsSearch,
+                                target: Some(crate::gpui_app::InputTarget::SettingsSearch),
+                                value: view.settings_desk.search.clone(),
+                                placeholder: "Search settings (theme, sandbox, keymap)...",
+                                focused: settings_search_focused,
+                                font_size_px: 12.0,
+                                mono_family: None,
+                                text_color: chrome.fg_primary,
+                                placeholder_color: chrome.fg_muted,
+                                caret_color: chrome.accent_primary,
+                                selection_color: chrome.bg_selection,
+                            },
+                            cx,
+                        )),
                 )
                 .child(
                     div().flex().flex_row().flex_1().min_h_0().child(nav).child(

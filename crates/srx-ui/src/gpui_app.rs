@@ -938,7 +938,7 @@ pub struct SharbhDesktopView {
     pub editor_line_buf: String,
     pub editor_find_buf: String,
     pub session_input_buf: String,
-    focus_handle: Option<FocusHandle>,
+    pub(crate) focus_handle: Option<FocusHandle>,
     pub status_message: String,
     worktree_counter: u32,
     run_counter: u32,
@@ -1696,6 +1696,7 @@ impl SharbhDesktopView {
                 {
                     let target = ln.saturating_sub(1) as usize;
                     doc.cursor_line = target.min(doc.line_count().saturating_sub(1));
+                    doc.sync_cursor_state_from_line_col();
                 }
             }
             srx_kit::SrxRefUri::DiffHunk { .. } | srx_kit::SrxRefUri::DeltaOp { .. } => {
@@ -9765,6 +9766,9 @@ impl SharbhDesktopView {
         {
             return Err(SurfaceError::TvKioskReadOnly);
         }
+        if self.active_input != target {
+            self.ime_state.clear();
+        }
         self.active_input = target;
         if target == InputTarget::EditorLine
             && let Some(doc) = &self.workspace.active_doc
@@ -9789,6 +9793,7 @@ impl SharbhDesktopView {
         };
         let clamped = line_idx.min(doc.line_count().saturating_sub(1));
         doc.cursor_line = clamped;
+        doc.sync_cursor_state_from_line_col();
         if let Some(vis) = doc.folds.buffer_to_visible_line(clamped as u64) {
             self.code_scroll
                 .scroll_to_item(vis as usize, ScrollStrategy::Nearest);
@@ -10245,6 +10250,7 @@ impl SharbhDesktopView {
             }
             Ok(srx_editor::TabAcceptOutcome::Jumped(target)) => {
                 doc.cursor_line = target.line.min(doc.line_count().saturating_sub(1));
+                doc.sync_cursor_state_from_line_col();
                 self.status_message = format!("Tab jumped to line {}.", doc.cursor_line + 1);
             }
             Ok(srx_editor::TabAcceptOutcome::AlreadyImported { symbol }) => {
@@ -10536,28 +10542,23 @@ impl SharbhDesktopView {
                     }
                 }
                 "enter" => self.execute_palette_index(self.palette_selected),
-                "backspace" => {
-                    self.palette_query.pop();
-                    self.palette_selected = 0;
-                }
-                _ if !ctrl && !platform => {
-                    let ch = match key_char {
-                        Some(c) if !c.is_empty() && !c.chars().any(char::is_control) => Some(c),
-                        _ if lower_key == "space" => Some(" "),
-                        _ if key.chars().count() == 1 && !key.chars().any(char::is_control) => {
-                            Some(key)
-                        }
-                        _ => None,
-                    };
-                    if let Some(chunk) = ch
-                        && self.palette_query.len().saturating_add(chunk.len())
-                            <= MAX_INPUT_BUF_BYTES
+                _ => {
+                    if self
+                        .handle_text_input_key(
+                            crate::gpui::input::TextInputSlot::Palette,
+                            key,
+                            &lower_key,
+                            key_char,
+                            ctrl,
+                            platform,
+                            shift,
+                            alt,
+                        )
+                        .is_none()
                     {
-                        self.palette_query.push_str(chunk);
-                        self.palette_selected = 0;
+                        return false;
                     }
                 }
-                _ => return false,
             }
             return true;
         }
@@ -10621,35 +10622,22 @@ impl SharbhDesktopView {
             return false;
         }
         if self.settings_open {
-            match lower_key.as_str() {
-                "escape" => {
-                    self.close_overlays();
-                    return true;
-                }
-                "backspace" => {
-                    self.settings_desk.search.pop();
-                    return true;
-                }
-                _ if !ctrl && !platform => {
-                    let ch = match key_char {
-                        Some(c) if !c.is_empty() && !c.chars().any(char::is_control) => Some(c),
-                        _ if lower_key == "space" => Some(" "),
-                        _ if key.chars().count() == 1 && !key.chars().any(char::is_control) => {
-                            Some(key)
-                        }
-                        _ => None,
-                    };
-                    if let Some(chunk) = ch
-                        && self.settings_desk.search.len().saturating_add(chunk.len())
-                            <= MAX_INPUT_BUF_BYTES
-                    {
-                        self.settings_desk.search.push_str(chunk);
-                        return true;
-                    }
-                    return false;
-                }
-                _ => return false,
+            if lower_key == "escape" {
+                self.close_overlays();
+                return true;
             }
+            return self
+                .handle_text_input_key(
+                    crate::gpui::input::TextInputSlot::SettingsSearch,
+                    key,
+                    &lower_key,
+                    key_char,
+                    ctrl,
+                    platform,
+                    shift,
+                    alt,
+                )
+                .is_some();
         }
 
         // On macOS Cmd (`platform`) drives workbench chrome; on Windows/Linux Ctrl drives it
@@ -10848,7 +10836,9 @@ impl SharbhDesktopView {
             return true;
         }
         if mod_primary && lower_key == "k" && self.active_input != InputTarget::None {
-            if let Some(buf) = self.active_input_buf_mut() {
+            if !self.clear_active_text_input()
+                && let Some(buf) = self.active_input_buf_mut()
+            {
                 buf.clear();
             }
             return true;
@@ -11080,12 +11070,6 @@ impl SharbhDesktopView {
                 }
                 return false;
             }
-            "backspace" => {
-                if let Some(buf) = self.active_input_buf_mut() {
-                    buf.pop();
-                }
-                return true;
-            }
             "enter" => {
                 let res = match self.active_input {
                     InputTarget::QuickOpen => self.submit_quick_open(),
@@ -11145,22 +11129,10 @@ impl SharbhDesktopView {
             _ => {}
         }
 
-        if mod_primary {
-            return false;
-        }
-
-        let insert_opt = match key_char {
-            Some(ch) if !ch.is_empty() && !ch.chars().any(char::is_control) => Some(ch),
-            _ if lower_key == "space" => Some(" "),
-            _ if key.chars().count() == 1 && !key.chars().any(char::is_control) => Some(key),
-            _ => None,
-        };
-        if let Some(chunk) = insert_opt
-            && let Some(buf) = self.active_input_buf_mut()
-            && buf.len().saturating_add(chunk.len()) <= MAX_INPUT_BUF_BYTES
-        {
-            buf.push_str(chunk);
-            return true;
+        if let Some(slot) = crate::gpui::input::TextInputSlot::from_target(self.active_input) {
+            return self
+                .handle_text_input_key(slot, key, &lower_key, key_char, ctrl, platform, shift, alt)
+                .is_some();
         }
         false
     }
@@ -13553,6 +13525,7 @@ impl SharbhDesktopView {
 
 impl Render for SharbhDesktopView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.ime_state.begin_frame();
         let _ = self.flush_render_parts();
         if self.shell.is_kiosk_tv() {
             let win_size = window.bounds().size;
@@ -13853,12 +13826,12 @@ impl Render for SharbhDesktopView {
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let ks = &event.keystroke;
+                let lk = ks.key.to_ascii_lowercase();
                 // Smart macOS clipboard handling inside focused terminal pane.
                 if this.active_input == InputTarget::TerminalLive
                     && ks.modifiers.platform
                     && !ks.modifiers.control
                 {
-                    let lk = ks.key.to_ascii_lowercase();
                     if lk == "c" {
                         if let Some(text) = this.copy_terminal_selection() {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -13871,6 +13844,47 @@ impl Render for SharbhDesktopView {
                         let res = this.paste_into_terminal(&raw);
                         this.apply_action_status(res);
                         cx.notify();
+                        return;
+                    }
+                }
+                // Clipboard shortcuts (Cmd/Ctrl+C, X, V) for active SrxTextInput fields.
+                let clip_mod = (ks.modifiers.platform && !ks.modifiers.control)
+                    || (ks.modifiers.control
+                        && !ks.modifiers.platform
+                        && !(lk == "c" && this.active_input == InputTarget::SessionCommand));
+                if clip_mod
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.alt
+                    && this.active_text_input_slot().is_some()
+                {
+                    if lk == "c" {
+                        if let Some(text) = this.copy_active_text_input_selection() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
+                    } else if lk == "x" {
+                        if let Some(text) = this.cut_active_text_input_selection() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
+                    } else if lk == "v"
+                        && let Some(raw) = cx.read_from_clipboard().and_then(|c| c.text())
+                    {
+                        match this.paste_into_active_text_input(&raw) {
+                            Ok(_) => {
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            Err(err) => {
+                                this.status_message = format!("Paste blocked: {err}");
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }
                         return;
                     }
                 }
@@ -13934,22 +13948,6 @@ impl Render for SharbhDesktopView {
             ));
         }
 
-        if let Some(handle) = self.focus_handle.clone() {
-            let entity = cx.entity();
-            let bounds_cell = self.ime_state.bounds_cell();
-            root = root.child(div().absolute().top_0().left_0().w_0().h_0().child(canvas(
-                |_, _, _| {},
-                move |bounds, (), window, cx| {
-                    bounds_cell.set(Some(bounds));
-                    window.handle_input(
-                        &handle,
-                        gpui::ElementInputHandler::new(bounds, entity.clone()),
-                        cx,
-                    );
-                },
-            )));
-        }
-
         match self.shell.overlays.top() {
             Some(OverlayKind::ApprovalCard) => {
                 root = root.child(crate::gpui::capsule::render_approval_capsule(self, cx));
@@ -13971,6 +13969,7 @@ impl Render for SharbhDesktopView {
             }
             _ => {}
         }
+        root = root.child(crate::gpui::input::render_ime_fallback_anchor(self, cx));
         if self.pending_thread_join.is_some()
             && self.shell.overlays.top() != Some(OverlayKind::ApprovalCard)
         {
