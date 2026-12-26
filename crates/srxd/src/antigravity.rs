@@ -369,9 +369,29 @@ fn is_valid_thinking(level: &str) -> bool {
     matches!(level, "low" | "medium" | "high" | "xhigh")
 }
 
+fn is_invisible_or_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202F}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 fn validate_printable_field(val: &str, max_len: usize, label: &str) -> Result<String, DaemonError> {
+    if val
+        .chars()
+        .any(|c| c.is_control() || is_invisible_or_bidi(c))
+    {
+        return Err(DaemonError::BadRequest(format!(
+            "Invalid {label}: must not contain control or invisible characters."
+        )));
+    }
     let trimmed = val.trim();
-    if trimmed.is_empty() || trimmed.len() > max_len || trimmed.chars().any(char::is_control) {
+    if trimmed.is_empty() || trimmed.len() > max_len {
         return Err(DaemonError::BadRequest(format!(
             "Invalid {label}: must be 1..={max_len} printable bytes."
         )));
@@ -396,7 +416,18 @@ fn validate_settings_list(items: &[String], label: &str) -> Result<Vec<String>, 
 }
 
 fn encode_yaml_scalar(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            c if c.is_control() || is_invisible_or_bidi(c) => {}
+            c => escaped.push(c),
+        }
+    }
     format!("\"{escaped}\"")
 }
 
@@ -752,17 +783,18 @@ fn normalize_allowlist_host(raw: &str) -> Option<String> {
 }
 
 fn validate_browser_url_host(url: &str) -> Result<String, DaemonError> {
-    let trimmed = url.trim();
-    if trimmed.is_empty()
-        || trimmed
+    if url.is_empty()
+        || url != url.trim()
+        || url
             .chars()
-            .any(|c| c.is_control() || c.is_ascii_whitespace())
+            .any(|c| c.is_control() || c.is_whitespace() || is_invisible_or_bidi(c))
     {
         return Err(DaemonError::BadRequest(
-            "Browser URL must be non-empty without control characters or whitespace.".to_owned(),
+            "Browser URL must be non-empty without control characters, whitespace, or invisible characters."
+                .to_owned(),
         ));
     }
-    let Some((scheme, rest)) = trimmed.split_once("://") else {
+    let Some((scheme, rest)) = url.split_once("://") else {
         return Err(DaemonError::BadRequest(
             "Browser URL must include a scheme (http:// or https://).".to_owned(),
         ));
@@ -773,12 +805,12 @@ fn validate_browser_url_host(url: &str) -> Result<String, DaemonError> {
         ));
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('\\') {
+    if authority.contains('\\') || authority.contains('@') {
         return Err(DaemonError::BadRequest(
-            "Browser URL authority must not contain backslashes.".to_owned(),
+            "Browser URL authority must not contain backslashes or embedded userinfo.".to_owned(),
         ));
     }
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host_port = authority;
     let host = if let Some(after_open) = host_port.strip_prefix('[') {
         let Some((h, tail)) = after_open.split_once(']') else {
             return Err(DaemonError::BadRequest(
@@ -1062,9 +1094,15 @@ impl DaemonRuntime {
             }
         };
         let cron_expr = validate_cron_or_oneshot_expr(&expr_raw)?;
-        if req.prompt_text.trim().is_empty() {
+        if req.prompt_text.trim().is_empty()
+            || req.prompt_text.len() > 8192
+            || req
+                .prompt_text
+                .chars()
+                .any(|c| (c.is_control() && c != '\n' && c != '\t') || is_invisible_or_bidi(c))
+        {
             return Err(DaemonError::BadRequest(
-                "Schedule prompt_text must be non-empty.".to_owned(),
+                "Schedule prompt_text must be 1..=8192 printable bytes.".to_owned(),
             ));
         }
         // Fail-closed clamp: schedules cannot exceed daemon security axes.
@@ -1077,7 +1115,13 @@ impl DaemonRuntime {
         let repo_root = if req.repo_root.trim().is_empty() {
             self.config.workspace_root.to_string_lossy().into_owned()
         } else {
-            req.repo_root.trim().to_owned()
+            let clean = validate_printable_field(&req.repo_root, 1024, "repo_root")?;
+            if !has_no_parent_traversal(Path::new(&clean)) {
+                return Err(DaemonError::BadRequest(
+                    "Schedule repo_root must not contain parent traversal ('..').".to_owned(),
+                ));
+            }
+            clean
         };
         let rec = LocalAutomationRecord {
             automation_id: aid,
@@ -3958,5 +4002,27 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn browser_url_and_yaml_scalar_reject_userinfo_newlines_and_bidi() {
+        for bad in [
+            "https://1password.com@example.com/login",
+            "https://user:pass@example.com/",
+            "https://example.com/\r\n",
+            " https://example.com/",
+            "https://example.com/\u{00A0}x",
+            "https://example.com/\u{202E}exe",
+        ] {
+            assert!(
+                is_vault_url_blocked(bad).is_err(),
+                "expected browser URL rejection for {bad:?}"
+            );
+        }
+        assert!(validate_printable_field("model\n", 96, "active_model").is_err());
+        assert!(validate_printable_field("model\u{202E}", 96, "active_model").is_err());
+        let encoded = encode_yaml_scalar("a\npreset: auto\r\t\"x");
+        assert!(!encoded.contains('\n'));
+        assert!(!encoded.contains('\r'));
     }
 }
