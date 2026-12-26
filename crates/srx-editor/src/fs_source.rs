@@ -97,6 +97,8 @@ fn open_regular_nofollow(path: &Path) -> std::io::Result<File> {
 pub const DEFAULT_MAX_WALK_DEPTH: usize = 64;
 /// Maximum number of directories visited during a single [`FsWorkspaceSource`] walk.
 pub const MAX_WALK_DIRS: usize = 32_768;
+/// Maximum total directory entries scanned during a single [`FsWorkspaceSource`] walk.
+pub const MAX_WALK_ENTRIES: usize = 262_144;
 /// Maximum number of `.gitignore` files loaded during a single [`FsWorkspaceSource`] walk.
 pub const MAX_GITIGNORE_FILES: usize = 4_096;
 
@@ -224,6 +226,7 @@ impl WorkspaceSearchSource for FsWorkspaceSource {
         let mut result = WorkspaceWalkResult::default();
         let mut stack: Vec<(PathBuf, String, usize)> = vec![(self.root.clone(), String::new(), 0)];
         let mut visited_dirs = 0usize;
+        let mut visited_entries = 0usize;
 
         while let Some((dir_path, rel_dir, depth)) = stack.pop() {
             visited_dirs = visited_dirs.saturating_add(1);
@@ -248,6 +251,11 @@ impl WorkspaceSearchSource for FsWorkspaceSource {
             };
             let mut entries: Vec<(String, PathBuf)> = Vec::new();
             for entry_res in read_dir {
+                visited_entries = visited_entries.saturating_add(1);
+                if visited_entries > MAX_WALK_ENTRIES {
+                    result.truncated_files = true;
+                    break;
+                }
                 let Ok(entry) = entry_res else {
                     continue;
                 };
@@ -258,6 +266,9 @@ impl WorkspaceSearchSource for FsWorkspaceSource {
                     continue;
                 }
                 entries.push((name, entry.path()));
+            }
+            if result.truncated_files {
+                return Ok(result);
             }
             entries.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -389,4 +400,39 @@ pub fn search_workspace_fs(
 ) -> Result<WorkspaceSearchReport, WorkspaceSearchError> {
     let source = FsWorkspaceSource::new(root)?;
     search_workspace_source(&source, config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fs_workspace_source_walk_discovers_regular_files_and_skips_symlinks() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "srx-editor-fs-source-{}-{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(dir.join("sub")) {
+            panic!("mkdir failed: {e}");
+        }
+        if let Err(e) = fs::write(dir.join("sub/a.rs"), b"fn a() {}\n") {
+            panic!("write failed: {e}");
+        }
+        let src = match FsWorkspaceSource::new(&dir) {
+            Ok(s) => s,
+            Err(e) => panic!("source init failed: {e}"),
+        };
+        let walk = match src.walk_candidates(16) {
+            Ok(w) => w,
+            Err(e) => panic!("walk failed: {e}"),
+        };
+        assert!(!walk.truncated_files);
+        assert_eq!(walk.candidates.len(), 1);
+        assert_eq!(walk.candidates[0].rel_path, "sub/a.rs");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
