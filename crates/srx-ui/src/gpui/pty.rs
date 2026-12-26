@@ -10,7 +10,7 @@ use crate::gpui::tokens::{
     morph_chip_radius_px, morph_chrome_bg_palette, pane_border_ref, pty_padding_insets_px,
     resolve_mono_font, rgba8, zone1_accent_border_ref,
 };
-use crate::gpui_app::{BottomDrawerTab, InputTarget, SharbhDesktopView};
+use crate::gpui_app::{InputTarget, SharbhDesktopView};
 use crate::terminal::{
     MAX_TERM_COLS, MAX_TERM_ROWS, MIN_TERM_COLS, MIN_TERM_ROWS, TerminalRenderRow, TerminalScreen,
     TerminalSpan,
@@ -23,6 +23,7 @@ use gpui::{
     Window, div, fill, font, point, prelude::FluentBuilder, px, relative, size,
 };
 use srx_icons::theme::{AnsiTokens, Rgba8, ThemeId};
+use srx_kit::BottomPanelTab;
 use std::cell::{Cell, RefCell};
 use std::panic::Location;
 use std::path::Path;
@@ -937,13 +938,13 @@ pub fn render_terminal_pane(
             )
         });
 
-    let drawer_tabs: [(BottomDrawerTab, &str); 6] = [
-        (BottomDrawerTab::Terminal, "Terminal"),
-        (BottomDrawerTab::Problems, "Problems"),
-        (BottomDrawerTab::Output, "Output"),
-        (BottomDrawerTab::DebugConsole, "Debug Console"),
-        (BottomDrawerTab::Tasks, "Tasks"),
-        (BottomDrawerTab::Processes, "Processes"),
+    let drawer_tabs: [(BottomPanelTab, &str); 6] = [
+        (BottomPanelTab::Terminal, "Terminal"),
+        (BottomPanelTab::Problems, "Problems"),
+        (BottomPanelTab::Output, "Output"),
+        (BottomPanelTab::DebugConsole, "Debug Console"),
+        (BottomPanelTab::Tasks, "Tasks"),
+        (BottomPanelTab::Processes, "Processes"),
     ];
     let mut drawer_bar = div()
         .flex()
@@ -982,7 +983,7 @@ pub fn render_terminal_pane(
         );
     }
 
-    if view.bottom_drawer_tab != BottomDrawerTab::Terminal {
+    if view.bottom_drawer_tab != BottomPanelTab::Terminal {
         let mut body = div()
             .flex()
             .flex_col()
@@ -993,7 +994,7 @@ pub fn render_terminal_pane(
             .bg(rgba8(chrome.bg_canvas))
             .text_xs();
         match view.bottom_drawer_tab {
-            BottomDrawerTab::Problems => {
+            BottomPanelTab::Problems => {
                 let filter = view.problems_filter_severity;
                 let filter_bar = div().flex().flex_row().items_center().gap_1().children(
                     [(0u8, "All"), (1u8, "Errors"), (2u8, "Warnings")]
@@ -1080,7 +1081,7 @@ pub fn render_terminal_pane(
                     }
                 }
             }
-            BottomDrawerTab::Output => {
+            BottomPanelTab::Output => {
                 let out = &view.shell.subsystems().output;
                 let chan_names: Vec<String> = out.channels.keys().cloned().collect();
                 let chan_bar = div().flex().flex_row().items_center().gap_1().children(
@@ -1163,7 +1164,7 @@ pub fn render_terminal_pane(
                     }
                 }
             }
-            BottomDrawerTab::DebugConsole => {
+            BottomPanelTab::DebugConsole => {
                 let lines = &view.shell.subsystems().debug.console_lines;
                 if lines.is_empty() {
                     body = body.child(
@@ -1181,7 +1182,7 @@ pub fn render_terminal_pane(
                     }
                 }
             }
-            BottomDrawerTab::Tasks => {
+            BottomPanelTab::Tasks => {
                 let tasks = &view.shell.subsystems().tasks;
                 body = body.child(
                     div()
@@ -1237,7 +1238,7 @@ pub fn render_terminal_pane(
                     );
                 }
             }
-            BottomDrawerTab::Processes => {
+            BottomPanelTab::Processes => {
                 let procs = &view.shell.subsystems().processes.processes;
                 if procs.is_empty() {
                     body = body.child(
@@ -1285,7 +1286,7 @@ pub fn render_terminal_pane(
                     }
                 }
             }
-            BottomDrawerTab::Terminal => {}
+            BottomPanelTab::Terminal => {}
         }
         return div()
             .flex()

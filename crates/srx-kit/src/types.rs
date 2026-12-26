@@ -1374,45 +1374,6 @@ pub fn parse_swarm_slash_command(
     }))
 }
 
-/// Tab shown inside the collapsible right-hand Antigravity Auxiliary Pane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum AuxPaneTab {
-    #[default]
-    Subagents,
-    BackgroundTasks,
-    Artifacts,
-    FilesChanged,
-    Terminals,
-    McpApps,
-    Browser,
-}
-
-impl AuxPaneTab {
-    /// Returns all auxiliary pane tabs in display order.
-    pub const ALL: [Self; 7] = [
-        Self::Subagents,
-        Self::BackgroundTasks,
-        Self::Artifacts,
-        Self::FilesChanged,
-        Self::Terminals,
-        Self::McpApps,
-        Self::Browser,
-    ];
-
-    /// Short UI tab label.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Subagents => "Subagents",
-            Self::BackgroundTasks => "Tasks",
-            Self::Artifacts => "Artifacts",
-            Self::FilesChanged => "Changes",
-            Self::Terminals => "Terminals",
-            Self::McpApps => "MCP Apps",
-            Self::Browser => "Browser",
-        }
-    }
-}
-
 /// Top-level Settings pane section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SettingsSection {

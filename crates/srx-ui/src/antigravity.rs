@@ -6,7 +6,7 @@ use srx_editor::{
     InlineCommandSession, InlineDiffOverlay, build_diagnostic_autofix, extract_code_lenses,
 };
 use srx_kit::{
-    AccessPolicyMode, AuxPaneTab, ChatComposerState, ChatMode, MediaAttachment, PermissionPreset,
+    AccessPolicyMode, ChatComposerState, ChatMode, MediaAttachment, PermissionPreset,
     SettingsSection, ThreadCardKind, WorkspaceSettingsModel,
 };
 use srx_policy::hub::sha256_hex_lower;
@@ -94,8 +94,6 @@ pub struct AntigravityDeskState {
     next_fork_id: u64,
     pub btw_drawer: Vec<String>,
     pub btw_drawer_open: bool,
-    pub aux_pane_open: bool,
-    pub aux_tab: AuxPaneTab,
     pub settings_model: WorkspaceSettingsModel,
     pub settings_section: SettingsSection,
     pub settings_search: String,
@@ -154,8 +152,6 @@ impl Default for AntigravityDeskState {
             next_fork_id: 1,
             btw_drawer: Vec::new(),
             btw_drawer_open: false,
-            aux_pane_open: false,
-            aux_tab: AuxPaneTab::Subagents,
             settings_model: WorkspaceSettingsModel::default(),
             settings_section: SettingsSection::Preferences,
             settings_search: String::new(),
@@ -195,22 +191,9 @@ impl Default for AntigravityDeskState {
 }
 
 impl AntigravityDeskState {
-    /// Builder helper setting initial `aux_pane_open` state.
-    #[must_use]
-    pub const fn with_aux_pane(mut self, open: bool) -> Self {
-        self.aux_pane_open = open;
-        self
-    }
-
     /// Refreshes inline code lenses from the active buffer text and extension.
     pub fn refresh_code_lenses(&mut self, text: &str, ext: &str) {
         self.code_lenses = extract_code_lenses(text, ext);
-    }
-
-    /// Toggles the collapsible right-hand auxiliary pane.
-    pub fn toggle_aux_pane(&mut self) -> bool {
-        self.aux_pane_open = !self.aux_pane_open;
-        self.aux_pane_open
     }
 
     /// Returns filtered settings entries matching `self.settings_search`.
@@ -1847,10 +1830,7 @@ mod tests {
     #[test]
     fn antigravity_desk_state_settings_aux_and_code_lenses() {
         let mut state = AntigravityDeskState::default();
-        assert!(!state.aux_pane_open);
         assert!(state.browser_url.is_empty());
-        assert!(state.toggle_aux_pane());
-        assert!(!state.toggle_aux_pane());
         state.settings_search = "sandbox".to_owned();
         assert_eq!(state.filtered_settings().len(), 1);
         state.refresh_code_lenses("pub fn run_task() {}\n", "rs");

@@ -362,6 +362,8 @@ pub enum BottomPanelTab {
     DebugConsole,
     #[default]
     Terminal,
+    Tasks,
+    Processes,
 }
 
 /// Bottom IDE panel state with aggregated problem counts `(errors, warnings)`.

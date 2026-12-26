@@ -1801,16 +1801,28 @@ fn live_plugin_slots_and_settings_sections_work() {
 fn rscode_desktop_ux_bottom_tabs_chrome_toggles_preview_and_trust() {
     let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
     for (action, expected_tab, expected_slug) in [
-        ("panel: problems", BottomDrawerTab::Problems, "problems"),
-        ("panel: output", BottomDrawerTab::Output, "output"),
+        (
+            "panel: problems",
+            srx_kit::BottomPanelTab::Problems,
+            "problems",
+        ),
+        ("panel: output", srx_kit::BottomPanelTab::Output, "output"),
         (
             "panel: debug console",
-            BottomDrawerTab::DebugConsole,
+            srx_kit::BottomPanelTab::DebugConsole,
             "debug_console",
         ),
-        ("panel: tasks", BottomDrawerTab::Tasks, "tasks"),
-        ("panel: processes", BottomDrawerTab::Processes, "processes"),
-        ("panel: terminal", BottomDrawerTab::Terminal, "terminal"),
+        ("panel: tasks", srx_kit::BottomPanelTab::Tasks, "tasks"),
+        (
+            "panel: processes",
+            srx_kit::BottomPanelTab::Processes,
+            "processes",
+        ),
+        (
+            "panel: terminal",
+            srx_kit::BottomPanelTab::Terminal,
+            "terminal",
+        ),
     ] {
         view.execute_palette_action(action)
             .unwrap_or_else(|e| panic!("{action}: {e}"));

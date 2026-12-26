@@ -321,18 +321,6 @@ pub enum InspectorTab {
     Media,
 }
 
-/// Active tab inside the bottom workbench drawer (`Terminal`, `Problems`, `Output`, `Debug Console`, `Tasks`, `Processes`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BottomDrawerTab {
-    #[default]
-    Terminal,
-    Problems,
-    Output,
-    DebugConsole,
-    Tasks,
-    Processes,
-}
-
 /// Active section inside the `Settings` modal overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsSection {
@@ -820,7 +808,7 @@ pub struct SharbhDesktopView {
     center_stage_size_px: (f32, f32),
     pub inspector_open: bool,
     pub inspector_tab: InspectorTab,
-    pub bottom_drawer_tab: BottomDrawerTab,
+    pub bottom_drawer_tab: srx_kit::BottomPanelTab,
     pub quota_panel: QuotaPanelStateV1,
     pub quota_override_scope: QuotaOverrideScope,
     pub rotation_notice: Option<RotationNotice>,
@@ -1105,7 +1093,7 @@ impl SharbhDesktopView {
             "media" => InspectorTab::Media,
             _ => InspectorTab::Diff,
         };
-        let bottom_drawer_tab = BottomDrawerTab::Terminal;
+        let bottom_drawer_tab = srx_kit::BottomPanelTab::Terminal;
         shell.ide_mut().settings_search = srx_kit::SettingsSearchModel::new(vec![
             srx_kit::SettingSchemaItem {
                 key: "editor.minimap.enabled".to_owned(),
@@ -3393,12 +3381,12 @@ impl SharbhDesktopView {
             "side_by_side"
         };
         let bottom_drawer_tab = match self.bottom_drawer_tab {
-            BottomDrawerTab::Terminal => "terminal",
-            BottomDrawerTab::Problems => "problems",
-            BottomDrawerTab::Output => "output",
-            BottomDrawerTab::DebugConsole => "debug_console",
-            BottomDrawerTab::Tasks => "tasks",
-            BottomDrawerTab::Processes => "processes",
+            srx_kit::BottomPanelTab::Terminal => "terminal",
+            srx_kit::BottomPanelTab::Problems => "problems",
+            srx_kit::BottomPanelTab::Output => "output",
+            srx_kit::BottomPanelTab::DebugConsole => "debug_console",
+            srx_kit::BottomPanelTab::Tasks => "tasks",
+            srx_kit::BottomPanelTab::Processes => "processes",
         };
         WorkbenchLayoutV1 {
             schema_ver: crate::state::WORKBENCH_LAYOUT_SCHEMA_VER,
@@ -7078,32 +7066,32 @@ impl SharbhDesktopView {
                 );
             }
             "panel: terminal" => {
-                self.bottom_drawer_tab = BottomDrawerTab::Terminal;
+                self.bottom_drawer_tab = srx_kit::BottomPanelTab::Terminal;
                 self.terminal_drawer_open = true;
                 self.status_message = "Bottom panel: Terminal.".to_owned();
             }
             "panel: problems" => {
-                self.bottom_drawer_tab = BottomDrawerTab::Problems;
+                self.bottom_drawer_tab = srx_kit::BottomPanelTab::Problems;
                 self.terminal_drawer_open = true;
                 self.status_message = "Bottom panel: Problems.".to_owned();
             }
             "panel: output" => {
-                self.bottom_drawer_tab = BottomDrawerTab::Output;
+                self.bottom_drawer_tab = srx_kit::BottomPanelTab::Output;
                 self.terminal_drawer_open = true;
                 self.status_message = "Bottom panel: Output.".to_owned();
             }
             "panel: debug console" => {
-                self.bottom_drawer_tab = BottomDrawerTab::DebugConsole;
+                self.bottom_drawer_tab = srx_kit::BottomPanelTab::DebugConsole;
                 self.terminal_drawer_open = true;
                 self.status_message = "Bottom panel: Debug Console.".to_owned();
             }
             "panel: tasks" => {
-                self.bottom_drawer_tab = BottomDrawerTab::Tasks;
+                self.bottom_drawer_tab = srx_kit::BottomPanelTab::Tasks;
                 self.terminal_drawer_open = true;
                 self.status_message = "Bottom panel: Tasks.".to_owned();
             }
             "panel: processes" => {
-                self.bottom_drawer_tab = BottomDrawerTab::Processes;
+                self.bottom_drawer_tab = srx_kit::BottomPanelTab::Processes;
                 self.terminal_drawer_open = true;
                 self.status_message = "Bottom panel: Processes.".to_owned();
             }
