@@ -407,6 +407,7 @@ pub fn render_outliner_stage(
                 .child(
                     div()
                         .id("outliner-back-thread")
+                        .debug_selector(|| "outliner-back-thread".to_owned())
                         .px_2()
                         .py_1()
                         .rounded(px(chip_r))

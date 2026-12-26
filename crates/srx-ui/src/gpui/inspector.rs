@@ -135,6 +135,8 @@ pub fn render_inspector(
     };
 
     div()
+        .id("workbench-inspector")
+        .debug_selector(|| "workbench-inspector".to_owned())
         .flex()
         .flex_col()
         .w(px(view.inspector_width_px))

@@ -73,6 +73,8 @@ pub fn render_titlebar(
     };
 
     div()
+        .id("titlebar-root")
+        .debug_selector(|| "titlebar-root".to_owned())
         .flex()
         .flex_row()
         .items_center()
@@ -797,6 +799,8 @@ pub fn render_status_bar(
         .unwrap_or_else(|| "no shell".to_owned());
 
     div()
+        .id("statusbar-root")
+        .debug_selector(|| "statusbar-root".to_owned())
         .flex()
         .flex_row()
         .items_center()

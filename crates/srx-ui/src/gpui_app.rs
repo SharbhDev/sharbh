@@ -12331,7 +12331,8 @@ impl SharbhDesktopView {
     }
 
     fn render_eval_overlay(&self, _cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let chrome = self.shell.active_theme().chrome();
+        let chrome = self.shell.active_palette();
+        let chrome = chrome.chrome();
         let can_promote = self.eval_gate.can_promote();
         let verdict = if can_promote {
             "PROMOTE READY"
@@ -14246,7 +14247,17 @@ impl Render for SharbhDesktopView {
                     cx,
                 ));
         }
-        middle = middle.child(center);
+        middle = middle.child(
+            div()
+                .id("workbench-center")
+                .debug_selector(|| "workbench-center".to_owned())
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(center),
+        );
         if self.inspector_open {
             middle = middle
                 .child(crate::gpui::splits::render_vertical_sash(
