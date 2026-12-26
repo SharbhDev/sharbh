@@ -798,9 +798,141 @@ fn run_linked_e2e(repo_root: &Path) -> Result<(), String> {
         &["skipping live"],
     )?;
 
+    run_pqc_release_attest_smoke(repo_root)?;
+
     println!(
-        "OK: ADR-0010/ADR-0017 live-linked srx-pqc-sys E2E verified (srx-sandbox-sys FFI seam, srx-collab X-Wing DTN mailbox, srx airgap_cli G17.5 suite, srx-verify hybrid release manifest, srx-sandbox X25519MLKEM768 TLS 1.3)."
+        "OK: ADR-0010/ADR-0017 live-linked srx-pqc-sys E2E verified (srx-sandbox-sys FFI seam, srx-collab X-Wing DTN mailbox, srx airgap_cli G17.5 suite, srx-verify hybrid release manifest, srx-sandbox X25519MLKEM768 TLS 1.3, xtask release attest --pqc smoke)."
     );
+    Ok(())
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn tamper_mldsa65_sig_b64(manifest_json: &str) -> Result<String, String> {
+    let key = "\"mldsa65_sig_b64\":";
+    let Some(key_idx) = manifest_json.find(key) else {
+        return Err("manifest missing mldsa65_sig_b64 field".to_owned());
+    };
+    let after_key = key_idx + key.len();
+    let rest = &manifest_json[after_key..];
+    let ws_len = rest.len() - rest.trim_start().len();
+    let quote_idx = after_key + ws_len;
+    if !manifest_json[quote_idx..].starts_with('"') {
+        return Err("mldsa65_sig_b64 value must start with quote".to_owned());
+    }
+    let val_start = quote_idx + 1;
+    let Some(first_ch) = manifest_json[val_start..].chars().next() else {
+        return Err("mldsa65_sig_b64 value is truncated".to_owned());
+    };
+    if first_ch == '"' {
+        return Err("mldsa65_sig_b64 value is empty".to_owned());
+    }
+    let replacement = if first_ch == 'A' { 'B' } else { 'A' };
+    let mut out = String::with_capacity(manifest_json.len());
+    out.push_str(&manifest_json[..val_start]);
+    out.push(replacement);
+    out.push_str(&manifest_json[val_start + first_ch.len_utf8()..]);
+    Ok(out)
+}
+
+fn run_pqc_release_attest_smoke(repo_root: &Path) -> Result<(), String> {
+    let version = "0.0.1";
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("System clock error during PQC attest smoke: {e}"))?
+        .as_nanos();
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "srx-pqc-attest-smoke-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&tmp_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", tmp_dir.display()))?;
+    let _guard = TempDirGuard(tmp_dir.clone());
+
+    let artifact_name = "sharbh-v0.0.1-smoke.bin";
+    let artifact_path = tmp_dir.join(artifact_name);
+    std::fs::write(&artifact_path, b"sharbh-pqc-release-smoke-v1")
+        .map_err(|e| format!("Failed writing smoke artifact: {e}"))?;
+    let artifact_sha =
+        sha256_file(&artifact_path).map_err(|e| format!("Failed hashing smoke artifact: {e}"))?;
+    std::fs::write(
+        tmp_dir.join("SHA256SUMS"),
+        format!("{artifact_sha}  {artifact_name}\n"),
+    )
+    .map_err(|e| format!("Failed writing smoke SHA256SUMS: {e}"))?;
+
+    let manifest_path = crate::attest::emit_pqc_release_manifest_in_dir(
+        repo_root, &tmp_dir, version, None, None, true,
+    )?;
+    let signer_path = tmp_dir.join(format!("sharbh-v{version}.pqc.signer-key.json"));
+    let trust_path = tmp_dir.join(format!("sharbh-v{version}.pqc.trust-root.json"));
+    for (label, path) in [
+        ("manifest", &manifest_path),
+        ("signer key", &signer_path),
+        ("trust root", &trust_path),
+    ] {
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("Missing emitted smoke {label} {}: {e}", path.display()))?;
+        if meta.len() == 0 {
+            return Err(format!(
+                "Emitted smoke {label} is empty: {}",
+                path.display()
+            ));
+        }
+    }
+
+    let replay_db = tmp_dir.join("replay.db");
+    crate::attest::verify_pqc_release_manifest_in_dir(
+        repo_root,
+        &tmp_dir,
+        version,
+        Some(&replay_db),
+    )?;
+
+    match crate::attest::verify_pqc_release_manifest_in_dir(
+        repo_root,
+        &tmp_dir,
+        version,
+        Some(&replay_db),
+    ) {
+        Ok(()) => {
+            return Err(
+                "PQC release attest smoke expected replay rejection on second verify.".to_owned(),
+            );
+        }
+        Err(msg) if msg.to_ascii_lowercase().contains("replay") => {}
+        Err(msg) => {
+            return Err(format!(
+                "PQC release attest smoke expected replay error on second verify, got: {msg}"
+            ));
+        }
+    }
+
+    let raw_manifest = std::fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("Failed reading emitted smoke manifest: {e}"))?;
+    let tampered = tamper_mldsa65_sig_b64(&raw_manifest)?;
+    std::fs::write(&manifest_path, tampered)
+        .map_err(|e| format!("Failed writing tampered smoke manifest: {e}"))?;
+    let replay_db_tamper = tmp_dir.join("replay-tamper.db");
+    if crate::attest::verify_pqc_release_manifest_in_dir(
+        repo_root,
+        &tmp_dir,
+        version,
+        Some(&replay_db_tamper),
+    )
+    .is_ok()
+    {
+        return Err(
+            "PQC release attest smoke expected tampered ML-DSA-65 manifest rejection.".to_owned(),
+        );
+    }
+
     Ok(())
 }
 
@@ -2037,6 +2169,21 @@ Contents of section .rodata:
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn tamper_mldsa65_sig_b64_flips_first_char_and_rejects_invalid() -> Result<(), String> {
+        let sample = r#"{"mldsa65_sig_b64":"AAAA1234","other":true}"#;
+        let flipped = tamper_mldsa65_sig_b64(sample)?;
+        assert_eq!(flipped, r#"{"mldsa65_sig_b64":"BAAA1234","other":true}"#);
+
+        let spaced = r#"{"mldsa65_sig_b64": "Z999"}"#;
+        let flipped_spaced = tamper_mldsa65_sig_b64(spaced)?;
+        assert_eq!(flipped_spaced, r#"{"mldsa65_sig_b64": "A999"}"#);
+
+        assert!(tamper_mldsa65_sig_b64(r#"{"other":true}"#).is_err());
+        assert!(tamper_mldsa65_sig_b64(r#"{"mldsa65_sig_b64":""}"#).is_err());
         Ok(())
     }
 }

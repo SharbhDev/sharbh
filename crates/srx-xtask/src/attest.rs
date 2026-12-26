@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const PROBE_CMD_TIMEOUT: Duration = Duration::from_secs(5);
 const METADATA_CMD_TIMEOUT: Duration = Duration::from_secs(60);
+const PQC_VERIFY_CMD_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_METADATA_STDOUT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CMD_STDERR_BYTES: usize = 256 * 1024;
 const MAX_ABOUT_TOML_BYTES: u64 = 1024 * 1024;
@@ -682,7 +683,7 @@ pub fn run_attest(repo_root: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn emit_pqc_release_manifest_in_dir(
+pub(crate) fn emit_pqc_release_manifest_in_dir(
     repo_root: &Path,
     out_dir: &Path,
     version: &str,
@@ -740,11 +741,25 @@ fn emit_pqc_release_manifest_in_dir(
             );
         }
     }
-    let status = cmd
-        .status()
-        .map_err(|e| format!("Failed to invoke srx-verify pqc --emit-manifest: {e}"))?;
-    if !status.success() {
-        return Err("srx-verify pqc --emit-manifest failed.".to_owned());
+    let output = run_command_bounded(
+        &mut cmd,
+        PQC_VERIFY_CMD_TIMEOUT,
+        MAX_CMD_STDERR_BYTES,
+        MAX_CMD_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed to invoke srx-verify pqc --emit-manifest: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        if detail.is_empty() {
+            return Err("srx-verify pqc --emit-manifest failed.".to_owned());
+        }
+        return Err(format!("srx-verify pqc --emit-manifest failed: {detail}"));
     }
     Ok(manifest_path)
 }
@@ -800,12 +815,29 @@ pub fn verify_pqc_release_manifest_in_dir(
     if let Some(db_path) = replay_db {
         cmd.arg("--replay-db").arg(db_path);
     }
-    let status = cmd
-        .status()
-        .map_err(|e| format!("Failed to invoke srx-verify pqc --manifest-json: {e}"))?;
-    if !status.success() {
+    let output = run_command_bounded(
+        &mut cmd,
+        PQC_VERIFY_CMD_TIMEOUT,
+        MAX_CMD_STDERR_BYTES,
+        MAX_CMD_STDERR_BYTES,
+    )
+    .map_err(|e| format!("Failed to invoke srx-verify pqc --manifest-json: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        if detail.is_empty() {
+            return Err(format!(
+                "Hybrid PQC release manifest verification failed in {}.",
+                out_dir.display()
+            ));
+        }
         return Err(format!(
-            "Hybrid PQC release manifest verification failed in {}.",
+            "Hybrid PQC release manifest verification failed in {}: {detail}",
             out_dir.display()
         ));
     }
