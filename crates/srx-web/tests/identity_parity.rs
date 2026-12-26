@@ -227,5 +227,41 @@ fn identity_endpoints_enforce_auth_defaults_and_kiosk_denial()
         Some(&op_tok),
     )?;
     assert_eq!(s, 403, "AirgapLocal must block federation bind: {body}");
+
+    // All 4 zero-JS HTML form routes enforce session_token (401) and Operator-only RBAC (403).
+    let form_routes = [
+        (
+            "/workspace/daemon/identity/device/add",
+            format!(
+                "dir=.&node_id_hex={}&device_label=tab&surface_kind=tablet",
+                "11".repeat(32)
+            ),
+        ),
+        (
+            "/workspace/daemon/identity/device/revoke",
+            format!("dir=.&node_id_hex={}", "11".repeat(32)),
+        ),
+        (
+            "/workspace/daemon/identity/link-tv",
+            "dir=.&pairing_code=ABCD-1234&device_label=tv-1".to_owned(),
+        ),
+        (
+            "/workspace/daemon/identity/federation/revoke",
+            format!("dir=.&attestation_id_hex={}", "22".repeat(32)),
+        ),
+    ];
+    for (route, fields) in &form_routes {
+        let (s, _) = call_once(&srv, "POST", route, fields, None)?;
+        assert_eq!(s, 401, "missing session_token must return 401 for {route}");
+        let bad_body = format!("session_token=invalid-tok&{fields}");
+        let (s, _) = call_once(&srv, "POST", route, &bad_body, None)?;
+        assert_eq!(s, 401, "invalid session_token must return 401 for {route}");
+        let obs_body = format!("session_token={obs_tok}&{fields}");
+        let (s, _) = call_once(&srv, "POST", route, &obs_body, None)?;
+        assert_eq!(s, 403, "observer form must return 403 for {route}");
+        let kiosk_body = format!("session_token={kiosk_tok}&{fields}");
+        let (s, _) = call_once(&srv, "POST", route, &kiosk_body, None)?;
+        assert_eq!(s, 403, "kiosk form must return 403 for {route}");
+    }
     Ok(())
 }

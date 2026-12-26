@@ -1199,4 +1199,121 @@ done\n",
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_dir_all(&work_dir);
     }
+
+    #[test]
+    fn live_srxd_desktop_identity_controls_and_kiosk_guard() {
+        let Some(srxd_bin) = find_srxd() else {
+            eprintln!(
+                "skipping live_srxd_desktop_identity_controls: sibling srxd binary not yet built"
+            );
+            return;
+        };
+        let state_dir = temp_dir("ui-id-s");
+        let work_dir = temp_dir("ui-id-w");
+        let _srxd = ChildGuard(
+            Command::new(&srxd_bin)
+                .args([
+                    "--state-dir",
+                    &state_dir.to_string_lossy(),
+                    "--workspace",
+                    &work_dir.to_string_lossy(),
+                    "--egress",
+                    "lan",
+                ])
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+        );
+        let sock_path = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sock_path.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(sock_path.exists(), "srxd client.sock did not appear");
+
+        let mut rpc =
+            srx_proto::LocalRpcClient::connect(&sock_path, srx_proto::SocketPlane::Client)
+                .unwrap_or_else(|e| panic!("connect srxd client.sock: {e}"));
+        let init_bytes = serde_json::to_vec(&srx_proto::IdInitReq {
+            device_label: "desk-primary".to_owned(),
+            export_recovery_kit: false,
+            source_trust_rank: 4,
+        })
+        .unwrap_or_default();
+        let _ = rpc
+            .call_raw(srx_proto::CMD_ID_INIT, init_bytes)
+            .unwrap_or_else(|e| panic!("CMD_ID_INIT failed: {e}"));
+        drop(rpc);
+
+        let mut shell = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            false,
+            ThemeId::SharbhDark,
+        );
+        shell.attach_daemon(state_dir.clone());
+
+        let tab_hex = "44".repeat(32);
+        let add_res = shell
+            .dispatch_live_action(DesktopLiveAction::IdDeviceAdd(srx_proto::IdDeviceAddReq {
+                node_id_hex: tab_hex.clone(),
+                device_label: "desk-tablet".to_owned(),
+                surface_kind: srx_proto::SurfaceKind::Tablet,
+                vault_mask: Some(srx_proto::VAULT_MASK_ALL_V020),
+            }))
+            .unwrap_or_else(|e| panic!("IdDeviceAdd failed: {e}"));
+        assert!(matches!(add_res, DesktopLiveResult::IdDeviceAdded(_)));
+
+        let link_res = shell
+            .dispatch_live_action(DesktopLiveAction::IdLinkTv(srx_proto::IdLinkTvReq {
+                pairing_code: "DSK1-2345".to_owned(),
+                device_label: "desk-tv".to_owned(),
+                tv_node_id_hex: None,
+            }))
+            .unwrap_or_else(|e| panic!("IdLinkTv failed: {e}"));
+        assert!(matches!(
+            link_res,
+            DesktopLiveResult::IdTvLinked(resp) if resp.read_only
+        ));
+
+        let rev_res = shell
+            .dispatch_live_action(DesktopLiveAction::IdDeviceRevoke(
+                srx_proto::IdDeviceRevokeReq {
+                    node_id_hex: tab_hex.clone(),
+                    reason: Some("desktop-e2e".to_owned()),
+                },
+            ))
+            .unwrap_or_else(|e| panic!("IdDeviceRevoke failed: {e}"));
+        assert!(matches!(rev_res, DesktopLiveResult::IdDeviceRevoked(_)));
+
+        let _ = shell
+            .dispatch_live_action(DesktopLiveAction::Refresh)
+            .unwrap_or_else(|e| panic!("Refresh failed: {e}"));
+        assert!(shell.identity_detail.status.active);
+        assert_eq!(shell.identity_detail.status.device_count, 3);
+        assert_eq!(shell.identity_detail.status.revoked_count, 1);
+        assert!(
+            shell
+                .identity_detail
+                .devices
+                .iter()
+                .any(|d| d.node_id_hex == tab_hex && d.revoked)
+        );
+
+        let mut kiosk = DesktopShell::new(
+            Box::new(HeadlessDesktopBackend::default()),
+            true,
+            ThemeId::SharbhDark,
+        );
+        kiosk.attach_daemon(state_dir.clone());
+        let kiosk_err = kiosk.dispatch_live_action(DesktopLiveAction::IdDeviceRevoke(
+            srx_proto::IdDeviceRevokeReq {
+                node_id_hex: tab_hex,
+                reason: None,
+            },
+        ));
+        assert!(matches!(kiosk_err, Err(SurfaceError::TvKioskReadOnly)));
+
+        drop(_srxd);
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_dir_all(&work_dir);
+    }
 }

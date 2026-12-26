@@ -4766,7 +4766,8 @@ done\n",
         assert!(!op_page.body.to_ascii_lowercase().contains("<script"));
         assert!(!op_page.body.to_ascii_lowercase().contains("style=\""));
         assert!(!op_page.body.contains("SRX-RK1-"));
-        let op_bearer = format!("Bearer {}", extract_form_token(&op_page.body));
+        let op_tok = extract_form_token(&op_page.body);
+        let op_bearer = format!("Bearer {op_tok}");
 
         let h = spawn_one_shot(Arc::clone(&server));
         let st_resp = send_http(
@@ -4871,18 +4872,189 @@ done\n",
         assert_eq!(st_after_revoke_json["device_count"], 3);
         assert_eq!(st_after_revoke_json["revoked_count"], 1);
 
-        // TV wallboard shows only the compact badge with zero detail/controls/device/recovery leaks.
+        // Zero-JS form enrollment and revocation against live srxd.
+        let form_hex = "33".repeat(32);
+        let form_add_body = format!(
+            "session_token={op_tok}&dir=.&node_id_hex={form_hex}&device_label=mobile-form-e2e&surface_kind=mobile"
+        );
+        let h = spawn_one_shot(Arc::clone(&server));
+        let form_add = send_http(
+            addr,
+            "POST",
+            "/workspace/daemon/identity/device/add",
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &form_add_body,
+        );
+        let _ = h.join();
+        assert_eq!(form_add.status, 200, "{}", form_add.body);
+        assert!(form_add.body.contains("alert-ok"), "{}", form_add.body);
+        assert!(!form_add.body.to_ascii_lowercase().contains("<script"));
+        assert!(!form_add.body.to_ascii_lowercase().contains("style=\""));
+        assert!(!form_add.body.contains("SRX-RK1-"));
+
+        let form_rev_body = format!("session_token={op_tok}&dir=.&node_id_hex={form_hex}");
+        let h = spawn_one_shot(Arc::clone(&server));
+        let form_rev = send_http(
+            addr,
+            "POST",
+            "/workspace/daemon/identity/device/revoke",
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &form_rev_body,
+        );
+        let _ = h.join();
+        assert_eq!(form_rev.status, 200, "{}", form_rev.body);
+        assert!(form_rev.body.contains("alert-ok"), "{}", form_rev.body);
+
+        // Sign a real EdDSA JWT, bind via JSON API, verify list, revoke via zero-JS form.
+        fn b64url(input: &[u8]) -> String {
+            const T: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
+            let mut i = 0;
+            while i + 3 <= input.len() {
+                let n = (u32::from(input[i]) << 16)
+                    | (u32::from(input[i + 1]) << 8)
+                    | u32::from(input[i + 2]);
+                out.push(T[((n >> 18) & 63) as usize] as char);
+                out.push(T[((n >> 12) & 63) as usize] as char);
+                out.push(T[((n >> 6) & 63) as usize] as char);
+                out.push(T[(n & 63) as usize] as char);
+                i += 3;
+            }
+            if i < input.len() {
+                let rem = input.len() - i;
+                let n = (u32::from(input[i]) << 16)
+                    | if rem == 2 {
+                        u32::from(input[i + 1]) << 8
+                    } else {
+                        0
+                    };
+                out.push(T[((n >> 18) & 63) as usize] as char);
+                out.push(T[((n >> 12) & 63) as usize] as char);
+                if rem == 2 {
+                    out.push(T[((n >> 6) & 63) as usize] as char);
+                }
+            }
+            out
+        }
+        use ed25519_dalek::{Signer, SigningKey};
+        let sk = SigningKey::from_bytes(&[0x61u8; 32]);
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let jh = b64url(
+            serde_json::json!({ "alg": "EdDSA", "typ": "JWT", "kid": "web-e2e-k1" })
+                .to_string()
+                .as_bytes(),
+        );
+        let jp = b64url(
+            serde_json::json!({
+                "iss": "https://idp.example.com",
+                "sub": "carol-web-e2e",
+                "aud": "sharbh-web",
+                "iat": now_secs - 5,
+                "exp": now_secs + 600,
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        let sig_in = format!("{jh}.{jp}");
+        let jwt = format!(
+            "{sig_in}.{}",
+            b64url(&sk.sign(sig_in.as_bytes()).to_bytes())
+        );
+        let jwks_json = serde_json::json!({
+            "keys": [{
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "use": "sig",
+                "kid": "web-e2e-k1",
+                "x": b64url(&sk.verifying_key().to_bytes()),
+            }]
+        })
+        .to_string();
+        let bind_body = serde_json::json!({
+            "jwt": jwt,
+            "jwks_json": jwks_json,
+            "expected_issuer": "https://idp.example.com",
+            "expected_audience": "sharbh-web",
+            "source_trust_rank": 4,
+        })
+        .to_string();
+        let h = spawn_one_shot(Arc::clone(&server));
+        let bind_resp = send_http(
+            addr,
+            "POST",
+            "/api/v1/daemon/identity/federation/bind",
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &op_bearer),
+            ],
+            &bind_body,
+        );
+        let _ = h.join();
+        assert_eq!(bind_resp.status, 200, "{}", bind_resp.body);
+        let bind_json: Value = serde_json::from_str(&bind_resp.body).unwrap_or_default();
+        assert_eq!(bind_json["bound"], true, "{}", bind_resp.body);
+        let att_hex = bind_json["record"]["attestation_id_hex"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        assert_eq!(att_hex.len(), 64);
+
+        let h = spawn_one_shot(Arc::clone(&server));
+        let fed_list = send_http(
+            addr,
+            "GET",
+            "/api/v1/daemon/identity/federation",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        let _ = h.join();
+        assert_eq!(fed_list.status, 200);
+        assert!(fed_list.body.contains("carol-web-e2e"));
+
+        let fed_rev_body = format!("session_token={op_tok}&dir=.&attestation_id_hex={att_hex}");
+        let h = spawn_one_shot(Arc::clone(&server));
+        let fed_rev = send_http(
+            addr,
+            "POST",
+            "/workspace/daemon/identity/federation/revoke",
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &fed_rev_body,
+        );
+        let _ = h.join();
+        assert_eq!(fed_rev.status, 200, "{}", fed_rev.body);
+        assert!(fed_rev.body.contains("alert-ok"), "{}", fed_rev.body);
+
+        let h = spawn_one_shot(Arc::clone(&server));
+        let fed_list_after = send_http(
+            addr,
+            "GET",
+            "/api/v1/daemon/identity/federation",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        let _ = h.join();
+        assert_eq!(fed_list_after.status, 200);
+        let fed_after_json: Value = serde_json::from_str(&fed_list_after.body).unwrap_or_default();
+        assert_eq!(fed_after_json["bindings"][0]["revoked"], true);
+
+        // TV wallboard shows only the compact badge with zero detail/controls/device/federation/recovery leaks.
         let h = spawn_one_shot(Arc::clone(&server));
         let tv = send_http(addr, "GET", "/tv", &[], "");
         let _ = h.join();
         assert_eq!(tv.status, 200);
-        assert!(tv.body.contains("ID:3D"));
+        assert!(tv.body.contains("ID:4D"));
         assert!(!tv.body.to_ascii_lowercase().contains("<form"));
         assert!(!tv.body.to_ascii_lowercase().contains("<script"));
         assert!(!tv.body.to_ascii_lowercase().contains("style=\""));
         assert!(!tv.body.contains("SRX-RK1-"));
         assert!(!tv.body.contains("workstation-e2e"));
         assert!(!tv.body.contains("tablet-e2e"));
+        assert!(!tv.body.contains("mobile-form-e2e"));
+        assert!(!tv.body.contains("carol-web-e2e"));
         assert!(!tv.body.contains("srx-identity-detail"));
         assert!(!tv.body.contains("srx-identity-controls"));
 

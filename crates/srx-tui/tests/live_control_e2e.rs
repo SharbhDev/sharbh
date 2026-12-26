@@ -1324,4 +1324,88 @@ done\n",
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_dir_all(&work_dir);
     }
+
+    #[test]
+    fn live_srxd_tui_identity_slash_controls() {
+        let Some(srxd_bin) = find_srxd() else {
+            eprintln!(
+                "skipping live_srxd_tui_identity_slash_controls: sibling srxd binary not yet built"
+            );
+            return;
+        };
+        let state_dir = temp_dir("tui-id-s");
+        let work_dir = temp_dir("tui-id-w");
+        let _srxd = ChildGuard(
+            Command::new(&srxd_bin)
+                .args([
+                    "--state-dir",
+                    &state_dir.to_string_lossy(),
+                    "--workspace",
+                    &work_dir.to_string_lossy(),
+                    "--egress",
+                    "lan",
+                ])
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+        );
+        let sock_path = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sock_path.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(sock_path.exists(), "srxd client.sock did not appear");
+
+        let mut rpc = LocalRpcClient::connect(&sock_path, SocketPlane::Client)
+            .unwrap_or_else(|e| panic!("connect srxd client.sock: {e}"));
+        let init_bytes = serde_json::to_vec(&srx_proto::IdInitReq {
+            device_label: "tui-primary".to_owned(),
+            export_recovery_kit: false,
+            source_trust_rank: 4,
+        })
+        .unwrap_or_default();
+        let _ = rpc
+            .call_raw(srx_proto::CMD_ID_INIT, init_bytes)
+            .unwrap_or_else(|e| panic!("CMD_ID_INIT failed: {e}"));
+        drop(rpc);
+
+        let bridge = DaemonBridge::new(state_dir.clone());
+        let tab_hex = "55".repeat(32);
+        let added = bridge
+            .add_identity_device(&srx_proto::IdDeviceAddReq {
+                node_id_hex: tab_hex.clone(),
+                device_label: "tui-tablet".to_owned(),
+                surface_kind: srx_proto::SurfaceKind::Tablet,
+                vault_mask: Some(srx_proto::VAULT_MASK_ALL_V020),
+            })
+            .unwrap_or_else(|e| panic!("add_identity_device failed: {e}"));
+        assert_eq!(added.device.node_id_hex, tab_hex);
+
+        let linked = bridge
+            .link_identity_tv(&srx_proto::IdLinkTvReq {
+                pairing_code: "TUI1-2345".to_owned(),
+                device_label: "tui-tv".to_owned(),
+                tv_node_id_hex: None,
+            })
+            .unwrap_or_else(|e| panic!("link_identity_tv failed: {e}"));
+        assert!(linked.read_only);
+
+        let revoked = bridge
+            .revoke_identity_device(&srx_proto::IdDeviceRevokeReq {
+                node_id_hex: tab_hex.clone(),
+                reason: Some("tui-e2e".to_owned()),
+            })
+            .unwrap_or_else(|e| panic!("revoke_identity_device failed: {e}"));
+        assert_eq!(revoked.revoked_node_id_hex, tab_hex);
+
+        let status = bridge
+            .query_identity_status()
+            .unwrap_or_else(|e| panic!("query_identity_status failed: {e}"));
+        assert!(status.active);
+        assert_eq!(status.device_count, 3);
+        assert_eq!(status.revoked_count, 1);
+
+        drop(_srxd);
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_dir_all(&work_dir);
+    }
 }
