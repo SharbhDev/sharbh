@@ -76,6 +76,12 @@ impl TextInputImeState {
         self.last_bounds.get().is_some()
     }
 
+    /// Returns the bounds that `window.handle_input` recorded during paint.
+    #[must_use]
+    pub fn registered_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.last_bounds.get()
+    }
+
     /// Returns a shared handle updated during paint without re-entrant entity updates.
     #[must_use]
     pub fn bounds_cell(&self) -> Rc<Cell<Option<Bounds<Pixels>>>> {

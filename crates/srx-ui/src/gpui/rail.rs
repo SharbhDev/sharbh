@@ -548,6 +548,7 @@ pub fn render_rail(
         );
 
     div()
+        .debug_selector(|| "workbench-rail".to_owned())
         .flex()
         .flex_col()
         .w(px(view.rail_width_px))
