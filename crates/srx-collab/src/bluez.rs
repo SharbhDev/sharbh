@@ -63,13 +63,77 @@ impl Default for BluezProfileConfig {
     }
 }
 
+const MAX_BLUEZ_ERROR_TOKEN_BYTES: usize = 64;
+
+fn is_bluez_invisible_or_bidi(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn sanitize_bluez_error_token(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_BLUEZ_ERROR_TOKEN_BYTES));
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    let mut prev_esc = false;
+                    for c in chars.by_ref() {
+                        if c == '\x07' || (prev_esc && c == '\\') {
+                            break;
+                        }
+                        prev_esc = c == '\x1b';
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if ch.is_control() || is_bluez_invisible_or_bidi(ch) {
+            continue;
+        }
+        let ch_len = ch.len_utf8();
+        if out.len() + ch_len > MAX_BLUEZ_ERROR_TOKEN_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 impl BluezProfileConfig {
     /// Validates fail-closed `BlueZ` `Profile1` registration constraints (`ADR-0018`).
     pub fn validate(&self) -> Result<(), CollabError> {
         if self.service_uuid != PROXIMITY_SERVICE_UUID {
             return Err(CollabError::Transport(format!(
                 "invalid BlueZ service UUID `{}`; expected {PROXIMITY_SERVICE_UUID}",
-                self.service_uuid
+                sanitize_bluez_error_token(&self.service_uuid)
             )));
         }
         let suffix = self.object_path.strip_prefix("/dev/sharbh/");
@@ -84,7 +148,7 @@ impl BluezProfileConfig {
         if !valid_path {
             return Err(CollabError::Transport(format!(
                 "invalid BlueZ object path `{}`",
-                self.object_path
+                sanitize_bluez_error_token(&self.object_path)
             )));
         }
         if !matches!(
@@ -93,7 +157,7 @@ impl BluezProfileConfig {
         ) {
             return Err(CollabError::Transport(format!(
                 "invalid BlueZ role `{}`",
-                self.role
+                sanitize_bluez_error_token(&self.role)
             )));
         }
         if self.auto_connect {
@@ -488,6 +552,33 @@ mod tests {
         drop(trunc_tx);
         assert!(rx3.recv_fragment().is_err());
         Ok(())
+    }
+
+    #[test]
+    fn profile_config_sanitizes_untrusted_error_tokens() {
+        let dirty_uuid = BluezProfileConfig {
+            service_uuid: "\x1b[31mbad\r\n\u{202E}\u{3164}uuid".to_owned(),
+            ..BluezProfileConfig::default()
+        };
+        let err = match dirty_uuid.validate() {
+            Ok(()) => panic!("expected invalid UUID error"),
+            Err(e) => e.to_string(),
+        };
+        assert!(!err.contains('\x1b'));
+        assert!(!err.contains('\n'));
+        assert!(!err.contains('\u{202E}'));
+        assert!(!err.contains('\u{3164}'));
+        assert!(err.contains("`baduuid`"));
+
+        let long_role = BluezProfileConfig {
+            role: "x".repeat(256),
+            ..BluezProfileConfig::default()
+        };
+        let role_err = match long_role.validate() {
+            Ok(()) => panic!("expected invalid role error"),
+            Err(e) => e.to_string(),
+        };
+        assert!(role_err.len() < 128);
     }
 
     #[cfg(not(target_os = "linux"))]
