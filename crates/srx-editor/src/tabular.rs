@@ -60,13 +60,79 @@ pub enum TabularError {
     UnterminatedQuote,
 }
 
+fn is_extended_invisible(ch: char) -> bool {
+    is_unsafe_invisible_or_bidi(ch)
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn strip_ansi_sequences(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') | Some('P') | Some('_') | Some('^') | Some('X') => {
+                    let is_osc = chars.next() == Some(']');
+                    let mut prev_esc = false;
+                    for c in chars.by_ref() {
+                        if (is_osc && c == '\x07') || (prev_esc && c == '\\') {
+                            break;
+                        }
+                        prev_esc = c == '\x1b';
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+        } else if ch == '\u{009B}' {
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        } else if ch == '\u{009D}' {
+            let mut prev_esc = false;
+            for c in chars.by_ref() {
+                if c == '\x07' || c == '\u{009C}' || (prev_esc && c == '\\') {
+                    break;
+                }
+                prev_esc = c == '\x1b';
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn sanitize_cell(raw: String, truncated: bool) -> TabularCell {
     let starts_ctrl = raw
         .chars()
         .next()
         .is_some_and(|ch| matches!(ch, '\t' | '\r' | '\n'));
-    let trimmed = raw.trim_start_matches(|c: char| {
-        c.is_whitespace() || c.is_control() || is_unsafe_invisible_or_bidi(c)
+    let stripped = strip_ansi_sequences(&raw);
+    let trimmed = stripped.trim_start_matches(|c: char| {
+        c.is_whitespace() || c.is_control() || is_extended_invisible(c)
     });
     let dangerous = starts_ctrl
         || trimmed
@@ -167,6 +233,9 @@ pub fn parse_tabular_window(
             if i < bytes.len() && bytes[i] == delim {
                 i += 1;
                 if i == bytes.len() {
+                    if current_row.len() >= MAX_TABULAR_COLS {
+                        return Err(TabularError::TooManyColumns);
+                    }
                     current_row.push(sanitize_cell(String::new(), false));
                     break;
                 }
@@ -209,5 +278,29 @@ fn push_bounded(buf: &mut Vec<u8>, b: u8, truncated: &mut bool) {
         buf.push(b);
     } else {
         *truncated = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neutralizes_ansi_and_unicode_tag_prefixed_formulas_and_caps_trailing_delimiter()
+    -> Result<(), TabularError> {
+        let csv = "h\n\"\x1b[31m=CMD|x\"\n\"\u{E0041}+1\"\n";
+        let win = parse_tabular_window(csv, TabularDelimiter::Csv, 0, 10)?;
+        assert_eq!(win.rows.len(), 2);
+        for row in &win.rows {
+            assert!(row[0].formula_neutralized);
+            assert!(row[0].display.starts_with('\''));
+        }
+
+        let too_many_with_trailing = format!("{},", vec!["x"; MAX_TABULAR_COLS].join(","));
+        assert!(matches!(
+            parse_tabular_window(&too_many_with_trailing, TabularDelimiter::Csv, 0, 10),
+            Err(TabularError::TooManyColumns)
+        ));
+        Ok(())
     }
 }
