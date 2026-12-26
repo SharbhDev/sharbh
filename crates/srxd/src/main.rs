@@ -12,17 +12,38 @@ use tokio::sync::Notify;
 
 const MAX_CLI_PATH_BYTES: usize = 4_096;
 
-fn is_bidi_override(c: char) -> bool {
+const fn is_bidi_or_invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
 fn is_safe_cli_path(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= MAX_CLI_PATH_BYTES
-        && !raw.chars().any(|c| c.is_control() || is_bidi_override(c))
+        && !raw
+            .chars()
+            .any(|c| c.is_control() || is_bidi_or_invisible(c))
+}
+
+fn sanitize_err_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| !c.is_control() && !is_bidi_or_invisible(c))
+        .take(64)
+        .collect()
 }
 
 fn main() -> ExitCode {
@@ -98,7 +119,10 @@ async fn run() -> ExitCode {
                     "lan" => Some(r#"{"egress":"LanVpnMesh"}"#.to_owned()),
                     "internet" => Some(r#"{"egress":"InternetRelay"}"#.to_owned()),
                     other => {
-                        eprintln!("ERROR: invalid --egress value: {other}");
+                        eprintln!(
+                            "ERROR: invalid --egress value: {}",
+                            sanitize_err_token(other)
+                        );
                         return ExitCode::FAILURE;
                     }
                 };
@@ -118,7 +142,7 @@ async fn run() -> ExitCode {
                 i += 1;
             }
             other => {
-                eprintln!("ERROR: unknown flag: {other}");
+                eprintln!("ERROR: unknown flag: {}", sanitize_err_token(other));
                 return ExitCode::FAILURE;
             }
         }
@@ -191,4 +215,48 @@ fn default_state_dir() -> PathBuf {
         return PathBuf::from(home).join(".local/state/srx/daemon");
     }
     std::env::temp_dir().join("srx-daemon")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_path_guard_blocks_invisible_format_and_unicode_tags() {
+        assert!(is_safe_cli_path("/tmp/srx-state"));
+        assert!(!is_safe_cli_path(""));
+        for ch in [
+            '\u{00AD}',
+            '\u{034F}',
+            '\u{061C}',
+            '\u{115F}',
+            '\u{17B4}',
+            '\u{180E}',
+            '\u{200B}',
+            '\u{2028}',
+            '\u{202E}',
+            '\u{2060}',
+            '\u{2066}',
+            '\u{3164}',
+            '\u{FEFF}',
+            '\u{FFA0}',
+            '\u{E0001}',
+            '\u{E007F}',
+        ] {
+            let bad = format!("/tmp/srx{ch}state");
+            assert!(
+                !is_safe_cli_path(&bad),
+                "expected rejection for U+{:04X}",
+                ch as u32
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_err_token_strips_control_and_invisible_chars_and_bounds_len() {
+        let dirty = "bad\x1b[31m\u{202E}\u{200B}\u{E0001}flag\n";
+        assert_eq!(sanitize_err_token(dirty), "bad[31mflag");
+        let long = "x".repeat(120);
+        assert_eq!(sanitize_err_token(&long).len(), 64);
+    }
 }
