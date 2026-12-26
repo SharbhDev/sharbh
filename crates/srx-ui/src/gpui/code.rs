@@ -1,6 +1,9 @@
 //! Syntax-highlighted multi-tab code pane rendered with `StyledText` and `SyntaxTokens`.
 
 use crate::gpui::assets::{file_icon, icon};
+use crate::gpui::input::{
+    SrxTextInputConfig, TextInputSlot, render_ime_bounds_anchor, render_text_input,
+};
 use crate::gpui::tokens::{
     TERM_FONT_PX, TERM_LINE_H, chrome_border_ref, hsla8, morph_card_radius_px,
     morph_chip_radius_px, morph_chrome_bg_palette, pane_border_ref, resolve_mono_font, rgba8,
@@ -228,9 +231,11 @@ pub fn render_code_pane(
         Some(doc) => {
             let line_count = doc.line_count();
             let cursor_line = doc.cursor_line;
-            let find_focused = view.active_input == InputTarget::EditorFind;
-            let line_edit_focused = view.active_input == InputTarget::EditorLine;
-            let canvas_focused = view.active_input == InputTarget::EditorCanvas;
+            let modal_clear =
+                !view.palette_open && !view.settings_open && !view.approval_capsule_open;
+            let find_focused = modal_clear && view.active_input == InputTarget::EditorFind;
+            let line_edit_focused = modal_clear && view.active_input == InputTarget::EditorLine;
+            let canvas_focused = modal_clear && view.active_input == InputTarget::EditorCanvas;
             let breadcrumbs = doc.breadcrumbs().join(" › ");
             let keymap_label = match doc.modal.mode() {
                 KeymapMode::Cua => "Std",
@@ -587,11 +592,6 @@ pub fn render_code_pane(
                 );
 
             let find_bar = if find_focused || !view.editor_find_buf.is_empty() {
-                let find_display = if find_focused {
-                    view.ime_state.display_with_preedit(&view.editor_find_buf)
-                } else {
-                    view.editor_find_buf.clone()
-                };
                 div()
                     .flex()
                     .flex_row()
@@ -604,14 +604,28 @@ pub fn render_code_pane(
                     .border_color(rgba8(chrome.border_subtle))
                     .child(
                         div()
-                            .flex_1()
                             .text_xs()
-                            .text_color(rgba8(chrome.fg_primary))
-                            .child(format!(
-                                "Find: {find_display}{}",
-                                if find_focused { "|" } else { "" }
-                            )),
+                            .text_color(rgba8(chrome.fg_muted))
+                            .child("Find:"),
                     )
+                    .child(render_text_input(
+                        view,
+                        SrxTextInputConfig {
+                            id: "code-find-input",
+                            slot: TextInputSlot::EditorFind,
+                            target: Some(InputTarget::EditorFind),
+                            value: view.editor_find_buf.clone(),
+                            placeholder: "Find in file...",
+                            focused: find_focused,
+                            font_size_px: 12.0,
+                            mono_family: None,
+                            text_color: chrome.fg_primary,
+                            placeholder_color: chrome.fg_muted,
+                            caret_color: chrome.accent_primary,
+                            selection_color: chrome.bg_selection,
+                        },
+                        cx,
+                    ))
                     .child(
                         div()
                             .text_xs()
@@ -624,7 +638,6 @@ pub fn render_code_pane(
             };
 
             let edit_bar = if !kiosk && line_edit_focused {
-                let line_display = view.ime_state.display_with_preedit(&view.editor_line_buf);
                 div()
                     .flex()
                     .flex_row()
@@ -637,12 +650,29 @@ pub fn render_code_pane(
                     .border_color(rgba8(chrome.accent_primary))
                     .child(
                         div()
-                            .flex_1()
                             .font_family(mono.clone())
                             .text_xs()
-                            .text_color(rgba8(chrome.fg_primary))
-                            .child(format!("L{}: {line_display}|", cursor_line + 1)),
+                            .text_color(rgba8(chrome.fg_muted))
+                            .child(format!("L{}:", cursor_line + 1)),
                     )
+                    .child(render_text_input(
+                        view,
+                        SrxTextInputConfig {
+                            id: "code-line-input",
+                            slot: TextInputSlot::EditorLine,
+                            target: Some(InputTarget::EditorLine),
+                            value: view.editor_line_buf.clone(),
+                            placeholder: "Edit line...",
+                            focused: line_edit_focused,
+                            font_size_px: 12.0,
+                            mono_family: Some(mono.clone()),
+                            text_color: chrome.fg_primary,
+                            placeholder_color: chrome.fg_muted,
+                            caret_color: chrome.accent_primary,
+                            selection_color: chrome.bg_selection,
+                        },
+                        cx,
+                    ))
                     .child(
                         div()
                             .id("code-btn-apply-line")
@@ -670,6 +700,7 @@ pub fn render_code_pane(
                 "code-scroll-viewport",
                 visible_count,
                 cx.processor(|this, range: Range<usize>, _window, cx| {
+                    this.ime_state.set_editor_first_visible_row(range.start);
                     let Some(doc) = this.workspace.active_doc.as_ref() else {
                         return Vec::new();
                     };
@@ -938,6 +969,8 @@ pub fn render_code_pane(
 
             let lines_el = div()
                 .id("code-scroll-container")
+                .debug_selector(|| "code-scroll-container".to_owned())
+                .relative()
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -954,6 +987,12 @@ pub fn render_code_pane(
                     this.apply_action_status(res);
                     cx.notify();
                 }))
+                .child(render_ime_bounds_anchor(
+                    view,
+                    canvas_focused,
+                    TERM_FONT_PX,
+                    cx,
+                ))
                 .child(list_el);
 
             let inline_assistant_bar = if let Some(draft) = view.zed_inline.draft() {

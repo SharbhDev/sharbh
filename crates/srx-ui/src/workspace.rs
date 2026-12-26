@@ -2131,6 +2131,7 @@ impl WorkspaceWorkbenchState {
         let max_line = doc.line_count().saturating_sub(1);
         let target_line = line_1based.saturating_sub(1).min(max_line);
         doc.cursor_line = target_line;
+        doc.sync_cursor_state_from_line_col();
         self.editor_scroll_line = target_line
             .saturating_sub(DEFAULT_EDITOR_PAGE_LINES / 2)
             .min(max_line);

@@ -836,8 +836,13 @@ pub fn render_terminal_pane(
             })
     };
 
+    let term_ime_active = !view.palette_open
+        && !view.settings_open
+        && !view.approval_capsule_open
+        && view.active_input == InputTarget::TerminalLive;
     let viewport = div()
         .id("pty-live-viewport")
+        .debug_selector(|| "pty-live-viewport".to_owned())
         .relative()
         .flex()
         .flex_col()
@@ -909,6 +914,12 @@ pub fn render_terminal_pane(
                 }
             }),
         )
+        .child(crate::gpui::input::render_ime_bounds_anchor(
+            view,
+            term_ime_active,
+            TERM_FONT_PX,
+            cx,
+        ))
         .child(grid_body)
         .when(scroll_offset > 0, |el| {
             el.child(
