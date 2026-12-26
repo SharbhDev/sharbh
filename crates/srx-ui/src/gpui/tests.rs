@@ -4496,3 +4496,96 @@ foreground = "#333333"
         Err(SurfaceError::TvKioskReadOnly)
     );
 }
+
+#[test]
+fn desktop_ptc_actions_block_tv_kiosk_and_preserve_offline_state() {
+    let sid = srx_proto::SessionId([0xab; 16]);
+    let rep = srx_proto::PtcRunRep {
+        outcome: srx_proto::PtcScriptOutcome::Suspended {
+            checkpoint_id: [0x11; 16],
+            approval_nonce: [0x22; 32],
+            tool_name: "deploy".to_owned(),
+            server_id: None,
+            resource_path: "prod".to_owned(),
+            action_risk: srx_proto::ActionRisk::ExternalMutation,
+            non_reversible: true,
+            reason: "confirm".to_owned(),
+            expires_ns: 99,
+        },
+        log_utf8: Vec::new(),
+        trace: srx_proto::PtcExecutionTrace {
+            exec_id: 7,
+            script_sha256: srx_proto::ContentDigest([0x33; 32]),
+            vm_ops_used: 12,
+            host_calls_used: 1,
+            peak_heap_bytes: 512,
+            wall_ms: 5,
+            taint_rank_in: srx_proto::TrustRank::VerifiedArtifact,
+            taint_rank_out: srx_proto::TrustRank::VerifiedArtifact,
+            rule_id: None,
+            redacted_hits: 0,
+            completed_calls: vec![srx_proto::PtcCallSummary {
+                index: 0,
+                tool_name: "read_file".to_owned(),
+                ok: true,
+                byte_len: 100,
+                trust_rank: srx_proto::TrustRank::ToolOutput,
+            }],
+            rolled_back_paths: Vec::new(),
+            rollback_handle: Some(srx_proto::TurnRollbackHandle {
+                exec_id: 7,
+                session_id: sid,
+                entries: vec![srx_proto::PtcPreimageEntry {
+                    rel_path: "src/lib.rs".to_owned(),
+                    pre_digest: None,
+                    post_digest: None,
+                }],
+            }),
+        },
+    };
+
+    let mut kiosk = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
+    kiosk.shell.apply_ptc_run_rep(&rep);
+    assert_eq!(
+        kiosk.ptc_resume_decision(true),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.ptc_rollback_last(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.ptc_load_step_span(0),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+
+    let mut desk = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    desk.shell.apply_ptc_run_rep(&rep);
+    if let Some(vm) = desk.shell.ptc_trace.as_mut() {
+        vm.attach_spilled_slot(0, 4);
+    }
+    assert!(matches!(
+        desk.ptc_resume_decision(true),
+        Err(SurfaceError::Platform(_))
+    ));
+    assert!(
+        desk.shell
+            .ptc_trace
+            .as_ref()
+            .is_some_and(srx_kit::PtcTraceViewModel::can_approve)
+    );
+    assert!(matches!(
+        desk.ptc_rollback_last(),
+        Err(SurfaceError::Platform(_))
+    ));
+    assert!(
+        desk.shell
+            .ptc_trace
+            .as_ref()
+            .is_some_and(srx_kit::PtcTraceViewModel::can_rollback)
+    );
+    assert!(matches!(
+        desk.ptc_load_step_span(0),
+        Err(SurfaceError::Platform(_))
+    ));
+}

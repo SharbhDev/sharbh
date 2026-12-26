@@ -1282,6 +1282,43 @@ impl MobilePtcTraceState {
         crate::ApprovalVerifier::validate_card(&card)?;
         Ok(Some(card))
     }
+
+    /// Builds a `CMD_PTC_RESUME` request when interactive; rejects `TvKiosk` (`INV-SURF-10`).
+    pub fn build_resume_request(
+        &self,
+        session_id: srx_proto::SessionId,
+        approved: bool,
+        kiosk_tv: bool,
+    ) -> Result<Option<srx_proto::PtcResumeReq>, MobileError> {
+        if kiosk_tv || self.view.is_tv_readonly() {
+            return Err(MobileError::TvRemoteConfirmRejected);
+        }
+        Ok(self.view.build_resume_request(session_id, approved))
+    }
+
+    /// Builds a `CMD_PTC_ROLLBACK` request when interactive; rejects `TvKiosk` (`INV-SURF-10`).
+    pub fn build_rollback_request(
+        &self,
+        kiosk_tv: bool,
+    ) -> Result<Option<srx_proto::PtcRollbackReq>, MobileError> {
+        if kiosk_tv || self.view.is_tv_readonly() {
+            return Err(MobileError::TvRemoteConfirmRejected);
+        }
+        Ok(self.view.build_rollback_request())
+    }
+
+    /// Builds a lazy `CMD_PTC_READ_SPAN` request when interactive; rejects `TvKiosk` (`INV-SURF-10`).
+    pub fn build_read_span_request(
+        &self,
+        session_id: srx_proto::SessionId,
+        step_index: u32,
+        kiosk_tv: bool,
+    ) -> Result<Option<srx_proto::PtcReadSpanReq>, MobileError> {
+        if kiosk_tv || self.view.is_tv_readonly() {
+            return Err(MobileError::TvRemoteConfirmRejected);
+        }
+        Ok(self.view.build_read_span_request(session_id, step_index))
+    }
 }
 
 #[cfg(test)]
@@ -4621,6 +4658,95 @@ mod sse_and_escape_tests {
         assert!(tv.status_pill().read_only_surface);
         assert!(matches!(
             tv.to_mobile_approval_card(true),
+            Err(MobileError::TvRemoteConfirmRejected)
+        ));
+    }
+
+    #[test]
+    fn mobile_ptc_action_builders_enforce_tv_readonly() {
+        let sid = srx_proto::SessionId([0xaa; 16]);
+        let rep = srx_proto::PtcRunRep {
+            outcome: srx_proto::PtcScriptOutcome::Suspended {
+                checkpoint_id: [0x77; 16],
+                approval_nonce: [0x88; 32],
+                tool_name: "http_post".to_owned(),
+                server_id: Some("deploy".to_owned()),
+                resource_path: "https://example.test/release".to_owned(),
+                action_risk: srx_proto::ActionRisk::ExternalMutation,
+                non_reversible: true,
+                reason: "Confirm deploy".to_owned(),
+                expires_ns: 123_456,
+            },
+            log_utf8: Vec::new(),
+            trace: srx_proto::PtcExecutionTrace {
+                exec_id: 12,
+                script_sha256: srx_proto::ContentDigest([0x33; 32]),
+                vm_ops_used: 50,
+                host_calls_used: 1,
+                peak_heap_bytes: 2_048,
+                wall_ms: 4,
+                taint_rank_in: srx_proto::TrustRank::VerifiedArtifact,
+                taint_rank_out: srx_proto::TrustRank::UntrustedExternal,
+                rule_id: None,
+                redacted_hits: 0,
+                completed_calls: vec![srx_proto::PtcCallSummary {
+                    index: 0,
+                    tool_name: "read_file".to_owned(),
+                    ok: true,
+                    byte_len: 100,
+                    trust_rank: srx_proto::TrustRank::ToolOutput,
+                }],
+                rolled_back_paths: Vec::new(),
+                rollback_handle: Some(srx_proto::TurnRollbackHandle {
+                    exec_id: 12,
+                    session_id: sid,
+                    entries: vec![srx_proto::PtcPreimageEntry {
+                        rel_path: "src/lib.rs".to_owned(),
+                        pre_digest: None,
+                        post_digest: None,
+                    }],
+                }),
+            },
+        };
+
+        let mut mobile = MobilePtcTraceState::from_run_rep(&rep, false);
+        mobile.view.attach_spilled_slot(0, 9);
+        assert!(matches!(
+            mobile.build_resume_request(sid, true, false),
+            Ok(Some(req)) if req.approved && req.session_id == sid
+        ));
+        assert!(matches!(
+            mobile.build_rollback_request(false),
+            Ok(Some(req)) if req.handle.exec_id == 12
+        ));
+        assert!(matches!(
+            mobile.build_read_span_request(sid, 0, false),
+            Ok(Some(req)) if req.slot_id == 9
+        ));
+        assert!(matches!(
+            mobile.build_resume_request(sid, true, true),
+            Err(MobileError::TvRemoteConfirmRejected)
+        ));
+        assert!(matches!(
+            mobile.build_rollback_request(true),
+            Err(MobileError::TvRemoteConfirmRejected)
+        ));
+        assert!(matches!(
+            mobile.build_read_span_request(sid, 0, true),
+            Err(MobileError::TvRemoteConfirmRejected)
+        ));
+
+        let tv = MobilePtcTraceState::from_run_rep(&rep, true);
+        assert!(matches!(
+            tv.build_resume_request(sid, false, false),
+            Err(MobileError::TvRemoteConfirmRejected)
+        ));
+        assert!(matches!(
+            tv.build_rollback_request(false),
+            Err(MobileError::TvRemoteConfirmRejected)
+        ));
+        assert!(matches!(
+            tv.build_read_span_request(sid, 0, false),
             Err(MobileError::TvRemoteConfirmRejected)
         ));
     }

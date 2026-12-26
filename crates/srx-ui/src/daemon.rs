@@ -856,6 +856,87 @@ impl UiDaemonBridge {
         ))
     }
 
+    #[cfg(unix)]
+    fn call_postcard_rpc<Req: Serialize, Resp: serde::de::DeserializeOwned>(
+        &self,
+        opcode: u16,
+        req: &Req,
+        label: &str,
+    ) -> Result<Resp, SurfaceError> {
+        let body = postcard::to_allocvec(req).map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        self.with_pooled_client(|client| {
+            let bytes = client
+                .call_raw(opcode, body.clone())
+                .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+            postcard::from_bytes(&bytes)
+                .map_err(|e| SurfaceError::Platform(format!("invalid {label} postcard: {e}")))
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn call_postcard_rpc<Req: Serialize, Resp: serde::de::DeserializeOwned>(
+        &self,
+        _opcode: u16,
+        _req: &Req,
+        _label: &str,
+    ) -> Result<Resp, SurfaceError> {
+        Err(SurfaceError::Platform(
+            "daemon IPC unavailable on this platform".to_owned(),
+        ))
+    }
+
+    /// Queries active `srx-ptc` worker status over Client-plane IPC (`CMD_PTC_STATUS`, `0x0333`).
+    pub fn ptc_status(
+        &self,
+        req: &srx_proto::PtcStatusReq,
+    ) -> Result<srx_proto::PtcStatusRep, SurfaceError> {
+        self.call_postcard_rpc(srx_proto::CMD_PTC_STATUS, req, "CMD_PTC_STATUS")
+    }
+
+    /// Cancels an active `srx-ptc` execution over Client-plane IPC (`CMD_PTC_CANCEL`, `0x0332`).
+    #[cfg(unix)]
+    pub fn ptc_cancel(&self, req: &srx_proto::PtcCancelReq) -> Result<(), SurfaceError> {
+        let body = postcard::to_allocvec(req).map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        self.with_pooled_client(|client| {
+            let _ = client
+                .call_raw(srx_proto::CMD_PTC_CANCEL, body.clone())
+                .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+            Ok(())
+        })
+    }
+
+    /// Cancels an active `srx-ptc` execution over Client-plane IPC (`CMD_PTC_CANCEL`, `0x0332`).
+    #[cfg(not(unix))]
+    pub fn ptc_cancel(&self, _req: &srx_proto::PtcCancelReq) -> Result<(), SurfaceError> {
+        Err(SurfaceError::Platform(
+            "daemon IPC unavailable on this platform".to_owned(),
+        ))
+    }
+
+    /// Resumes or denies a suspended `srx-ptc` checkpoint (`CMD_PTC_RESUME`, `0x0331`).
+    pub fn ptc_resume(
+        &self,
+        req: &srx_proto::PtcResumeReq,
+    ) -> Result<srx_proto::PtcRunRep, SurfaceError> {
+        self.call_postcard_rpc(srx_proto::CMD_PTC_RESUME, req, "CMD_PTC_RESUME")
+    }
+
+    /// Rolls back a completed mutating `srx-ptc` run (`CMD_PTC_ROLLBACK`, `0x033D`).
+    pub fn ptc_rollback(
+        &self,
+        req: &srx_proto::PtcRollbackReq,
+    ) -> Result<srx_proto::PtcRollbackRep, SurfaceError> {
+        self.call_postcard_rpc(srx_proto::CMD_PTC_ROLLBACK, req, "CMD_PTC_ROLLBACK")
+    }
+
+    /// Reads one scrubbed spilled `CAS` output span (`CMD_PTC_READ_SPAN`, `0x033E`).
+    pub fn ptc_read_span(
+        &self,
+        req: &srx_proto::PtcReadSpanReq,
+    ) -> Result<srx_proto::PtcReadSpanRep, SurfaceError> {
+        self.call_postcard_rpc(srx_proto::CMD_PTC_READ_SPAN, req, "CMD_PTC_READ_SPAN")
+    }
+
     /// Lists confined entries in a worktree directory (`CMD_WORKSPACE_FILE_LIST`, `0x00C2`).
     pub fn workspace_file_list(
         &self,

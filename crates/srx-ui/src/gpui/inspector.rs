@@ -350,13 +350,7 @@ fn render_diff_body(
     let high_cnt = projection.high_risk_count();
     let boil_cnt = projection.boilerplate_count();
     let hunks = &view.shell.diff_review.hunks;
-    let mut col = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .min_w_0()
-        .gap_2();
+    let mut col = div().flex().flex_col().flex_1().min_h_0().min_w_0().gap_2();
     col = col.child(
         div()
             .flex()
@@ -485,10 +479,45 @@ fn render_diff_body(
             );
         for step in &ptc.steps {
             let status_mark = if step.ok { "+" } else { "!" };
-            ptc_card = ptc_card.child(div().text_color(rgba8(chrome.fg_secondary)).child(format!(
-                "[{status_mark}] #{} {} ({} B)",
-                step.index, step.tool_name, step.byte_len
-            )));
+            let step_idx = step.index;
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(div().text_color(rgba8(chrome.fg_secondary)).child(format!(
+                    "[{status_mark}] #{step_idx} {} ({} B)",
+                    step.tool_name, step.byte_len
+                )));
+            if step.spilled_slot_id.is_some() && step.span_preview.is_none() {
+                row = row.child(
+                    div()
+                        .id(("insp-ptc-span", step_idx as usize))
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_color(rgba8(chrome.fg_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let res = this.ptc_load_step_span(step_idx);
+                            this.apply_action_status(res);
+                            cx.notify();
+                        }))
+                        .child("Load span"),
+                );
+            }
+            ptc_card = ptc_card.child(row);
+            if let Some(preview) = step.span_preview.as_deref() {
+                let suffix = if step.span_truncated { " [trunc]" } else { "" };
+                ptc_card = ptc_card.child(
+                    div()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(format!("{preview}{suffix}")),
+                );
+            }
         }
         let paths = view.shell.ptc_diff_drawer_paths();
         if !paths.is_empty() {
@@ -519,7 +548,68 @@ fn render_diff_body(
                     div()
                         .text_color(rgba8(chrome.fg_muted))
                         .child(banner.esc_micro_hint.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("insp-ptc-approve")
+                                .px_2()
+                                .py_1()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.accent_primary))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgba8(chrome.accent_on_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.ptc_resume_decision(true);
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("Allow"),
+                        )
+                        .child(
+                            div()
+                                .id("insp-ptc-deny")
+                                .px_2()
+                                .py_1()
+                                .rounded(px(chip_r))
+                                .border_1()
+                                .border_color(rgba8(border))
+                                .text_color(rgba8(chrome.fg_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.ptc_resume_decision(false);
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("Deny"),
+                        ),
                 );
+        }
+        if ptc.can_rollback()
+            && let Some(act) = ptc.rollback_action.as_ref()
+        {
+            ptc_card = ptc_card.child(
+                div()
+                    .id("insp-ptc-rollback")
+                    .px_2()
+                    .py_1()
+                    .rounded(px(chip_r))
+                    .border_1()
+                    .border_color(rgba8(chrome.status_warn))
+                    .text_color(rgba8(chrome.fg_primary))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let res = this.ptc_rollback_last();
+                        this.apply_action_status(res);
+                        cx.notify();
+                    }))
+                    .child(act.label.clone()),
+            );
         }
         col = col.child(ptc_card);
     }

@@ -8951,6 +8951,145 @@ impl SharbhDesktopView {
         Ok(())
     }
 
+    fn parse_desktop_ptc_session_id(raw: &str) -> Option<srx_proto::SessionId> {
+        let trimmed = raw.trim();
+        if trimmed.len() != 32 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let mut out = [0u8; 16];
+        let raw_bytes = trimmed.as_bytes();
+        for (idx, slot) in out.iter_mut().enumerate() {
+            let pair = core::str::from_utf8(&raw_bytes[idx * 2..idx * 2 + 2]).ok()?;
+            *slot = u8::from_str_radix(pair, 16).ok()?;
+        }
+        (out != [0u8; 16]).then_some(srx_proto::SessionId(out))
+    }
+
+    fn resolve_ptc_session_id(&self) -> Option<srx_proto::SessionId> {
+        self.shell
+            .ptc_trace
+            .as_ref()
+            .and_then(|vm| vm.rollback_action.as_ref())
+            .map(|act| act.session_id)
+            .filter(|s| s.0 != [0u8; 16])
+            .or_else(|| {
+                self.oc
+                    .active_session_id
+                    .as_deref()
+                    .and_then(Self::parse_desktop_ptc_session_id)
+            })
+            .or_else(|| {
+                self.selected_session
+                    .as_deref()
+                    .and_then(Self::parse_desktop_ptc_session_id)
+            })
+    }
+
+    /// Approves or denies a suspended `Code Mode` checkpoint (`CMD_PTC_RESUME`, `0x0331`).
+    ///
+    /// Keeps the pending approval banner intact when offline or on `TvKiosk`.
+    pub fn ptc_resume_decision(&mut self, approved: bool) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if !self
+            .shell
+            .ptc_trace
+            .as_ref()
+            .is_some_and(srx_kit::PtcTraceViewModel::can_approve)
+        {
+            return Err(SurfaceError::Platform(
+                "No pending Code Mode approval.".to_owned(),
+            ));
+        }
+        let sid = self
+            .resolve_ptc_session_id()
+            .ok_or_else(|| SurfaceError::Platform("Missing Code Mode session_id.".to_owned()))?;
+        let Some(dir) = self.shell.daemon_state_dir() else {
+            return Err(SurfaceError::Platform(
+                "Daemon not connected; approval stays pending.".to_owned(),
+            ));
+        };
+        let req = self
+            .shell
+            .take_ptc_resume_request(sid, approved)
+            .ok_or_else(|| SurfaceError::Platform("No pending Code Mode approval.".to_owned()))?;
+        let rep = crate::daemon::UiDaemonBridge::new(dir.to_path_buf()).ptc_resume(&req)?;
+        self.shell.apply_ptc_run_rep(&rep);
+        let badge = self
+            .shell
+            .ptc_trace
+            .as_ref()
+            .map_or("OK", |vm| vm.status_pill.badge_text.as_str());
+        self.status_message = format!("Code Mode resume finished: {badge}.");
+        self.mark_region_dirty(PartRegion::DiffDrawer);
+        self.mark_region_dirty(PartRegion::TopBar);
+        Ok(())
+    }
+
+    /// Rolls back the active `Code Mode` mutating turn (`CMD_PTC_ROLLBACK`, `0x033D`).
+    ///
+    /// Keeps the rollback handle and `UndoToast` intact when offline or on `TvKiosk`.
+    pub fn ptc_rollback_last(&mut self) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if !self
+            .shell
+            .ptc_trace
+            .as_ref()
+            .is_some_and(srx_kit::PtcTraceViewModel::can_rollback)
+        {
+            return Err(SurfaceError::Platform(
+                "No reversible Code Mode rollback handle.".to_owned(),
+            ));
+        }
+        let Some(dir) = self.shell.daemon_state_dir() else {
+            return Err(SurfaceError::Platform(
+                "Daemon not connected; rollback handle kept.".to_owned(),
+            ));
+        };
+        let req = self.shell.take_ptc_rollback_request().ok_or_else(|| {
+            SurfaceError::Platform("No reversible Code Mode rollback handle.".to_owned())
+        })?;
+        let rep = crate::daemon::UiDaemonBridge::new(dir.to_path_buf()).ptc_rollback(&req)?;
+        self.status_message = format!(
+            "Rolled back {} Code Mode path(s).",
+            rep.rolled_back_paths.len()
+        );
+        self.mark_region_dirty(PartRegion::DiffDrawer);
+        self.mark_region_dirty(PartRegion::TopBar);
+        Ok(())
+    }
+
+    /// Loads one spilled `CAS` step output preview (`CMD_PTC_READ_SPAN`, `0x033E`).
+    pub fn ptc_load_step_span(&mut self, step_index: u32) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let sid = self
+            .resolve_ptc_session_id()
+            .ok_or_else(|| SurfaceError::Platform("Missing Code Mode session_id.".to_owned()))?;
+        let req = self
+            .shell
+            .build_ptc_read_span_request(sid, step_index)
+            .ok_or_else(|| {
+                SurfaceError::Platform("Step has no spilled CAS output slot.".to_owned())
+            })?;
+        let Some(dir) = self.shell.daemon_state_dir() else {
+            return Err(SurfaceError::Platform("Daemon not connected.".to_owned()));
+        };
+        let rep = crate::daemon::UiDaemonBridge::new(dir.to_path_buf()).ptc_read_span(&req)?;
+        self.shell
+            .apply_ptc_cas_span(req.slot_id, &rep.data_utf8, !rep.eof);
+        self.status_message = format!(
+            "Loaded span for step #{step_index} ({} B).",
+            rep.data_utf8.len()
+        );
+        self.mark_region_dirty(PartRegion::DiffDrawer);
+        Ok(())
+    }
+
     /// Approves or denies one pending approval item (blocked in TV kiosk mode).
     pub fn decide_approval(
         &mut self,
