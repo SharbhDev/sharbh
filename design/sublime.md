@@ -640,7 +640,10 @@ All three residual post-Wave 4 gaps across Desktop, SSH TUI, and CLI are now wir
 
 * **`srx-kit` (`crates/srx-kit/src/sublime.rs`):** Added `import_sublime_snippet_xml` (`64 KiB` body cap, `CDATA`, basic XML entities, zero DTD/XXE), `import_sublime_color_scheme_jsonc` (single-pass `var(...)` lookup, strict hex colors, WCAG AA contrast check), `SublimeSnippet::to_zed_snippet_entry`, and `render_imported_sublime_bundle_toml`.
 * **`srx` CLI (`crates/srx/src/main.rs`):** Extended `srx import sublime` with `--snippet` and `--color-scheme` flags and full `sublime.toml` bundle output.
-* **Desktop and SSH TUI (`srx-ui`, `srx-tui`):** Added passive snippet and color-scheme import methods, live `srx_editor::expand_snippet` tabstop expansion, and TV kiosk read-only guards.
+* **Desktop (`srx-ui`):** Added passive snippet and color-scheme import methods, live `srx_editor::expand_snippet` tabstop expansion, TV kiosk guards, and three palette actions (`Editor: Show Sublime Snippets`, `Editor: Show Sublime Color Scheme`, `Editor: Clear Sublime Color Scheme`).
+* **SSH TUI (`srx-tui`):** Added passive snippet and color-scheme import methods, `LargeFileMode` guards, and the `/snippet` and `/color-scheme` slash commands.
+* **Web (`srx-web`):** Added `WebEditorIsland::expand_snippet_template` (`64 KiB` cap) and additive `srx_web_editor_expand_snippet` C-ABI export. Kept `WEB_EDITOR_ABI_VERSION = 1` and zero browser storage.
+* **Website (`srx-site`):** Added `.sublime-snippet` and `.sublime-color-scheme` flags and passive safety rows to the `0 B JS` `/migrate/sublime/` page.
 * **`srx-drive` (`VER-SURF-73`):** Added `snippet_xxe_rejected` and `color_scheme_guards_ok` checks to `VerSurf73Report`.
 * **Kept excluded:** Embedded Python `3.8`, `onig` regex, `memmap2`, and `.sublime-build` execution stay excluded.
 
