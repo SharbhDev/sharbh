@@ -79,9 +79,9 @@ impl MeshData {
             let b1 = [c1 * radius, -half_h, s1 * radius];
             let t0 = [tc0 * radius * top_scale, half_h, ts0 * radius * top_scale];
             let t1 = [tc1 * radius * top_scale, half_h, ts1 * radius * top_scale];
-            self.push_quad(b0, b1, t1, t0);
-            self.push_tri([0.0, half_h, 0.0], t0, t1);
-            self.push_tri([0.0, -half_h, 0.0], b1, b0);
+            self.push_quad(b0, t0, t1, b1);
+            self.push_tri([0.0, half_h, 0.0], t1, t0);
+            self.push_tri([0.0, -half_h, 0.0], b0, b1);
         }
     }
 
@@ -286,5 +286,31 @@ mod tests {
         let ic = u32::from_le_bytes([out[6], out[7], out[8], out[9]]);
         assert_eq!(vc, 1);
         assert_eq!(ic, 3);
+    }
+
+    #[test]
+    fn bevel_cube_top_cap_normals_face_upward() {
+        let m = build_bevel_cube();
+        let top_tris = m
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|t| {
+                let y0 = m.verts[usize::from(t[0]) * 8 + 1];
+                let y1 = m.verts[usize::from(t[1]) * 8 + 1];
+                let y2 = m.verts[usize::from(t[2]) * 8 + 1];
+                y0 > 0.25
+                    && y1 > 0.25
+                    && y2 > 0.25
+                    && (y0 - y1).abs() < 1e-4
+                    && (y1 - y2).abs() < 1e-4
+            })
+            .collect::<Vec<_>>();
+        assert!(!top_tris.is_empty());
+        for t in top_tris {
+            let ny = m.verts[usize::from(t[0]) * 8 + 4];
+            assert!(ny > 0.9, "expected upward top-cap normal, got {ny}");
+        }
     }
 }
