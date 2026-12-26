@@ -285,12 +285,19 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_hex4(&mut self) -> Result<u16, String> {
-        if self.pos + 4 > self.bytes.len() {
+        let end = self
+            .pos
+            .checked_add(4)
+            .ok_or_else(|| "truncated \\u escape".to_owned())?;
+        if end > self.bytes.len() {
             return Err("truncated \\u escape".to_owned());
         }
-        let slice = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+        let slice = std::str::from_utf8(&self.bytes[self.pos..end])
             .map_err(|_| "invalid hex escape".to_owned())?;
-        self.pos += 4;
+        if !slice.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("invalid hex escape: {slice}"));
+        }
+        self.pos = end;
         u16::from_str_radix(slice, 16).map_err(|_| format!("invalid hex escape: {slice}"))
     }
 
@@ -299,15 +306,27 @@ impl<'a> Parser<'a> {
         if self.peek() == Some(b'-') {
             self.pos += 1;
         }
-        while let Some(b'0'..=b'9') = self.peek() {
+        let int_start = self.pos;
+        if self.peek() == Some(b'0') {
             self.pos += 1;
+        } else {
+            while let Some(b'0'..=b'9') = self.peek() {
+                self.pos += 1;
+            }
+        }
+        if self.pos == int_start {
+            return Err(format!("invalid JSON number at byte {start}"));
         }
         let mut is_float = false;
         if self.peek() == Some(b'.') {
             is_float = true;
             self.pos += 1;
+            let frac_start = self.pos;
             while let Some(b'0'..=b'9') = self.peek() {
                 self.pos += 1;
+            }
+            if self.pos == frac_start {
+                return Err(format!("invalid JSON fraction at byte {start}"));
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
@@ -316,8 +335,12 @@ impl<'a> Parser<'a> {
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
             }
+            let exp_start = self.pos;
             while let Some(b'0'..=b'9') = self.peek() {
                 self.pos += 1;
+            }
+            if self.pos == exp_start {
+                return Err(format!("invalid JSON exponent at byte {start}"));
             }
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos])
@@ -478,4 +501,31 @@ fn write_escaped_string(s: &str, out: &mut String) {
         }
     }
     out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rejects_signed_hex_escapes_and_non_rfc8259_numbers() {
+        assert!(JsonValue::parse("\"\\u+041\"").is_err());
+        assert!(JsonValue::parse("\"\\u-041\"").is_err());
+        assert_eq!(
+            JsonValue::parse("\"\\u0041\"").ok(),
+            Some(JsonValue::String("A".to_owned()))
+        );
+        for bad_num in ["-", "01", "-01", "1.", "1e", "1e+", "1e-"] {
+            assert!(
+                JsonValue::parse(bad_num).is_err(),
+                "expected invalid JSON number to fail: {bad_num}"
+            );
+        }
+        assert_eq!(JsonValue::parse("0").ok(), Some(JsonValue::Int(0)));
+        assert_eq!(JsonValue::parse("-42").ok(), Some(JsonValue::Int(-42)));
+        assert_eq!(
+            JsonValue::parse("1.5e2").ok(),
+            Some(JsonValue::Number(150.0))
+        );
+    }
 }
