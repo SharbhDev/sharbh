@@ -6,16 +6,36 @@ use std::sync::Mutex;
 
 static STUDIO: Mutex<Option<PolicyStudio>> = Mutex::new(None);
 
+fn with_studio<T>(fallback: T, f: impl FnOnce(&mut PolicyStudio) -> T) -> T {
+    match STUDIO.lock() {
+        Ok(mut guard) => match guard.as_mut() {
+            Some(engine) => f(engine),
+            None => fallback,
+        },
+        Err(poisoned) => {
+            let mut guard = poisoned.into_inner();
+            *guard = None;
+            fallback
+        }
+    }
+}
+
 /// Initialize the singleton policy studio engine.
 // SAFETY: Exports a flat scalar-only C ABI symbol with zero pointer arguments.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn studio_init() -> u32 {
-    let mut guard = match STUDIO.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    *guard = Some(PolicyStudio::new());
+    let engine = PolicyStudio::new();
+    match STUDIO.lock() {
+        Ok(mut guard) => {
+            *guard = Some(engine);
+        }
+        Err(poisoned) => {
+            let mut guard = poisoned.into_inner();
+            *guard = Some(engine);
+            STUDIO.clear_poison();
+        }
+    }
     1
 }
 
@@ -31,14 +51,9 @@ pub extern "C" fn studio_eval(
     egress: u32,
     flags: u32,
 ) -> u32 {
-    let mut guard = match STUDIO.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_mut() {
-        Some(engine) => engine.evaluate(principal, action, autonomy, tier, egress, flags),
-        None => 0,
-    }
+    with_studio(0, |engine| {
+        engine.evaluate(principal, action, autonomy, tier, egress, flags)
+    })
 }
 
 /// Evaluate one policy request with `OrgMdmV2` tighten-only ceilings and flags.
@@ -57,12 +72,8 @@ pub extern "C" fn studio_eval_org(
     org_egress_cap: u32,
     org_flags: u32,
 ) -> u32 {
-    let mut guard = match STUDIO.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_mut() {
-        Some(engine) => engine.evaluate_with_org(
+    with_studio(0, |engine| {
+        engine.evaluate_with_org(
             principal,
             action,
             autonomy,
@@ -73,9 +84,8 @@ pub extern "C" fn studio_eval_org(
             org_tier_cap,
             org_egress_cap,
             org_flags,
-        ),
-        None => 0,
-    }
+        )
+    })
 }
 
 /// Return a mutable pointer to the WASM input scratch buffer.
@@ -83,14 +93,7 @@ pub extern "C" fn studio_eval_org(
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn studio_in_ptr() -> *mut u8 {
-    let mut guard = match STUDIO.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_mut() {
-        Some(engine) => engine.input_mut_ptr(),
-        None => ptr::null_mut(),
-    }
+    with_studio(ptr::null_mut(), |engine| engine.input_mut_ptr())
 }
 
 /// Return the byte capacity of the WASM input scratch buffer.
@@ -98,14 +101,7 @@ pub extern "C" fn studio_in_ptr() -> *mut u8 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn studio_in_cap() -> u32 {
-    let guard = match STUDIO.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_ref() {
-        Some(engine) => engine.input_cap() as u32,
-        None => 0,
-    }
+    with_studio(0, |engine| u32::try_from(engine.input_cap()).unwrap_or(0))
 }
 
 /// Encode an unsigned `SyncFrontierWaterline` from `input[..len]` into Base45 + QR SVG path.
@@ -113,14 +109,7 @@ pub extern "C" fn studio_in_cap() -> u32 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn studio_optical_encode(len: u32) -> u32 {
-    let mut guard = match STUDIO.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_mut() {
-        Some(engine) => engine.optical_encode(len as usize),
-        None => 0,
-    }
+    with_studio(0, |engine| engine.optical_encode(len as usize))
 }
 
 /// Decode and SHA-256-verify a pasted optical Base45 frame from `input[..len]`.
@@ -128,14 +117,7 @@ pub extern "C" fn studio_optical_encode(len: u32) -> u32 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn studio_optical_decode(len: u32) -> u32 {
-    let mut guard = match STUDIO.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_mut() {
-        Some(engine) => engine.optical_decode(len as usize),
-        None => 0,
-    }
+    with_studio(0, |engine| engine.optical_decode(len as usize))
 }
 
 /// Evaluate one Sensitive Vaults / Identity request (`inv-16a..inv-16f`, `ADR-0027`).
@@ -149,16 +131,9 @@ pub extern "C" fn studio_eval_vault(
     attestation_tier: u32,
     flags: u32,
 ) -> u32 {
-    let mut guard = match STUDIO.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_mut() {
-        Some(engine) => {
-            engine.evaluate_vault(action, vault_kind, trust_rank, attestation_tier, flags)
-        }
-        None => 0,
-    }
+    with_studio(0, |engine| {
+        engine.evaluate_vault(action, vault_kind, trust_rank, attestation_tier, flags)
+    })
 }
 
 /// Return a const pointer to the JSON decision receipt in WASM linear memory.
@@ -166,14 +141,7 @@ pub extern "C" fn studio_eval_vault(
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn studio_out_ptr() -> *const u8 {
-    let guard = match STUDIO.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_ref() {
-        Some(engine) => engine.output_ptr(),
-        None => ptr::null(),
-    }
+    with_studio(ptr::null(), |engine| engine.output_ptr())
 }
 
 /// Return the byte length of the JSON decision receipt.
@@ -181,14 +149,7 @@ pub extern "C" fn studio_out_ptr() -> *const u8 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn studio_out_len() -> u32 {
-    let guard = match STUDIO.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_ref() {
-        Some(engine) => engine.output_len() as u32,
-        None => 0,
-    }
+    with_studio(0, |engine| u32::try_from(engine.output_len()).unwrap_or(0))
 }
 
 /// Return a const pointer to the UTF-8 status line in WASM linear memory.
@@ -196,14 +157,7 @@ pub extern "C" fn studio_out_len() -> u32 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn studio_status_ptr() -> *const u8 {
-    let guard = match STUDIO.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_ref() {
-        Some(engine) => engine.status_ptr(),
-        None => ptr::null(),
-    }
+    with_studio(ptr::null(), |engine| engine.status_ptr())
 }
 
 /// Return the byte length of the UTF-8 status line.
@@ -211,22 +165,29 @@ pub extern "C" fn studio_status_ptr() -> *const u8 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn studio_status_len() -> u32 {
-    let guard = match STUDIO.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_ref() {
-        Some(engine) => engine.status_len() as u32,
-        None => 0,
-    }
+    with_studio(0, |engine| u32::try_from(engine.status_len()).unwrap_or(0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn reset_studio() {
+        let mut guard = match STUDIO.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = None;
+        STUDIO.clear_poison();
+    }
+
     #[test]
     fn abi_init_eval_and_accessors() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_studio();
+
         assert_eq!(studio_init(), 1);
         assert_eq!(studio_eval(0, 0, 1, 2, 1, 0), 2);
         assert!(!studio_out_ptr().is_null());
@@ -237,10 +198,15 @@ mod tests {
         assert!(studio_out_len() > 0);
         assert_eq!(studio_eval_vault(1, 2, 4, 1, 0), 2);
         assert_eq!(studio_eval_vault(1, 2, 4, 1, 4), 1);
+
+        reset_studio();
     }
 
     #[test]
     fn abi_optical_encode_decode_and_tamper() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_studio();
+
         assert_eq!(studio_init(), 1);
         let cap = studio_in_cap() as usize;
         assert!(cap >= 4096);
@@ -297,5 +263,44 @@ mod tests {
             ptr::copy_nonoverlapping(dec_bad.as_ptr(), studio_in_ptr(), dec_bad.len());
         }
         assert_eq!(studio_optical_decode(dec_bad.len() as u32), 2);
+
+        reset_studio();
+    }
+
+    #[test]
+    fn poisoned_studio_fails_closed_until_reinit() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_studio();
+
+        assert_eq!(studio_init(), 1);
+        let caught = std::panic::catch_unwind(|| {
+            let mut guard = match STUDIO.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            *guard = Some(PolicyStudio::new());
+            panic!("simulated panic while holding STUDIO");
+        });
+        assert!(caught.is_err());
+        assert!(STUDIO.is_poisoned());
+
+        assert_eq!(studio_eval(0, 0, 1, 2, 1, 0), 0);
+        assert_eq!(studio_eval_org(0, 1, 3, 2, 2, 32, 1, 1, 0, 1), 0);
+        assert_eq!(studio_eval_vault(1, 2, 4, 1, 4), 0);
+        assert!(studio_in_ptr().is_null());
+        assert_eq!(studio_in_cap(), 0);
+        assert_eq!(studio_optical_encode(0), 0);
+        assert_eq!(studio_optical_decode(0), 0);
+        assert!(studio_out_ptr().is_null());
+        assert_eq!(studio_out_len(), 0);
+        assert!(studio_status_ptr().is_null());
+        assert_eq!(studio_status_len(), 0);
+
+        assert_eq!(studio_init(), 1);
+        assert!(!STUDIO.is_poisoned());
+        assert_eq!(studio_eval(0, 0, 1, 2, 1, 0), 2);
+        assert!(studio_out_len() > 0);
+
+        reset_studio();
     }
 }
