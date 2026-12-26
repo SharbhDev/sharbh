@@ -43,17 +43,21 @@ const MAX_ACTIVE_STREAMS: usize = 64;
 const fn is_bidi_override(ch: char) -> bool {
     matches!(
         ch,
-        '\u{061C}'
+        '\u{00AD}'
+            | '\u{061C}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{2069}'
             | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
 fn validate_model_path(raw: &str) -> Result<&Path, String> {
-    if raw.trim().is_empty() {
-        return Err("model_path cannot be empty".to_owned());
+    if raw.trim().is_empty() || raw != raw.trim() {
+        return Err(
+            "model_path must be non-empty without leading or trailing whitespace".to_owned(),
+        );
     }
     if raw.len() > MAX_MODEL_PATH_BYTES {
         return Err(format!(
@@ -404,7 +408,7 @@ async fn main() -> ExitCode {
                         match loaded_res {
                             Ok(Ok(model)) => {
                                 if st.load_epoch.load(Ordering::Acquire) != my_epoch {
-                                    drop(model);
+                                    let _ = model;
                                     drop(mapped_opt);
                                     st.send_load_superseded(req_id).await;
                                     return;
