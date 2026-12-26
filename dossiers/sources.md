@@ -270,6 +270,8 @@ Map alternate, renamed, sub-repo, and grouped entries to canonical Sharbh dossie
 | `digitalocean/netbox` | [netbox](./netbox/README.md) | Transferred to `netbox-community/netbox` (verified 2026-12-26) |
 | `jptosso/coraza-waf` | [coraza](./coraza/README.md) | Transferred to `corazawaf/coraza` (verified 2026-12-26) |
 | `vmware-tanzu/pinniped` | [pinniped](./pinniped/README.md) | Transferred to `vmware/pinniped` (verified 2026-12-26) |
+| `datawire/ambassador` | [emissary](./emissary/README.md) | Transferred to `emissary-ingress/emissary` (verified 2026-12-26) |
+| `facebook/osquery` | [osquery](./osquery/README.md) | Transferred to `osquery/osquery` (verified 2026-12-26) |
 
 ---
 

@@ -1114,3 +1114,11 @@
 | Coraza | [coraza](./coraza/README.md) | Open-source, **Apache-2.0** *(formerly `jptosso/coraza-waf`)* | **Interop** |
 | CrowdSec | [crowdsec](./crowdsec/README.md) | Open-source, **MIT** *(collaborative IDS/IPS and WAF)* | **Interop** |
 | Pinniped | [pinniped](./pinniped/README.md) | Open-source, **Apache-2.0** *(formerly `vmware-tanzu/pinniped`)* | **Interop** |
+| Radius | [radius](./radius/README.md) | Open-source, **Apache-2.0** *(CNCF portable app platform)* | **Interop** |
+| Kratix | [kratix](./kratix/README.md) | Open-source, **Apache-2.0** *(Promise CRD platform framework)* | **Interop** |
+| Emissary-ingress | [emissary](./emissary/README.md) | Open-source, **Apache-2.0** *(formerly `datawire/ambassador`)* | **Interop** |
+| Goldilocks | [goldilocks](./goldilocks/README.md) | Open-source, **Apache-2.0** *(VPA rightsizing dashboard)* | **Interop** |
+| Beyla | [beyla](./beyla/README.md) | Open-source, **Apache-2.0** *(eBPF OTLP auto-instrumentation)* | **Interop** |
+| Metal3 | [metal3](./metal3/README.md) | Open-source, **Apache-2.0** *(baremetal-operator for K8s)* | **Interop** |
+| osquery | [osquery](./osquery/README.md) | Open-source, **Apache-2.0 OR GPL-2.0-only** *(formerly `facebook/osquery`)* | **Interop** |
+| Zeek | [zeek](./zeek/README.md) | Open-source, **BSD-3-Clause** *(passive network analysis)* | **Interop** |

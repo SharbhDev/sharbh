@@ -972,6 +972,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: beyla
+    name: Grafana Beyla
+    track: "Section 16B. CNCF, Kubernetes & Open-Source Cloud-Native Infrastructure Continuum"
+    verdict: Interop
+    license: "Open-source permissive, Apache-2.0 (LICENSE, NOTICE, and third_party_licenses.csv verified)"
+    dossier_path: dossiers/beyla/README.md
+    local_checkout: null
+    upstream_repo: grafana/beyla
+    poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: bifrost
     name: Bifrost (maximhq/bifrost)
     track: "Track 9 — Observability, Tracing, Evals, and MCP/LLM Gateways (Domain A)"
@@ -3072,6 +3084,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: emissary
+    name: Emissary-ingress
+    track: "Section 16B. CNCF, Kubernetes & Open-Source Cloud-Native Infrastructure Continuum"
+    verdict: Interop
+    license: "Open-source permissive, Apache-2.0 (LICENSE and DEPENDENCY_LICENSES.md verified)"
+    dossier_path: dossiers/emissary/README.md
+    local_checkout: null
+    upstream_repo: emissary-ingress/emissary
+    poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: emqx
     name: EMQX
     track: "Section 10. Database, Schema, Migration & Data-Engineering Agents (Domain B)"
@@ -3956,6 +3980,18 @@ sources:
     dossier_path: dossiers/godot-mcp/README.md
     local_checkout: null
     upstream_repo: Coding-Solo/godot-mcp
+    poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: goldilocks
+    name: Goldilocks
+    track: "Section 16B. CNCF, Kubernetes & Open-Source Cloud-Native Infrastructure Continuum"
+    verdict: Interop
+    license: "Open-source permissive, Apache-2.0 (LICENSE verified)"
+    dossier_path: dossiers/goldilocks/README.md
+    local_checkout: null
+    upstream_repo: FairwindsOps/goldilocks
     poll_tier: tier4-interop
     last_checked_ref: null
     last_release_tag: null
@@ -5268,6 +5304,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: kratix
+    name: Kratix
+    track: "Section 16B. CNCF, Kubernetes & Open-Source Cloud-Native Infrastructure Continuum"
+    verdict: Interop
+    license: "Open-source permissive, Apache-2.0 (LICENCE verified)"
+    dossier_path: dossiers/kratix/README.md
+    local_checkout: null
+    upstream_repo: syntasso/kratix
+    poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: kratos
     name: Ory Kratos
     track: "Section 10. Database, Schema, Migration & Data-Engineering Agents (Domain B)"
@@ -6213,6 +6261,18 @@ sources:
     local_checkout: null
     upstream_repo: FoundationAgents/MetaGPT
     poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: metal3
+    name: Metal3 Bare Metal Operator
+    track: "Section 16B. CNCF, Kubernetes & Open-Source Cloud-Native Infrastructure Continuum"
+    verdict: Interop
+    license: "Open-source permissive, Apache-2.0 (LICENSE and DCO verified)"
+    dossier_path: dossiers/metal3/README.md
+    local_checkout: null
+    upstream_repo: metal3-io/baremetal-operator
+    poll_tier: tier4-interop
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -7572,6 +7632,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: osquery
+    name: osquery
+    track: "Section 16B. CNCF, Kubernetes & Open-Source Cloud-Native Infrastructure Continuum"
+    verdict: Interop
+    license: "Dual-licensed open-source, Apache-2.0 OR GPL-2.0-only (LICENSE, LICENSE-Apache-2.0, LICENSE-GPL-2.0 verified — Sharbh..."
+    dossier_path: dossiers/osquery/README.md
+    local_checkout: null
+    upstream_repo: osquery/osquery
+    poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: oss-fuzz-gen
     name: OSS-Fuzz-Gen
     track: "Section 6. Security, Vulnerability & Code-Review Agentic Harnesses"
@@ -8205,6 +8277,18 @@ sources:
     local_checkout: null
     upstream_repo: null
     poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: radius
+    name: Radius
+    track: "Section 16B. CNCF, Kubernetes & Open-Source Cloud-Native Infrastructure Continuum"
+    verdict: Interop
+    license: "Open-source permissive, Apache-2.0 (LICENSE and THIRD-PARTY-NOTICES.txt verified)"
+    dossier_path: dossiers/radius/README.md
+    local_checkout: null
+    upstream_repo: radius-project/radius
+    poll_tier: tier4-interop
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -10725,6 +10809,18 @@ sources:
     local_checkout: null
     upstream_repo: null
     poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: zeek
+    name: Zeek
+    track: "Section 16B. CNCF, Kubernetes & Open-Source Cloud-Native Infrastructure Continuum"
+    verdict: Interop
+    license: "Open-source permissive, BSD-3-Clause (COPYING and COPYING-3rdparty verified)"
+    dossier_path: dossiers/zeek/README.md
+    local_checkout: null
+    upstream_repo: zeek/zeek
+    poll_tier: tier4-interop
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -37521,6 +37617,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 434056f0ff803755
+  - id: FEAT-BEYLA-001
+    kind: feature
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Zero-code eBPF instrumentation (bpf/, cmd/, pkg/)"
+    summary: "Captures HTTP, gRPC, SQL, and network RED metrics automatically without recompiling or modifying app source code."
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L39
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 488f9d51ec8f935e
+  - id: FEAT-BEYLA-002
+    kind: feature
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: OpenTelemetry & Prometheus output
+    summary: "Emits standard OTLP traces/metrics cleanly to any permissive backend (Parca, OTel Collector, Prometheus) rather than forcing AGPL-3.0 servers."
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L40
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ad71da8996e1d410
+  - id: FEAT-BEYLA-003
+    kind: feature
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Kubernetes metadata enrichment (k8scache.Dockerfile, charts/, deployments/)"
+    summary: "Attaches pod, namespace, and deployment labels accurately via a lightweight cache helper."
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L41
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7b0c9ebdf5331bb9
+  - id: FEAT-BEYLA-004
+    kind: feature
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Multi-target container images (Dockerfile, debug.Dockerfile, javaagent.Dockerfile)"
+    summary: "Supports standard production collectors, debug builds, and JVM companion instrumentation."
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L42
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6ea9101c3497b33b
+  - id: FEAT-BEYLA-005
+    kind: feature
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Reusable Go SDK (sdk/, internal/, hooks/)"
+    summary: Exposes programmatic instrumentation hooks and internal pipeline adapters cleanly.
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L43
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cd233284a3afa644
+  - id: FEAT-BEYLA-006
+    kind: feature
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Vendored dependency hygiene (vendor/, third_party_licenses.csv, NOTICE)"
+    summary: Pins Go module trees offline with explicit license attribution tables.
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L44
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 97b7c3ed9beb51f8
+  - id: FEAT-BEYLA-007
+    kind: feature
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Community & OpenTelemetry alignment (GOVERNANCE.md, MAINTAINERS.md, CODEOWNERS)"
+    summary: Tracks vendor-neutral evolution closely with OTel eBPF instrumentation work (.obi-src).
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L45
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0001de17dcf6a13d
+  - id: FEAT-BEYLA-008
+    kind: feature
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Doc linting discipline (.rumdl.toml, .vale.ini, devdocs/, docs/)"
+    summary: Enforces Markdown and prose consistency across user and developer docs.
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L46
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d74552c8b0b9d1fa
+  - id: FEAT-BEYLA-009
+    kind: feature
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Pinned local tooling (mise.toml, Makefile, scripts/)"
+    summary: Keeps contributor builds deterministic across eBPF and Go toolchains.
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L47
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 357bb4121229afbd
+  - id: FEAT-BEYLA-010
+    kind: feature
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Permissive Grafana exception
+    summary: "Ships cleanly under Apache-2.0, unlike AGPL-3.0-disqualified Pyroscope."
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L48
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7961b959db3b5bf0
+  - id: FEAT-BEYLA-011
+    kind: feature
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: "Sharbh keeps developer machines unprivileged and free of eBPF agents, and consumes Apache-2.0 Beyla strictly out-of-process over OTLP (ADR-0008)."
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L49
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 65d9cd107d7f9210
+  - id: FEAT-BEYLA-012
+    kind: feature
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Delivers fast Apache-2.0 zero-code eBPF OTLP instrumentation (2,174 stars, v3.46.0) wit..."
+    summary: "Delivers fast Apache-2.0 zero-code eBPF OTLP instrumentation (2,174 stars, v3.46.0) with vendor/ reproducibility and third_party_licenses.csv."
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L199
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3a9165cb70385a4b
   - id: FEAT-BIFROST-001
     kind: feature
     source_slug: bifrost
@@ -93161,6 +93497,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: ab633eb20f6b959f
+  - id: FEAT-EMISSARY-001
+    kind: feature
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Envoy-backed Kubernetes ingress (cmd/, pkg/, docker/)"
+    summary: Translates declarative Kubernetes CRDs directly into live Envoy xDS routing configs.
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L39
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ce4f413fd658f518
+  - id: FEAT-EMISSARY-002
+    kind: feature
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Hybrid Go + Python control plane (python/, pyproject.toml, go.mod)"
+    summary: Retains legacy Python configuration translation components beside modern Go controllers.
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L40
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5bfc567d2e09a04b
+  - id: FEAT-EMISSARY-003
+    kind: feature
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Typed gateway CRDs (api/, k8s/, manifests/)"
+    summary: "Configures Host, Mapping, TLS termination, rate limiting, and external AuthService hooks cleanly."
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L41
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c9b63c828ca1062c
+  - id: FEAT-EMISSARY-004
+    kind: feature
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Helm & raw manifests (charts/, deployments/)"
+    summary: "Packages cluster installation, RBAC, and webhook setups reproducibly."
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L42
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ec6877aed4b943ed
+  - id: FEAT-EMISSARY-005
+    kind: feature
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "License inventory (DEPENDENCIES.md, DEPENDENCY_LICENSES.md, unparsable-packages.yaml)"
+    summary: Tracks transitive Go/Python/C++ licenses explicitly.
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L43
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 20e5a58d26b5e66a
+  - id: FEAT-EMISSARY-006
+    kind: feature
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Release engineering (releng/, RELEASE.md, cog.toml, towncrier.toml, make-gorel.py)"
+    summary: Automates changelogs and container builds across ~6-month minor cycles.
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L44
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: dea19750455aa317
+  - id: FEAT-EMISSARY-007
+    kind: feature
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Community & contributor guides (Community/, DevDocumentation/, docs/)"
+    summary: Documents architecture internals and contribution workflows across 720 forks.
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L45
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 69d2406b00f168fa
+  - id: FEAT-EMISSARY-008
+    kind: feature
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Test harness (test/, tools/, .golangci.yml)"
+    summary: "Validates Envoy config generation, CRD conversions, and HTTP/gRPC routing paths."
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L46
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 02561c3608e7a8ad
+  - id: FEAT-EMISSARY-009
+    kind: feature
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Zero-downtime config reloads
+    summary: Updates Envoy listeners dynamically as services and Mapping resources scale up or down.
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L47
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0f617ca3f23d5849
+  - id: FEAT-EMISSARY-010
+    kind: feature
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Established CNCF lineage
+    summary: Rebranded from datawire/ambassador to preserve vendor-neutral Apache-2.0 API gateway stewardship.
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L48
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c6c0f5cc020cb69f
+  - id: FEAT-EMISSARY-011
+    kind: feature
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: "Sharbh avoids running Envoy/Python control planes on developer workstations, and audits Apache-2.0 Emissary-ingress strictly out-of-process for cluster edge routing (ADR-0008)."
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L49
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 588f02c7e6597f46
+  - id: FEAT-EMISSARY-012
+    kind: feature
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Combines battle-tested Envoy routing (4,531 stars, 720 forks) with expressive Host/Mapp..."
+    summary: "Combines battle-tested Envoy routing (4,531 stars, 720 forks) with expressive Host/Mapping CRDs and DEPENDENCY_LICENSES.md under Apache-2.0."
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L199
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 92b489a19a33a7fa
   - id: FEAT-EMQX-001
     kind: feature
     source_slug: emqx
@@ -115941,6 +116517,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: ca61c830f9b70727
+  - id: FEAT-GOLDILOCKS-001
+    kind: feature
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Automated VPA management (cmd/, pkg/, main.go)"
+    summary: Watches labeled namespaces and creates Kubernetes Vertical Pod Autoscaler (VPA) objects in recommendation-only mode.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L39
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1d2748f0b6df98a5
+  - id: FEAT-GOLDILOCKS-002
+    kind: feature
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Non-disruptive Off mode default
+    summary: Collects CPU and memory usage histograms without restarting production pods automatically.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L40
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1bd1d222d5b04a81
+  - id: FEAT-GOLDILOCKS-003
+    kind: feature
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Built-in rightsizing dashboard
+    summary: Displays Guaranteed and Burstable request/limit suggestions side by side for quick PR sizing edits.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L41
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1cb2f7aced1e1da3
+  - id: FEAT-GOLDILOCKS-004
+    kind: feature
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Label-based namespace opt-in
+    summary: Lets teams trial resource tuning one namespace at a time with zero workload annotation changes.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L42
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a887693528c30ef2
+  - id: FEAT-GOLDILOCKS-005
+    kind: feature
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Clean design docs (DESIGN.md, ROADMAP.md, CHANGELOG.md)"
+    summary: Documents controller architecture and release evolution clearly.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L43
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f1336f2743f71887
+  - id: FEAT-GOLDILOCKS-006
+    kind: feature
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Automated dependency hygiene (renovate.json, .goreleaser.yml)"
+    summary: Ships biweekly patch releases keeping Go deps current continuously.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L44
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7df1bdd50769a517
+  - id: FEAT-GOLDILOCKS-007
+    kind: feature
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "E2E cluster verification (e2e/, hack/)"
+    summary: Tests controller reconciliation and dashboard rendering inside live Kubernetes clusters.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L45
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 92446824fead1836
+  - id: FEAT-GOLDILOCKS-008
+    kind: feature
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Minimalist footprint (7 open issues)
+    summary: Narrow scope avoids sprawling CRD hierarchies or proprietary cluster databases.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L46
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d847d1304476bec7
+  - id: FEAT-GOLDILOCKS-009
+    kind: feature
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: FinOps companion to OpenCost
+    summary: Converts raw cluster spend awareness into concrete YAML CPU/RAM request patches.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L47
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 81a9aad466dd2373
+  - id: FEAT-GOLDILOCKS-010
+    kind: feature
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Standard container packaging (Dockerfile, Makefile, CODEOWNERS)"
+    summary: Builds reproducible minimal images cleanly.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L48
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 14912284160fa5ec
+  - id: FEAT-GOLDILOCKS-011
+    kind: feature
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: "Sharbh keeps local workspaces free of cluster VPA controllers, and reads Apache-2.0 Goldilocks strictly out-of-process over loopback or authenticated dashboards (ADR-0008)."
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L49
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: faf43a36f69b2802
+  - id: FEAT-GOLDILOCKS-012
+    kind: feature
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Makes Kubernetes VPA recommendations effortless (3,377 stars, 7 issues, biweekly v4.16...."
+    summary: "Makes Kubernetes VPA recommendations effortless (3,377 stars, 7 issues, biweekly v4.16.x patches) under Apache-2.0 with safe Off-mode defaults."
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L199
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a1ffe7306ff84e42
   - id: FEAT-GOOGLE-ANTIGRAVITY-001
     kind: feature
     source_slug: google-antigravity
@@ -147441,6 +148257,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 287643b1fb596c8b
+  - id: FEAT-KRATIX-001
+    kind: feature
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Promise CRD abstraction (api/, cmd/, internal/)"
+    summary: "Lets platform teams expose databases, queues, or full environments as self-service Kubernetes APIs."
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L39
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 37ef7e524c14cb31
+  - id: FEAT-KRATIX-002
+    kind: feature
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Pipeline worker (work-creator/)
+    summary: Runs containerized reconciliation pipelines generating downstream manifests whenever users request a Promise resource.
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L40
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f03e9a7b88ca807b
+  - id: FEAT-KRATIX-003
+    kind: feature
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: GitOps state-store handoff
+    summary: Writes rendered workload manifests to Git or S3-compatible state stores consumed by Flux or Argo CD across target clusters.
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L41
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1f4a046a2c0a0b20
+  - id: FEAT-KRATIX-004
+    kind: feature
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Platform SDK & libraries (sdk/, lib/, util/)"
+    summary: Simplifies writing custom pipeline stages in Go and integrating cleanly with existing clusters.
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L42
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 724c3c7a2bc32557
+  - id: FEAT-KRATIX-005
+    kind: feature
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Helm & Kustomize packaging (charts/, config/, PROJECT)"
+    summary: "Installs operator CRDs, RBAC, and webhook settings reproducibly."
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L43
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 05975586810ef2c2
+  - id: FEAT-KRATIX-006
+    kind: feature
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Runnable examples (samples/, docs/)"
+    summary: "Demonstrates multi-cluster scheduling, destination selectors, and custom Promise authoring patterns."
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L44
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7889dfa1b77be1e0
+  - id: FEAT-KRATIX-007
+    kind: feature
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Strict Go lint gates (.golangci.yml, .golangci-required.yml)"
+    summary: Enforces code hygiene checks continuously across 66 forks.
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L45
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b0c9c4451b97d791
+  - id: FEAT-KRATIX-008
+    kind: feature
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Release automation (.goreleaser.yaml, Dockerfile, Makefile)"
+    summary: Builds operator and worker container images cleanly.
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L46
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d6fb9b7d24f23cd2
+  - id: FEAT-KRATIX-009
+    kind: feature
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Automated test suites (test/, hack/, scripts/, tools/)"
+    summary: "Validates Promise lifecycle, scheduling, and state-store writes end to end."
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L47
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e5a9d2f388f39ac7
+  - id: FEAT-KRATIX-010
+    kind: feature
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Multi-cluster destination routing
+    summary: "Schedules workloads across cloud, edge, and dev clusters declaratively via label selectors."
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L48
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ca365f8c7fec3ebb
+  - id: FEAT-KRATIX-011
+    kind: feature
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: "Sharbh keeps local developer builds free of platform-orchestration operators, and interacts with Apache-2.0 Kratix strictly out-of-process with pinned pipeline digests (ADR-0008)."
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L49
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 010c15b432e90248
+  - id: FEAT-KRATIX-012
+    kind: feature
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Provides a crisp Apache-2.0 Promise CRD framework (795 stars, 68 issues) outputting cle..."
+    summary: "Provides a crisp Apache-2.0 Promise CRD framework (795 stars, 68 issues) outputting clean GitOps manifests for target clusters."
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L199
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0ccca23f217ac36d
   - id: FEAT-KRATOS-001
     kind: feature
     source_slug: kratos
@@ -170301,6 +171357,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: afe81de87ab48cdc
+  - id: FEAT-METAL3-001
+    kind: feature
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "BareMetalHost CRD controller (apis/, cmd/, internal/, pkg/)"
+    summary: "Models physical servers declaratively in Kubernetes with inspection, provisioning, and deprovisioning states."
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L39
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 82b64b199f17cff7
+  - id: FEAT-METAL3-002
+    kind: feature
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: OpenStack Ironic integration (ironic-deployment/)
+    summary: "Delegates BMC/Redfish/IPMI boot, virtual media, and disk imaging safely to Ironic services."
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L40
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8a86e998099e472c
+  - id: FEAT-METAL3-003
+    kind: feature
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Cluster API synergy (PROJECT, Tiltfile, tilt-provider.json)"
+    summary: Lets enterprises manage bare-metal nodes with the same declarative Cluster API workflows as cloud VMs.
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L41
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 36d425ce89a8b8b8
+  - id: FEAT-METAL3-004
+    kind: feature
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: GitHub Actions security linting (.zizmor.yml)
+    summary: Audits CI workflow definitions continuously for supply-chain injection flaws.
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L42
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ae511e289e4290fd
+  - id: FEAT-METAL3-005
+    kind: feature
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "DCO-only open governance (DCO, OWNERS, OWNERS_ALIASES, SECURITY_CONTACTS)"
+    summary: Keeps review ownership and security reporting contacts transparent across 351 forks.
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L43
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4ce95b250db9546c
+  - id: FEAT-METAL3-006
+    kind: feature
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Structured release notes (releasenotes/)
+    summary: Documents breaking CRD migrations and backport patches across v0.13.x–v0.15.x.
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L44
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 361dc0e9b3b938ec
+  - id: FEAT-METAL3-007
+    kind: feature
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Declarative Kustomize templates (config/, template/, examples/)"
+    summary: "Packages operator RBAC, webhooks, and Ironic manifests reproducibly."
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L45
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ab16da83698736c6
+  - id: FEAT-METAL3-008
+    kind: feature
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Automated dependency hygiene (renovate.json, .golangci.yaml)"
+    summary: Keeps Go modules and lint gates current continuously.
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L46
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: adfc27477024697a
+  - id: FEAT-METAL3-009
+    kind: feature
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "End-to-end verification (test/, hack/, tools/)"
+    summary: "Tests host state transitions, BMC emulation, and webhook validations reliably."
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L47
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 82ae060583e0287b
+  - id: FEAT-METAL3-010
+    kind: feature
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: High fork ratio (351 forks / 766 stars)
+    summary: "Reflects strong telecom, OpenShift, and enterprise bare-metal adoption."
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L48
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a7931693094e4a22
+  - id: FEAT-METAL3-011
+    kind: feature
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: "Sharbh keeps developer machines free of Ironic/BMC provisioning stacks, and interacts with Apache-2.0 Metal3 strictly out-of-process behind human reprovision approvals (ADR-0008)."
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L49
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2fed15769cf4097d
+  - id: FEAT-METAL3-012
+    kind: feature
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Anchors Cluster API bare-metal management (766 stars, 351 forks) under Apache-2.0 with ..."
+    summary: "Anchors Cluster API bare-metal management (766 stars, 351 forks) under Apache-2.0 with DCO, .zizmor.yml, SECURITY_CONTACTS, and 3 maintained branches."
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L199
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 24705bf36faa5de9
   - id: FEAT-METALLB-001
     kind: feature
     source_slug: metallb
@@ -207081,6 +208377,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: fbb88dbe088ad0f2
+  - id: FEAT-OSQUERY-001
+    kind: feature
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "SQLite virtual table OS model (osquery/, specs/)"
+    summary: "Exposes running processes, sockets, kernel modules, packages, users, and file hashes as relational SQL tables."
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L39
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 70647c33aab49377
+  - id: FEAT-OSQUERY-002
+    kind: feature
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Interactive & daemon duality (osqueryi, osqueryd)"
+    summary: Supports zero-daemon ad-hoc incident queries alongside scheduled fleet telemetry collection.
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L40
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2c3dacf8cdd6350e
+  - id: FEAT-OSQUERY-003
+    kind: feature
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Curated query packs (packs/)
+    summary: "Bundles reusable security compliance, incident-response, and OS hardening SQL packs out of the box."
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L41
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c2ed453c88a514b9
+  - id: FEAT-OSQUERY-004
+    kind: feature
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Extensible plugin bus (plugins/)
+    summary: "Supports Thrift IPC extensions for custom tables, loggers, and remote config/enrollment backends."
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L42
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f4d979670cad77a1
+  - id: FEAT-OSQUERY-005
+    kind: feature
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Cross-OS CMake build (CMakeLists.txt, CMakePresets.json, cmake/)"
+    summary: "Builds consistent agents for macOS, Linux, and Windows endpoints reproducibly."
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L43
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f8742fcbff7a79e2
+  - id: FEAT-OSQUERY-006
+    kind: feature
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Security & assurance docs (ASSURANCE.md, SECURITY.md, SUPPORT.md)"
+    summary: "Documents threat posture, hardening assumptions, and coordinated disclosure clearly."
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L44
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5c4c3bf1fdf07f36
+  - id: FEAT-OSQUERY-007
+    kind: feature
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Vendored dependency tree (external/, libraries/)"
+    summary: Pins third-party C/C++ libraries cleanly for reproducible enterprise builds.
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L45
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6b3c3be3906662e3
+  - id: FEAT-OSQUERY-008
+    kind: feature
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Cross-platform verification (tests/, tools/)"
+    summary: "Runs unit, integration, and table-schema checks continuously across 2,686 forks."
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L46
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4e2ccd18c1197e0b
+  - id: FEAT-OSQUERY-009
+    kind: feature
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "AI-assisted dev config (.agents/, .cursor/, .cursorignore)"
+    summary: Provides structured guardrails for agent-assisted C++ maintenance.
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L47
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 07303843514c488e
+  - id: FEAT-OSQUERY-010
+    kind: feature
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Clear dual-license text (LICENSE, LICENSE-Apache-2.0, LICENSE-GPL-2.0)"
+    summary: Lets commercial and permissive adopters elect Apache-2.0 cleanly.
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L48
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b08b9b036835efa2
+  - id: FEAT-OSQUERY-011
+    kind: feature
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Security and Sandboxing
+    title: Why Sharbh uses it as Interop
+    summary: "Sharbh keeps local agent sandboxes pure Rust without embedding C++ endpoint daemons, and invokes Apache-2.0-elected osqueryi/osqueryd strictly out-of-process for read-only diagn..."
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L49
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5ebf9080f6139ef9
+  - id: FEAT-OSQUERY-012
+    kind: feature
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Sets the Apache-2.0-electable endpoint SQL standard (23,917 stars, 2,686 forks) across ..."
+    summary: "Sets the Apache-2.0-electable endpoint SQL standard (23,917 stars, 2,686 forks) across Linux, macOS, and Windows with ASSURANCE.md and SECURITY.md."
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L199
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 838bf20ecff47417
   - id: FEAT-OSS-FUZZ-GEN-001
     kind: feature
     source_slug: oss-fuzz-gen
@@ -223361,6 +224897,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: e917ccd592fa5785
+  - id: FEAT-RADIUS-001
+    kind: feature
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Application graph model (cmd/, pkg/, internal/)"
+    summary: "Connects application containers, databases, queues, and secrets as typed portable relationships rather than raw Kubernetes YAML."
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L39
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: "0b9fb9a14470b9d1"
+  - id: FEAT-RADIUS-002
+    kind: feature
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Environment Recipes (bicep-tools/, bicepconfig.json)"
+    summary: Separates developer app definitions from operator-owned Bicep/Terraform infrastructure recipes cleanly.
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L40
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 57aef8c4806ee128
+  - id: FEAT-RADIUS-003
+    kind: feature
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "API-first contracts (typespec/, swagger/)"
+    summary: Generates validated control-plane schemas deterministically using TypeSpec and OpenAPI specs.
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L41
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4227e6691a1d9e3f
+  - id: FEAT-RADIUS-004
+    kind: feature
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Agent-native repo assets (.mcp.json, AGENTS.md)"
+    summary: Exposes structured MCP and assistant conventions directly beside source code.
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L42
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 182839e9f6bc40b7
+  - id: FEAT-RADIUS-005
+    kind: feature
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "OpenSSF security metadata (SECURITY.md, security-insights.yml)"
+    summary: Publishes formal project security governance and vulnerability reporting contacts.
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L43
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1279ea8dcd475a60
+  - id: FEAT-RADIUS-006
+    kind: feature
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "License transparency (THIRD-PARTY-NOTICES.txt, LICENSE)"
+    summary: Documents transitive Go and JS attributions explicitly under Apache-2.0.
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L44
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 76eb1c6531fa2cdf
+  - id: FEAT-RADIUS-007
+    kind: feature
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Cluster deployment packs (deploy/, .radius/)"
+    summary: Packages control-plane installation charts and workspace defaults reproducibly.
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L45
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 978f9f5d3a5dd977
+  - id: FEAT-RADIUS-008
+    kind: feature
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Observability dashboards (grafana/)
+    summary: Exports operational control-plane metrics and app-graph health views cleanly.
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L46
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ce03b903948d11a5
+  - id: FEAT-RADIUS-009
+    kind: feature
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Release automation (cliff.toml, .goreleaser.yaml, versions.yaml)"
+    summary: Produces cross-platform rad binaries and RC tags consistently every ~5–6 weeks.
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L47
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d330bb2b0c76ca61
+  - id: FEAT-RADIUS-010
+    kind: feature
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Multi-layer test suites (test/, eng/, hack/)"
+    summary: "Exercises Bicep compilation, recipe execution, and cloud resource provisioning continuously."
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L48
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1bd281e243a71899
+  - id: FEAT-RADIUS-011
+    kind: feature
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: "Sharbh keeps local developer loops free of cloud control-plane servers, and invokes Apache-2.0 Radius strictly out-of-process via rad with vaulted provider credentials (ADR-0008)."
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L49
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: eb057d40f9f357d7
+  - id: FEAT-RADIUS-012
+    kind: feature
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Provides an Apache-2.0 CNCF app-graph platform (1,677 stars, v0.63.0) with typespec/, S..."
+    summary: "Provides an Apache-2.0 CNCF app-graph platform (1,677 stars, v0.63.0) with typespec/, SECURITY.md, security-insights.yml, and .mcp.json."
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L199
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 45857a48e13345e3
   - id: FEAT-RAGAS-001
     kind: feature
     source_slug: ragas
@@ -287641,6 +289417,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 1bba068e1265dd64
+  - id: FEAT-ZEEK-001
+    kind: feature
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Protocol-parsing core (src/)
+    summary: "Reconstructs HTTP, TLS, DNS, SSH, SMB, and industrial protocol metadata passively from live NICs or PCAPs."
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L39
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 444f37c680adfce7
+  - id: FEAT-ZEEK-002
+    kind: feature
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Event-driven scripting (scripts/)
+    summary: "Turns raw network events into custom behavioral detections, anomaly logs, and structured JSON streams cleanly."
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L40
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4eccfbcbe12ac209
+  - id: FEAT-ZEEK-003
+    kind: feature
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Dual-track LTS discipline (v9.0.x & v8.0.x)
+    summary: Ships synchronized security patches across both current feature and long-term support releases.
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L41
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3e04591260d7ade5
+  - id: FEAT-ZEEK-004
+    kind: feature
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Explicit security model (SECURITY_MODEL.md, SECURITY.md)"
+    summary: "Clarifies parser threat boundaries, untrusted-packet assumptions, and disclosure channels transparently."
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L42
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 48f46856c798f57e
+  - id: FEAT-ZEEK-005
+    kind: feature
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Third-party attribution (COPYING, COPYING-3rdparty)"
+    summary: Documents core BSD-3-Clause terms separately from bundled helper libraries.
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L43
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8aeab18e9d376023
+  - id: FEAT-ZEEK-006
+    kind: feature
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Auxiliary tools & analyzers (auxil/, tools/)"
+    summary: "Packages supporting log utilities, protocol compilers, and cluster tooling cleanly."
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L44
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 08108b3a2cd2c3ca
+  - id: FEAT-ZEEK-007
+    kind: feature
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "AI contribution policy (AI_POLICY.md, AGENTS.md, .agents/)"
+    summary: Sets explicit maintainer review rules for agent-assisted C++ PRs.
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L45
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ad169f83ff8facf4
+  - id: FEAT-ZEEK-008
+    kind: feature
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Container & cross-platform builds (docker/, vcpkg.json, CMakePresets.json)"
+    summary: Simplifies reproducible Linux and Windows sensor compilation.
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L46
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b1a6eeffd7f2bebf
+  - id: FEAT-ZEEK-009
+    kind: feature
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Extensive regression testing (testing/, ci/)"
+    summary: Replays curated PCAP corpora continuously to catch parser regressions and crashes.
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L47
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 27fc7a719fd6561c
+  - id: FEAT-ZEEK-010
+    kind: feature
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Offline PCAP forensics
+    summary: Runs identical detection scripts locally against incident captures without touching live TAP hardware.
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L48
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 374b1b95fd5f2e2d
+  - id: FEAT-ZEEK-011
+    kind: feature
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: "Sharbh keeps local workspaces free of passive packet-capture sensors, and runs BSD-3-Clause Zeek strictly out-of-process on isolated TAP feeds or offline PCAPs (ADR-0008)."
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L49
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 878fbd910571a780
+  - id: FEAT-ZEEK-012
+    kind: feature
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Anchors permissive BSD-3-Clause network security monitoring (8,404 stars, 1,504 forks) ..."
+    summary: "Anchors permissive BSD-3-Clause network security monitoring (8,404 stars, 1,504 forks) with dual-track LTS (v8.0.12), SECURITY_MODEL.md, and AI_POLICY.md."
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L199
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6c37f50f5d1b1dca
   - id: FEAT-ZELLIJ-001
     kind: feature
     source_slug: zellij
@@ -305381,6 +307397,126 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: ba742a039a33c0a0
+  - id: PAIN-BEYLA-001
+    kind: pain-point
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Zero-code speed vs. deep span fidelity
+    summary: "Gives instant RED metrics and basic traces without SDK changes, yet lacks business-logic attributes emitted by native OTLP SDKs."
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L106
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f7b4450e6d440700
+  - id: PAIN-BEYLA-002
+    kind: pain-point
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Linux eBPF only
+    summary: Cannot instrument macOS or Windows developer machines natively.
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L107
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1d8c53a5fbc844e2
+  - id: PAIN-BEYLA-003
+    kind: pain-point
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: External Interop vs. embedded agent
+    summary: Sharbh avoids embedding privileged eBPF code inside srxd (ADR-0008).
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L108
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0df08e16cb58b84b
+  - id: PAIN-BEYLA-004
+    kind: pain-point
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Requiring privileged Linux eBPF capabilities inside developer workstations.
+    summary: Requiring privileged Linux eBPF capabilities inside developer workstations.
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L209
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1afc882744bd6e57
+  - id: PAIN-BEYLA-005
+    kind: pain-point
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Exporting raw query strings or SQL fragments without redaction.
+    summary: Exporting raw query strings or SQL fragments without redaction.
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L210
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a4c5c461712385ec
+  - id: PAIN-BEYLA-006
+    kind: pain-point
+    source_slug: beyla
+    source_name: Grafana Beyla
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Shipping without a root-level SECURITY.md disclosure file.
+    summary: Shipping without a root-level SECURITY.md disclosure file.
+    origin: dossier
+    origin_ref: dossiers/beyla/README.md#L211
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 85776af9f5c341c2
   - id: PAIN-BIFROST-001
     kind: pain-point
     source_slug: bifrost
@@ -336121,6 +338257,126 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 997af4d30c14c7dd
+  - id: PAIN-EMISSARY-001
+    kind: pain-point
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Rich legacy Ambassador CRD maturity vs. Gateway API
+    summary: "Proven across years of production clusters (720 forks), yet carries custom CRD debt as Kubernetes standardizes on Gateway API (Contour, Envoy Gateway, APISIX)."
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L106
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 75e875eac941e346
+  - id: PAIN-EMISSARY-002
+    kind: pain-point
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Polyglot control plane vs. lean Go/Rust proxies
+    summary: Heavier than pure-Go or pure-Rust ingress controllers.
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L107
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ec4df4865e29a137
+  - id: PAIN-EMISSARY-003
+    kind: pain-point
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: External Interop vs. embedded proxy
+    summary: Sharbh keeps edge gateways strictly out-of-process (ADR-0008).
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L108
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 04a15166bb2e2be6
+  - id: PAIN-EMISSARY-004
+    kind: pain-point
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Shipping a hybrid Go + Python control plane where a single lean Rust/Go binary suffices.
+    summary: Shipping a hybrid Go + Python control plane where a single lean Rust/Go binary suffices.
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L209
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8136546582e53a7c
+  - id: PAIN-EMISSARY-005
+    kind: pain-point
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Leaving ~6-month gaps between urgent Envoy data-plane security updates.
+    summary: Leaving ~6-month gaps between urgent Envoy data-plane security updates.
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L210
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 09956826ca0dc00a
+  - id: PAIN-EMISSARY-006
+    kind: pain-point
+    source_slug: emissary
+    source_name: Emissary-ingress
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Shipping without a root-level SECURITY.md disclosure file.
+    summary: Shipping without a root-level SECURITY.md disclosure file.
+    origin: dossier
+    origin_ref: dossiers/emissary/README.md#L211
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 226155ea5ab639d6
   - id: PAIN-EMQX-001
     kind: pain-point
     source_slug: emqx
@@ -348461,6 +350717,126 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 38a7713ee8dc9633
+  - id: PAIN-GOLDILOCKS-001
+    kind: pain-point
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Simple VPA wrapper vs. full autoscaling suite
+    summary: "Deliberately easy to deploy and understand (7 open issues), yet lacks multi-dimensional historical analytics or automatic cost attribution (OpenCost)."
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L106
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d6bf7c65ce41b237
+  - id: PAIN-GOLDILOCKS-002
+    kind: pain-point
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Requires upstream VPA installed
+    summary: Cannot generate recommendations until Kubernetes Vertical Pod Autoscaler and metrics-server run inside the cluster.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L107
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 544b43e00bc21cbb
+  - id: PAIN-GOLDILOCKS-003
+    kind: pain-point
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: External Interop vs. embedded tool
+    summary: Sharbh avoids embedding Kubernetes rightsizing controllers inside srxd (ADR-0008).
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L108
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 68993a79ac2fd1b4
+  - id: PAIN-GOLDILOCKS-004
+    kind: pain-point
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Exposing unauthenticated topology dashboards on public ingress routes.
+    summary: Exposing unauthenticated topology dashboards on public ingress routes.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L209
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7b917d27f15f14fd
+  - id: PAIN-GOLDILOCKS-005
+    kind: pain-point
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Applying short-window VPA recommendations blindly without burst soaking.
+    summary: Applying short-window VPA recommendations blindly without burst soaking.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L210
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9b843e5d2c1fd952
+  - id: PAIN-GOLDILOCKS-006
+    kind: pain-point
+    source_slug: goldilocks
+    source_name: Goldilocks
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Shipping without a root-level SECURITY.md disclosure file.
+    summary: Shipping without a root-level SECURITY.md disclosure file.
+    origin: dossier
+    origin_ref: dossiers/goldilocks/README.md#L211
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 749a8d177bad2166
   - id: PAIN-GOOGLE-ANTIGRAVITY-001
     kind: pain-point
     source_slug: google-antigravity
@@ -365641,6 +368017,126 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 048af1d76b94aa95
+  - id: PAIN-KRATIX-001
+    kind: pain-point
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Clean GitOps handoff vs. indirect debugging
+    summary: "Writing manifests into Git/S3 decouples Kratix from target clusters nicely, yet adds hop latency and indirection when debugging failed requests."
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L106
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 35cf8956e57d3287
+  - id: PAIN-KRATIX-002
+    kind: pain-point
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Small community vs. mature competitors
+    summary: "795 stars and 66 forks trail Crossplane, KubeVela, and Radius significantly."
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L107
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 91179a835b0ec27f
+  - id: PAIN-KRATIX-003
+    kind: pain-point
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: External Interop vs. embedded operator
+    summary: Sharbh keeps Kratix strictly out-of-process (ADR-0008).
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L108
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a7ed64a7210c72fc
+  - id: PAIN-KRATIX-004
+    kind: pain-point
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Deploying mutable latest tags into production control planes.
+    summary: Deploying mutable latest tags into production control planes.
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L209
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1f903ca9c0b73b9f
+  - id: PAIN-KRATIX-005
+    kind: pain-point
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Granting unreviewed pipeline containers write access to fleet GitOps repositories.
+    summary: Granting unreviewed pipeline containers write access to fleet GitOps repositories.
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L210
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 26bf70182d7ae5e5
+  - id: PAIN-KRATIX-006
+    kind: pain-point
+    source_slug: kratix
+    source_name: Kratix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Shipping without a root-level SECURITY.md disclosure file.
+    summary: Shipping without a root-level SECURITY.md disclosure file.
+    origin: dossier
+    origin_ref: dossiers/kratix/README.md#L211
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 042f567ac4c49778
   - id: PAIN-KRATOS-001
     kind: pain-point
     source_slug: kratos
@@ -377801,6 +380297,126 @@ items:
     approved_at: 2026-12-20
     decision_note: Tracked as structural weakness that Sharbh avoids.
     fingerprint: 06c645f23ed66de9
+  - id: PAIN-METAL3-001
+    kind: pain-point
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Enterprise Cluster API maturity vs. stack weight
+    summary: "Proven across OpenShift and telco fleets (351 forks, 3 active release lines), yet heavier to bootstrap than Tinkerbell for small labs."
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L106
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f1cfda8e7b90a313
+  - id: PAIN-METAL3-002
+    kind: pain-point
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Hardware vendor matrix
+    summary: Redfish/IPMI firmware inconsistencies drive persistent edge-case debugging across server vendors.
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L107
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f6606971c697fda9
+  - id: PAIN-METAL3-003
+    kind: pain-point
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: External Interop vs. embedded controller
+    summary: Sharbh keeps bare-metal provisioning strictly out-of-process (ADR-0008).
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L108
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 57ddc0b465831529
+  - id: PAIN-METAL3-004
+    kind: pain-point
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Granting automated agents unrestricted access to BMC/Redfish power or wipe actions.
+    summary: Granting automated agents unrestricted access to BMC/Redfish power or wipe actions.
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L209
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 394179d5d73733ec
+  - id: PAIN-METAL3-005
+    kind: pain-point
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Running heavy OpenStack Ironic components for simple single-node local dev.
+    summary: Running heavy OpenStack Ironic components for simple single-node local dev.
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L210
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c56b8d51254b3cdf
+  - id: PAIN-METAL3-006
+    kind: pain-point
+    source_slug: metal3
+    source_name: Metal3 Bare Metal Operator
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Storing hardware BMC credentials in plaintext Git YAML.
+    summary: Storing hardware BMC credentials in plaintext Git YAML.
+    origin: dossier
+    origin_ref: dossiers/metal3/README.md#L211
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d4a8efbd2c3e2597
   - id: PAIN-METALLB-001
     kind: pain-point
     source_slug: metallb
@@ -397461,6 +400077,126 @@ items:
     approved_at: 2026-12-20
     decision_note: Tracked as structural weakness that Sharbh avoids.
     fingerprint: 1b428662c8be9107
+  - id: PAIN-OSQUERY-001
+    kind: pain-point
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Cross-OS SQL elegance vs. C++ maintenance weight
+    summary: "Unifies Linux, macOS, and Windows host inspection cleanly behind SQL, yet carries large C++ build/dependency overhead."
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L106
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f603e6eeb82bd0e7
+  - id: PAIN-OSQUERY-002
+    kind: pain-point
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Read-only visibility vs. active EDR response
+    summary: Deliberately focuses on observation rather than process killing or live remediation.
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L107
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 33a8939fed99ef73
+  - id: PAIN-OSQUERY-003
+    kind: pain-point
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: External Interop vs. embedded agent
+    summary: Sharbh avoids linking C++ endpoint agents inside pure-Rust srxd (ADR-0008).
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L108
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 030571894866e3ec
+  - id: PAIN-OSQUERY-004
+    kind: pain-point
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Running privileged C++ daemons on developer laptops for routine local checks.
+    summary: Running privileged C++ daemons on developer laptops for routine local checks.
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L209
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f6bca04fcc373cff
+  - id: PAIN-OSQUERY-005
+    kind: pain-point
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Allowing unrestricted remote SQL queries over secret-bearing OS tables.
+    summary: Allowing unrestricted remote SQL queries over secret-bearing OS tables.
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L210
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ef52b21136d93c08
+  - id: PAIN-OSQUERY-006
+    kind: pain-point
+    source_slug: osquery
+    source_name: osquery
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Shipping unreviewed third-party Thrift extensions with root socket access.
+    summary: Shipping unreviewed third-party Thrift extensions with root socket access.
+    origin: dossier
+    origin_ref: dossiers/osquery/README.md#L211
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7030dc380d40128f
   - id: PAIN-OSS-FUZZ-GEN-001
     kind: pain-point
     source_slug: oss-fuzz-gen
@@ -406401,6 +409137,126 @@ items:
     approved_at: 2026-12-20
     decision_note: Tracked as structural weakness that Sharbh avoids.
     fingerprint: 924d3c10c747b407
+  - id: PAIN-RADIUS-001
+    kind: pain-point
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Portable app-graph abstraction vs. ecosystem overlap
+    summary: "Clarifies developer-operator handoffs nicely, yet competes directly with KubeVela, Crossplane, Kratix, and Score."
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L106
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 82fd61ccfd6e1cb8
+  - id: PAIN-RADIUS-002
+    kind: pain-point
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Bicep-centered authoring vs. YAML/HCL norms
+    summary: "Strong fit for Azure/Bicep teams, though adds learning friction for pure Terraform or Helm shops."
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L107
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9f87df1ef411c33a
+  - id: PAIN-RADIUS-003
+    kind: pain-point
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: External Interop vs. embedded control plane
+    summary: Sharbh keeps Radius out-of-process behind rad (ADR-0008).
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L108
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: fe0684379cf4c272
+  - id: PAIN-RADIUS-004
+    kind: pain-point
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Executing unpinned remote Bicep/Terraform Recipes with broad IAM roles.
+    summary: Executing unpinned remote Bicep/Terraform Recipes with broad IAM roles.
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L209
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e5c747b4dd3e31a7
+  - id: PAIN-RADIUS-005
+    kind: pain-point
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Passing raw cloud credentials through local environment variables.
+    summary: Passing raw cloud credentials through local environment variables.
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L210
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2773026a970c6fd8
+  - id: PAIN-RADIUS-006
+    kind: pain-point
+    source_slug: radius
+    source_name: Radius
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Adding multi-runtime polyglot control planes to local developer machines.
+    summary: Adding multi-runtime polyglot control planes to local developer machines.
+    origin: dossier
+    origin_ref: dossiers/radius/README.md#L211
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d67b900053958ee4
   - id: PAIN-RAGAS-001
     kind: pain-point
     source_slug: ragas
@@ -444381,6 +447237,126 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: a04f1a4590e92512
+  - id: PAIN-ZEEK-001
+    kind: pain-point
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Deep protocol semantics vs. signature IPS
+    summary: "Produces far richer forensic context than simple blocklists (CrowdSec), yet operates strictly passively without inline blocking."
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L106
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: fa1967209900a20f
+  - id: PAIN-ZEEK-002
+    kind: pain-point
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: C++ sensor performance vs. ops complexity
+    summary: "Handles heavy network throughput well, though tuning worker pinning and capture rings requires skilled network ops."
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L107
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c129989e012b1467
+  - id: PAIN-ZEEK-003
+    kind: pain-point
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: External Interop vs. embedded analyzer
+    summary: Sharbh keeps passive packet analyzers strictly out-of-process (ADR-0008).
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L108
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 525812ada1d0db8e
+  - id: PAIN-ZEEK-004
+    kind: pain-point
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Attaching privileged packet-capture daemons to developer workstations.
+    summary: Attaching privileged packet-capture daemons to developer workstations.
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L209
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f5521cc58fdf2809
+  - id: PAIN-ZEEK-005
+    kind: pain-point
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Exporting unredacted HTTP/DNS/URI metadata into shared log indexes.
+    summary: Exporting unredacted HTTP/DNS/URI metadata into shared log indexes.
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L210
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3400886dd909662f
+  - id: PAIN-ZEEK-006
+    kind: pain-point
+    source_slug: zeek
+    source_name: Zeek
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Relying solely on passive network taps where TLS 1.3 hides payload behavior.
+    summary: Relying solely on passive network taps where TLS 1.3 hides payload behavior.
+    origin: dossier
+    origin_ref: dossiers/zeek/README.md#L211
+    sharbh_owner: srx-verify
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2026-12-26
+    last_seen: 2026-12-26
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 07b093a83b61a588
   - id: PAIN-ZELLIJ-001
     kind: pain-point
     source_slug: zellij

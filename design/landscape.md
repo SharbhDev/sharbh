@@ -1084,6 +1084,14 @@
 | **Coraza** (`coraza`) | Open-source, **Apache-2.0** | Go OWASP WAF | `THREAT_MODEL.md`, `RATIONALE.md`, `.oss-scanner/` (`v3.9.0`, `4,146` stars). | **Interop** | Audit CRS exclusions; cap body limits (see [coraza](../dossiers/coraza/README.md)). |
 | **CrowdSec** (`crowdsec`) | Open-source, **MIT** | Go IDS/IPS + WAF | `cscli`, LAPI, bouncers, `SECURITY.md` (`v1.8.3`, `16,343` stars). | **Interop** | Seed allowlists; opt-in Central API (see [crowdsec](../dossiers/crowdsec/README.md)). |
 | **Pinniped** (`pinniped`) | Open-source, **Apache-2.0** | Go K8s OIDC auth | Supervisor/Concierge, `SCOPE.md`, `SECURITY.md` (`v0.48.0`, `743` stars). | **Interop** | Vault IdP secrets; drop static certs (see [pinniped](../dossiers/pinniped/README.md)). |
+| **Radius** (`radius`) | Open-source, **Apache-2.0** | Go/TS/Bicep app plat | `typespec/`, `bicep-tools/`, `.mcp.json`, `SECURITY.md` (`v0.63.0`, `1,677` stars). | **Interop** | Pin Recipes; vault provider creds (see [radius](../dossiers/radius/README.md)). |
+| **Kratix** (`kratix`) | Open-source, **Apache-2.0** | Go platform CRDs | `Promise` CRD, `work-creator/`, `sdk/`, `LICENCE` (`latest`, `795` stars). | **Interop** | Pin SHA-256 digests; avoid `latest` (see [kratix](../dossiers/kratix/README.md)). |
+| **Emissary-ingress** (`emissary`) | Open-source, **Apache-2.0** | Go/Py/Envoy gateway | `Host`/`Mapping` CRDs, `DEPENDENCY_LICENSES.md` (`v4.2.0`, `4,531` stars). | **Interop** | Track Envoy CVEs; vault TLS keys (see [emissary](../dossiers/emissary/README.md)). |
+| **Goldilocks** (`goldilocks`) | Open-source, **Apache-2.0** | Go VPA rightsizing | `Off` recommend mode, `DESIGN.md`, `7` issues (`v4.16.6`, `3,377` stars). | **Interop** | Auth-gate dashboard; PR-review sizing (see [goldilocks](../dossiers/goldilocks/README.md)). |
+| **Beyla** (`beyla`) | Open-source, **Apache-2.0** | Go/eBPF OTel agent | `bpf/`, `vendor/`, `third_party_licenses.csv` (`v3.46.0`, `2,174` stars). | **Interop** | Scrub URLs/SQL; isolate eBPF DS (see [beyla](../dossiers/beyla/README.md)). |
+| **Metal3** (`metal3`) | Open-source, **Apache-2.0** | Go/Ironic bare-metal | `BareMetalHost`, `DCO`, `.zizmor.yml`, 3 LTS lines (`v0.15.0`, `766` stars). | **Interop** | Vault BMC creds; gate wipes (see [metal3](../dossiers/metal3/README.md)). |
+| **osquery** (`osquery`) | Dual, **Apache-2.0 OR GPL-2.0-only** | C++ SQL OS agent | `specs/`, `packs/`, `ASSURANCE.md`, `SECURITY.md` (`5.24.1`, `23,917` stars). | **Interop** | Elect `Apache-2.0`; read-only SQL packs (see [osquery](../dossiers/osquery/README.md)). |
+| **Zeek** (`zeek`) | Open-source, **BSD-3-Clause** | C++/Script NSM | `SECURITY_MODEL.md`, `AI_POLICY.md`, LTS `v8.0.12` (`v9.0.2`, `8,404` stars). | **Interop** | Passive TAP/PCAP only; scrub logs (see [zeek](../dossiers/zeek/README.md)). |
 
 ---
 
