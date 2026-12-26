@@ -650,6 +650,9 @@ mod unix_live_relay_sync_tests {
         use srx_proto::IdentityFailureCode;
 
         if !srx_sandbox_sys::pqc::is_pqc_archive_linked() {
+            eprintln!(
+                "skipping live two-host X-Wing v2 sync test: srx-pqc-sys archive is not linked"
+            );
             assert!(derive_recovery_xwing_keypair(&[0x55u8; 32]).is_err());
             return Ok(());
         }

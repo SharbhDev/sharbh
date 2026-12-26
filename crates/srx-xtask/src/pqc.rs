@@ -591,12 +591,26 @@ fn run_linked_cargo_test(
     label: &str,
     args: &[&str],
 ) -> Result<(String, String), String> {
+    run_linked_cargo_test_with_env(repo_root, lib_dir, target_dir, label, args, &[])
+}
+
+fn run_linked_cargo_test_with_env(
+    repo_root: &Path,
+    lib_dir: &Path,
+    target_dir: &Path,
+    label: &str,
+    args: &[&str],
+    extra_env: &[(&str, &std::ffi::OsStr)],
+) -> Result<(String, String), String> {
     let mut cmd = Command::new("cargo");
     cmd.current_dir(repo_root)
         .env("SRX_PQC_SYS_LIB_DIR", lib_dir)
         .env("CARGO_PROFILE_DEV_DEBUG", "0")
-        .env("CARGO_INCREMENTAL", "0")
-        .arg("test")
+        .env("CARGO_INCREMENTAL", "0");
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    cmd.arg("test")
         .arg("--target-dir")
         .arg(target_dir)
         .args(args);
@@ -618,6 +632,41 @@ fn run_linked_cargo_test(
         ));
     }
     Ok((stdout, stderr))
+}
+
+#[cfg(unix)]
+fn ensure_srxd_for_linked_e2e(repo_root: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(repo_root)
+        .env("CARGO_PROFILE_DEV_DEBUG", "0")
+        .env("CARGO_INCREMENTAL", "0")
+        .arg("build")
+        .arg("--target-dir")
+        .arg(target_dir)
+        .args(["-p", "srxd", "--no-default-features", "--bin", "srxd"]);
+    let output = run_cmd_bounded(
+        &mut cmd,
+        PQC_CARGO_PROBE_TIMEOUT,
+        PQC_KV_MAX_STDOUT_BYTES,
+        PQC_KV_MAX_STDOUT_BYTES,
+    )
+    .map_err(|e| format!("Failed building srxd for linked E2E: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "Failed building srxd for linked E2E ({}): {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    let srxd_bin = target_dir.join("debug/srxd");
+    if !srxd_bin.is_file() {
+        return Err(format!(
+            "Expected built srxd binary at '{}'.",
+            srxd_bin.display()
+        ));
+    }
+    Ok(srxd_bin)
 }
 
 fn verify_linked_e2e_output(
@@ -852,8 +901,41 @@ fn run_linked_e2e(repo_root: &Path) -> Result<(), String> {
         &["skipping live"],
     )?;
 
+    #[cfg(unix)]
+    {
+        let srxd_bin = ensure_srxd_for_linked_e2e(repo_root, &target_dir)?;
+        let (relay_out, relay_err) = run_linked_cargo_test_with_env(
+            repo_root,
+            &lib_dir,
+            &target_dir,
+            "srx-collab two-host srxd X-Wing v2 live relay suite",
+            &[
+                "-p",
+                "srx-collab",
+                "--features",
+                "identity-pqc",
+                "--test",
+                "identity_live_relay_e2e",
+                "unix_live_relay_sync_tests::live_two_host_xwing_v2_blind_mailbox_sync_and_downgrade_rejection",
+                "--",
+                "--exact",
+                "--nocapture",
+            ],
+            &[("SRX_TEST_SRXD_BIN", srxd_bin.as_os_str())],
+        )?;
+        verify_linked_e2e_output(
+            "srx-collab two-host srxd X-Wing v2 live relay suite",
+            &relay_out,
+            &relay_err,
+            &[
+                "unix_live_relay_sync_tests::live_two_host_xwing_v2_blind_mailbox_sync_and_downgrade_rejection ... ok",
+            ],
+            &["skipping live"],
+        )?;
+    }
+
     println!(
-        "OK: ADR-0010/ADR-0017 live-linked srx-pqc-sys E2E verified (srx-sandbox-sys FFI seam, srx-collab X-Wing DTN mailbox, srx airgap_cli G17.5 suite, srx-verify hybrid release manifest, srx-sandbox X25519MLKEM768 TLS 1.3, xtask release attest --pqc smoke, srx-collab X-Wing v2 identity, srx identity_cli --pqc)."
+        "OK: ADR-0010/ADR-0017 live-linked srx-pqc-sys E2E verified (srx-sandbox-sys FFI seam, srx-collab X-Wing DTN mailbox, srx airgap_cli G17.5 suite, srx-verify hybrid release manifest, srx-sandbox X25519MLKEM768 TLS 1.3, xtask release attest --pqc smoke, srx-collab X-Wing v2 identity, srx identity_cli --pqc, two-host srxd X-Wing v2 relay)."
     );
     Ok(())
 }
