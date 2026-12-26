@@ -23,11 +23,22 @@ use std::path::PathBuf;
 /// Maximum cached flat `{{query ...}}` responses keyed by `(graph_rev, expr)`.
 pub const MAX_OUTLINER_QUERY_CACHE: usize = 64;
 
+/// Active sub-tab displayed inside the GPUI peer Outliner stage (`v0.4.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DesktopOutlinerTab {
+    #[default]
+    Notes,
+    Srs,
+    Graph,
+    Whiteboard,
+}
+
 /// State held by [`SharbhDesktopView`] for the peer Outliner view.
 ///
 /// Starts dormant (`active: false`) so `ThreadFirst` cold-start spawns zero `srx-index` workers.
 pub struct DesktopOutlinerState {
     pub active: bool,
+    pub active_tab: DesktopOutlinerTab,
     pub vault_root: Option<PathBuf>,
     pub active_rel_path: String,
     pub active_slug: String,
@@ -49,9 +60,13 @@ pub struct DesktopOutlinerState {
     pub embed_focus_target: Option<String>,
     pub srs_due_cards: Vec<srx_proto::SrsCardEntry>,
     pub srs_due_total: u64,
+    pub selected_srs_idx: usize,
+    pub srs_last_rating_note: Option<String>,
     pub force_layout: Option<srx_proto::GraphForceLayoutResp>,
     pub active_whiteboard_slug: Option<String>,
+    pub active_whiteboard: Option<srx_kit::WhiteboardDocument>,
     pub active_pdf_stem: Option<String>,
+    pub active_pdf_annots: Option<srx_kit::PdfAnnotationSidecar>,
     pub live_embed_opt_in: bool,
     pub active_live_embeds: usize,
 }
@@ -61,6 +76,7 @@ impl Default for DesktopOutlinerState {
         let empty = parse_outliner("", false, "");
         Self {
             active: false,
+            active_tab: DesktopOutlinerTab::Notes,
             vault_root: None,
             active_rel_path: String::new(),
             active_slug: String::new(),
@@ -82,9 +98,13 @@ impl Default for DesktopOutlinerState {
             embed_focus_target: None,
             srs_due_cards: Vec::new(),
             srs_due_total: 0,
+            selected_srs_idx: 0,
+            srs_last_rating_note: None,
             force_layout: None,
             active_whiteboard_slug: None,
+            active_whiteboard: None,
             active_pdf_stem: None,
+            active_pdf_annots: None,
             live_embed_opt_in: false,
             active_live_embeds: 0,
         }
@@ -218,10 +238,51 @@ impl DesktopOutlinerState {
         self.block_stack.push_dedup(item);
     }
 
-    /// Updates cached due `#card` SRS review entries (`FF-234`).
+    /// Updates cached due `#card` SRS review entries (`FF-238`).
     pub fn set_srs_due(&mut self, cards: Vec<srx_proto::SrsCardEntry>, due_total: u64) {
         self.srs_due_cards = cards;
         self.srs_due_total = due_total;
+        self.selected_srs_idx = self
+            .selected_srs_idx
+            .min(self.srs_due_cards.len().saturating_sub(1));
+    }
+
+    /// Switches the active GPUI outliner tab (`Notes`, `SRS`, `Graph`, `Whiteboard`).
+    pub fn select_tab(&mut self, tab: DesktopOutlinerTab) {
+        self.active_tab = tab;
+    }
+
+    /// Records a local optimistic SRS review rating and advances the selected card cursor.
+    pub fn record_local_srs_rating(&mut self, rating: srx_proto::SrsRating) {
+        if let Some(card) = self.srs_due_cards.get_mut(self.selected_srs_idx) {
+            card.last_rating = Some(rating);
+            card.repetitions = match rating {
+                srx_proto::SrsRating::Again => 0,
+                _ => card.repetitions.saturating_add(1),
+            };
+            if rating == srx_proto::SrsRating::Again {
+                card.lapses = card.lapses.saturating_add(1);
+            }
+            self.srs_last_rating_note = Some(format!(
+                "Rated '{}' ({rating:?}); sync pending via CMD_SRS_RECORD_REVIEW",
+                card.slug
+            ));
+            if self.selected_srs_idx + 1 < self.srs_due_cards.len() {
+                self.selected_srs_idx += 1;
+            }
+        }
+    }
+
+    /// Loads a parsed YAML whiteboard document into the `Whiteboard` tab (`FF-239`).
+    pub fn load_whiteboard(&mut self, slug: String, doc: srx_kit::WhiteboardDocument) {
+        self.active_whiteboard_slug = Some(slug);
+        self.active_whiteboard = Some(doc);
+    }
+
+    /// Loads a read-only PDF annotation sidecar into the `Whiteboard` tab (`FF-239`).
+    pub fn load_pdf_annotations(&mut self, stem: String, sidecar: srx_kit::PdfAnnotationSidecar) {
+        self.active_pdf_stem = Some(stem);
+        self.active_pdf_annots = Some(sidecar);
     }
 
     /// Updates the deterministic Graph View force layout (`FF-235`).
@@ -413,6 +474,96 @@ pub fn render_outliner_stage(
                 .gap_1()
                 .child(
                     div()
+                        .id("outliner-tab-notes")
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(if state.active_tab == DesktopOutlinerTab::Notes {
+                            chrome.bg_selection
+                        } else {
+                            chrome.bg_canvas
+                        }))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.outliner.select_tab(DesktopOutlinerTab::Notes);
+                            cx.notify();
+                        }))
+                        .child("Notes"),
+                )
+                .child(
+                    div()
+                        .id("outliner-tab-srs")
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(if state.active_tab == DesktopOutlinerTab::Srs {
+                            chrome.bg_selection
+                        } else {
+                            chrome.bg_canvas
+                        }))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.outliner.select_tab(DesktopOutlinerTab::Srs);
+                            cx.notify();
+                        }))
+                        .child(format!("SRS ({})", state.srs_due_total)),
+                )
+                .child(
+                    div()
+                        .id("outliner-tab-graph")
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(if state.active_tab == DesktopOutlinerTab::Graph {
+                            chrome.bg_selection
+                        } else {
+                            chrome.bg_canvas
+                        }))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.outliner.select_tab(DesktopOutlinerTab::Graph);
+                            cx.notify();
+                        }))
+                        .child("Graph"),
+                )
+                .child(
+                    div()
+                        .id("outliner-tab-board")
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(
+                            if state.active_tab == DesktopOutlinerTab::Whiteboard {
+                                chrome.bg_selection
+                            } else {
+                                chrome.bg_canvas
+                            },
+                        ))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.outliner.select_tab(DesktopOutlinerTab::Whiteboard);
+                            cx.notify();
+                        }))
+                        .child("Board"),
+                )
+                .child(
+                    div()
                         .id("outliner-raw-toggle")
                         .px_2()
                         .py_1()
@@ -470,6 +621,265 @@ pub fn render_outliner_stage(
 
     let mut body = div().flex().flex_col().gap_2().flex_1().min_h_0().p_3();
     body = body.child(header);
+
+    if state.active_tab == DesktopOutlinerTab::Srs {
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded(px(card_r))
+            .bg(rgba8(chrome.bg_recessed))
+            .border_1()
+            .border_color(rgba8(border))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba8(chrome.fg_primary))
+                    .child(format!(
+                        "SRS Review Queue — {} due ({} loaded)",
+                        state.srs_due_total,
+                        state.srs_due_cards.len()
+                    )),
+            );
+        if let Some(note) = &state.srs_last_rating_note {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(rgba8(chrome.accent_primary))
+                    .child(note.clone()),
+            );
+        }
+        if let Some(card) = state.srs_due_cards.get(state.selected_srs_idx) {
+            panel = panel
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgba8(chrome.fg_primary))
+                        .child(card.prompt_redacted.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(format!(
+                            "{} | ease {} bp | interval {} d | reps {} | lapses {}",
+                            card.slug,
+                            card.ease_bp,
+                            card.interval_days,
+                            card.repetitions,
+                            card.lapses
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("srs-rate-again")
+                                .px_2()
+                                .py_1()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_canvas))
+                                .border_1()
+                                .border_color(rgba8(border))
+                                .text_xs()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.outliner
+                                        .record_local_srs_rating(srx_proto::SrsRating::Again);
+                                    cx.notify();
+                                }))
+                                .child("Again"),
+                        )
+                        .child(
+                            div()
+                                .id("srs-rate-hard")
+                                .px_2()
+                                .py_1()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_canvas))
+                                .border_1()
+                                .border_color(rgba8(border))
+                                .text_xs()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.outliner
+                                        .record_local_srs_rating(srx_proto::SrsRating::Hard);
+                                    cx.notify();
+                                }))
+                                .child("Hard"),
+                        )
+                        .child(
+                            div()
+                                .id("srs-rate-good")
+                                .px_2()
+                                .py_1()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_canvas))
+                                .border_1()
+                                .border_color(rgba8(border))
+                                .text_xs()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.outliner
+                                        .record_local_srs_rating(srx_proto::SrsRating::Good);
+                                    cx.notify();
+                                }))
+                                .child("Good"),
+                        )
+                        .child(
+                            div()
+                                .id("srs-rate-easy")
+                                .px_2()
+                                .py_1()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_canvas))
+                                .border_1()
+                                .border_color(rgba8(border))
+                                .text_xs()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.outliner
+                                        .record_local_srs_rating(srx_proto::SrsRating::Easy);
+                                    cx.notify();
+                                }))
+                                .child("Easy"),
+                        ),
+                );
+        } else {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child("No #card items due."),
+            );
+        }
+        return body.child(panel);
+    }
+
+    if state.active_tab == DesktopOutlinerTab::Graph {
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .rounded(px(card_r))
+            .bg(rgba8(chrome.bg_recessed))
+            .border_1()
+            .border_color(rgba8(border));
+        if let Some(layout) = &state.force_layout {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba8(chrome.fg_primary))
+                    .child(format!(
+                        "Force Graph — {} nodes, {} edges, {} iters (rev {})",
+                        layout.nodes.len(),
+                        layout.edges.len(),
+                        layout.iterations_run,
+                        layout.graph_rev
+                    )),
+            );
+            for node in layout.nodes.iter().take(24) {
+                panel = panel.child(div().text_xs().text_color(rgba8(chrome.fg_primary)).child(
+                    format!(
+                        "• {} ({}) deg={} [{}, {}] bp",
+                        node.title, node.slug, node.degree, node.x_bp, node.y_bp
+                    ),
+                ));
+            }
+            for edge in layout.edges.iter().take(16) {
+                if let (Some(src), Some(dst)) = (
+                    layout.nodes.get(usize::from(edge.src_idx)),
+                    layout.nodes.get(usize::from(edge.dst_idx)),
+                ) {
+                    panel = panel.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_muted))
+                            .child(format!("  {} -> {} ({})", src.slug, dst.slug, edge.kind)),
+                    );
+                }
+            }
+        } else {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child("Graph layout dormant. Trigger CMD_GRAPH_FORCE_LAYOUT to populate."),
+            );
+        }
+        return body.child(panel);
+    }
+
+    if state.active_tab == DesktopOutlinerTab::Whiteboard {
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded(px(card_r))
+            .bg(rgba8(chrome.bg_recessed))
+            .border_1()
+            .border_color(rgba8(border));
+        if let Some(doc) = &state.active_whiteboard {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba8(chrome.fg_primary))
+                    .child(format!(
+                        "Whiteboard: {} ({} shapes)",
+                        doc.title,
+                        doc.shapes.len()
+                    )),
+            );
+            for shape in doc.shapes.iter().take(24) {
+                panel = panel.child(div().text_xs().text_color(rgba8(chrome.fg_primary)).child(
+                    format!(
+                        "• [{}] {} ({}, {}) {} -> {}",
+                        shape.kind.as_str(),
+                        shape.id,
+                        shape.x_bp,
+                        shape.y_bp,
+                        shape.label,
+                        shape.target
+                    ),
+                ));
+            }
+        } else {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child("No whiteboard loaded (whiteboards/<slug>.srx-board.yaml)."),
+            );
+        }
+        if let Some(sidecar) = &state.active_pdf_annots {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba8(chrome.fg_primary))
+                    .child(format!(
+                        "PDF Sidecar (source PDF read-only): {} ({} annotations)",
+                        sidecar.pdf_stem,
+                        sidecar.annotations.len()
+                    )),
+            );
+            for a in sidecar.annotations.iter().take(16) {
+                panel = panel.child(div().text_xs().text_color(rgba8(chrome.fg_muted)).child(
+                    format!("  p{} [{}] {}", a.page, a.kind.as_str(), a.note_redacted),
+                ));
+            }
+        }
+        return body.child(panel);
+    }
 
     if let Some(reason) = &state.auto_save_paused_reason {
         body = body.child(
@@ -797,5 +1207,71 @@ mod tests {
             ),
             srx_policy::LiveEmbedVerdict::Denied(_)
         ));
+    }
+
+    #[test]
+    fn v040_tabs_srs_rating_whiteboard_and_pdf_state_work() {
+        let mut st = DesktopOutlinerState::default();
+        assert_eq!(st.active_tab, DesktopOutlinerTab::Notes);
+        st.select_tab(DesktopOutlinerTab::Srs);
+        assert_eq!(st.active_tab, DesktopOutlinerTab::Srs);
+
+        st.set_srs_due(
+            vec![
+                srx_proto::SrsCardEntry {
+                    block_id: 1,
+                    slug: "a".to_owned(),
+                    rel_path: "pages/a.md".to_owned(),
+                    ord: 0,
+                    prompt_redacted: "Q1".to_owned(),
+                    ease_bp: 2500,
+                    interval_days: 1,
+                    repetitions: 0,
+                    lapses: 0,
+                    due_epoch_s: 1_700_000_000,
+                    last_rating: None,
+                },
+                srx_proto::SrsCardEntry {
+                    block_id: 2,
+                    slug: "b".to_owned(),
+                    rel_path: "pages/b.md".to_owned(),
+                    ord: 0,
+                    prompt_redacted: "Q2".to_owned(),
+                    ease_bp: 2500,
+                    interval_days: 1,
+                    repetitions: 1,
+                    lapses: 0,
+                    due_epoch_s: 1_700_000_000,
+                    last_rating: None,
+                },
+            ],
+            2,
+        );
+        st.record_local_srs_rating(srx_proto::SrsRating::Good);
+        assert_eq!(st.srs_due_cards[0].repetitions, 1);
+        assert_eq!(st.selected_srs_idx, 1);
+        assert!(st.srs_last_rating_note.is_some());
+
+        st.select_tab(DesktopOutlinerTab::Whiteboard);
+        st.load_whiteboard(
+            "arch".to_owned(),
+            srx_kit::WhiteboardDocument {
+                version: 1,
+                title: "Arch".to_owned(),
+                shapes: Vec::new(),
+            },
+        );
+        st.load_pdf_annotations(
+            "paper".to_owned(),
+            srx_kit::PdfAnnotationSidecar {
+                version: 1,
+                pdf_stem: "paper".to_owned(),
+                annotations: Vec::new(),
+            },
+        );
+        assert_eq!(st.active_whiteboard_slug.as_deref(), Some("arch"));
+        assert!(st.active_whiteboard.is_some());
+        assert_eq!(st.active_pdf_stem.as_deref(), Some("paper"));
+        assert!(st.active_pdf_annots.is_some());
     }
 }

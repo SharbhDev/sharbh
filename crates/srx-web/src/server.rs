@@ -6059,7 +6059,15 @@ fn dispatch(
         | ("POST", "/api/v1/outliner/resolve")
         | ("POST", "/api/v1/outliner/query")
         | ("POST", "/api/v1/outliner/neighbors")
-        | ("POST", "/api/v1/outliner/patch") => {
+        | ("POST", "/api/v1/outliner/patch")
+        | ("POST", "/api/v1/outliner/datalog")
+        | ("POST", "/api/v1/outliner/srs/due")
+        | ("POST", "/api/v1/outliner/srs/review")
+        | ("POST", "/api/v1/outliner/graph")
+        | ("POST", "/api/v1/outliner/whiteboard/load")
+        | ("POST", "/api/v1/outliner/whiteboard/patch")
+        | ("POST", "/api/v1/outliner/pdf/list")
+        | ("POST", "/api/v1/outliner/pdf/upsert") => {
             let Some(token) = bearer_token(&req.headers) else {
                 return HttpResponse::err_json(&WebError::Unauthorized(
                     "Missing Bearer session token.".to_owned(),
@@ -6079,12 +6087,25 @@ fn dispatch(
                     "Request body exceeds 64 KiB cap.".to_owned(),
                 ));
             }
-            if req.path == "/api/v1/outliner/patch" && role != "Operator" {
-                record_audit(auth, now_ns, "outliner_patch", &role, "api", "DENY");
+            let is_mutating = matches!(
+                req.path.as_str(),
+                "/api/v1/outliner/patch"
+                    | "/api/v1/outliner/srs/review"
+                    | "/api/v1/outliner/whiteboard/patch"
+                    | "/api/v1/outliner/pdf/upsert"
+            );
+            let audit_action = match req.path.as_str() {
+                "/api/v1/outliner/srs/review" => "outliner_srs_review",
+                "/api/v1/outliner/whiteboard/patch" => "outliner_whiteboard_patch",
+                "/api/v1/outliner/pdf/upsert" => "outliner_pdf_upsert",
+                _ => "outliner_patch",
+            };
+            if is_mutating && role != "Operator" {
+                record_audit(auth, now_ns, audit_action, &role, "api", "DENY");
                 let msg = if role == "KioskViewer" {
                     "TV kiosk mode is strictly read-only (INV-SURF-10)."
                 } else {
-                    "Only Operator sessions can patch outliner files."
+                    "Only Operator sessions can modify outliner data."
                 };
                 return HttpResponse::err_json(&WebError::Forbidden(msg.to_owned()));
             }
@@ -6169,6 +6190,96 @@ fn dispatch(
                 .and_then(|v| {
                     serde_json::to_value(v).map_err(|e| WebError::BadRequest(e.to_string()))
                 }),
+                "/api/v1/outliner/datalog" => serde_json::from_slice::<
+                    srx_proto::GraphDatalogQueryReq,
+                >(&req.body)
+                .map_err(|e| WebError::BadRequest(format!("invalid JSON: {e}")))
+                .and_then(|mut r| {
+                    r.vault_root = confine_outliner_vault_root(workspace_dir, &r.vault_root)?;
+                    crate::daemon::run_daemon_datalog_query(state_dir, &r)
+                })
+                .and_then(|v| {
+                    serde_json::to_value(v).map_err(|e| WebError::BadRequest(e.to_string()))
+                }),
+                "/api/v1/outliner/srs/due" => {
+                    serde_json::from_slice::<srx_proto::SrsDueListReq>(&req.body)
+                        .map_err(|e| WebError::BadRequest(format!("invalid JSON: {e}")))
+                        .and_then(|mut r| {
+                            r.vault_root =
+                                confine_outliner_vault_root(workspace_dir, &r.vault_root)?;
+                            crate::daemon::list_daemon_srs_due(state_dir, &r)
+                        })
+                        .and_then(|v| {
+                            serde_json::to_value(v).map_err(|e| WebError::BadRequest(e.to_string()))
+                        })
+                }
+                "/api/v1/outliner/srs/review" => serde_json::from_slice::<
+                    srx_proto::SrsRecordReviewReq,
+                >(&req.body)
+                .map_err(|e| WebError::BadRequest(format!("invalid JSON: {e}")))
+                .and_then(|mut r| {
+                    r.vault_root = confine_outliner_vault_root(workspace_dir, &r.vault_root)?;
+                    crate::daemon::record_daemon_srs_review(state_dir, &r)
+                })
+                .and_then(|v| {
+                    serde_json::to_value(v).map_err(|e| WebError::BadRequest(e.to_string()))
+                }),
+                "/api/v1/outliner/graph" => {
+                    serde_json::from_slice::<srx_proto::GraphForceLayoutReq>(&req.body)
+                        .map_err(|e| WebError::BadRequest(format!("invalid JSON: {e}")))
+                        .and_then(|mut r| {
+                            r.vault_root =
+                                confine_outliner_vault_root(workspace_dir, &r.vault_root)?;
+                            crate::daemon::compute_daemon_graph_layout(state_dir, &r)
+                        })
+                        .and_then(|v| {
+                            serde_json::to_value(v).map_err(|e| WebError::BadRequest(e.to_string()))
+                        })
+                }
+                "/api/v1/outliner/whiteboard/load" => serde_json::from_slice::<
+                    srx_proto::WhiteboardLoadReq,
+                >(&req.body)
+                .map_err(|e| WebError::BadRequest(format!("invalid JSON: {e}")))
+                .and_then(|mut r| {
+                    r.vault_root = confine_outliner_vault_root(workspace_dir, &r.vault_root)?;
+                    crate::daemon::load_daemon_whiteboard(state_dir, &r)
+                })
+                .and_then(|v| {
+                    serde_json::to_value(v).map_err(|e| WebError::BadRequest(e.to_string()))
+                }),
+                "/api/v1/outliner/whiteboard/patch" => serde_json::from_slice::<
+                    srx_proto::WhiteboardPatchReq,
+                >(&req.body)
+                .map_err(|e| WebError::BadRequest(format!("invalid JSON: {e}")))
+                .and_then(|mut r| {
+                    r.vault_root = confine_outliner_vault_root(workspace_dir, &r.vault_root)?;
+                    crate::daemon::patch_daemon_whiteboard(state_dir, &r)
+                })
+                .and_then(|v| {
+                    serde_json::to_value(v).map_err(|e| WebError::BadRequest(e.to_string()))
+                }),
+                "/api/v1/outliner/pdf/list" => serde_json::from_slice::<
+                    srx_proto::PdfAnnotationListReq,
+                >(&req.body)
+                .map_err(|e| WebError::BadRequest(format!("invalid JSON: {e}")))
+                .and_then(|mut r| {
+                    r.vault_root = confine_outliner_vault_root(workspace_dir, &r.vault_root)?;
+                    crate::daemon::list_daemon_pdf_annotations(state_dir, &r)
+                })
+                .and_then(|v| {
+                    serde_json::to_value(v).map_err(|e| WebError::BadRequest(e.to_string()))
+                }),
+                "/api/v1/outliner/pdf/upsert" => serde_json::from_slice::<
+                    srx_proto::PdfAnnotationUpsertReq,
+                >(&req.body)
+                .map_err(|e| WebError::BadRequest(format!("invalid JSON: {e}")))
+                .and_then(|mut r| {
+                    r.vault_root = confine_outliner_vault_root(workspace_dir, &r.vault_root)?;
+                    crate::daemon::upsert_daemon_pdf_annotations(state_dir, &r)
+                })
+                .and_then(|v| {
+                    serde_json::to_value(v).map_err(|e| WebError::BadRequest(e.to_string()))
+                }),
                 _ => serde_json::from_slice::<srx_proto::OutlinerPatchFileReq>(&req.body)
                     .map_err(|e| WebError::BadRequest(format!("invalid JSON: {e}")))
                     .and_then(|mut r| {
@@ -6186,14 +6297,14 @@ fn dispatch(
             };
             match out {
                 Ok(val) => {
-                    if req.path == "/api/v1/outliner/patch" {
-                        record_audit(auth, now_ns, "outliner_patch", &role, "api", "OK");
+                    if is_mutating {
+                        record_audit(auth, now_ns, audit_action, &role, "api", "OK");
                     }
                     HttpResponse::json(200, val)
                 }
                 Err(err) => {
-                    if req.path == "/api/v1/outliner/patch" {
-                        record_audit(auth, now_ns, "outliner_patch", &role, "api", "DENY");
+                    if is_mutating {
+                        record_audit(auth, now_ns, audit_action, &role, "api", "DENY");
                     }
                     HttpResponse::err_json(&err)
                 }
@@ -16699,6 +16810,72 @@ mod editor_web_tests {
                 String::from_utf8_lossy(&bad_html.body).contains("alert-bad"),
                 "{path} must emit alert-bad on malformed input"
             );
+        }
+    }
+
+    #[test]
+    fn v040_outliner_routes_enforce_csp_auth_and_kiosk_readonly() {
+        let cfg = WebSecurityConfig::default();
+        let auth = Mutex::new(WebAuthState::new());
+        let peer: SocketAddr = "127.0.0.1:42000".parse().unwrap_or_else(|e| panic!("{e}"));
+
+        // GET /srs and GET /graph return 200 with zero <script> and strict CSP.
+        for path in ["/srs", "/graph"] {
+            let req = HttpRequest {
+                method: "GET".to_owned(),
+                path: path.to_owned(),
+                query: BTreeMap::new(),
+                headers: BTreeMap::new(),
+                body: Vec::new(),
+            };
+            let resp = dispatch(&req, peer, &cfg, &auth, b"", b"");
+            assert_eq!(resp.status, 200, "GET {path} status");
+            let body = String::from_utf8_lossy(&resp.body);
+            assert!(
+                !body.to_ascii_lowercase().contains("<script"),
+                "GET {path} JS"
+            );
+            assert!(
+                resp.headers.iter().any(|(k, v)| {
+                    k.eq_ignore_ascii_case("Content-Security-Policy")
+                        && v.contains("script-src 'none'")
+                }),
+                "GET {path} CSP"
+            );
+        }
+
+        // Unauthenticated POST /api/v1/outliner/datalog returns 401.
+        let unauth_req = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/api/v1/outliner/datalog".to_owned(),
+            query: BTreeMap::new(),
+            headers: BTreeMap::new(),
+            body: b"{}".to_vec(),
+        };
+        let unauth_resp = dispatch(&unauth_req, peer, &cfg, &auth, b"", b"");
+        assert_eq!(unauth_resp.status, 401);
+
+        // KioskViewer is denied (403) on every mutating v0.4.0 outliner route.
+        let kiosk_token = auth
+            .lock()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .insert_test_kiosk_session(system_now_ns());
+        for path in [
+            "/api/v1/outliner/srs/review",
+            "/api/v1/outliner/whiteboard/patch",
+            "/api/v1/outliner/pdf/upsert",
+        ] {
+            let mut headers = BTreeMap::new();
+            headers.insert("authorization".to_owned(), format!("Bearer {kiosk_token}"));
+            let req = HttpRequest {
+                method: "POST".to_owned(),
+                path: path.to_owned(),
+                query: BTreeMap::new(),
+                headers,
+                body: b"{}".to_vec(),
+            };
+            let resp = dispatch(&req, peer, &cfg, &auth, b"", b"");
+            assert_eq!(resp.status, 403, "KioskViewer must be forbidden on {path}");
         }
     }
 }

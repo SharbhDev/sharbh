@@ -1230,6 +1230,24 @@ mod tests {
         assert!(dl.diagnostic.is_none());
         assert!(dl.rows.iter().any(|r| r.body_redacted.contains("Org Task")));
 
+        let bad_dl_body = serde_json::to_vec(&srx_proto::GraphDatalogQueryReq {
+            vault_root: root_str.clone(),
+            query_expr: "#+BEGIN_QUERY { :query [:find ?b :where [?b :block/marker \"TODO\"]] :view (fn [r] r) } #+END_QUERY".to_owned(),
+            preset: None,
+            limit: 50,
+            cursor: None,
+        })
+        .unwrap_or_default();
+        let bad_dl_out =
+            handle_worker_envelope(&idx, srx_proto::CMD_GRAPH_DATALOG_QUERY, &bad_dl_body)
+                .unwrap_or_else(|e| panic!("bad datalog: {e:?}"));
+        let bad_dl: srx_proto::GraphDatalogQueryResp =
+            serde_json::from_slice(&bad_dl_out).unwrap_or_else(|e| panic!("decode bad dl: {e}"));
+        assert_eq!(
+            bad_dl.diagnostic.as_ref().map(|d| d.code.as_str()),
+            Some("VIEW_LAMBDA_FORBIDDEN")
+        );
+
         let layout_body = serde_json::to_vec(&srx_proto::GraphForceLayoutReq {
             vault_root: root_str.clone(),
             max_nodes: 50,

@@ -11264,6 +11264,142 @@ mod editor_broker_tests {
         drop(rt);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn v040_outliner_daemon_rpc_dispatch_and_plane_isolation() {
+        assert!(DaemonRuntime::DAEMON_SUPPORTED_CAPS.contains(CapFlags::OUTLINER_V4_EXT));
+
+        let root = std::env::temp_dir().join(format!(
+            "srxd-v040-outliner-e2e-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let state = root.join("state");
+        let vault = root.join("vault");
+        let assets = vault.join("assets");
+        std::fs::create_dir_all(&assets).unwrap_or_else(|e| panic!("mkdir assets: {e}"));
+        std::fs::write(assets.join("spec.pdf"), b"%PDF-1.7 e2e\n")
+            .unwrap_or_else(|e| panic!("write pdf: {e}"));
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(state, vault.clone()))
+            .unwrap_or_else(|e| panic!("open daemon: {e}"));
+
+        // Worker plane must be rejected for every v0.4.0 outliner opcode (0x0818..=0x081F).
+        for opcode in [
+            CMD_GRAPH_DATALOG_QUERY,
+            CMD_SRS_DUE_LIST,
+            CMD_SRS_RECORD_REVIEW,
+            CMD_GRAPH_FORCE_LAYOUT,
+            CMD_WHITEBOARD_LOAD,
+            CMD_WHITEBOARD_PATCH,
+            CMD_PDF_ANNOTATION_LIST,
+            CMD_PDF_ANNOTATION_UPSERT,
+        ] {
+            let env = RpcEnvelope {
+                proto_version: DAEMON_PROTO_VERSION,
+                kind: opcode,
+                body_bytes: Vec::new(),
+                ext_bytes: Vec::new(),
+            };
+            assert!(
+                matches!(
+                    rt.handle_rpc(SocketPlane::Worker, &env),
+                    Err(DaemonError::UnauthorizedPlane(k)) if k == opcode
+                ),
+                "expected UnauthorizedPlane for {opcode:#06x}"
+            );
+        }
+
+        let vault_str = vault.to_string_lossy().into_owned();
+        let empty_hash = *blake3::hash(b"").as_bytes();
+
+        // Client plane round-trip: whiteboard load -> patch -> load.
+        let load_env = RpcEnvelope {
+            proto_version: DAEMON_PROTO_VERSION,
+            kind: CMD_WHITEBOARD_LOAD,
+            body_bytes: serde_json::to_vec(&srx_proto::WhiteboardLoadReq {
+                vault_root: vault_str.clone(),
+                slug: "e2e".to_owned(),
+            })
+            .unwrap_or_default(),
+            ext_bytes: Vec::new(),
+        };
+        let (load_bytes, is_err) = rt
+            .handle_rpc(SocketPlane::Client, &load_env)
+            .unwrap_or_else(|e| panic!("wb load rpc: {e}"));
+        assert!(!is_err);
+        let loaded: srx_proto::WhiteboardLoadResp =
+            serde_json::from_slice(&load_bytes).unwrap_or_else(|e| panic!("decode wb load: {e}"));
+        assert!(!loaded.exists);
+        assert_eq!(loaded.blake3, empty_hash);
+
+        let patch_env = RpcEnvelope {
+            proto_version: DAEMON_PROTO_VERSION,
+            kind: CMD_WHITEBOARD_PATCH,
+            body_bytes: serde_json::to_vec(&srx_proto::WhiteboardPatchReq {
+                vault_root: vault_str.clone(),
+                slug: "e2e".to_owned(),
+                expected_blake3: empty_hash,
+                yaml_body: "version: 1\ntitle: \"E2E\"\nshapes:\n  - id: \"s1\"\n    kind: rect\n"
+                    .to_owned(),
+            })
+            .unwrap_or_default(),
+            ext_bytes: Vec::new(),
+        };
+        let (patch_bytes, is_err) = rt
+            .handle_rpc(SocketPlane::Client, &patch_env)
+            .unwrap_or_else(|e| panic!("wb patch rpc: {e}"));
+        assert!(!is_err);
+        let patched: srx_proto::WhiteboardPatchResp =
+            serde_json::from_slice(&patch_bytes).unwrap_or_else(|e| panic!("decode wb patch: {e}"));
+        assert!(!patched.conflict && !patched.secret_blocked && patched.shape_count == 1);
+
+        // Client plane round-trip: PDF annotation upsert -> list.
+        let pdf_up_env = RpcEnvelope {
+            proto_version: DAEMON_PROTO_VERSION,
+            kind: CMD_PDF_ANNOTATION_UPSERT,
+            body_bytes: serde_json::to_vec(&srx_proto::PdfAnnotationUpsertReq {
+                vault_root: vault_str.clone(),
+                pdf_stem: "spec".to_owned(),
+                expected_blake3: empty_hash,
+                yaml_body: "version: 1\npdf_stem: \"spec\"\nannotations:\n  - id: \"a1\"\n    page: 1\n    kind: highlight\n"
+                    .to_owned(),
+            })
+            .unwrap_or_default(),
+            ext_bytes: Vec::new(),
+        };
+        let (up_bytes, is_err) = rt
+            .handle_rpc(SocketPlane::Client, &pdf_up_env)
+            .unwrap_or_else(|e| panic!("pdf upsert rpc: {e}"));
+        assert!(!is_err);
+        let up: srx_proto::PdfAnnotationUpsertResp =
+            serde_json::from_slice(&up_bytes).unwrap_or_else(|e| panic!("decode pdf up: {e}"));
+        assert!(!up.conflict && !up.secret_blocked && up.annotation_count == 1);
+
+        let pdf_list_env = RpcEnvelope {
+            proto_version: DAEMON_PROTO_VERSION,
+            kind: CMD_PDF_ANNOTATION_LIST,
+            body_bytes: serde_json::to_vec(&srx_proto::PdfAnnotationListReq {
+                vault_root: vault_str,
+                pdf_stem: "spec".to_owned(),
+            })
+            .unwrap_or_default(),
+            ext_bytes: Vec::new(),
+        };
+        let (list_bytes, is_err) = rt
+            .handle_rpc(SocketPlane::Client, &pdf_list_env)
+            .unwrap_or_else(|e| panic!("pdf list rpc: {e}"));
+        assert!(!is_err);
+        let list: srx_proto::PdfAnnotationListResp =
+            serde_json::from_slice(&list_bytes).unwrap_or_else(|e| panic!("decode pdf list: {e}"));
+        assert!(list.exists);
+        assert_eq!(list.blake3, up.new_blake3);
+
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 fn has_control_or_bidi(s: &str) -> bool {

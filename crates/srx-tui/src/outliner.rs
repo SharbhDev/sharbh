@@ -307,6 +307,87 @@ fn build_sidebar_lines(state: &TuiOutlinerState) -> Vec<Line<'static>> {
 /// Renders the peer Outliner view inside `area`.
 pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let state = &app.outliner;
+    let ascii_only = app.output_cap == OutputCapability::NoColor;
+    match state.view_mode {
+        TuiOutlinerViewMode::Srs => {
+            let mut lines = Vec::new();
+            if state.srs_cards.is_empty() {
+                lines.push(Line::from("No #card items due."));
+            } else {
+                for card in state.srs_cards.iter().take(20) {
+                    lines.push(Line::from(format!(
+                        "• [{}] ease={}bp int={}d — {}",
+                        card.slug, card.ease_bp, card.interval_days, card.prompt_redacted
+                    )));
+                }
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from(
+                "1:Again 2:Hard 3:Good 4:Easy | /outliner | /graph | Esc:Back",
+            ));
+            let widget = Paragraph::new(lines)
+                .block(
+                    Block::default()
+                        .title(format!(" SRS Review Queue (due {}) ", state.srs_due_total))
+                        .borders(Borders::ALL)
+                        .border_type(crate::render::tui_border_type_for_morph(
+                            app.morph_slider.active_profile,
+                            true,
+                            ascii_only,
+                        )),
+                )
+                .wrap(Wrap { trim: false });
+            frame.render_widget(widget, area);
+            return;
+        }
+        TuiOutlinerViewMode::Graph => {
+            let mut lines = Vec::new();
+            let title = if let Some(layout) = &state.graph_layout {
+                for node in layout.nodes.iter().take(20) {
+                    lines.push(Line::from(format!(
+                        "• {} ({}) deg={} [{}, {}] bp",
+                        node.title, node.slug, node.degree, node.x_bp, node.y_bp
+                    )));
+                }
+                for edge in layout.edges.iter().take(12) {
+                    if let (Some(src), Some(dst)) = (
+                        layout.nodes.get(usize::from(edge.src_idx)),
+                        layout.nodes.get(usize::from(edge.dst_idx)),
+                    ) {
+                        lines.push(Line::from(format!("  {} -> {}", src.slug, dst.slug)));
+                    }
+                }
+                format!(
+                    " Knowledge Graph ({} nodes, {} edges) ",
+                    layout.nodes.len(),
+                    layout.edges.len()
+                )
+            } else {
+                lines.push(Line::from(
+                    "Graph layout dormant. Run srx notes graph to populate.",
+                ));
+                " Knowledge Graph (dormant) ".to_owned()
+            };
+            lines.push(Line::from(""));
+            lines.push(Line::from("/outliner | /srs | Esc:Back"));
+            let widget = Paragraph::new(lines)
+                .block(
+                    Block::default()
+                        .title(title)
+                        .borders(Borders::ALL)
+                        .border_type(crate::render::tui_border_type_for_morph(
+                            app.morph_slider.active_profile,
+                            true,
+                            ascii_only,
+                        )),
+                )
+                .wrap(Wrap { trim: false });
+            frame.render_widget(widget, area);
+            return;
+        }
+        TuiOutlinerViewMode::Outliner => {}
+    }
+
     let wide = area.width >= TUI_OUTLINER_SIDEBAR_MIN_COLS;
     let (main_area, sidebar_area) = if wide {
         let cols = Layout::default()
@@ -387,7 +468,6 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         "j/k:Move Tab/S-Tab:Indent Space:Task Enter:Fold r:Raw b:Stack Esc:Back",
     ));
 
-    let ascii_only = app.output_cap == OutputCapability::NoColor;
     let main_widget = Paragraph::new(lines)
         .block(
             Block::default()
@@ -601,5 +681,64 @@ mod tests {
         assert_eq!(st.view_mode, TuiOutlinerViewMode::Srs);
         st.view_mode = TuiOutlinerViewMode::Graph;
         assert_eq!(st.view_mode, TuiOutlinerViewMode::Graph);
+    }
+
+    #[test]
+    fn renders_srs_and_graph_views_at_80x24_and_120x30() {
+        let mut app = TuiApp::new();
+        app.outliner.active = true;
+        app.outliner.view_mode = TuiOutlinerViewMode::Srs;
+        app.outliner.srs_due_total = 1;
+        app.outliner.srs_cards = vec![srx_proto::SrsCardEntry {
+            block_id: 7,
+            slug: "sm2".to_owned(),
+            rel_path: "pages/sm2.md".to_owned(),
+            ord: 0,
+            prompt_redacted: "Define ease factor".to_owned(),
+            ease_bp: 2500,
+            interval_days: 6,
+            repetitions: 2,
+            lapses: 0,
+            due_epoch_s: 1_700_000_000,
+            last_rating: None,
+        }];
+        let srs_80 = render_text(&app, 80, 24);
+        assert!(srs_80.contains("SRS Review Queue (due 1)"));
+        assert!(srs_80.contains("Define ease factor"));
+        assert!(srs_80.contains("1:Again 2:Hard 3:Good 4:Easy"));
+
+        app.outliner.view_mode = TuiOutlinerViewMode::Graph;
+        app.outliner.graph_layout = Some(srx_proto::GraphForceLayoutResp {
+            graph_rev: 3,
+            iterations_run: 20,
+            truncated: false,
+            nodes: vec![
+                srx_proto::GraphLayoutNode {
+                    slug: "alpha".to_owned(),
+                    title: "Alpha".to_owned(),
+                    grammar: 0,
+                    degree: 1,
+                    x_bp: 1000,
+                    y_bp: 2000,
+                },
+                srx_proto::GraphLayoutNode {
+                    slug: "beta".to_owned(),
+                    title: "Beta".to_owned(),
+                    grammar: 1,
+                    degree: 1,
+                    x_bp: 8000,
+                    y_bp: 7000,
+                },
+            ],
+            edges: vec![srx_proto::GraphLayoutEdge {
+                src_idx: 0,
+                dst_idx: 1,
+                kind: "page".to_owned(),
+            }],
+        });
+        let graph_120 = render_text(&app, 120, 30);
+        assert!(graph_120.contains("Knowledge Graph (2 nodes, 1 edges)"));
+        assert!(graph_120.contains("Alpha (alpha)"));
+        assert!(graph_120.contains("alpha -> beta"));
     }
 }

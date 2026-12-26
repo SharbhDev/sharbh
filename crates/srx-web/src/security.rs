@@ -652,6 +652,30 @@ impl WebAuthState {
         Ok(summary)
     }
 
+    #[cfg(test)]
+    pub(crate) fn insert_test_kiosk_session(&mut self, now_ns: i64) -> String {
+        self.counter = self.counter.wrapping_add(1);
+        let token_bytes = derive_ephemeral_bytes(b"kiosk_test_token", self.counter);
+        let token_hex = hex_encode(&token_bytes);
+        let key_bytes = derive_ephemeral_bytes(b"kiosk_test_key", self.counter);
+        let session = WebSession {
+            token_hex: token_hex.clone(),
+            sas_code: "000000".to_owned(),
+            role: PeerRole::KioskViewer,
+            created_ns: now_ns,
+            expires_ns: now_ns.saturating_add(MAX_SESSION_TTL_NS),
+            key: WebSessionKey(key_bytes),
+            gpu_state: WebGpuFailoverState::new(false),
+            theme_family: "sharbh".to_owned(),
+            theme_slug: "sharbh-dark".to_owned(),
+            cvd_safe: false,
+            ui_density: self.initial_ui_density,
+            morph_profile: self.initial_morph_profile.clone(),
+        };
+        self.sessions.insert(token_hex.clone(), session);
+        token_hex
+    }
+
     /// Returns a session summary when `token` is active and unexpired.
     pub fn get_session(&mut self, token: &str, now_ns: i64) -> Option<WebSessionSummary> {
         if !is_valid_session_token(token) {

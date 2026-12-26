@@ -4939,6 +4939,150 @@ pub fn patch_daemon_outliner_file(
     }
 }
 
+/// Runs stratified Datalog `CMD_GRAPH_DATALOG_QUERY` (`0x0818`) on `srxd`.
+pub fn run_daemon_datalog_query(
+    state_dir: &Path,
+    req: &srx_proto::GraphDatalogQueryReq,
+) -> Result<srx_proto::GraphDatalogQueryResp, WebError> {
+    #[cfg(unix)]
+    {
+        unix::graph_call(state_dir, srx_proto::CMD_GRAPH_DATALOG_QUERY, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::Forbidden(
+            "Local Unix IPC unavailable on this target.".to_owned(),
+        ))
+    }
+}
+
+/// Lists due `#card` entries via `CMD_SRS_DUE_LIST` (`0x0819`) on `srxd`.
+pub fn list_daemon_srs_due(
+    state_dir: &Path,
+    req: &srx_proto::SrsDueListReq,
+) -> Result<srx_proto::SrsDueListResp, WebError> {
+    #[cfg(unix)]
+    {
+        unix::graph_call(state_dir, srx_proto::CMD_SRS_DUE_LIST, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::Forbidden(
+            "Local Unix IPC unavailable on this target.".to_owned(),
+        ))
+    }
+}
+
+/// Records an `SM-2` review via `CMD_SRS_RECORD_REVIEW` (`0x081A`) on `srxd`.
+pub fn record_daemon_srs_review(
+    state_dir: &Path,
+    req: &srx_proto::SrsRecordReviewReq,
+) -> Result<srx_proto::SrsRecordReviewResp, WebError> {
+    #[cfg(unix)]
+    {
+        unix::graph_call(state_dir, srx_proto::CMD_SRS_RECORD_REVIEW, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::Forbidden(
+            "Local Unix IPC unavailable on this target.".to_owned(),
+        ))
+    }
+}
+
+/// Computes deterministic graph layout via `CMD_GRAPH_FORCE_LAYOUT` (`0x081B`) on `srxd`.
+pub fn compute_daemon_graph_layout(
+    state_dir: &Path,
+    req: &srx_proto::GraphForceLayoutReq,
+) -> Result<srx_proto::GraphForceLayoutResp, WebError> {
+    #[cfg(unix)]
+    {
+        unix::graph_call(state_dir, srx_proto::CMD_GRAPH_FORCE_LAYOUT, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::Forbidden(
+            "Local Unix IPC unavailable on this target.".to_owned(),
+        ))
+    }
+}
+
+/// Loads a YAML whiteboard via `CMD_WHITEBOARD_LOAD` (`0x081C`) on `srxd`.
+pub fn load_daemon_whiteboard(
+    state_dir: &Path,
+    req: &srx_proto::WhiteboardLoadReq,
+) -> Result<srx_proto::WhiteboardLoadResp, WebError> {
+    #[cfg(unix)]
+    {
+        unix::graph_call(state_dir, srx_proto::CMD_WHITEBOARD_LOAD, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::Forbidden(
+            "Local Unix IPC unavailable on this target.".to_owned(),
+        ))
+    }
+}
+
+/// Patches a YAML whiteboard via `CMD_WHITEBOARD_PATCH` (`0x081D`) on `srxd`.
+pub fn patch_daemon_whiteboard(
+    state_dir: &Path,
+    req: &srx_proto::WhiteboardPatchReq,
+) -> Result<srx_proto::WhiteboardPatchResp, WebError> {
+    #[cfg(unix)]
+    {
+        unix::graph_call(state_dir, srx_proto::CMD_WHITEBOARD_PATCH, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::Forbidden(
+            "Local Unix IPC unavailable on this target.".to_owned(),
+        ))
+    }
+}
+
+/// Lists immutable-PDF sidecar annotations via `CMD_PDF_ANNOTATION_LIST` (`0x081E`) on `srxd`.
+pub fn list_daemon_pdf_annotations(
+    state_dir: &Path,
+    req: &srx_proto::PdfAnnotationListReq,
+) -> Result<srx_proto::PdfAnnotationListResp, WebError> {
+    #[cfg(unix)]
+    {
+        unix::graph_call(state_dir, srx_proto::CMD_PDF_ANNOTATION_LIST, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::Forbidden(
+            "Local Unix IPC unavailable on this target.".to_owned(),
+        ))
+    }
+}
+
+/// Upserts immutable-PDF sidecar annotations via `CMD_PDF_ANNOTATION_UPSERT` (`0x081F`) on `srxd`.
+pub fn upsert_daemon_pdf_annotations(
+    state_dir: &Path,
+    req: &srx_proto::PdfAnnotationUpsertReq,
+) -> Result<srx_proto::PdfAnnotationUpsertResp, WebError> {
+    #[cfg(unix)]
+    {
+        unix::graph_call(state_dir, srx_proto::CMD_PDF_ANNOTATION_UPSERT, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::Forbidden(
+            "Local Unix IPC unavailable on this target.".to_owned(),
+        ))
+    }
+}
+
 /// Revokes matching per-session MCP tool grants (`CMD_MCP_REVOKE`) on `srxd`.
 pub fn revoke_daemon_mcp_tool(
     state_dir: &Path,
