@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use srx_editor::{RopeBuffer, TextBuffer, TextEdit};
 use srx_kit::SurfaceError;
 use srx_policy::{
-    ActionRisk, AgentMode, AutonomyMode, CedarPolicyEngine, EgressTier, PolicyContext,
-    PolicyEngine, PolicyRequest, PolicyVerdict, SandboxTier, SessionId, SurfaceKind, TrustRank,
+    ActionRisk, AgentMode, AutonomyMode, CedarPolicyEngine, EgressTier, LinearSecretMatcher,
+    PolicyContext, PolicyEngine, PolicyRequest, PolicyVerdict, SandboxTier, ScrubStatus,
+    SecretMatcher, SessionId, SurfaceKind, TrustRank,
 };
 use srx_proto::{BufferRev, ByteOffset};
 use std::collections::VecDeque;
@@ -443,6 +444,17 @@ impl AgentPanelController {
             }
             _ => {}
         }
+        let matcher = LinearSecretMatcher::new();
+        let scrubbed_clean = matcher.scan(tool_name.as_bytes()) == ScrubStatus::Clean
+            && self
+                .transcript
+                .iter()
+                .all(|m| matcher.scan(m.text.as_bytes()) == ScrubStatus::Clean);
+        if !scrubbed_clean {
+            return Ok(PolicyVerdict::Forbid {
+                rule_id: "agent-unscrubbed-secret".to_owned(),
+            });
+        }
         let engine =
             CedarPolicyEngine::new([0u8; 32]).map_err(|e| SurfaceError::Platform(e.to_string()))?;
         let action_risk = if mutating {
@@ -481,7 +493,7 @@ impl AgentPanelController {
                 has_verified_tier3_override: false,
                 pinned_allowlist_match: false,
                 room_shared: false,
-                scrubbed_clean: true,
+                scrubbed_clean,
                 surface_kind: SurfaceKind::DesktopGui,
                 peer_role: "owner".to_owned(),
                 peer_verified: true,
@@ -501,5 +513,36 @@ impl AgentPanelController {
             .evaluate(&req, now_ns)
             .map_err(|e| SurfaceError::Platform(e.to_string()))?;
         Ok(decision.verdict)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_panel_forbids_unscrubbed_secrets_in_tool_or_transcript() {
+        let panel = AgentPanelController::new(AgentProfileKind::Write);
+        assert_eq!(
+            panel
+                .authorize_tool_call("sk-live-secret-token", false, false)
+                .ok(),
+            Some(PolicyVerdict::Forbid {
+                rule_id: "agent-unscrubbed-secret".to_owned(),
+            })
+        );
+
+        let mut dirty = AgentPanelController::new(AgentProfileKind::Write);
+        assert!(
+            dirty
+                .push_message("user", "use Authorization: Bearer my-jwt-secret", Vec::new(), false)
+                .is_ok()
+        );
+        assert_eq!(
+            dirty.authorize_tool_call("src/lib.rs", false, false).ok(),
+            Some(PolicyVerdict::Forbid {
+                rule_id: "agent-unscrubbed-secret".to_owned(),
+            })
+        );
     }
 }

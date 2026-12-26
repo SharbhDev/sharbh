@@ -4,19 +4,13 @@
 
 use serde::{Deserialize, Serialize};
 use srx_kit::SurfaceError;
+use srx_policy::{LinearSecretMatcher, SecretMatcher, is_invisible_format};
 use std::collections::VecDeque;
 
 /// Maximum scrubbed lines retained in the DAP debug console ring.
 pub const MAX_DEBUG_CONSOLE_LINES: usize = 500;
 /// Maximum sanitized output bytes retained per REPL cell.
 pub const MAX_REPL_OUTPUT_BYTES: usize = 64 * 1024;
-
-fn is_bidi(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
-}
 
 /// Strips ANSI CSI/OSC sequences, C0/C1 control chars (except `\n`), and Unicode BiDi controls.
 pub fn sanitize_runtime_output(raw: &str, max_bytes: usize) -> String {
@@ -49,7 +43,7 @@ pub fn sanitize_runtime_output(raw: &str, max_bytes: usize) -> String {
             }
             continue;
         }
-        if is_bidi(c) || (c.is_control() && c != '\n') {
+        if is_invisible_format(c) || (c.is_control() && c != '\n') {
             continue;
         }
         if out.len().saturating_add(c.len_utf8()) > max_bytes {
@@ -57,7 +51,8 @@ pub fn sanitize_runtime_output(raw: &str, max_bytes: usize) -> String {
         }
         out.push(c);
     }
-    out
+    let (redacted, _) = LinearSecretMatcher::new().redact(&out);
+    redacted
 }
 
 fn is_sensitive_or_mutating_expr(expr: &str) -> bool {
@@ -166,7 +161,10 @@ impl DapWorkbenchModel {
             return Err(SurfaceError::TvKioskReadOnly);
         }
         let rel_path = rel_path.into();
-        if line_1based == 0 || rel_path.trim().is_empty() || rel_path.chars().any(is_bidi) {
+        if line_1based == 0
+            || rel_path.trim().is_empty()
+            || rel_path.chars().any(is_invisible_format)
+        {
             return Err(SurfaceError::Platform("invalid breakpoint".to_owned()));
         }
         self.next_bp_id = self.next_bp_id.saturating_add(1);
@@ -292,7 +290,7 @@ impl ReplWorkbenchModel {
             return Err(SurfaceError::TvKioskReadOnly);
         }
         let who = granted_by.into();
-        if who.trim().is_empty() || who.chars().any(is_bidi) {
+        if who.trim().is_empty() || who.chars().any(is_invisible_format) {
             return Err(SurfaceError::Platform("invalid trust grantor".to_owned()));
         }
         self.trust = ReplTrustState::Trusted { granted_by: who };
@@ -473,7 +471,7 @@ impl ExtensionWorkbenchModel {
                 "unsigned WASI extension refused".to_owned(),
             ));
         }
-        if entry.id.trim().is_empty() || entry.id.chars().any(is_bidi) {
+        if entry.id.trim().is_empty() || entry.id.chars().any(is_invisible_format) {
             return Err(SurfaceError::Platform("invalid extension id".to_owned()));
         }
         self.extensions.retain(|e| e.id != entry.id);
@@ -500,5 +498,48 @@ impl ExtensionWorkbenchModel {
         }
         self.extensions.retain(|e| e.id != id);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_output_strips_ansi_invisible_and_redacts_secrets() {
+        let raw = "\x1b[31mhi\u{200B}\u{202E}\x1b[0m Authorization: Bearer my-secret-jwt sk-test-secret-123";
+        let clean = sanitize_runtime_output(raw, 4_096);
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\u{200B}'));
+        assert!(!clean.contains('\u{202E}'));
+        assert!(!clean.contains("my-secret-jwt"));
+        assert!(!clean.contains("sk-test-secret-123"));
+        assert!(clean.contains("[REDACTED:SRX]"));
+    }
+
+    #[test]
+    fn dap_and_repl_redact_secrets_and_reject_invisible_chars() {
+        let mut dap = DapWorkbenchModel::default();
+        assert!(
+            dap.add_breakpoint("src/\u{200B}main.rs", 1, DapBreakpointKind::Line, false)
+                .is_err()
+        );
+        dap.push_console_line("token=sk-test-secret-456");
+        assert!(
+            dap.console
+                .back()
+                .is_some_and(|l| !l.contains("sk-test-secret-456") && l.contains("[REDACTED:SRX]"))
+        );
+
+        let mut repl = ReplWorkbenchModel::default();
+        assert!(repl.grant_trust("alice\u{202E}", false).is_err());
+        assert!(repl.grant_trust("alice", false).is_ok());
+        assert!(repl.queue_cell("1+1", "Bearer my-repl-token", false).is_ok());
+        assert!(
+            repl.cells
+                .last()
+                .is_some_and(|c| !c.output.contains("my-repl-token")
+                    && c.output.contains("[REDACTED:SRX]"))
+        );
     }
 }

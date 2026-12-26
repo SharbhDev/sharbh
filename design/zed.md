@@ -245,7 +245,7 @@ Allocate five disjoint opcodes in `0x00D0..=0x00D4`:
 
 * **Pros:** Allows direct reuse of `srx_collab::live::FollowModeState` without a worker binary.
 * **Cons:** `srx-collab` unconditionally links `rusqlite` (`FORBIDDEN_SURFACE_CRATES`, violates `K-INV-15`). Non-optional `loro`/`str0m` inflates `srxd` RSS and breaks linkage walls.
-* **Trade-off decision:** Isolate `loro`/`str0m` behind `collab-live` on `srx-collab-worker`, and fix `set_peer_follow` locally in `crates/srx-ui/src/zed_collab.rs`.
+* **Trade-off decision:** Exclude `loro` (`MPL-2.0+` and `BSL-1.0` transitive crates) and `str0m` (`aws-lc-rs`). Build clean-room `Apache-2.0` CRDT (`LocalCrdtStore`) and AV signaling (`AudioCallRoom`) in `srx-collab-worker` behind `collab-live = ["blob-iroh"]`. Keep `set_peer_follow` local in `crates/srx-ui/src/zed_collab.rs`.
 
 ### Alternative D: Rewrite `delta_state.json` Into SQLite
 
