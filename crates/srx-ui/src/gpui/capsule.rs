@@ -29,7 +29,20 @@ pub fn render_approval_capsule(
     let kiosk = view.shell.is_kiosk_tv();
     let scrim_alpha = (f32::from(cap.scrim_min_alpha()) / 255.0).max(0.55);
 
-    let mut items = div().flex().flex_col().gap_2();
+    let (viewport_w, viewport_h) = view.viewport_size_px();
+    let card_w = 560.0_f32.min((viewport_w - 32.0).max(280.0));
+    let max_card_h = (viewport_h - 32.0).max(200.0);
+
+    let mut items = div()
+        .id("safety-capsule-items-scroll")
+        .debug_selector(|| "safety-capsule-items-scroll".to_owned())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&view.approval_capsule_scroll)
+        .gap_2();
     if live.approvals.is_empty() && live.gates.is_empty() {
         items = items.child(
             div()
@@ -50,16 +63,17 @@ pub fn render_approval_capsule(
         } else {
             false
         };
+        let card_id = ap.id.clone();
         items = items.child(
             div()
+                .debug_selector(move || format!("cap-ap-card-{card_id}"))
                 .flex()
                 .flex_col()
                 .gap_2()
                 .p_3()
                 .rounded_md()
                 .bg(rgba8(cap.bg()))
-                .when(hc || is_selected, |el| el.border_2())
-                .when(!hc && !is_selected, |el| el.border_1())
+                .border_2()
                 .border_color(if is_selected {
                     rgba8(cap.fg())
                 } else {
@@ -156,16 +170,17 @@ pub fn render_approval_capsule(
         } else {
             false
         };
+        let gate_card_id = gate.id.clone();
         items = items.child(
             div()
+                .debug_selector(move || format!("cap-gate-card-{gate_card_id}"))
                 .flex()
                 .flex_col()
                 .gap_2()
                 .p_3()
                 .rounded_md()
                 .bg(rgba8(cap.bg()))
-                .when(hc || is_selected, |el| el.border_2())
-                .when(!hc && !is_selected, |el| el.border_1())
+                .border_2()
                 .border_color(if is_selected {
                     rgba8(cap.fg())
                 } else {
@@ -206,6 +221,7 @@ pub fn render_approval_capsule(
         .debug_selector(|| "safety-capsule-scrim".to_owned())
         .absolute()
         .inset_0()
+        .p_4()
         .flex()
         .items_center()
         .justify_center()
@@ -223,7 +239,9 @@ pub fn render_approval_capsule(
                 .debug_selector(|| "safety-capsule-card".to_owned())
                 .flex()
                 .flex_col()
-                .w(px(560.0))
+                .w(px(card_w))
+                .max_h(px(max_card_h))
+                .overflow_hidden()
                 .gap(px(dm.capsule_gap_px as f32))
                 .p(px(dm.capsule_pad_px as f32))
                 .rounded_lg()
@@ -237,6 +255,7 @@ pub fn render_approval_capsule(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_shrink_0()
                         .items_center()
                         .justify_between()
                         .gap_2()
@@ -256,6 +275,7 @@ pub fn render_approval_capsule(
                             div()
                                 .id("capsule-btn-minimize")
                                 .debug_selector(|| "capsule-btn-minimize".to_owned())
+                                .flex_shrink_0()
                                 .px_2()
                                 .py_1()
                                 .rounded_sm()
@@ -278,6 +298,7 @@ pub fn render_approval_capsule(
                         div()
                             .id("capsule-esc-hint")
                             .debug_selector(|| "capsule-esc-hint".to_owned())
+                            .flex_shrink_0()
                             .px_3()
                             .py_2()
                             .rounded_sm()
@@ -314,11 +335,16 @@ pub fn render_thread_join_capsule(
         .map(|p| (p.thread_id.as_str(), p.relay_url.as_str()))
         .unwrap_or(("", ""));
 
+    let (viewport_w, viewport_h) = view.viewport_size_px();
+    let card_w = 520.0_f32.min((viewport_w - 32.0).max(280.0));
+    let max_card_h = (viewport_h - 32.0).max(200.0);
+
     div()
         .id("safety-thread-join-scrim")
         .debug_selector(|| "safety-thread-join-scrim".to_owned())
         .absolute()
         .inset_0()
+        .p_4()
         .flex()
         .items_center()
         .justify_center()
@@ -336,7 +362,9 @@ pub fn render_thread_join_capsule(
                 .debug_selector(|| "safety-thread-join-card".to_owned())
                 .flex()
                 .flex_col()
-                .w(px(520.0))
+                .w(px(card_w))
+                .max_h(px(max_card_h))
+                .overflow_hidden()
                 .gap(px(dm.capsule_gap_px as f32))
                 .p(px(dm.capsule_pad_px as f32))
                 .rounded_lg()
@@ -350,6 +378,7 @@ pub fn render_thread_join_capsule(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_shrink_0()
                         .items_center()
                         .gap_2()
                         .text_sm()
@@ -360,26 +389,38 @@ pub fn render_thread_join_capsule(
                 )
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(rgba8(cap.fg()))
-                        .child(format!("Thread: {thread_id}")),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgba8(cap.fg()))
-                        .child(format!("Relay: {relay_url}")),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgba8(cap.fg()))
-                        .child("Wait 500 ms before you confirm this external thread link."),
+                        .id("safety-thread-join-scroll")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_y_scroll()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgba8(cap.fg()))
+                                .child(format!("Thread: {thread_id}")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgba8(cap.fg()))
+                                .child(format!("Relay: {relay_url}")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgba8(cap.fg()))
+                                .child("Wait 500 ms before you confirm this external thread link."),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_shrink_0()
                         .gap_2()
                         .when(!kiosk, |el| {
                             el.child(

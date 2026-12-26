@@ -29,6 +29,7 @@ pub fn render_vertical_sash(
     let line = rgba8(line_color);
     div()
         .id(id)
+        .debug_selector(move || id.to_owned())
         .flex()
         .flex_row()
         .items_stretch()
@@ -69,6 +70,7 @@ pub fn render_horizontal_sash(
     let line = rgba8(line_color);
     div()
         .id(id)
+        .debug_selector(move || id.to_owned())
         .flex()
         .flex_col()
         .items_stretch()

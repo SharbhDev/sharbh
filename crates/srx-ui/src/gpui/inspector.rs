@@ -19,7 +19,7 @@ use srx_kit::{
 use srx_proto::GateStatus;
 use std::ops::Range;
 
-/// Renders the collapsible 328 px right contextual inspector panel.
+/// Renders the collapsible 380 px right contextual inspector panel.
 pub fn render_inspector(
     view: &SharbhDesktopView,
     cx: &mut Context<'_, SharbhDesktopView>,
@@ -134,12 +134,17 @@ pub fn render_inspector(
             .into_any_element(),
     };
 
+    let insp_w = view.effective_inspector_width_px();
     div()
+        .id("workbench-inspector")
+        .debug_selector(|| "workbench-inspector".to_owned())
         .flex()
         .flex_col()
-        .w(px(view.inspector_width_px))
+        .w(px(insp_w))
         .flex_shrink_0()
+        .min_w_0()
         .min_h_0()
+        .overflow_hidden()
         .bg(morph_chrome_bg_palette(spec, intent))
         .child(seg)
         .child(

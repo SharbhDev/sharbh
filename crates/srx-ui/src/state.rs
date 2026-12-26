@@ -491,24 +491,112 @@ pub const WORKBENCH_LAYOUT_FILENAME: &str = "workbench-layout.v1.json";
 pub const WORKBENCH_LAYOUT_SCHEMA_VER: u32 = 1;
 /// Hard byte cap for serialized workbench layout state (`16 KiB`).
 pub const MAX_WORKBENCH_LAYOUT_BYTES: usize = 16 * 1024;
-/// Minimum left rail width in pixels.
-pub const MIN_RAIL_WIDTH_PX: f32 = 180.0;
-/// Maximum left rail width in pixels.
-pub const MAX_RAIL_WIDTH_PX: f32 = 420.0;
-/// Default left rail width in pixels.
-pub const DEFAULT_RAIL_WIDTH_PX: f32 = 248.0;
-/// Minimum right inspector width in pixels.
-pub const MIN_INSPECTOR_WIDTH_PX: f32 = 240.0;
-/// Maximum right inspector width in pixels.
-pub const MAX_INSPECTOR_WIDTH_PX: f32 = 520.0;
-/// Default right inspector width in pixels.
-pub const DEFAULT_INSPECTOR_WIDTH_PX: f32 = 328.0;
+/// Minimum left rail width in pixels (aligned with `srx_kit::MIN_RAIL_WIDTH_PX`).
+pub const MIN_RAIL_WIDTH_PX: f32 = srx_kit::MIN_RAIL_WIDTH_PX as f32;
+/// Maximum left rail width in pixels (aligned with `srx_kit::MAX_RAIL_WIDTH_PX`).
+pub const MAX_RAIL_WIDTH_PX: f32 = srx_kit::MAX_RAIL_WIDTH_PX as f32;
+/// Default left rail width in pixels (aligned with `srx_kit::DEFAULT_RAIL_WIDTH_PX`).
+pub const DEFAULT_RAIL_WIDTH_PX: f32 = srx_kit::DEFAULT_RAIL_WIDTH_PX as f32;
+/// Minimum right inspector width in pixels (aligned with `srx_kit::MIN_DRAWER_WIDTH_PX`).
+pub const MIN_INSPECTOR_WIDTH_PX: f32 = srx_kit::MIN_DRAWER_WIDTH_PX as f32;
+/// Maximum right inspector width in pixels (aligned with `srx_kit::MAX_DRAWER_WIDTH_PX`).
+pub const MAX_INSPECTOR_WIDTH_PX: f32 = srx_kit::MAX_DRAWER_WIDTH_PX as f32;
+/// Default right inspector width in pixels (aligned with `srx_kit::DEFAULT_DRAWER_WIDTH_PX`).
+pub const DEFAULT_INSPECTOR_WIDTH_PX: f32 = srx_kit::DEFAULT_DRAWER_WIDTH_PX as f32;
+/// Minimum center-stage width in pixels when viewport width exceeds the stage and sash sum.
+pub const MIN_CENTER_STAGE_WIDTH_PX: f32 = 320.0;
+/// Width of one vertical resize sash in pixels.
+pub const SASH_WIDTH_PX: f32 = 4.0;
 /// Minimum center split ratio assigned to the code pane.
 pub const MIN_SPLIT_RATIO: f32 = 0.25;
 /// Maximum center split ratio assigned to the code pane.
 pub const MAX_SPLIT_RATIO: f32 = 0.75;
 /// Default center split ratio assigned to the code pane.
 pub const DEFAULT_SPLIT_RATIO: f32 = 0.50;
+
+/// Computes effective `(rail_px, inspector_px)` widths that fit inside `viewport_width_px`.
+///
+/// Preserves at least [`MIN_CENTER_STAGE_WIDTH_PX`] for the center stage when `viewport_width_px`
+/// exceeds [`MIN_CENTER_STAGE_WIDTH_PX`] plus open sash widths (`Issue #1282`).
+#[must_use]
+pub fn coordinate_side_widths(
+    viewport_width_px: f32,
+    rail_open: bool,
+    requested_rail_px: f32,
+    inspector_open: bool,
+    requested_inspector_px: f32,
+) -> (f32, f32) {
+    let clamped_rail = clamp_finite(
+        requested_rail_px,
+        MIN_RAIL_WIDTH_PX,
+        MAX_RAIL_WIDTH_PX,
+        DEFAULT_RAIL_WIDTH_PX,
+    );
+    let clamped_insp = clamp_finite(
+        requested_inspector_px,
+        MIN_INSPECTOR_WIDTH_PX,
+        MAX_INSPECTOR_WIDTH_PX,
+        DEFAULT_INSPECTOR_WIDTH_PX,
+    );
+    if !viewport_width_px.is_finite() || viewport_width_px <= 0.0 {
+        return (clamped_rail, clamped_insp);
+    }
+
+    let sashes = (if rail_open { SASH_WIDTH_PX } else { 0.0 })
+        + (if inspector_open { SASH_WIDTH_PX } else { 0.0 });
+    let side_budget = (viewport_width_px - MIN_CENTER_STAGE_WIDTH_PX - sashes).max(0.0);
+
+    match (rail_open, inspector_open) {
+        (false, false) => (clamped_rail, clamped_insp),
+        (true, false) => {
+            let max_rail = side_budget.min(MAX_RAIL_WIDTH_PX);
+            let eff_rail = if max_rail >= MIN_RAIL_WIDTH_PX {
+                clamped_rail.clamp(MIN_RAIL_WIDTH_PX, max_rail)
+            } else {
+                clamped_rail.clamp(0.0, max_rail)
+            };
+            (eff_rail.floor(), clamped_insp)
+        }
+        (false, true) => {
+            let max_insp = side_budget.min(MAX_INSPECTOR_WIDTH_PX);
+            let eff_insp = if max_insp >= MIN_INSPECTOR_WIDTH_PX {
+                clamped_insp.clamp(MIN_INSPECTOR_WIDTH_PX, max_insp)
+            } else {
+                clamped_insp.clamp(0.0, max_insp)
+            };
+            (clamped_rail, eff_insp.floor())
+        }
+        (true, true) => {
+            let total = clamped_rail + clamped_insp;
+            if total <= side_budget {
+                return (clamped_rail, clamped_insp);
+            }
+            let min_sum = MIN_RAIL_WIDTH_PX + MIN_INSPECTOR_WIDTH_PX;
+            if side_budget >= min_sum {
+                let surplus_budget = side_budget - min_sum;
+                let rail_surplus = (clamped_rail - MIN_RAIL_WIDTH_PX).max(0.0);
+                let insp_surplus = (clamped_insp - MIN_INSPECTOR_WIDTH_PX).max(0.0);
+                let total_surplus = rail_surplus + insp_surplus;
+                if total_surplus > 0.0 {
+                    let scale = (surplus_budget / total_surplus).clamp(0.0, 1.0);
+                    let eff_rail = (MIN_RAIL_WIDTH_PX + rail_surplus * scale).floor();
+                    let eff_insp = (MIN_INSPECTOR_WIDTH_PX + insp_surplus * scale).floor();
+                    (eff_rail, eff_insp)
+                } else {
+                    (MIN_RAIL_WIDTH_PX, MIN_INSPECTOR_WIDTH_PX)
+                }
+            } else if total > 0.0 {
+                let scale = (side_budget / total).clamp(0.0, 1.0);
+                (
+                    (clamped_rail * scale).floor(),
+                    (clamped_insp * scale).floor(),
+                )
+            } else {
+                (0.0, 0.0)
+            }
+        }
+    }
+}
 
 fn default_bottom_drawer_tab() -> String {
     "terminal".to_owned()
@@ -807,12 +895,12 @@ pub const WORKBENCH_LAYOUT_V2_FILENAME: &str = "workbench-layout.v2.json";
 pub const WORKBENCH_LAYOUT_V2_SCHEMA_VER: u32 = 2;
 /// Hard byte cap for serialized `workbench-layout.v2.json` (`16 KiB`).
 pub const MAX_WORKBENCH_LAYOUT_V2_BYTES: usize = 16 * 1024;
-/// Minimum bottom terminal dock height in pixels.
-pub const MIN_TERMINAL_HEIGHT_PX: f32 = 120.0;
-/// Maximum bottom terminal dock height in pixels.
-pub const MAX_TERMINAL_HEIGHT_PX: f32 = 640.0;
-/// Default bottom terminal dock height in pixels.
-pub const DEFAULT_TERMINAL_HEIGHT_PX: f32 = 240.0;
+/// Minimum bottom terminal dock height in pixels (aligned with `srx_kit::MIN_TERMINAL_HEIGHT_PX`).
+pub const MIN_TERMINAL_HEIGHT_PX: f32 = srx_kit::MIN_TERMINAL_HEIGHT_PX as f32;
+/// Maximum bottom terminal dock height in pixels (aligned with `srx_kit::MAX_TERMINAL_HEIGHT_PX`).
+pub const MAX_TERMINAL_HEIGHT_PX: f32 = srx_kit::MAX_TERMINAL_HEIGHT_PX as f32;
+/// Default bottom terminal dock height in pixels (aligned with `srx_kit::DEFAULT_TERMINAL_HEIGHT_PX`).
+pub const DEFAULT_TERMINAL_HEIGHT_PX: f32 = srx_kit::DEFAULT_TERMINAL_HEIGHT_PX as f32;
 
 /// Additive repo-keyed Wave 3 workbench layout (`workbench-layout.v2.json`).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1402,6 +1490,76 @@ mod state_hardening_tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn layout_bounds_align_with_srx_kit_and_coordinate_side_widths_preserves_center_stage() {
+        use super::{
+            DEFAULT_INSPECTOR_WIDTH_PX, DEFAULT_RAIL_WIDTH_PX, DEFAULT_TERMINAL_HEIGHT_PX,
+            MAX_INSPECTOR_WIDTH_PX, MAX_RAIL_WIDTH_PX, MAX_TERMINAL_HEIGHT_PX,
+            MIN_CENTER_STAGE_WIDTH_PX, MIN_INSPECTOR_WIDTH_PX, MIN_RAIL_WIDTH_PX,
+            MIN_TERMINAL_HEIGHT_PX, SASH_WIDTH_PX, coordinate_side_widths,
+        };
+
+        assert_eq!(MIN_RAIL_WIDTH_PX, f32::from(srx_kit::MIN_RAIL_WIDTH_PX));
+        assert_eq!(MAX_RAIL_WIDTH_PX, f32::from(srx_kit::MAX_RAIL_WIDTH_PX));
+        assert_eq!(
+            DEFAULT_RAIL_WIDTH_PX,
+            f32::from(srx_kit::DEFAULT_RAIL_WIDTH_PX)
+        );
+        assert_eq!(
+            MIN_INSPECTOR_WIDTH_PX,
+            f32::from(srx_kit::MIN_DRAWER_WIDTH_PX)
+        );
+        assert_eq!(
+            MAX_INSPECTOR_WIDTH_PX,
+            f32::from(srx_kit::MAX_DRAWER_WIDTH_PX)
+        );
+        assert_eq!(
+            DEFAULT_INSPECTOR_WIDTH_PX,
+            f32::from(srx_kit::DEFAULT_DRAWER_WIDTH_PX)
+        );
+        assert_eq!(
+            MIN_TERMINAL_HEIGHT_PX,
+            f32::from(srx_kit::MIN_TERMINAL_HEIGHT_PX)
+        );
+        assert_eq!(
+            MAX_TERMINAL_HEIGHT_PX,
+            f32::from(srx_kit::MAX_TERMINAL_HEIGHT_PX)
+        );
+        assert_eq!(
+            DEFAULT_TERMINAL_HEIGHT_PX,
+            f32::from(srx_kit::DEFAULT_TERMINAL_HEIGHT_PX)
+        );
+
+        // At 880 px with both sides at max persisted widths, center stage stays >= 320 px
+        // and both panels remain at or above their minimum usable widths.
+        let (r880, i880) =
+            coordinate_side_widths(880.0, true, MAX_RAIL_WIDTH_PX, true, MAX_INSPECTOR_WIDTH_PX);
+        assert!(r880 >= MIN_RAIL_WIDTH_PX);
+        assert!(i880 >= MIN_INSPECTOR_WIDTH_PX);
+        assert!(880.0 - r880 - i880 - 2.0 * SASH_WIDTH_PX >= MIN_CENTER_STAGE_WIDTH_PX);
+
+        // At 1024 px with both sides at max persisted widths, center stage stays >= 320 px.
+        let (r1024, i1024) = coordinate_side_widths(
+            1024.0,
+            true,
+            MAX_RAIL_WIDTH_PX,
+            true,
+            MAX_INSPECTOR_WIDTH_PX,
+        );
+        assert!(r1024 >= MIN_RAIL_WIDTH_PX);
+        assert!(i1024 >= MIN_INSPECTOR_WIDTH_PX);
+        assert!(1024.0 - r1024 - i1024 - 2.0 * SASH_WIDTH_PX >= MIN_CENTER_STAGE_WIDTH_PX);
+
+        // Wide viewport honors requested widths without shrinking.
+        let (r1600, i1600) = coordinate_side_widths(1600.0, true, 300.0, true, 420.0);
+        assert_eq!((r1600, i1600), (300.0, 420.0));
+
+        // Non-finite inputs sanitize safely.
+        let (r_nan, i_nan) = coordinate_side_widths(880.0, true, f32::NAN, true, f32::INFINITY);
+        assert!(r_nan.is_finite() && i_nan.is_finite());
+        assert!(880.0 - r_nan - i_nan - 2.0 * SASH_WIDTH_PX >= MIN_CENTER_STAGE_WIDTH_PX);
     }
 }
 

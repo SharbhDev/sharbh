@@ -17,11 +17,11 @@ use crate::security::PreviewRenderOutput;
 use crate::shell::DesktopShell;
 use crate::state::{
     DEFAULT_INSPECTOR_WIDTH_PX, DEFAULT_RAIL_WIDTH_PX, DEFAULT_SPLIT_RATIO, MAX_INSPECTOR_WIDTH_PX,
-    MAX_RAIL_WIDTH_PX, MAX_SPLIT_RATIO, MIN_INSPECTOR_WIDTH_PX, MIN_RAIL_WIDTH_PX, MIN_SPLIT_RATIO,
-    QUOTA_PANEL_FILENAME, QuotaPanelStateV1, SrxCapWriteReport, WORKBENCH_LAYOUT_FILENAME,
-    WORKBENCH_LAYOUT_V2_FILENAME, WorkbenchLayoutV1, WorkbenchLayoutV2,
-    load_or_default_quota_panel_file, load_or_migrate_workbench_layout_v2, save_quota_panel_file,
-    save_workbench_layout_v2,
+    MAX_RAIL_WIDTH_PX, MAX_SPLIT_RATIO, MIN_CENTER_STAGE_WIDTH_PX, MIN_INSPECTOR_WIDTH_PX,
+    MIN_RAIL_WIDTH_PX, MIN_SPLIT_RATIO, QUOTA_PANEL_FILENAME, QuotaPanelStateV1, SASH_WIDTH_PX,
+    SrxCapWriteReport, WORKBENCH_LAYOUT_FILENAME, WORKBENCH_LAYOUT_V2_FILENAME, WorkbenchLayoutV1,
+    WorkbenchLayoutV2, coordinate_side_widths, load_or_default_quota_panel_file,
+    load_or_migrate_workbench_layout_v2, save_quota_panel_file, save_workbench_layout_v2,
 };
 use crate::terminal::{
     DEFAULT_TERM_COLS, DEFAULT_TERM_ROWS, MAX_TERM_COLS, MAX_TERM_ROWS, MIN_TERM_COLS,
@@ -85,6 +85,8 @@ pub const MAX_WORKTREE_DIFF_BYTES: usize = 256 * 1024;
 pub const MAX_PARSED_HUNKS: usize = 512;
 /// Maximum UTF-8 bytes accepted in a single interactive input buffer (`4 KiB`).
 pub const MAX_INPUT_BUF_BYTES: usize = 4_096;
+/// Viewport width threshold below which desktop chrome uses compact layout (`Issue #1282`).
+pub const NARROW_DESKTOP_THRESHOLD_PX: f32 = 1080.0;
 
 /// Active keyboard input target inside [`SharbhDesktopView`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -816,6 +818,7 @@ pub struct SharbhDesktopView {
     resize_origin_px: f32,
     resize_start_val: f32,
     center_stage_size_px: (f32, f32),
+    last_viewport_size_px: Option<(f32, f32)>,
     pub inspector_open: bool,
     pub inspector_tab: InspectorTab,
     pub bottom_drawer_tab: BottomDrawerTab,
@@ -882,6 +885,9 @@ pub struct SharbhDesktopView {
     pub diff_truncated: bool,
     pub inspector_scroll: ScrollHandle,
     pub thread_scroll: ScrollHandle,
+    pub palette_scroll: UniformListScrollHandle,
+    pub approval_capsule_scroll: ScrollHandle,
+    pub settings_nav_scroll: ScrollHandle,
     pub collapsed_dirs: BTreeSet<String>,
     pub last_part_flush: PartFlushReport,
     pub window_dormant: bool,
@@ -1211,6 +1217,7 @@ impl SharbhDesktopView {
             resize_origin_px: 0.0,
             resize_start_val: 0.0,
             center_stage_size_px: (900.0, 600.0),
+            last_viewport_size_px: None,
             inspector_open: layout_v2.drawer_open,
             inspector_tab,
             quota_panel,
@@ -1286,6 +1293,9 @@ impl SharbhDesktopView {
             diff_truncated: false,
             inspector_scroll: ScrollHandle::new(),
             thread_scroll: ScrollHandle::new(),
+            palette_scroll: UniformListScrollHandle::new(),
+            approval_capsule_scroll: ScrollHandle::new(),
+            settings_nav_scroll: ScrollHandle::new(),
             collapsed_dirs: BTreeSet::new(),
             last_part_flush: PartFlushReport::default(),
             window_dormant: false,
@@ -3639,23 +3649,154 @@ impl SharbhDesktopView {
         pos: gpui::Point<Pixels>,
     ) {
         use crate::gpui::splits::ResizeHandle;
+        let origin_x = f32::from(pos.x);
+        let origin_y = f32::from(pos.y);
+        if !origin_x.is_finite() || !origin_y.is_finite() {
+            return;
+        }
         self.active_resize = Some(handle);
         match handle {
             ResizeHandle::Rail => {
-                self.resize_origin_px = f32::from(pos.x);
-                self.resize_start_val = self.rail_width_px;
+                let (eff_r, eff_i) = self.effective_side_widths(self.viewport_size_px().0);
+                if self.inspector_open
+                    && self.rail_width_px + self.inspector_width_px > eff_r + eff_i
+                {
+                    self.rail_width_px = eff_r;
+                    self.inspector_width_px = eff_i;
+                }
+                self.resize_origin_px = origin_x;
+                self.resize_start_val = eff_r;
             }
             ResizeHandle::Inspector => {
-                self.resize_origin_px = f32::from(pos.x);
-                self.resize_start_val = self.inspector_width_px;
+                let (eff_r, eff_i) = self.effective_side_widths(self.viewport_size_px().0);
+                if !self.sidebar_collapsed
+                    && self.rail_width_px + self.inspector_width_px > eff_r + eff_i
+                {
+                    self.rail_width_px = eff_r;
+                    self.inspector_width_px = eff_i;
+                }
+                self.resize_origin_px = origin_x;
+                self.resize_start_val = eff_i;
             }
             ResizeHandle::CenterSplit => {
                 if self.terminal_split_axis == srx_kit::PaneSplitAxis::Vertical {
-                    self.resize_origin_px = f32::from(pos.y);
+                    self.resize_origin_px = origin_y;
                 } else {
-                    self.resize_origin_px = f32::from(pos.x);
+                    self.resize_origin_px = origin_x;
                 }
                 self.resize_start_val = self.split_ratio;
+            }
+        }
+    }
+
+    /// Returns the last observed viewport `(width, height)` in pixels, or `(1360.0, 860.0)`
+    /// before the first render.
+    #[must_use]
+    pub fn viewport_size_px(&self) -> (f32, f32) {
+        self.last_viewport_size_px.unwrap_or((1360.0, 860.0))
+    }
+
+    /// Computes effective `(rail_px, inspector_px)` widths for `viewport_width_px`.
+    #[must_use]
+    pub fn effective_side_widths(&self, viewport_width_px: f32) -> (f32, f32) {
+        coordinate_side_widths(
+            viewport_width_px,
+            !self.sidebar_collapsed,
+            self.rail_width_px,
+            self.inspector_open,
+            self.inspector_width_px,
+        )
+    }
+
+    /// Returns the effective left rail width for the active viewport.
+    #[must_use]
+    pub fn effective_rail_width_px(&self) -> f32 {
+        self.effective_side_widths(self.viewport_size_px().0).0
+    }
+
+    /// Returns the effective right inspector width for the active viewport.
+    #[must_use]
+    pub fn effective_inspector_width_px(&self) -> f32 {
+        self.effective_side_widths(self.viewport_size_px().0).1
+    }
+
+    fn apply_rail_width_for_viewport(&mut self, candidate: f32) {
+        if !candidate.is_finite() {
+            return;
+        }
+        let Some((vw, _)) = self
+            .last_viewport_size_px
+            .filter(|(w, _)| w.is_finite() && *w > 0.0)
+        else {
+            self.rail_width_px = candidate.clamp(MIN_RAIL_WIDTH_PX, MAX_RAIL_WIDTH_PX);
+            return;
+        };
+        let sashes = SASH_WIDTH_PX
+            + if self.inspector_open {
+                SASH_WIDTH_PX
+            } else {
+                0.0
+            };
+        let side_budget = (vw - MIN_CENTER_STAGE_WIDTH_PX - sashes).max(0.0);
+        let max_rail = if self.inspector_open {
+            (side_budget - MIN_INSPECTOR_WIDTH_PX).max(0.0)
+        } else {
+            side_budget
+        }
+        .min(MAX_RAIL_WIDTH_PX);
+        let new_rail = if max_rail >= MIN_RAIL_WIDTH_PX {
+            candidate.clamp(MIN_RAIL_WIDTH_PX, max_rail)
+        } else {
+            MIN_RAIL_WIDTH_PX
+        };
+        self.rail_width_px = new_rail;
+        if self.inspector_open {
+            let max_insp = (side_budget - new_rail)
+                .max(MIN_INSPECTOR_WIDTH_PX)
+                .min(MAX_INSPECTOR_WIDTH_PX);
+            if self.inspector_width_px > max_insp {
+                self.inspector_width_px = max_insp;
+            }
+        }
+    }
+
+    fn apply_inspector_width_for_viewport(&mut self, candidate: f32) {
+        if !candidate.is_finite() {
+            return;
+        }
+        let Some((vw, _)) = self
+            .last_viewport_size_px
+            .filter(|(w, _)| w.is_finite() && *w > 0.0)
+        else {
+            self.inspector_width_px =
+                candidate.clamp(MIN_INSPECTOR_WIDTH_PX, MAX_INSPECTOR_WIDTH_PX);
+            return;
+        };
+        let sashes = SASH_WIDTH_PX
+            + if !self.sidebar_collapsed {
+                SASH_WIDTH_PX
+            } else {
+                0.0
+            };
+        let side_budget = (vw - MIN_CENTER_STAGE_WIDTH_PX - sashes).max(0.0);
+        let max_insp = if !self.sidebar_collapsed {
+            (side_budget - MIN_RAIL_WIDTH_PX).max(0.0)
+        } else {
+            side_budget
+        }
+        .min(MAX_INSPECTOR_WIDTH_PX);
+        let new_insp = if max_insp >= MIN_INSPECTOR_WIDTH_PX {
+            candidate.clamp(MIN_INSPECTOR_WIDTH_PX, max_insp)
+        } else {
+            MIN_INSPECTOR_WIDTH_PX
+        };
+        self.inspector_width_px = new_insp;
+        if !self.sidebar_collapsed {
+            let max_rail = (side_budget - new_insp)
+                .max(MIN_RAIL_WIDTH_PX)
+                .min(MAX_RAIL_WIDTH_PX);
+            if self.rail_width_px > max_rail {
+                self.rail_width_px = max_rail;
             }
         }
     }
@@ -3665,32 +3806,37 @@ impl SharbhDesktopView {
         let Some(handle) = self.active_resize else {
             return false;
         };
+        let px_x = f32::from(pos.x);
+        let px_y = f32::from(pos.y);
+        if !px_x.is_finite() || !px_y.is_finite() {
+            return false;
+        }
         match handle {
             ResizeHandle::Rail => {
-                let dx = f32::from(pos.x) - self.resize_origin_px;
-                self.rail_width_px =
-                    (self.resize_start_val + dx).clamp(MIN_RAIL_WIDTH_PX, MAX_RAIL_WIDTH_PX);
+                let dx = px_x - self.resize_origin_px;
+                self.apply_rail_width_for_viewport(self.resize_start_val + dx);
             }
             ResizeHandle::Inspector => {
-                let dx = self.resize_origin_px - f32::from(pos.x);
-                self.inspector_width_px = (self.resize_start_val + dx)
-                    .clamp(MIN_INSPECTOR_WIDTH_PX, MAX_INSPECTOR_WIDTH_PX);
+                let dx = self.resize_origin_px - px_x;
+                self.apply_inspector_width_for_viewport(self.resize_start_val + dx);
             }
             ResizeHandle::CenterSplit => {
                 let (delta, span) = if self.terminal_split_axis == srx_kit::PaneSplitAxis::Vertical
                 {
                     (
-                        f32::from(pos.y) - self.resize_origin_px,
+                        px_y - self.resize_origin_px,
                         self.center_stage_size_px.1.max(200.0),
                     )
                 } else {
                     (
-                        f32::from(pos.x) - self.resize_origin_px,
+                        px_x - self.resize_origin_px,
                         self.center_stage_size_px.0.max(200.0),
                     )
                 };
-                self.split_ratio =
-                    (self.resize_start_val + delta / span).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+                let next = self.resize_start_val + delta / span;
+                if next.is_finite() {
+                    self.split_ratio = next.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+                }
             }
         }
         true
@@ -3716,21 +3862,36 @@ impl SharbhDesktopView {
     }
 
     /// Steps a pane split by `delta` (pixels for Rail/Inspector, ratio delta for CenterSplit)
-    /// to provide a WCAG 2.2 SC 2.5.7 drag-free resizing alternative.
+    /// to provide a WCAG 2.2 SC 2.5.7 drag-free resize alternative.
     pub fn step_resize(&mut self, handle: crate::gpui::splits::ResizeHandle, delta: f32) {
         use crate::gpui::splits::ResizeHandle;
+        if !delta.is_finite() {
+            return;
+        }
         match handle {
             ResizeHandle::Rail => {
-                self.rail_width_px =
-                    (self.rail_width_px + delta).clamp(MIN_RAIL_WIDTH_PX, MAX_RAIL_WIDTH_PX);
+                let (eff_r, eff_i) = self.effective_side_widths(self.viewport_size_px().0);
+                if self.inspector_open
+                    && self.rail_width_px + self.inspector_width_px > eff_r + eff_i
+                {
+                    self.inspector_width_px = eff_i;
+                }
+                self.apply_rail_width_for_viewport(eff_r + delta);
             }
             ResizeHandle::Inspector => {
-                self.inspector_width_px = (self.inspector_width_px + delta)
-                    .clamp(MIN_INSPECTOR_WIDTH_PX, MAX_INSPECTOR_WIDTH_PX);
+                let (eff_r, eff_i) = self.effective_side_widths(self.viewport_size_px().0);
+                if !self.sidebar_collapsed
+                    && self.rail_width_px + self.inspector_width_px > eff_r + eff_i
+                {
+                    self.rail_width_px = eff_r;
+                }
+                self.apply_inspector_width_for_viewport(eff_i + delta);
             }
             ResizeHandle::CenterSplit => {
-                self.split_ratio =
-                    (self.split_ratio + delta).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+                let next = self.split_ratio + delta;
+                if next.is_finite() {
+                    self.split_ratio = next.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+                }
             }
         }
         self.persist_workbench_layout();
@@ -4184,6 +4345,7 @@ impl SharbhDesktopView {
         self.palette_open = true;
         self.palette_query.clear();
         self.palette_selected = 0;
+        self.palette_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.ime_state.clear();
         self.active_input = InputTarget::None;
     }
@@ -4658,8 +4820,37 @@ impl SharbhDesktopView {
         self.approval_esc_hint_visible = false;
         self.approval_selected = 0;
         self.approval_dwell_started_at = Some(std::time::Instant::now());
+        self.scroll_approval_capsule_to_selected();
         self.ime_state.clear();
         self.active_input = InputTarget::None;
+    }
+
+    fn approval_selected_child_index(&self) -> Option<usize> {
+        let live = self.shell.live_state();
+        let mut pending_idx = 0usize;
+        for (dom_idx, a) in live.approvals.iter().enumerate() {
+            if a.status == "pending" {
+                if pending_idx == self.approval_selected {
+                    return Some(dom_idx);
+                }
+                pending_idx += 1;
+            }
+        }
+        let base = live.approvals.len();
+        for (offset, g) in live.gates.iter().enumerate() {
+            if g.status == srx_proto::GateStatus::Open {
+                if pending_idx == self.approval_selected {
+                    return Some(base + offset);
+                }
+                pending_idx += 1;
+            }
+        }
+        None
+    }
+
+    fn scroll_approval_capsule_to_selected(&self) {
+        let child_ix = self.approval_selected_child_index().unwrap_or(0);
+        self.approval_capsule_scroll.scroll_to_item(child_ix);
     }
 
     /// Minimizes the approval capsule back to the titlebar beacon without approving or denying.
@@ -10487,12 +10678,14 @@ impl SharbhDesktopView {
                     self.approval_selected = self.approval_selected.saturating_sub(1);
                     if self.approval_selected != prev {
                         self.approval_dwell_started_at = Some(std::time::Instant::now());
+                        self.scroll_approval_capsule_to_selected();
                     }
                 }
                 "down" | "tab" => {
                     if self.approval_selected + 1 < count {
                         self.approval_selected += 1;
                         self.approval_dwell_started_at = Some(std::time::Instant::now());
+                        self.scroll_approval_capsule_to_selected();
                     }
                 }
                 "enter" | "a" if !ctrl && !platform && !alt && !self.shell.is_kiosk_tv() => {
@@ -10507,6 +10700,7 @@ impl SharbhDesktopView {
                         if self.approval_selected >= remaining {
                             self.approval_selected = remaining.saturating_sub(1);
                         }
+                        self.scroll_approval_capsule_to_selected();
                     }
                 }
                 "d" if !ctrl && !platform && !alt && !self.shell.is_kiosk_tv() => {
@@ -10517,6 +10711,7 @@ impl SharbhDesktopView {
                         if self.approval_selected >= remaining {
                             self.approval_selected = remaining.saturating_sub(1);
                         }
+                        self.scroll_approval_capsule_to_selected();
                     }
                 }
                 _ => {}
@@ -10528,17 +10723,50 @@ impl SharbhDesktopView {
         if self.palette_open {
             match lower_key.as_str() {
                 "escape" => self.close_overlays(),
-                "up" => self.palette_selected = self.palette_selected.saturating_sub(1),
+                "up" => {
+                    self.palette_selected = self.palette_selected.saturating_sub(1);
+                    self.palette_scroll
+                        .scroll_to_item(self.palette_selected, ScrollStrategy::Nearest);
+                }
                 "down" => {
                     let count = self.filtered_palette_entries().len();
                     if self.palette_selected + 1 < count {
                         self.palette_selected += 1;
+                        self.palette_scroll
+                            .scroll_to_item(self.palette_selected, ScrollStrategy::Nearest);
+                    }
+                }
+                "pageup" => {
+                    self.palette_selected = self.palette_selected.saturating_sub(8);
+                    self.palette_scroll
+                        .scroll_to_item(self.palette_selected, ScrollStrategy::Nearest);
+                }
+                "pagedown" => {
+                    let count = self.filtered_palette_entries().len();
+                    if count > 0 {
+                        self.palette_selected =
+                            (self.palette_selected + 8).min(count.saturating_sub(1));
+                        self.palette_scroll
+                            .scroll_to_item(self.palette_selected, ScrollStrategy::Nearest);
+                    }
+                }
+                "home" => {
+                    self.palette_selected = 0;
+                    self.palette_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                }
+                "end" => {
+                    let count = self.filtered_palette_entries().len();
+                    if count > 0 {
+                        self.palette_selected = count - 1;
+                        self.palette_scroll
+                            .scroll_to_item(self.palette_selected, ScrollStrategy::Bottom);
                     }
                 }
                 "enter" => self.execute_palette_index(self.palette_selected),
                 "backspace" => {
                     self.palette_query.pop();
                     self.palette_selected = 0;
+                    self.palette_scroll.scroll_to_item(0, ScrollStrategy::Top);
                 }
                 _ if !ctrl && !platform => {
                     let ch = match key_char {
@@ -10555,6 +10783,7 @@ impl SharbhDesktopView {
                     {
                         self.palette_query.push_str(chunk);
                         self.palette_selected = 0;
+                        self.palette_scroll.scroll_to_item(0, ScrollStrategy::Top);
                     }
                 }
                 _ => return false,
@@ -10613,7 +10842,7 @@ impl SharbhDesktopView {
             }
             return true;
         }
-        if self.quota_panel.popover_open {
+        if self.quota_panel.popover_open || self.identity_popover_open {
             if lower_key == "escape" {
                 self.close_overlays();
                 return true;
@@ -13583,6 +13812,10 @@ impl Render for SharbhDesktopView {
             }
             return root.into_any_element();
         }
+        let win_size = window.bounds().size;
+        let viewport_w = f32::from(win_size.width);
+        let viewport_h = f32::from(win_size.height);
+        self.last_viewport_size_px = Some((viewport_w, viewport_h));
         let frame_start = std::time::Instant::now();
         let prev_profile = self.shell.morph_engine.active_profile();
         let theme_id = self.shell.theme_ref();
@@ -13903,7 +14136,17 @@ impl Render for SharbhDesktopView {
                     cx,
                 ));
         }
-        middle = middle.child(center);
+        middle = middle.child(
+            div()
+                .id("workbench-center")
+                .debug_selector(|| "workbench-center".to_owned())
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(center),
+        );
         if self.inspector_open {
             middle = middle
                 .child(crate::gpui::splits::render_vertical_sash(
@@ -13917,7 +14160,7 @@ impl Render for SharbhDesktopView {
                 .child(crate::gpui::inspector::render_inspector(self, cx));
         }
 
-        let narrow_desktop = f32::from(window.bounds().size.width) < 768.0;
+        let narrow_desktop = viewport_w < NARROW_DESKTOP_THRESHOLD_PX;
         if !self.distraction_free {
             root = root.child(crate::gpui::chrome::render_titlebar(
                 self,
