@@ -6,7 +6,7 @@
 * **Standard:** ASD-STE100 Issue 9
 * **Date:** `2026-12-26`
 * **Amends:** [ADR-0025](./0025-identity.md), [ADR-0027](./0027-vaults.md)
-* **Scope:** `X-Wing` `envelope_ver = 2` (`identity-pqc`), stateless `OIDC/JWKS` (`EdDSA`) and `did:web` federation (`RFC 8628`), `Cedar` `inv-16g`, `srx-identity.db` `v3`, multi-profile isolation, `0x0D7C..=0x0D7F` RPCs, and `FF-226`–`FF-228`.
+* **Scope:** `X-Wing` `envelope_ver = 2` (`identity-pqc`), stateless `OIDC/JWKS` (`EdDSA` and `ES256`) and `did:web` federation (`RFC 8628`), `Cedar` `inv-16g`, `srx-identity.db` `v3`, multi-profile isolation, `0x0D7C..=0x0D7F` RPCs, and `FF-226`–`FF-228`.
 
 ## Context
 
@@ -21,7 +21,7 @@ Three capabilities complete the `v0.4.0` sovereign identity roadmap without addi
 ## Decision
 
 1. **`X-Wing` Hybrid Envelopes (`FF-226`, `envelope_ver = 2`):** Add opt-in `srx-collab` feature `identity-pqc` (`identity-sync` plus `srx-sandbox-sys/pqc-compsig`). Expand the existing `32 B` `SRX-RK1-` seed via `derive_recovery_xwing_seed` into `ML-KEM-768` (`64 B` keygen seed) and `X25519` (`32 B` secret key). Wrap each recipient DEK with `mlkem768_encapsulate`, ephemeral `X25519`, and `xwing_combine` (`encap_pk` = `1120 B`, public key = `1216 B`). Enforce `enforce_min_envelope_ver` unconditionally on open and reject downgrades with `EnvelopeDowngradeRejected` (`10`).
-2. **Stateless Federation (`FF-227`, `Interop` Only):** Add pure-Rust `did:web` validation, `RFC 8628` device-flow validation, and stateless `OIDC/JWKS` (`EdDSA` / `OKP` `Ed25519`) JWT verification inside `srx-collab` with zero new crates. Reject `alg: none`, non-`EdDSA` algorithms, IP/loopback/traversal `did:web` hosts, expired tokens, and claim mismatches with `FederationTokenInvalid` (`11`). Enforce `Cedar` invariant `inv-16g-identity-federation-guard` on `BindFederation` to block `sourceTrustRank < 4`, `AirgapLocal`, and `TvKiosk`. Persist non-deletable `federated_bindings` in `srx-identity.db` `user_version = 3` (`BEFORE DELETE` `ABORT` trigger, revoke-only).
+2. **Stateless Federation (`FF-227`, `Interop` Only):** Add pure-Rust `did:web` validation, `RFC 8628` device-flow validation, and stateless `OIDC/JWKS` (`EdDSA` / `OKP` `Ed25519` and `ES256` / `EC` `P-256`) JWT verification inside `srx-collab` with zero new crates. Gate `ES256` verification behind `srx-collab/identity-sync` (`ring`) and enable it in `srxd` while `srx-collab` keeps `default = []`. Reject `alg: none`, unsupported algorithms, cross-algorithm JWK mismatches, IP/loopback/traversal `did:web` hosts, expired tokens, and claim mismatches with `FederationTokenInvalid` (`11`). Enforce `Cedar` invariant `inv-16g-identity-federation-guard` on `BindFederation` to block `sourceTrustRank < 4`, `AirgapLocal`, and `TvKiosk`. Persist non-deletable `federated_bindings` in `srx-identity.db` `user_version = 3` (`BEFORE DELETE` `ABORT` trigger, revoke-only).
 3. **Multi-Profile Isolation (`FF-228`):** Isolate optional named profiles under `<state_dir>/profiles/<slug>` with strict lowercase ASCII slugs (`[a-z0-9][a-z0-9_-]{0,31}`). Reject traversal, separators, symlinks, uppercase letters, and hidden characters with `ProfileIsolationViolation` (`12`). Keep separate `srx-identity.db` and `.identity-admin.seed` files per profile. Allocate Client-plane-only RPCs `CMD_ID_FEDERATION_BIND` (`0x0D7C`), `CMD_ID_FEDERATION_LIST` (`0x0D7D`), `CMD_ID_FEDERATION_REVOKE` (`0x0D7E`), and `CMD_ID_PROFILE_LIST` (`0x0D7F`). Keep `srx-audit.db` frozen at `user_version = 1`, `SRX_MOBILE_ABI_VERSION = 1`, `srx-collab` at `default = []`, and zero new crates in `Cargo.lock`.
 
 ## Consequences
@@ -35,7 +35,7 @@ Three capabilities complete the `v0.4.0` sovereign identity roadmap without addi
 ### Negative
 
 * `X-Wing` encapsulation requires the excluded `srx-pqc-sys` static archive at build time (`SRX_PQC_SYS_LIB_DIR`); builds without it fail closed.
-* `OIDC/JWKS` verification supports `EdDSA` (`Ed25519`) keys only in `v0.4.0`; legacy RSA or SAML issuers require an external `EdDSA` bridge.
+* `OIDC/JWKS` verification supports `EdDSA` (`Ed25519`) and `ES256` (`P-256` via `srx-collab/identity-sync`); legacy `RS256` or SAML issuers require an external bridge.
 * Each profile manages its own device enrollment and vault epochs independently.
 
 ## Alternatives Considered
@@ -48,7 +48,7 @@ Three capabilities complete the `v0.4.0` sovereign identity roadmap without addi
 
 Revisit this ADR when:
 
-* `OIDC/JWKS` federation requires `ES256` (`P-256`) or hardware-backed `Sigstore` Fulcio online transparency verification.
+* `OIDC/JWKS` federation requires `RS256` or hardware-backed `Sigstore` Fulcio online transparency verification.
 * Mobile shells require `SRX_MOBILE_ABI_VERSION = 2` for native `X-Wing` key wrap or multi-profile switching.
 * Automated online JWKS refresh is added behind an explicit `srx-proxy` outbound allowlist.
 

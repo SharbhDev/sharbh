@@ -1937,23 +1937,28 @@ struct JwtHeaderView {
 
 #[derive(Deserialize)]
 struct JwksDoc {
-    keys: Vec<JwkOkpEntry>,
+    keys: Vec<JwkEntry>,
 }
 
 #[derive(Deserialize)]
-struct JwkOkpEntry {
+struct JwkEntry {
     kty: String,
     #[serde(default)]
     crv: Option<String>,
+    #[serde(default)]
+    alg: Option<String>,
     #[serde(default)]
     kid: Option<String>,
     #[serde(default, rename = "use")]
     key_use: Option<String>,
     #[serde(default)]
     x: Option<String>,
+    #[cfg_attr(not(feature = "identity-sync"), allow(dead_code))]
+    #[serde(default)]
+    y: Option<String>,
 }
 
-/// Verifies a stateless `EdDSA` (`Ed25519`) OIDC JWT against a supplied JWKS JSON document.
+/// Verifies a stateless `EdDSA` (`Ed25519`) or `ES256` (`P-256`, `identity-sync`) OIDC JWT against JWKS.
 pub fn verify_oidc_jwt_with_jwks(
     jwt: &str,
     jwks_json: &str,
@@ -1997,52 +2002,115 @@ pub fn verify_oidc_jwt_with_jwks(
     let header_bytes = decode_base64url_nopad(parts[0])?;
     let payload_bytes = decode_base64url_nopad(parts[1])?;
     let sig_bytes = decode_base64url_nopad(parts[2])?;
-    let sig_arr: [u8; 64] = sig_bytes
-        .as_slice()
-        .try_into()
-        .map_err(|_| invalid("EdDSA signature must be 64 bytes"))?;
 
     let header: JwtHeaderView =
         serde_json::from_slice(&header_bytes).map_err(|_| invalid("malformed JWT header JSON"))?;
-    if header.alg != "EdDSA" {
-        return Err(invalid(
-            "JWT alg must be EdDSA; alg:none and others rejected",
-        ));
-    }
     let Some(kid) = header.kid.filter(|k| !k.trim().is_empty()) else {
         return Err(invalid("JWT header must specify a non-empty kid"));
     };
-
     let jwks: JwksDoc =
         serde_json::from_str(jwks_json).map_err(|_| invalid("malformed JWKS JSON"))?;
-    let jwk = jwks
-        .keys
-        .iter()
-        .find(|k| {
-            k.kid.as_deref() == Some(kid.as_str())
-                && k.kty == "OKP"
-                && k.crv.as_deref() == Some("Ed25519")
-                && k.key_use.as_deref().is_none_or(|u| u == "sig")
-        })
-        .ok_or_else(|| invalid("no matching OKP/Ed25519 signing key found in JWKS"))?;
-    let x_b64 = jwk
-        .x
-        .as_deref()
-        .ok_or_else(|| invalid("matching JWK missing x public key coordinate"))?;
-    let pk_bytes = decode_base64url_nopad(x_b64)?;
-    let pk_arr: [u8; 32] = pk_bytes
-        .as_slice()
-        .try_into()
-        .map_err(|_| invalid("Ed25519 JWK x must decode to 32 bytes"))?;
-    let vk = VerifyingKey::from_bytes(&pk_arr)
-        .map_err(|_| invalid("invalid Ed25519 verifying key in JWKS"))?;
-    if vk.is_weak() {
-        return Err(invalid("weak Ed25519 verifying key rejected"));
-    }
-
     let signing_input = format!("{}.{}", parts[0], parts[1]);
-    vk.verify_strict(signing_input.as_bytes(), &Signature::from_bytes(&sig_arr))
-        .map_err(|_| invalid("JWT EdDSA signature verification failed"))?;
+
+    match header.alg.as_str() {
+        "EdDSA" => {
+            let sig_arr: [u8; 64] = sig_bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| invalid("EdDSA signature must be 64 bytes"))?;
+            let jwk = jwks
+                .keys
+                .iter()
+                .find(|k| {
+                    k.kid.as_deref() == Some(kid.as_str())
+                        && k.kty == "OKP"
+                        && k.crv.as_deref() == Some("Ed25519")
+                        && k.key_use.as_deref().is_none_or(|u| u == "sig")
+                        && k.alg.as_deref().is_none_or(|a| a == "EdDSA")
+                })
+                .ok_or_else(|| invalid("no matching OKP/Ed25519 signing key found in JWKS"))?;
+            let x_b64 = jwk
+                .x
+                .as_deref()
+                .ok_or_else(|| invalid("matching JWK missing x public key coordinate"))?;
+            let pk_bytes = decode_base64url_nopad(x_b64)?;
+            let pk_arr: [u8; 32] = pk_bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| invalid("Ed25519 JWK x must decode to 32 bytes"))?;
+            let vk = VerifyingKey::from_bytes(&pk_arr)
+                .map_err(|_| invalid("invalid Ed25519 verifying key in JWKS"))?;
+            if vk.is_weak() {
+                return Err(invalid("weak Ed25519 verifying key rejected"));
+            }
+            vk.verify_strict(signing_input.as_bytes(), &Signature::from_bytes(&sig_arr))
+                .map_err(|_| invalid("JWT EdDSA signature verification failed"))?;
+        }
+        "ES256" => {
+            #[cfg(feature = "identity-sync")]
+            {
+                let sig_arr: [u8; 64] = sig_bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| invalid("ES256 signature must be 64 bytes"))?;
+                if sig_arr[..32].iter().all(|&b| b == 0) || sig_arr[32..].iter().all(|&b| b == 0) {
+                    return Err(invalid("ES256 signature contains zero r or s component"));
+                }
+                let jwk = jwks
+                    .keys
+                    .iter()
+                    .find(|k| {
+                        k.kid.as_deref() == Some(kid.as_str())
+                            && k.kty == "EC"
+                            && k.crv.as_deref() == Some("P-256")
+                            && k.key_use.as_deref().is_none_or(|u| u == "sig")
+                            && k.alg.as_deref().is_none_or(|a| a == "ES256")
+                    })
+                    .ok_or_else(|| invalid("no matching EC/P-256 signing key found in JWKS"))?;
+                let x_b64 = jwk
+                    .x
+                    .as_deref()
+                    .ok_or_else(|| invalid("matching JWK missing x public key coordinate"))?;
+                let y_b64 = jwk
+                    .y
+                    .as_deref()
+                    .ok_or_else(|| invalid("matching JWK missing y public key coordinate"))?;
+                let x_bytes = decode_base64url_nopad(x_b64)?;
+                let y_bytes = decode_base64url_nopad(y_b64)?;
+                let x_arr: [u8; 32] = x_bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| invalid("P-256 JWK x must decode to 32 bytes"))?;
+                let y_arr: [u8; 32] = y_bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| invalid("P-256 JWK y must decode to 32 bytes"))?;
+                if x_arr.iter().all(|&b| b == 0) || y_arr.iter().all(|&b| b == 0) {
+                    return Err(invalid("P-256 JWK contains zero x or y coordinate"));
+                }
+                let mut uncompressed = [0u8; 65];
+                uncompressed[0] = 0x04;
+                uncompressed[1..33].copy_from_slice(&x_arr);
+                uncompressed[33..65].copy_from_slice(&y_arr);
+                ring::signature::UnparsedPublicKey::new(
+                    &ring::signature::ECDSA_P256_SHA256_FIXED,
+                    &uncompressed,
+                )
+                .verify(signing_input.as_bytes(), &sig_arr)
+                .map_err(|_| invalid("JWT ES256 signature verification failed"))?;
+            }
+            #[cfg(not(feature = "identity-sync"))]
+            {
+                let _ = (sig_bytes, jwks, signing_input);
+                return Err(invalid("JWT alg ES256 requires identity-sync feature"));
+            }
+        }
+        _ => {
+            return Err(invalid(
+                "JWT alg must be EdDSA or ES256; alg:none and others rejected",
+            ));
+        }
+    }
 
     let claims: serde_json::Value = serde_json::from_slice(&payload_bytes)
         .map_err(|_| invalid("malformed JWT payload JSON"))?;

@@ -26,7 +26,7 @@ srx-kernel.workspace = true
 srx-mcp.workspace = true
 srx-store.workspace = true
 srx-pty-sys.workspace = true
-srx-collab = { workspace = true, default-features = false }
+srx-collab = { workspace = true, default-features = false, features = ["identity-sync"] }
 srx-remote.workspace = true
 srx-sandbox-sys.workspace = true
 srx-sandbox = { workspace = true, default-features = false }

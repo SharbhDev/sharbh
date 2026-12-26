@@ -1024,3 +1024,107 @@ fn identity_v040_federation_and_profile_rpcs() -> Result<(), Box<dyn std::error:
     let _ = fs::remove_dir_all(&workspace);
     Ok(())
 }
+
+#[test]
+fn identity_v040_es256_p256_federation_rpc_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
+    use ring::rand::SystemRandom;
+    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+
+    let state_dir = temp_dir("v040-es256");
+    let workspace = temp_dir("v040-es256-ws");
+    let mut rt = DaemonRuntime::open(DaemonConfig::zero_config(
+        state_dir.clone(),
+        workspace.clone(),
+    ))?;
+    let init_req = serde_json::to_vec(&IdInitReq {
+        device_label: "Primary".to_owned(),
+        export_recovery_kit: false,
+        source_trust_rank: 4,
+    })?;
+    let _ = rt.handle_rpc(SocketPlane::Client, &rpc_env(CMD_ID_INIT, init_req))?;
+    rt.axes.egress = EgressTier::LanVpnMesh;
+
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+        .map_err(|_| "generate p256 keypair")?;
+    let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+        .map_err(|_| "load p256 keypair")?;
+    let pub_bytes = kp.public_key().as_ref();
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs() as i64;
+    let header = b64url_nopad(
+        serde_json::json!({ "alg": "ES256", "typ": "JWT", "kid": "p256-k1" })
+            .to_string()
+            .as_bytes(),
+    );
+    let payload = b64url_nopad(
+        serde_json::json!({
+            "iss": "https://idp.example.com",
+            "sub": "bob-es256",
+            "aud": "sharbh-cli",
+            "iat": now_secs - 5,
+            "exp": now_secs + 600,
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    let sig_input = format!("{header}.{payload}");
+    let sig = kp
+        .sign(&rng, sig_input.as_bytes())
+        .map_err(|_| "sign es256")?;
+    let jwt = format!("{sig_input}.{}", b64url_nopad(sig.as_ref()));
+    let jwks_json = serde_json::json!({
+        "keys": [{
+            "kty": "EC",
+            "crv": "P-256",
+            "use": "sig",
+            "alg": "ES256",
+            "kid": "p256-k1",
+            "x": b64url_nopad(&pub_bytes[1..33]),
+            "y": b64url_nopad(&pub_bytes[33..65]),
+        }]
+    })
+    .to_string();
+
+    let bind_req = IdFederationBindReq {
+        jwt,
+        jwks_json,
+        expected_issuer: "https://idp.example.com".to_owned(),
+        expected_audience: "sharbh-cli".to_owned(),
+        expected_did_web: None,
+        actor_surface: Some(SurfaceKind::DesktopGui),
+        source_trust_rank: 4,
+    };
+    let (ok_bytes, _) = rt.handle_rpc(
+        SocketPlane::Client,
+        &rpc_env(CMD_ID_FEDERATION_BIND, serde_json::to_vec(&bind_req)?),
+    )?;
+    let ok_resp: IdFederationBindResp = serde_json::from_slice(&ok_bytes)?;
+    assert!(ok_resp.bound);
+    let rec = ok_resp.record.ok_or("missing ES256 federation record")?;
+    assert_eq!(rec.subject, "bob-es256");
+
+    let (list_bytes, _) = rt.handle_rpc(
+        SocketPlane::Client,
+        &rpc_env(CMD_ID_FEDERATION_LIST, vec![]),
+    )?;
+    let list_resp: IdFederationListResp = serde_json::from_slice(&list_bytes)?;
+    assert_eq!(list_resp.bindings.len(), 1);
+
+    let (rev_bytes, _) = rt.handle_rpc(
+        SocketPlane::Client,
+        &rpc_env(
+            CMD_ID_FEDERATION_REVOKE,
+            serde_json::to_vec(&IdFederationRevokeReq {
+                attestation_id_hex: rec.attestation_id_hex,
+            })?,
+        ),
+    )?;
+    let rev_resp: IdFederationRevokeResp = serde_json::from_slice(&rev_bytes)?;
+    assert!(rev_resp.revoked);
+
+    let _ = fs::remove_dir_all(&state_dir);
+    let _ = fs::remove_dir_all(&workspace);
+    Ok(())
+}

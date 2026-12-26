@@ -371,3 +371,209 @@ fn xwing_v2_envelope_roundtrip_or_fail_closed_without_archive() {
     assert!(open_vault_snapshot_v2_xwing(&env, &cert, recipient_id, &wrong_kp, 1, 2).is_err());
     assert!(open_vault_snapshot_v2_xwing(&env, &cert, recipient_id, &kp, 2, 2).is_err());
 }
+
+#[cfg(feature = "identity-sync")]
+#[test]
+fn oidc_jwks_es256_p256_verifies_and_rejects_alg_confusion_and_bad_keys() {
+    use ring::rand::SystemRandom;
+    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+        .unwrap_or_else(|e| panic!("generate p256 keypair: {e}"));
+    let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+        .unwrap_or_else(|e| panic!("load p256 keypair: {e}"));
+    let pub_bytes = kp.public_key().as_ref();
+    assert_eq!(pub_bytes.len(), 65);
+    assert_eq!(pub_bytes[0], 0x04);
+    let x_b64 = base64url_nopad(&pub_bytes[1..33]);
+    let y_b64 = base64url_nopad(&pub_bytes[33..65]);
+
+    let jwks = serde_json::json!({
+        "keys": [{
+            "kty": "EC",
+            "crv": "P-256",
+            "use": "sig",
+            "alg": "ES256",
+            "kid": "es-k1",
+            "x": x_b64,
+            "y": y_b64,
+        }]
+    })
+    .to_string();
+
+    let now = 1_700_000_000i64;
+    let claims = serde_json::json!({
+        "iss": "https://idp.example.com",
+        "sub": "bob",
+        "aud": "sharbh-cli",
+        "iat": now - 10,
+        "exp": now + 600,
+    });
+    let sign_es256 = |alg: &str, kid: &str, body: &serde_json::Value| -> String {
+        let header = serde_json::json!({ "alg": alg, "typ": "JWT", "kid": kid });
+        let h = base64url_nopad(header.to_string().as_bytes());
+        let p = base64url_nopad(body.to_string().as_bytes());
+        let input = format!("{h}.{p}");
+        let sig = kp
+            .sign(&rng, input.as_bytes())
+            .unwrap_or_else(|e| panic!("sign es256: {e}"));
+        format!("{input}.{}", base64url_nopad(sig.as_ref()))
+    };
+
+    let valid_jwt = sign_es256("ES256", "es-k1", &claims);
+    let rec = verify_oidc_jwt_with_jwks(
+        &valid_jwt,
+        &jwks,
+        "https://idp.example.com",
+        "sharbh-cli",
+        None,
+        now,
+    )
+    .unwrap_or_else(|e| panic!("expected valid ES256 jwt: {e}"));
+    assert_eq!(rec.kind, FederationKind::OidcJwks);
+    assert_eq!(rec.subject, "bob");
+    assert_eq!(rec.jwks_kid, "es-k1");
+
+    let did_rec = verify_oidc_jwt_with_jwks(
+        &valid_jwt,
+        &jwks,
+        "https://idp.example.com",
+        "sharbh-cli",
+        Some("did:web:idp.example.com"),
+        now,
+    )
+    .unwrap_or_else(|e| panic!("expected valid ES256 did:web jwt: {e}"));
+    assert_eq!(did_rec.kind, FederationKind::DidWeb);
+
+    // Tampered signature must fail.
+    let mut parts: Vec<&str> = valid_jwt.split('.').collect();
+    let mut bad_sig = parts[2].as_bytes().to_vec();
+    bad_sig[0] = if bad_sig[0] == b'A' { b'B' } else { b'A' };
+    let bad_sig_str = String::from_utf8(bad_sig).unwrap_or_default();
+    parts[2] = &bad_sig_str;
+    let tampered = parts.join(".");
+    assert!(matches!(
+        verify_oidc_jwt_with_jwks(
+            &tampered,
+            &jwks,
+            "https://idp.example.com",
+            "sharbh-cli",
+            None,
+            now
+        ),
+        Err(IdentityError::Failure(
+            IdentityFailureCode::FederationTokenInvalid,
+            _
+        ))
+    ));
+
+    // Reject alg confusion: EdDSA against EC key, ES256 against OKP key, mismatched JWK alg.
+    let eddsa_jwt = sign_es256("EdDSA", "es-k1", &claims);
+    assert!(
+        verify_oidc_jwt_with_jwks(
+            &eddsa_jwt,
+            &jwks,
+            "https://idp.example.com",
+            "sharbh-cli",
+            None,
+            now
+        )
+        .is_err()
+    );
+    let okp_sk = SigningKey::from_bytes(&[0x42u8; 32]);
+    let okp_jwks = jwks_for(&okp_sk, "es-k1");
+    assert!(
+        verify_oidc_jwt_with_jwks(
+            &valid_jwt,
+            &okp_jwks,
+            "https://idp.example.com",
+            "sharbh-cli",
+            None,
+            now
+        )
+        .is_err()
+    );
+    let wrong_jwk_alg = serde_json::json!({
+        "keys": [{
+            "kty": "EC",
+            "crv": "P-256",
+            "use": "sig",
+            "alg": "EdDSA",
+            "kid": "es-k1",
+            "x": x_b64,
+            "y": y_b64,
+        }]
+    })
+    .to_string();
+    assert!(
+        verify_oidc_jwt_with_jwks(
+            &valid_jwt,
+            &wrong_jwk_alg,
+            "https://idp.example.com",
+            "sharbh-cli",
+            None,
+            now
+        )
+        .is_err()
+    );
+    let p384_jwks = serde_json::json!({
+        "keys": [{
+            "kty": "EC",
+            "crv": "P-384",
+            "use": "sig",
+            "kid": "es-k1",
+            "x": x_b64,
+            "y": y_b64,
+        }]
+    })
+    .to_string();
+    assert!(
+        verify_oidc_jwt_with_jwks(
+            &valid_jwt,
+            &p384_jwks,
+            "https://idp.example.com",
+            "sharbh-cli",
+            None,
+            now
+        )
+        .is_err()
+    );
+    let short_y_jwks = serde_json::json!({
+        "keys": [{
+            "kty": "EC",
+            "crv": "P-256",
+            "use": "sig",
+            "kid": "es-k1",
+            "x": x_b64,
+            "y": base64url_nopad(&pub_bytes[33..64]),
+        }]
+    })
+    .to_string();
+    assert!(
+        verify_oidc_jwt_with_jwks(
+            &valid_jwt,
+            &short_y_jwks,
+            "https://idp.example.com",
+            "sharbh-cli",
+            None,
+            now
+        )
+        .is_err()
+    );
+    for bad_alg in ["none", "HS256"] {
+        let bad_jwt = sign_es256(bad_alg, "es-k1", &claims);
+        assert!(
+            verify_oidc_jwt_with_jwks(
+                &bad_jwt,
+                &jwks,
+                "https://idp.example.com",
+                "sharbh-cli",
+                None,
+                now
+            )
+            .is_err(),
+            "expected alg rejected: {bad_alg}"
+        );
+    }
+}
