@@ -6,7 +6,7 @@ use srx_sandbox::{LoopbackPreviewProxy, PreviewProxy, PreviewRoute};
 use srx_webview::{
     BrowserProfileId, FrameContext, FrameElementSpec, HumanGestureToken, IsolatedWebviewEngine,
     LinkPreviewRequest, TrustedChromeVault, VaultOrigin, WebviewAction, WebviewError,
-    WebviewPolicy, render_pdf_visual_preview, validate_link_preview_request,
+    WebviewPolicy, WebviewRole, render_pdf_visual_preview, validate_link_preview_request,
 };
 use std::env;
 use std::net::{IpAddr, Ipv4Addr};
@@ -189,6 +189,7 @@ struct ServeOptions {
     sock_path: String,
     requests: u64,
     egress_tier: EgressTier,
+    mode: WebviewRole,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -205,6 +206,7 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
     let mut sock: Option<&str> = None;
     let mut requests: Option<u64> = None;
     let mut egress_tier: Option<EgressTier> = None;
+    let mut mode: Option<WebviewRole> = None;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -254,6 +256,26 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                 egress_tier = Some(parsed);
                 i += 1;
             }
+            "--mode" => {
+                if mode.is_some() {
+                    return Err("duplicate --mode option".to_owned());
+                }
+                let raw = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --mode".to_owned())?;
+                let parsed = match raw.to_ascii_lowercase().as_str() {
+                    "browser" => WebviewRole::Browser,
+                    "media" => WebviewRole::Media,
+                    other => {
+                        return Err(format!(
+                            "invalid --mode value '{}' (expected browser or media)",
+                            sanitize_cli_arg(other)
+                        ));
+                    }
+                };
+                mode = Some(parsed);
+                i += 1;
+            }
             other => {
                 return Err(format!("unknown serve option: {}", sanitize_cli_arg(other)));
             }
@@ -261,7 +283,7 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         i += 1;
     }
     let sock_path = sock.ok_or_else(|| {
-        "usage: srx-webview serve --sock <path> [--requests <N>] [--egress <airgap|relay>]"
+        "usage: srx-webview serve --sock <path> [--mode <browser|media>] [--requests <N>] [--egress <airgap|relay>]"
             .to_owned()
     })?;
     if sock_path.is_empty()
@@ -276,10 +298,16 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
             "invalid --sock path: empty, traversal, control, or invisible character".to_owned(),
         );
     }
+    let resolved_mode = mode.unwrap_or(WebviewRole::Browser);
+    let resolved_egress = egress_tier.unwrap_or(EgressTier::AirgapLocal);
+    if resolved_mode == WebviewRole::Media && resolved_egress != EgressTier::AirgapLocal {
+        return Err("--mode media requires airgap (zero-network)".to_owned());
+    }
     Ok(ServeOptions {
         sock_path: sock_path.to_owned(),
         requests: requests.unwrap_or(1),
-        egress_tier: egress_tier.unwrap_or(EgressTier::AirgapLocal),
+        egress_tier: resolved_egress,
+        mode: resolved_mode,
     })
 }
 
@@ -318,16 +346,19 @@ fn run_serve(opts: ServeOptions) -> Result<(), String> {
     let engine = IsolatedWebviewEngine::new(None, opts.egress_tier, false);
     if opts.requests == 0 {
         loop {
-            if let Err(err) = server.serve_one(&engine) {
+            if let Err(err) = server.serve_one_for_role(&engine, opts.mode) {
                 eprintln!("srx-webview request error: {err}");
             }
         }
     }
     for _ in 0..opts.requests {
-        server.serve_one(&engine).map_err(|e| e.to_string())?;
+        server
+            .serve_one_for_role(&engine, opts.mode)
+            .map_err(|e| e.to_string())?;
     }
     println!(
-        "srx-webview serve OK: handled={} sock={}",
+        "srx-webview serve OK: mode={} handled={} sock={}",
+        opts.mode.as_str(),
         opts.requests,
         sanitize_cli_arg(&opts.sock_path)
     );
@@ -350,7 +381,7 @@ fn run() -> Result<(), String> {
         WebviewCommand::Serve(opts) => run_serve(opts),
         WebviewCommand::Help => {
             println!(
-                "Usage: srx-webview [--version | --self-test | serve --sock <path> [--requests <N>]]"
+                "Usage: srx-webview [--version | --self-test | serve --sock <path> [--mode <browser|media>] [--requests <N>] [--egress <airgap|relay>]]"
             );
             Ok(())
         }
@@ -428,7 +459,79 @@ mod tests {
                 sock_path: "/tmp/wv.sock".to_owned(),
                 requests: 5,
                 egress_tier: EgressTier::InternetRelay,
+                mode: WebviewRole::Browser,
             }))
+        );
+    }
+
+    #[test]
+    fn serve_mode_flag_parses_roles_and_enforces_media_airgap() {
+        assert_eq!(
+            parse_cli_args(&args(&[
+                "serve",
+                "--sock",
+                "/tmp/wv.sock",
+                "--mode",
+                "media"
+            ])),
+            Ok(WebviewCommand::Serve(ServeOptions {
+                sock_path: "/tmp/wv.sock".to_owned(),
+                requests: 1,
+                egress_tier: EgressTier::AirgapLocal,
+                mode: WebviewRole::Media,
+            }))
+        );
+        assert_eq!(
+            parse_cli_args(&args(&[
+                "serve",
+                "--sock",
+                "/tmp/wv.sock",
+                "--mode",
+                "browser",
+                "--egress",
+                "relay",
+            ])),
+            Ok(WebviewCommand::Serve(ServeOptions {
+                sock_path: "/tmp/wv.sock".to_owned(),
+                requests: 1,
+                egress_tier: EgressTier::InternetRelay,
+                mode: WebviewRole::Browser,
+            }))
+        );
+        assert!(parse_cli_args(&args(&["serve", "--sock", "/tmp/wv.sock", "--mode"])).is_err());
+        assert!(
+            parse_cli_args(&args(&[
+                "serve",
+                "--sock",
+                "/tmp/wv.sock",
+                "--mode",
+                "invalid",
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(&args(&[
+                "serve",
+                "--sock",
+                "/tmp/wv.sock",
+                "--mode",
+                "media",
+                "--mode",
+                "browser",
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(&args(&[
+                "serve",
+                "--sock",
+                "/tmp/wv.sock",
+                "--mode",
+                "media",
+                "--egress",
+                "relay",
+            ]))
+            .is_err()
         );
     }
 }

@@ -197,6 +197,11 @@ pub enum WebviewError {
     PluginFrameDenied(String),
     #[error("webview IPC error: {0}")]
     Ipc(String),
+    #[error("operation '{op}' denied in srx-webview '{role}' role")]
+    RoleDenied {
+        role: &'static str,
+        op: &'static str,
+    },
     #[error("webview storage error: {0}")]
     Storage(String),
 }

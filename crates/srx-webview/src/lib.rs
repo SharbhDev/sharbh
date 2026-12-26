@@ -85,8 +85,11 @@ pub use image_preview::{
     decode_raster_preview,
 };
 pub use ipc::{
-    IpcElementSeed, MAX_IPC_FRAME_BYTES, MAX_IPC_IO_TIMEOUT_SECS, WebviewIpcRequest,
-    WebviewIpcResponse, dispatch_ipc_json, dispatch_ipc_request,
+    BROWSER_IDLE_REAP_SECS, IPC_TAG_BINARY_MEDIA, IPC_TAG_JSON, IpcElementSeed,
+    MAX_IPC_FRAME_BYTES, MAX_IPC_IO_TIMEOUT_SECS, MEDIA_IDLE_REAP_SECS, TaggedIpcFrame,
+    WebviewIpcRequest, WebviewIpcResponse, WebviewRole, decode_tagged_frame, dispatch_ipc_json,
+    dispatch_ipc_json_for_role, dispatch_ipc_request, dispatch_ipc_request_for_role,
+    encode_tagged_frame,
 };
 #[cfg(unix)]
 pub use ipc::{WebviewIpcClient, WebviewIpcServer};

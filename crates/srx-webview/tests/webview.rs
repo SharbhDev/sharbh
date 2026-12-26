@@ -602,3 +602,194 @@ fn ipc_validates_plugin_ui_frame_and_blocks_revoked_or_https() {
         );
     }
 }
+
+#[test]
+fn media_role_allows_only_ping_pdf_and_raster_and_reports_30s_reap() {
+    use srx_webview::WebviewIpcRequest;
+    let engine = IsolatedWebviewEngine::default();
+    let profile = BrowserProfileId::parse("media_test").unwrap_or_else(|e| panic!("profile: {e}"));
+
+    let ping = srx_webview::dispatch_ipc_request_for_role(
+        &engine,
+        srx_webview::WebviewRole::Media,
+        WebviewIpcRequest::Ping,
+    );
+    assert!(ping.ok);
+    let payload = ping.payload.unwrap_or_default();
+    assert_eq!(payload["role"], "media");
+    assert_eq!(payload["idle_reap_secs"], srx_webview::MEDIA_IDLE_REAP_SECS);
+    assert_eq!(srx_webview::MEDIA_IDLE_REAP_SECS, 30);
+
+    let pdf_ok = srx_webview::dispatch_ipc_request_for_role(
+        &engine,
+        srx_webview::WebviewRole::Media,
+        WebviewIpcRequest::RenderPdfPreview {
+            pdf_bytes: b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n".to_vec(),
+            page_index: 0,
+            width: 64,
+            height: 64,
+        },
+    );
+    assert!(pdf_ok.ok, "media PDF denied: {:?}", pdf_ok.error);
+
+    let raster_req = WebviewIpcRequest::DecodeRasterPreview {
+        image_bytes: vec![0x89, 0x50, 0x4E, 0x47],
+    };
+    let raster_resp = srx_webview::dispatch_ipc_request_for_role(
+        &engine,
+        srx_webview::WebviewRole::Media,
+        raster_req,
+    );
+    // Allowed by role gate even when truncated PNG fails decoding.
+    assert!(
+        !raster_resp
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("denied in srx-webview 'media' role")),
+        "media raster unexpectedly blocked by role gate: {:?}",
+        raster_resp.error
+    );
+
+    let denied_reqs = vec![
+        WebviewIpcRequest::OpenProfile {
+            policy: WebviewPolicy {
+                profile: profile.clone(),
+                user_agent_override: None,
+                allow_downloads: false,
+                preview_proxy_only: true,
+            },
+        },
+        WebviewIpcRequest::Navigate {
+            profile: profile.clone(),
+            url: "https://example.org".to_owned(),
+            resolved_ips: Vec::new(),
+            elements: Vec::new(),
+        },
+        WebviewIpcRequest::SnapshotRefs {
+            profile: profile.clone(),
+            max_tokens: 16,
+        },
+        WebviewIpcRequest::InvokeRef {
+            profile: profile.clone(),
+            target: srx_webview::ElementRef {
+                handle: "@e1".to_owned(),
+                role: "button".to_owned(),
+                accessible_name: "Go".to_owned(),
+                frame_epoch: 1,
+            },
+            action_json: "{}".to_owned(),
+        },
+        WebviewIpcRequest::ValidateLinkPreview {
+            request: LinkPreviewRequest {
+                url: "https://example.org".to_owned(),
+                resolved_ips: Vec::new(),
+                egress_tier: EgressTier::AirgapLocal,
+                allow_lan_rfc1918: false,
+                redirect_hops: Vec::new(),
+            },
+        },
+        WebviewIpcRequest::AddToChat {
+            profile: profile.clone(),
+            handle: "@e1".to_owned(),
+            frame_epoch: 1,
+        },
+        WebviewIpcRequest::InspectLogs { profile },
+        WebviewIpcRequest::ValidatePluginUiFrame {
+            spec: srx_webview::PluginUiFrameSpec {
+                plugin_id: "acme/widget".to_owned(),
+                widget_uri: "ui://acme/widget/panel".to_owned(),
+                title: "Widget".to_owned(),
+                max_payload_bytes: 1024,
+                plugin_active: true,
+                plugin_revoked: false,
+                trust_rank: srx_proto::TrustRank::VerifiedArtifact,
+            },
+        },
+    ];
+    for req in denied_reqs {
+        let resp = srx_webview::dispatch_ipc_request_for_role(
+            &engine,
+            srx_webview::WebviewRole::Media,
+            req,
+        );
+        assert!(!resp.ok);
+        assert!(
+            resp.error
+                .as_deref()
+                .is_some_and(|e| e.contains("denied in srx-webview 'media' role")),
+            "expected RoleDenied, got: {:?}",
+            resp.error
+        );
+    }
+
+    let browser_ping = srx_webview::dispatch_ipc_request(&engine, WebviewIpcRequest::Ping);
+    assert!(browser_ping.ok);
+    let bp = browser_ping.payload.unwrap_or_default();
+    assert_eq!(bp["role"], "browser");
+    assert_eq!(bp["idle_reap_secs"], srx_webview::BROWSER_IDLE_REAP_SECS);
+}
+
+#[test]
+fn tagged_ipc_frames_enforce_0x01_0x02_tags_be_lengths_and_bounds() {
+    let json_frame = srx_webview::TaggedIpcFrame::Json(br#"{"op":"Ping"}"#.to_vec());
+    let encoded_json = srx_webview::encode_tagged_frame(&json_frame)
+        .unwrap_or_else(|e| panic!("encode json: {e}"));
+    assert_eq!(encoded_json[0], srx_webview::IPC_TAG_JSON);
+    assert_eq!(
+        u32::from_be_bytes([
+            encoded_json[1],
+            encoded_json[2],
+            encoded_json[3],
+            encoded_json[4],
+        ]) as usize,
+        br#"{"op":"Ping"}"#.len()
+    );
+    assert_eq!(
+        srx_webview::decode_tagged_frame(&encoded_json),
+        Ok(json_frame)
+    );
+
+    let media_bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    let media_frame = srx_webview::TaggedIpcFrame::BinaryMedia(media_bytes.clone());
+    let encoded_media = srx_webview::encode_tagged_frame(&media_frame)
+        .unwrap_or_else(|e| panic!("encode media: {e}"));
+    assert_eq!(encoded_media[0], srx_webview::IPC_TAG_BINARY_MEDIA);
+    assert_eq!(
+        srx_webview::decode_tagged_frame(&encoded_media),
+        Ok(media_frame)
+    );
+
+    assert!(srx_webview::decode_tagged_frame(&[0x01, 0, 0]).is_err());
+    assert!(srx_webview::decode_tagged_frame(&[0x99, 0, 0, 0, 1, b'x']).is_err());
+    let mut trailing = encoded_media.clone();
+    trailing.push(0);
+    assert!(srx_webview::decode_tagged_frame(&trailing).is_err());
+    assert!(srx_webview::decode_tagged_frame(&encoded_media[..encoded_media.len() - 1]).is_err());
+    let oversized_len = (srx_webview::MAX_IPC_FRAME_BYTES as u32 + 1).to_be_bytes();
+    assert!(
+        srx_webview::decode_tagged_frame(&[
+            srx_webview::IPC_TAG_BINARY_MEDIA,
+            oversized_len[0],
+            oversized_len[1],
+            oversized_len[2],
+            oversized_len[3],
+        ])
+        .is_err()
+    );
+    assert!(
+        srx_webview::encode_tagged_frame(&srx_webview::TaggedIpcFrame::BinaryMedia(Vec::new()))
+            .is_err()
+    );
+    assert!(
+        srx_webview::decode_tagged_frame(&[srx_webview::IPC_TAG_BINARY_MEDIA, 0, 0, 0, 0]).is_err()
+    );
+    assert!(
+        srx_webview::encode_tagged_frame(&srx_webview::TaggedIpcFrame::Json(b"{\0}".to_vec()))
+            .is_err()
+    );
+    let deep = format!("{}{}", "[".repeat(70), "]".repeat(70));
+    assert!(
+        srx_webview::encode_tagged_frame(&srx_webview::TaggedIpcFrame::Json(deep.into_bytes()))
+            .is_err()
+    );
+}

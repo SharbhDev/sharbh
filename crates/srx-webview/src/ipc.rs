@@ -14,6 +14,146 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const MAX_IPC_FRAME_BYTES: usize = 1_048_576;
 /// Maximum read/write timeout in seconds for Unix domain socket IPC calls.
 pub const MAX_IPC_IO_TIMEOUT_SECS: u64 = 30;
+/// Idle reap timeout for stateless `--mode media` workers (`30 s`).
+pub const MEDIA_IDLE_REAP_SECS: u64 = 30;
+/// Idle reap timeout for stateful `--mode browser` workers (`60 s`).
+pub const BROWSER_IDLE_REAP_SECS: u64 = 60;
+/// Binary frame tag for UTF-8 JSON control/metadata payloads (`0x01`).
+pub const IPC_TAG_JSON: u8 = 0x01;
+/// Binary frame tag for raw PNG/WebP media payloads (`0x02`).
+pub const IPC_TAG_BINARY_MEDIA: u8 = 0x02;
+
+/// Isolated OS process role for `srx-webview` (`design/workbench.md` Wave 3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebviewRole {
+    /// Stateful browser profile host with network policy and independent lifecycle.
+    #[default]
+    Browser,
+    /// Stateless, zero-network, zero-vault rasterizer for PDF and local media.
+    Media,
+}
+
+impl WebviewRole {
+    /// Returns the canonical lowercase CLI/wire name for this role.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Browser => "browser",
+            Self::Media => "media",
+        }
+    }
+
+    /// Returns the idle-reap deadline in seconds for this role.
+    pub const fn idle_reap_secs(&self) -> u64 {
+        match self {
+            Self::Browser => BROWSER_IDLE_REAP_SECS,
+            Self::Media => MEDIA_IDLE_REAP_SECS,
+        }
+    }
+
+    /// Returns `true` when `req` is permitted inside this process role.
+    pub const fn allows_request(&self, req: &WebviewIpcRequest) -> bool {
+        match self {
+            Self::Browser => true,
+            Self::Media => matches!(
+                req,
+                WebviewIpcRequest::Ping
+                    | WebviewIpcRequest::RenderPdfPreview { .. }
+                    | WebviewIpcRequest::DecodeRasterPreview { .. }
+            ),
+        }
+    }
+}
+
+/// Tagged IPC frame separating JSON metadata (`0x01`) from binary media (`0x02`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaggedIpcFrame {
+    Json(Vec<u8>),
+    BinaryMedia(Vec<u8>),
+}
+
+/// Encodes one [`TaggedIpcFrame`] as `[tag: u8][len: u32 BE][payload]`.
+pub fn encode_tagged_frame(frame: &TaggedIpcFrame) -> Result<Vec<u8>, WebviewError> {
+    let (tag, payload) = match frame {
+        TaggedIpcFrame::Json(bytes) => {
+            if bytes.contains(&0) {
+                return Err(WebviewError::Ipc(
+                    "JSON tagged frame must not contain NUL bytes".to_owned(),
+                ));
+            }
+            crate::precheck_json_depth(bytes, crate::MAX_JSON_NESTING_DEPTH)?;
+            (IPC_TAG_JSON, bytes.as_slice())
+        }
+        TaggedIpcFrame::BinaryMedia(bytes) => {
+            if bytes.is_empty() {
+                return Err(WebviewError::Ipc(
+                    "binary media tagged frame must not be empty".to_owned(),
+                ));
+            }
+            (IPC_TAG_BINARY_MEDIA, bytes.as_slice())
+        }
+    };
+    if payload.len() > MAX_IPC_FRAME_BYTES {
+        return Err(WebviewError::Ipc(format!(
+            "tagged frame exceeds {MAX_IPC_FRAME_BYTES} bytes"
+        )));
+    }
+    let len = u32::try_from(payload.len())
+        .map_err(|_| WebviewError::Ipc("tagged frame length overflow".to_owned()))?;
+    let mut out = Vec::with_capacity(5 + payload.len());
+    out.push(tag);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+/// Decodes one `[tag: u8][len: u32 BE][payload]` frame with strict bounds checks.
+pub fn decode_tagged_frame(bytes: &[u8]) -> Result<TaggedIpcFrame, WebviewError> {
+    if bytes.len() < 5 {
+        return Err(WebviewError::Ipc(
+            "tagged frame shorter than 5-byte header".to_owned(),
+        ));
+    }
+    let tag = bytes[0];
+    let len = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as usize;
+    if len > MAX_IPC_FRAME_BYTES {
+        return Err(WebviewError::Ipc(format!(
+            "tagged frame length {len} exceeds {MAX_IPC_FRAME_BYTES} bytes"
+        )));
+    }
+    let expected = 5usize
+        .checked_add(len)
+        .ok_or_else(|| WebviewError::Ipc("tagged frame length overflow".to_owned()))?;
+    if bytes.len() != expected {
+        return Err(WebviewError::Ipc(format!(
+            "tagged frame size mismatch: expected {expected} bytes, got {}",
+            bytes.len()
+        )));
+    }
+    let payload = &bytes[5..];
+    match tag {
+        IPC_TAG_JSON => {
+            if payload.contains(&0) {
+                return Err(WebviewError::Ipc(
+                    "JSON tagged frame must not contain NUL bytes".to_owned(),
+                ));
+            }
+            crate::precheck_json_depth(payload, crate::MAX_JSON_NESTING_DEPTH)?;
+            Ok(TaggedIpcFrame::Json(payload.to_vec()))
+        }
+        IPC_TAG_BINARY_MEDIA => {
+            if payload.is_empty() {
+                return Err(WebviewError::Ipc(
+                    "binary media tagged frame must not be empty".to_owned(),
+                ));
+            }
+            Ok(TaggedIpcFrame::BinaryMedia(payload.to_vec()))
+        }
+        other => Err(WebviewError::Ipc(format!(
+            "unknown tagged frame tag: 0x{other:02x}"
+        ))),
+    }
+}
 
 /// Tagged IPC request envelope accepted by `srx-webview`.
 ///
@@ -111,8 +251,36 @@ fn now_ns() -> i64 {
     i64::try_from(dur.as_nanos()).unwrap_or(i64::MAX)
 }
 
-/// Dispatches one bounded JSON IPC request against `engine`.
+impl WebviewIpcRequest {
+    /// Returns a stable operation label for policy and error reporting.
+    pub const fn op_name(&self) -> &'static str {
+        match self {
+            Self::Ping => "ping",
+            Self::OpenProfile { .. } => "open_profile",
+            Self::Navigate { .. } => "navigate",
+            Self::SnapshotRefs { .. } => "snapshot_refs",
+            Self::InvokeRef { .. } => "invoke_ref",
+            Self::RenderPdfPreview { .. } => "render_pdf_preview",
+            Self::DecodeRasterPreview { .. } => "decode_raster_preview",
+            Self::ValidateLinkPreview { .. } => "validate_link_preview",
+            Self::AddToChat { .. } => "add_to_chat",
+            Self::InspectLogs { .. } => "inspect_logs",
+            Self::ValidatePluginUiFrame { .. } => "validate_plugin_ui_frame",
+        }
+    }
+}
+
+/// Dispatches one bounded JSON IPC request against `engine` under the default `Browser` role.
 pub fn dispatch_ipc_json(engine: &IsolatedWebviewEngine, raw_json: &[u8]) -> WebviewIpcResponse {
+    dispatch_ipc_json_for_role(engine, WebviewRole::Browser, raw_json)
+}
+
+/// Dispatches one bounded JSON IPC request against `engine` enforcing `role`.
+pub fn dispatch_ipc_json_for_role(
+    engine: &IsolatedWebviewEngine,
+    role: WebviewRole,
+    raw_json: &[u8],
+) -> WebviewIpcResponse {
     if raw_json.len() > MAX_IPC_FRAME_BYTES {
         return WebviewIpcResponse::failure(WebviewError::Ipc(format!(
             "request frame exceeds {MAX_IPC_FRAME_BYTES} bytes"
@@ -134,18 +302,35 @@ pub fn dispatch_ipc_json(engine: &IsolatedWebviewEngine, raw_json: &[u8]) -> Web
             )));
         }
     };
-    dispatch_ipc_request(engine, req)
+    dispatch_ipc_request_for_role(engine, role, req)
 }
 
-/// Dispatches one typed [`WebviewIpcRequest`] against `engine`.
+/// Dispatches one typed [`WebviewIpcRequest`] against `engine` under the default `Browser` role.
 pub fn dispatch_ipc_request(
     engine: &IsolatedWebviewEngine,
     req: WebviewIpcRequest,
 ) -> WebviewIpcResponse {
+    dispatch_ipc_request_for_role(engine, WebviewRole::Browser, req)
+}
+
+/// Dispatches one typed [`WebviewIpcRequest`] against `engine` enforcing `role`.
+pub fn dispatch_ipc_request_for_role(
+    engine: &IsolatedWebviewEngine,
+    role: WebviewRole,
+    req: WebviewIpcRequest,
+) -> WebviewIpcResponse {
+    if !role.allows_request(&req) {
+        return WebviewIpcResponse::failure(WebviewError::RoleDenied {
+            role: role.as_str(),
+            op: req.op_name(),
+        });
+    }
     match req {
         WebviewIpcRequest::Ping => WebviewIpcResponse::success(serde_json::json!({
             "service": "srx-webview",
             "version": env!("CARGO_PKG_VERSION"),
+            "role": role.as_str(),
+            "idle_reap_secs": role.idle_reap_secs(),
             "vault_ipc_exposed": false,
         })),
         WebviewIpcRequest::OpenProfile { policy } => match engine.open_profile_sync(policy) {
@@ -457,8 +642,17 @@ mod unix_uds {
             })
         }
 
-        /// Serves one NDJSON request-response cycle against `engine`.
+        /// Serves one NDJSON request-response cycle against `engine` under the default `Browser` role.
         pub fn serve_one(&self, engine: &IsolatedWebviewEngine) -> Result<(), WebviewError> {
+            self.serve_one_for_role(engine, WebviewRole::Browser)
+        }
+
+        /// Serves one NDJSON request-response cycle against `engine` enforcing `role`.
+        pub fn serve_one_for_role(
+            &self,
+            engine: &IsolatedWebviewEngine,
+            role: WebviewRole,
+        ) -> Result<(), WebviewError> {
             let (mut stream, _) = self
                 .listener
                 .accept()
@@ -476,7 +670,7 @@ mod unix_uds {
                     .map_err(|e| WebviewError::Ipc(format!("clone stream failed: {e}")))?,
             );
             let line = read_bounded_line(&mut reader, MAX_IPC_FRAME_BYTES)?;
-            let resp = dispatch_ipc_json(engine, line.as_bytes());
+            let resp = dispatch_ipc_json_for_role(engine, role, line.as_bytes());
             let mut encoded = serde_json::to_vec(&resp)
                 .map_err(|e| WebviewError::Ipc(format!("encode IPC response failed: {e}")))?;
             if encoded.len() > MAX_IPC_FRAME_BYTES {
