@@ -10,9 +10,83 @@ use crate::gpui::tokens::{
 use crate::gpui_app::{InputTarget, InspectorTab, SharbhDesktopView};
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, div, list, prelude::FluentBuilder, px,
 };
 use srx_kit::{ChatMode, ThreadCardKind, WorkspaceMode};
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+/// Returns the identity (`turn_id`) of a card and a key for its content and layout inputs.
+///
+/// The key changes when the card identity changes or when its rendered height can change.
+fn thread_card_key(card: &ThreadCard, pad_px: u16, gap_px: u16, kiosk: bool) -> (u64, u64) {
+    let mut hasher = DefaultHasher::new();
+    card.turn_id.hash(&mut hasher);
+    card_kind_meta(card.kind).0.hash(&mut hasher);
+    card.title.hash(&mut hasher);
+    card.body.hash(&mut hasher);
+    card.change_ids.len().hash(&mut hasher);
+    pad_px.hash(&mut hasher);
+    gap_px.hash(&mut hasher);
+    kiosk.hash(&mut hasher);
+    (card.turn_id, hasher.finish())
+}
+
+/// Updates the virtual card list so that its items match `thread_cards`.
+///
+/// The function measures again only the cards that changed. Unchanged cards keep their heights.
+/// It handles a trim at the front, content changes, and cards added or removed at the end.
+pub(crate) fn sync_thread_list(view: &mut SharbhDesktopView) {
+    let dm = view.effective_density_metrics();
+    let kiosk = view.shell.is_kiosk_tv();
+    let keys: Vec<(u64, u64)> = view
+        .oc
+        .thread_cards
+        .iter()
+        .map(|card| thread_card_key(card, dm.card_pad_px, dm.section_gap_px, kiosk))
+        .collect();
+    let mut old = view.thread_list_keys.as_slice();
+    if old == keys && view.thread_list.item_count() == keys.len() {
+        return;
+    }
+    if view.thread_list.item_count() != old.len() {
+        view.thread_list.reset(keys.len());
+    } else {
+        // The history cap drops the oldest cards. Remove them first to keep the scroll anchor.
+        // Match on `turn_id`, because the new first card can also have new content.
+        if let (Some(first_old), Some(first_new)) = (old.first(), keys.first())
+            && first_old.0 != first_new.0
+            && let Some(dropped) = old.iter().position(|k| k.0 == first_new.0)
+        {
+            view.thread_list.splice(0..dropped, 0);
+            old = &old[dropped..];
+        }
+        // Cards with the same `turn_id` at the same index are the same cards.
+        let common = old
+            .iter()
+            .zip(&keys)
+            .take_while(|(a, b)| a.0 == b.0)
+            .count();
+        // Same cards with new content: measure them again and keep the scroll offset.
+        let mut ix = 0;
+        while ix < common {
+            if old[ix] == keys[ix] {
+                ix += 1;
+                continue;
+            }
+            let start = ix;
+            while ix < common && old[ix] != keys[ix] {
+                ix += 1;
+            }
+            view.thread_list.remeasure_items(start..ix);
+        }
+        // Cards after the common part were added or removed.
+        if old.len() != common || keys.len() != common {
+            view.thread_list
+                .splice(common..old.len(), keys.len() - common);
+        }
+    }
+    view.thread_list_keys = keys;
+}
 
 fn card_kind_meta(kind: ThreadCardKind) -> (&'static str, &'static str) {
     match kind {
@@ -231,10 +305,22 @@ pub fn render_thread_stage(
                 }),
         );
 
-    let mut feed = div().flex().flex_col().gap(px(gap));
-    for card in &view.oc.thread_cards {
-        feed = feed.child(render_thread_card(view, card, pad, cx));
-    }
+    // The virtual list builds only the cards in view. `sync_thread_list` keeps its count in step.
+    let feed = list(
+        view.thread_list.clone(),
+        // Each item has the same bottom gap, so an append does not change the height of other items.
+        cx.processor(
+            move |this, ix: usize, _window, cx| match this.oc.thread_cards.get(ix) {
+                Some(card) => div()
+                    .pb(px(gap))
+                    .child(render_thread_card(this, card, pad, cx))
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
+        ),
+    )
+    .flex_1()
+    .min_h_0();
 
     let artifacts_strip = div()
         .flex()
@@ -706,13 +792,12 @@ pub fn render_thread_stage(
         )
         .child(
             div()
-                .id("thread-feed-scroll")
+                .id("thread-feed")
+                .debug_selector(|| "thread-feed".to_owned())
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&view.thread_scroll)
                 .child(feed),
         )
         .when(view.turn_zero_starter_chips_visible() && !kiosk, |el| {
@@ -872,6 +957,7 @@ fn render_thread_card(
 
     div()
         .id(SharedString::from(format!("thread-card-{turn_id}")))
+        .debug_selector(move || format!("thread-card-{turn_id}"))
         .flex()
         .flex_col()
         .gap_2()

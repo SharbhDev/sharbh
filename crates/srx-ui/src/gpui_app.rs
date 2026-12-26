@@ -885,7 +885,8 @@ pub struct SharbhDesktopView {
     pub diff_scroll: UniformListScrollHandle,
     pub diff_truncated: bool,
     pub inspector_scroll: ScrollHandle,
-    pub thread_scroll: ScrollHandle,
+    pub thread_list: gpui::ListState,
+    pub(crate) thread_list_keys: Vec<(u64, u64)>,
     pub collapsed_dirs: BTreeSet<String>,
     pub last_part_flush: PartFlushReport,
     pub window_dormant: bool,
@@ -1291,7 +1292,8 @@ impl SharbhDesktopView {
             diff_scroll: UniformListScrollHandle::new(),
             diff_truncated: false,
             inspector_scroll: ScrollHandle::new(),
-            thread_scroll: ScrollHandle::new(),
+            thread_list: gpui::ListState::new(0, gpui::ListAlignment::Top, gpui::px(400.0)),
+            thread_list_keys: Vec::new(),
             collapsed_dirs: BTreeSet::new(),
             last_part_flush: PartFlushReport::default(),
             window_dormant: false,
@@ -13927,6 +13929,9 @@ impl Render for SharbhDesktopView {
             return root.into_any_element();
         }
         let frame_start = std::time::Instant::now();
+        if self.shell.layout.mode == WorkspaceMode::ThreadFirst {
+            crate::gpui::thread::sync_thread_list(self);
+        }
         let prev_profile = self.shell.morph_engine.active_profile();
         let theme_id = self.shell.theme_ref();
         let chrome = self.shell.active_palette();
@@ -14163,7 +14168,22 @@ impl Render for SharbhDesktopView {
                                 )
                             }),
                     )
-                    .child(div().flex().flex_col().flex_1().min_h_0().child(secondary))
+                    // One scroll container serves all overlay views below the header. Each overlay
+                    // has a different id, so a switch does not move the scroll offset to the next overlay.
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "workbench-subview-scroll-{}",
+                                other.label()
+                            )))
+                            .debug_selector(|| "workbench-subview-scroll".to_owned())
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(secondary),
+                    )
                     .into_any_element()
             }
         };

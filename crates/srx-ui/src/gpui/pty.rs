@@ -983,11 +983,19 @@ pub fn render_terminal_pane(
     }
 
     if view.bottom_drawer_tab != BottomDrawerTab::Terminal {
+        // The body scrolls, so all rows stay reachable. Each tab has a different id,
+        // so a tab switch does not move the scroll offset of one tab to the next tab.
         let mut body = div()
+            .id(SharedString::from(format!(
+                "bottom-drawer-body-{:?}",
+                view.bottom_drawer_tab
+            )))
+            .debug_selector(|| "bottom-drawer-body".to_owned())
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
+            .overflow_y_scroll()
             .p_3()
             .gap_1()
             .bg(rgba8(chrome.bg_canvas))
@@ -1055,6 +1063,7 @@ pub fn render_terminal_pane(
                         body = body.child(
                             div()
                                 .id(SharedString::from(format!("prob-row-{idx}")))
+                                .debug_selector(move || format!("drawer-row-{idx}"))
                                 .text_color(rgba8(if d.severity <= 1 {
                                     chrome.status_fail
                                 } else {
@@ -1154,9 +1163,10 @@ pub fn render_terminal_pane(
                             .child("No output lines recorded."),
                     );
                 } else {
-                    for line in lines.into_iter().rev().take(24) {
+                    for (idx, line) in lines.into_iter().rev().take(24).enumerate() {
                         body = body.child(
                             div()
+                                .debug_selector(move || format!("drawer-row-{idx}"))
                                 .text_color(rgba8(chrome.fg_primary))
                                 .child(format!("[{:?}] {}", line.level, line.text)),
                         );
@@ -1172,9 +1182,10 @@ pub fn render_terminal_pane(
                             .child("Debug console empty (outputs are secret-scrubbed)."),
                     );
                 } else {
-                    for line in lines.iter().rev().take(24) {
+                    for (idx, line) in lines.iter().rev().take(24).enumerate() {
                         body = body.child(
                             div()
+                                .debug_selector(move || format!("drawer-row-{idx}"))
                                 .text_color(rgba8(chrome.fg_primary))
                                 .child(line.clone()),
                         );
@@ -1201,6 +1212,7 @@ pub fn render_terminal_pane(
                     let lbl_run = task.label.clone();
                     body = body.child(
                         div()
+                            .debug_selector(move || format!("drawer-row-{idx}"))
                             .flex()
                             .flex_row()
                             .items_center()
@@ -1246,11 +1258,12 @@ pub fn render_terminal_pane(
                             .child("No managed worker processes registered."),
                     );
                 } else {
-                    for proc_entry in procs.iter().take(24) {
+                    for (idx, proc_entry) in procs.iter().take(24).enumerate() {
                         let pid = proc_entry.pid;
                         let protected = proc_entry.protected_daemon;
                         body = body.child(
                             div()
+                                .debug_selector(move || format!("drawer-row-{idx}"))
                                 .flex()
                                 .flex_row()
                                 .items_center()

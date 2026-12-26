@@ -4,16 +4,22 @@
 //! Red-First headless GPUI `VisualTestContext` integration tests (`design/testing.md`).
 
 use gpui::{
-    Bounds, EntityInputHandler, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point,
-    px, size,
+    Bounds, EntityInputHandler, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, ScrollHandle,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use proptest::prelude::*;
 use srx_icons::theme::ThemeId;
-use srx_kit::WorkspaceMode;
+use srx_kit::{PaneSplitAxis, PlanNode, ThreadCardKind, WorkspaceMode};
+use srx_ui::antigravity::ThreadCard;
 use srx_ui::gpui::input::{
     TextInputImeState, byte_to_utf16_offset, utf16_len, utf16_to_byte_offset,
 };
-use srx_ui::gpui_app::{InputTarget, InspectorTab, SharbhDesktopView};
+use srx_ui::gpui::inspector::DIFF_LIST_MIN_PX;
+use srx_ui::gpui_app::{
+    BottomDrawerTab, InputTarget, InspectorTab, MainStageOverlay, SharbhDesktopView,
+};
+use srx_ui::ide::{LspOverlayDiagnostic, ScmGraphCommit};
+use srx_ui::subsystems::{OutputLogLevel, UiProcessEntry, UiTaskEntry};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1075,5 +1081,534 @@ fn wave3_browser_and_media_right_drawer_render_headless_e2e() {
     assert_eq!(
         after_media_tab, initial_tab,
         "opening Media tool in right drawer must not hijack active_tab"
+    );
+}
+
+// Issue #1283 scroll architecture regression checks.
+
+fn bounds_bottom(bounds: Bounds<Pixels>) -> Pixels {
+    bounds.origin.y + bounds.size.height
+}
+
+fn static_selector(selector: String) -> &'static str {
+    Box::leak(selector.into_boxed_str())
+}
+
+fn wheel_down(vcx: &mut VisualTestContext, at: Point<Pixels>, dy: f32) {
+    vcx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-dy))),
+        ..Default::default()
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+}
+
+/// Returns true when `inner` is fully inside `outer` on the vertical axis.
+fn inside_vertically(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    let eps = px(1.0);
+    inner.origin.y + eps >= outer.origin.y && bounds_bottom(inner) <= bounds_bottom(outer) + eps
+}
+
+/// Scrolls `viewport` down in steps. Returns true when `target` is fully inside `viewport`.
+fn scroll_until_inside(
+    vcx: &mut VisualTestContext,
+    viewport: &'static str,
+    target: &'static str,
+    max_steps: usize,
+) -> bool {
+    for _ in 0..=max_steps {
+        let _ = vcx.refresh();
+        let vp = must_some(vcx.debug_bounds(viewport), viewport);
+        if let Some(t) = vcx.debug_bounds(target)
+            && inside_vertically(t, vp)
+        {
+            return true;
+        }
+        wheel_down(vcx, bounds_center(vp), 300.0);
+    }
+    false
+}
+
+fn two_hunk_diff() -> String {
+    let mut diff = String::new();
+    for file in 0..2usize {
+        diff.push_str(&format!(
+            "diff --git a/src/f{file}.rs b/src/f{file}.rs\n--- a/src/f{file}.rs\n+++ b/src/f{file}.rs\n@@ -1,30 +1,30 @@\n"
+        ));
+        for line in 0..30usize {
+            diff.push_str(&format!("+let v_{file}_{line} = {line};\n"));
+        }
+    }
+    diff
+}
+
+fn open_diff_inspector(
+    cx: &mut TestAppContext,
+) -> (gpui::Entity<SharbhDesktopView>, &mut VisualTestContext) {
+    let (view, vcx) = open_test_view(cx, None);
+    let diff = two_hunk_diff();
+    view.update(vcx, |v, cx| {
+        assert_eq!(v.load_unified_diff(&diff), 2, "load 2 diff hunks");
+        v.set_workspace_mode(WorkspaceMode::IdeFull);
+        v.close_stage_overlay();
+        v.inspector_open = true;
+        v.inspector_tab = InspectorTab::Diff;
+        // A new handle records bounds only if the pane tracks it in this frame.
+        v.inspector_scroll = ScrollHandle::new();
+        cx.notify();
+    });
+    vcx.simulate_resize(size(px(880.0), px(560.0)));
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    (view, vcx)
+}
+
+fn diff_list_viewport(
+    view: &gpui::Entity<SharbhDesktopView>,
+    vcx: &mut VisualTestContext,
+) -> (Bounds<Pixels>, Point<Pixels>, Point<Pixels>) {
+    view.read_with(vcx, |v, _| {
+        let state = v.diff_scroll.0.borrow();
+        (
+            state.base_handle.bounds(),
+            state.base_handle.offset(),
+            state.base_handle.max_offset(),
+        )
+    })
+}
+
+#[test]
+fn issue_1283_inspector_diff_list_fits_pane_with_single_scroll_owner() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_diff_inspector(&mut cx);
+
+    // The `uniform_list` viewport itself must fit the pane, not only its wrapper.
+    let pane = must_some(vcx.debug_bounds("inspector-scroll"), "inspector-scroll");
+    let (list, _, max) = diff_list_viewport(&view, vcx);
+    assert!(
+        list.size.height > px(0.0),
+        "diff list viewport must have height: {list:?}"
+    );
+    assert!(
+        inside_vertically(list, pane),
+        "diff list viewport must fit the inspector pane at 880x560: list={list:?} pane={pane:?}"
+    );
+    assert!(
+        max.y > px(0.0),
+        "60 diff lines must overflow the list at 880x560, max={max:?}"
+    );
+
+    // Single scroll owner: the pane does not track the outer handle in the Diff tab.
+    let outer = view.read_with(vcx, |v, _| v.inspector_scroll.bounds());
+    assert_eq!(
+        outer.size.height,
+        px(0.0),
+        "Diff tab: inspector-scroll must not be a scroll container, got {outer:?}"
+    );
+    for _ in 0..3 {
+        wheel_down(vcx, bounds_center(list), 200.0);
+    }
+    let (_, inner_offset, _) = diff_list_viewport(&view, vcx);
+    assert!(
+        inner_offset.y < px(0.0),
+        "wheel over the diff list must scroll the diff list, got {inner_offset:?}"
+    );
+
+    // Other tabs keep the outer pane as their scroll owner.
+    view.update(vcx, |v, cx| {
+        v.inspector_tab = InspectorTab::Plan;
+        v.inspector_scroll = ScrollHandle::new();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let plan_outer = view.read_with(vcx, |v, _| v.inspector_scroll.bounds());
+    assert!(
+        plan_outer.size.height > px(0.0),
+        "Plan tab: inspector-scroll must stay the scroll owner, got {plan_outer:?}"
+    );
+
+    // A tall window must grow the list past the old fixed 360 px height.
+    view.update(vcx, |v, cx| {
+        v.inspector_tab = InspectorTab::Diff;
+        cx.notify();
+    });
+    vcx.simulate_resize(size(px(1360.0), px(1440.0)));
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let pane_tall = must_some(
+        vcx.debug_bounds("inspector-scroll"),
+        "inspector-scroll tall",
+    );
+    let (list_tall, _, _) = diff_list_viewport(&view, vcx);
+    assert!(
+        list_tall.size.height > px(400.0),
+        "diff list viewport must grow with a tall window, got {list_tall:?}"
+    );
+    assert!(
+        inside_vertically(list_tall, pane_tall),
+        "diff list viewport must fit the pane at 1360x1440: list={list_tall:?} pane={pane_tall:?}"
+    );
+}
+
+fn suspended_ptc_rep(steps: u32) -> srx_proto::PtcRunRep {
+    let calls = (0..steps)
+        .map(|index| srx_proto::PtcCallSummary {
+            index,
+            tool_name: format!("tool_{index}"),
+            ok: true,
+            byte_len: 64,
+            trust_rank: srx_proto::TrustRank::ToolOutput,
+        })
+        .collect();
+    srx_proto::PtcRunRep {
+        outcome: srx_proto::PtcScriptOutcome::Suspended {
+            checkpoint_id: [0x33; 16],
+            approval_nonce: [0x44; 32],
+            tool_name: "http_post".to_owned(),
+            server_id: Some("deploy".to_owned()),
+            resource_path: "https://example.test".to_owned(),
+            action_risk: srx_proto::ActionRisk::ExternalMutation,
+            non_reversible: true,
+            reason: "Confirm external deploy".to_owned(),
+            expires_ns: 1_000_000,
+        },
+        log_utf8: Vec::new(),
+        trace: srx_proto::PtcExecutionTrace {
+            exec_id: 42,
+            script_sha256: srx_proto::ContentDigest([0x12; 32]),
+            vm_ops_used: 90,
+            host_calls_used: steps,
+            peak_heap_bytes: 2_048,
+            wall_ms: 8,
+            taint_rank_in: srx_proto::TrustRank::VerifiedArtifact,
+            taint_rank_out: srx_proto::TrustRank::ToolOutput,
+            rule_id: None,
+            redacted_hits: 0,
+            completed_calls: calls,
+            rolled_back_paths: Vec::new(),
+            rollback_handle: None,
+        },
+    }
+}
+
+#[test]
+fn issue_1283_inspector_diff_controls_stay_inside_short_pane() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_diff_inspector(&mut cx);
+    view.update(vcx, |v, cx| {
+        // Keep one human hunk so that the list stays after Reject Agent.
+        v.shell.diff_review.hunks[0].is_human_edit = true;
+        assert!(v.reject_all_agent_hunks().is_ok(), "reject agent hunks");
+        assert!(
+            v.shell.diff_review.active_toast.is_some(),
+            "undo toast open"
+        );
+        v.shell.apply_ptc_run_rep(&suspended_ptc_rep(40));
+        assert!(v.shell.ptc_trace.is_some(), "PTC trace loaded");
+        // Minimize the approval capsule so that its scrim does not take the wheel events.
+        v.shell.overlays.dismiss(srx_kit::OverlayKind::ApprovalCard);
+        v.shell.ide_mut().scm_graph.set_commits(
+            (0..10)
+                .map(|i| ScmGraphCommit {
+                    oid: format!("c{i:07}"),
+                    short_message: format!("commit {i}"),
+                    author: "dev".to_owned(),
+                    parents: Vec::new(),
+                    refs: Vec::new(),
+                    lane: 0,
+                })
+                .collect(),
+        );
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let pane = must_some(vcx.debug_bounds("inspector-scroll"), "inspector-scroll");
+    let restore = must_some(
+        vcx.debug_bounds("insp-diff-undo-restore"),
+        "insp-diff-undo-restore",
+    );
+    let scm = must_some(vcx.debug_bounds("insp-diff-scm"), "insp-diff-scm");
+    let (list, _, _) = diff_list_viewport(&view, vcx);
+    assert!(
+        inside_vertically(restore, pane),
+        "Restore must stay inside the inspector at 880x560: restore={restore:?} pane={pane:?}"
+    );
+    assert!(
+        inside_vertically(scm, pane),
+        "SCM card must stay inside the inspector at 880x560: scm={scm:?} pane={pane:?}"
+    );
+    // `DIFF_LIST_MIN_PX` is the height of the bordered list box. The viewport is 2 px less.
+    let list_box = must_some(vcx.debug_bounds("insp-diff-list"), "insp-diff-list");
+    assert!(
+        list_box.size.height >= px(DIFF_LIST_MIN_PX - 1.0) && inside_vertically(list_box, pane),
+        "diff list box must keep its minimum height inside the pane: box={list_box:?} pane={pane:?}"
+    );
+    assert!(
+        list.size.height > px(0.0) && inside_vertically(list, pane),
+        "diff list viewport must stay inside the pane: list={list:?} pane={pane:?}"
+    );
+    let toolbar = must_some(vcx.debug_bounds("insp-diff-load"), "insp-diff-load");
+    assert!(
+        inside_vertically(toolbar, pane),
+        "Diff toolbar must stay inside the inspector: toolbar={toolbar:?} pane={pane:?}"
+    );
+
+    // The approval banner sits below 40 PTC step rows. The header scroll must reach it.
+    let header = must_some(vcx.debug_bounds("insp-diff-header"), "insp-diff-header");
+    let banner = must_some(vcx.debug_bounds("insp-ptc-approval"), "insp-ptc-approval");
+    assert!(
+        !inside_vertically(banner, header),
+        "precondition: the approval banner must start out of view: banner={banner:?} header={header:?}"
+    );
+    assert!(
+        scroll_until_inside(vcx, "insp-diff-header", "insp-ptc-approval", 30),
+        "PTC approval banner must be reachable by scroll in the Diff header"
+    );
+}
+
+#[test]
+fn issue_1283_bottom_drawer_tabs_scroll_to_last_row() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+
+    view.update(vcx, |v, cx| {
+        for i in 0..24u32 {
+            v.shell
+                .ide_mut()
+                .lsp_overlay
+                .diagnostics
+                .push(LspOverlayDiagnostic {
+                    path: "src/a.rs".to_owned(),
+                    line: i,
+                    character: 0,
+                    severity: 1,
+                    code: None,
+                    message: format!("problem {i}"),
+                });
+            let subs = v.shell.subsystems_mut();
+            subs.output
+                .append("Sharbh", OutputLogLevel::Info, &format!("output {i}"));
+            subs.debug.console_lines.push(format!("debug {i}"));
+            assert!(
+                subs.tasks
+                    .register(UiTaskEntry {
+                        label: format!("task {i}"),
+                        group: "build".to_owned(),
+                        depends_on: Vec::new(),
+                        source: "test".to_owned(),
+                        auto_run_denied: false,
+                    })
+                    .is_ok(),
+                "register task {i}"
+            );
+            assert!(
+                subs.processes
+                    .upsert(UiProcessEntry {
+                        pid: 4000 + i,
+                        name: format!("worker {i}"),
+                        kind: "worker".to_owned(),
+                        protected_daemon: false,
+                        rss_kib: 1024,
+                    })
+                    .is_ok(),
+                "upsert process {i}"
+            );
+        }
+        v.set_workspace_mode(WorkspaceMode::IdeFull);
+        v.close_stage_overlay();
+        v.inspector_open = false;
+        v.terminal_drawer_open = true;
+        v.terminal_maximized = false;
+        v.terminal_split_axis = PaneSplitAxis::Vertical;
+        cx.notify();
+    });
+    vcx.simulate_resize(size(px(880.0), px(560.0)));
+    vcx.run_until_parked();
+
+    // Check every tab and report all failures together.
+    let mut failures = Vec::new();
+    for tab in [
+        BottomDrawerTab::Problems,
+        BottomDrawerTab::Output,
+        BottomDrawerTab::DebugConsole,
+        BottomDrawerTab::Tasks,
+        BottomDrawerTab::Processes,
+    ] {
+        view.update(vcx, |v, cx| {
+            v.bottom_drawer_tab = tab;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let _ = vcx.refresh();
+        let body = must_some(vcx.debug_bounds("bottom-drawer-body"), "bottom-drawer-body");
+        let (Some(first), Some(last)) = (
+            vcx.debug_bounds("drawer-row-0"),
+            vcx.debug_bounds("drawer-row-23"),
+        ) else {
+            failures.push(format!("{tab:?}: 24 rows must render"));
+            continue;
+        };
+        // Each tab must open at the top, also after the previous tab scrolled to its end.
+        if first.origin.y + px(1.0) < body.origin.y {
+            failures.push(format!(
+                "{tab:?}: must open at the top: row0={first:?} body={body:?}"
+            ));
+        }
+        if inside_vertically(last, body) {
+            failures.push(format!(
+                "{tab:?}: precondition: row 23 must start out of view: row23={last:?} body={body:?}"
+            ));
+        }
+        if !scroll_until_inside(vcx, "bottom-drawer-body", "drawer-row-23", 20) {
+            failures.push(format!(
+                "{tab:?}: last row must be reachable by scroll at 880x560 stacked"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "drawer tab failures: {failures:#?}");
+}
+
+#[test]
+fn issue_1283_secondary_overlay_scrolls_to_last_item() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+
+    view.update(vcx, |v, cx| {
+        for i in 0..60usize {
+            v.eval_gate
+                .record_case(&format!("case-{i}"), "schema", i % 2 == 0, "detail");
+            v.shell.plan_board.nodes.push(PlanNode {
+                id: format!("n{i}"),
+                label: format!("node {i}"),
+                epic: "epic".to_owned(),
+                status: "todo".to_owned(),
+            });
+        }
+        v.open_stage_overlay(MainStageOverlay::Roadmap);
+        cx.notify();
+    });
+    vcx.simulate_resize(size(px(880.0), px(560.0)));
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    // Scroll the Roadmap far down, then switch overlays. Eval must open at its top.
+    let viewport = must_some(
+        vcx.debug_bounds("workbench-subview-scroll"),
+        "workbench-subview-scroll",
+    );
+    for _ in 0..20 {
+        wheel_down(vcx, bounds_center(viewport), 300.0);
+    }
+    view.update(vcx, |v, cx| {
+        v.open_stage_overlay(MainStageOverlay::Eval);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let viewport = must_some(
+        vcx.debug_bounds("workbench-subview-scroll"),
+        "workbench-subview-scroll",
+    );
+    let panel = must_some(vcx.debug_bounds("eval-gate-panel"), "eval-gate-panel");
+    assert!(
+        panel.origin.y + px(1.0) >= viewport.origin.y,
+        "Eval must open at its top, not at the Roadmap offset: panel={panel:?} viewport={viewport:?}"
+    );
+
+    let verdict = must_some(vcx.debug_bounds("eval-gate-verdict"), "eval-gate-verdict");
+    assert!(
+        bounds_bottom(verdict) > bounds_bottom(viewport),
+        "precondition: 60 eval cases must overflow the overlay at 880x560"
+    );
+    assert!(
+        scroll_until_inside(vcx, "workbench-subview-scroll", "eval-gate-verdict", 30),
+        "last overlay item must be reachable by scroll at 880x560"
+    );
+}
+
+#[test]
+fn issue_1283_thread_feed_virtualizes_cards_and_reaches_newest() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+    let first_turn = 1_000u64;
+    let card_count = 240u64;
+
+    view.update(vcx, |v, cx| {
+        v.set_workspace_mode(WorkspaceMode::ThreadFirst);
+        v.close_stage_overlay();
+        v.oc.thread_cards.clear();
+        for i in 0..card_count {
+            v.oc.thread_cards.push(ThreadCard {
+                turn_id: first_turn + i,
+                kind: ThreadCardKind::ToolCall,
+                title: format!("card {i}"),
+                body: "x ".repeat(20 + (i as usize % 7) * 30),
+                worktree_id: None,
+                change_ids: Vec::new(),
+                forked_from_turn: None,
+            });
+        }
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let selectors: Vec<&'static str> = (0..card_count)
+        .map(|i| static_selector(format!("thread-card-{}", first_turn + i)))
+        .collect();
+    let rendered = selectors
+        .iter()
+        .filter(|sel| vcx.debug_bounds(sel).is_some())
+        .count();
+    assert!(
+        rendered > 0 && rendered < 40,
+        "thread feed must build only visible cards, built {rendered} of {card_count}"
+    );
+
+    // Composer input must not rebuild the full feed either.
+    view.update(vcx, |v, cx| {
+        v.active_input = InputTarget::ChatComposer;
+        v.oc.chat_composer.input.push_str("hello");
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let rendered_after_input = selectors
+        .iter()
+        .filter(|sel| vcx.debug_bounds(sel).is_some())
+        .count();
+    assert!(
+        rendered_after_input > 0 && rendered_after_input < 40,
+        "composer input must not rebuild all cards, built {rendered_after_input}"
+    );
+
+    let newest = selectors[selectors.len() - 1];
+    assert!(
+        scroll_until_inside(vcx, "thread-feed", newest, 400),
+        "newest card must be reachable by scroll"
+    );
+
+    // A new card at the end must join the list and stay reachable.
+    let appended = view.update(vcx, |v, cx| {
+        let id = v.oc.push_thread_card(
+            ThreadCardKind::Prompt,
+            "appended",
+            "appended body",
+            None,
+            Vec::new(),
+        );
+        cx.notify();
+        id
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let appended_sel = static_selector(format!("thread-card-{appended}"));
+    assert!(
+        scroll_until_inside(vcx, "thread-feed", appended_sel, 20),
+        "appended card must be reachable by scroll"
     );
 }

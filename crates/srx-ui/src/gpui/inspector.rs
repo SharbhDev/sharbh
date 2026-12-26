@@ -19,6 +19,12 @@ use srx_kit::{
 use srx_proto::GateStatus;
 use std::ops::Range;
 
+/// Smallest height of the Diff list when the header and the SCM card need space.
+pub const DIFF_LIST_MIN_PX: f32 = 96.0;
+
+/// Smallest height of the SCM card in the Diff tab before it scrolls.
+const DIFF_SCM_MIN_PX: f32 = 48.0;
+
 /// Renders the collapsible 328 px right contextual inspector panel.
 pub fn render_inspector(
     view: &SharbhDesktopView,
@@ -134,6 +140,9 @@ pub fn render_inspector(
             .into_any_element(),
     };
 
+    // The Diff list owns its own scroll. Do not nest it in a second scroll container.
+    let body_owns_scroll = view.inspector_tab == InspectorTab::Diff;
+
     div()
         .flex()
         .flex_col()
@@ -144,15 +153,19 @@ pub fn render_inspector(
         .child(seg)
         .child(
             div()
+                // The id stays for other code. In the Diff tab this element clips and does not scroll.
                 .id("inspector-scroll")
+                .debug_selector(|| "inspector-scroll".to_owned())
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
                 .p(px(card_pad))
                 .gap(px(item_gap))
-                .overflow_y_scroll()
-                .track_scroll(&view.inspector_scroll)
+                .when(!body_owns_scroll, |el| {
+                    el.overflow_y_scroll().track_scroll(&view.inspector_scroll)
+                })
+                .when(body_owns_scroll, |el| el.overflow_hidden())
                 .child(body),
         )
 }
@@ -323,8 +336,16 @@ fn render_diff_body(
     let high_cnt = projection.high_risk_count();
     let boil_cnt = projection.boilerplate_count();
     let hunks = &view.shell.diff_review.hunks;
-    let mut col = div().flex().flex_col().gap_2();
-    col = col.child(
+    // The header scrolls, so it cannot push the toast, the list, or the SCM card out of the pane.
+    let mut header = div()
+        .id("insp-diff-header")
+        .debug_selector(|| "insp-diff-header".to_owned())
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .overflow_y_scroll()
+        .gap_2();
+    header = header.child(
         div()
             .flex()
             .flex_row()
@@ -334,6 +355,7 @@ fn render_diff_body(
             .child(
                 div()
                     .id("insp-diff-load")
+                    .debug_selector(|| "insp-diff-load".to_owned())
                     .px_2()
                     .py_1()
                     .rounded(px(chip_r))
@@ -409,7 +431,7 @@ fn render_diff_body(
     );
 
     if view.diff_truncated {
-        col = col.child(
+        header = header.child(
             div()
                 .flex()
                 .flex_row()
@@ -474,6 +496,7 @@ fn render_diff_body(
             ptc_card = ptc_card
                 .child(
                     div()
+                        .debug_selector(|| "insp-ptc-approval".to_owned())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgba8(chrome.status_warn))
                         .child(format!(
@@ -488,14 +511,23 @@ fn render_diff_body(
                         .child(banner.esc_micro_hint.clone()),
                 );
         }
-        col = col.child(ptc_card);
+        header = header.child(ptc_card);
     }
 
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .gap_2()
+        .child(header);
     if let Some(toast) = &view.shell.diff_review.active_toast {
         let secs = toast.remaining_ms.div_ceil(1_000);
         col = col.child(
             div()
                 .id("insp-diff-undo-toast")
+                .flex_shrink_0()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -517,6 +549,7 @@ fn render_diff_body(
                     el.child(
                         div()
                             .id("insp-diff-undo-restore")
+                            .debug_selector(|| "insp-diff-undo-restore".to_owned())
                             .px_2()
                             .py_1()
                             .rounded(px(chip_r))
@@ -777,12 +810,17 @@ fn render_diff_body(
         }),
     )
     .track_scroll(&view.diff_scroll)
-    .h(px(360.0));
+    .flex_1()
+    .min_h_0();
 
+    // The list fills the free pane height. The header and the SCM card do not wrap it in a scroll container.
     col = col.child(
         div()
+            .debug_selector(|| "insp-diff-list".to_owned())
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h(px(DIFF_LIST_MIN_PX))
             .rounded(px(card_r))
             .border_1()
             .border_color(rgba8(border))
@@ -791,9 +829,14 @@ fn render_diff_body(
     );
     let scm_commits = view.shell.ide().scm_graph.visible_commits();
     let timeline_entries = view.shell.ide().timeline.entries();
+    // The SCM card can shrink to its minimum height and then scrolls.
     if !scm_commits.is_empty() || !timeline_entries.is_empty() {
         col = col.child(
             div()
+                .debug_selector(|| "insp-diff-scm".to_owned())
+                .id("insp-diff-scm")
+                .min_h(px(DIFF_SCM_MIN_PX))
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .gap_1()

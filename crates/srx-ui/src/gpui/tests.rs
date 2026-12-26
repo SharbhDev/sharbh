@@ -4293,3 +4293,122 @@ fn bg_ipc_dispatcher_runs_off_registered_main_thread_with_zero_main_thread_ipc_c
     assert_eq!(view.status_message, format!("bg-ok:{worker_tid:?}"));
     assert_eq!(crate::daemon::main_thread_ipc_calls_total(), before_calls);
 }
+
+// Issue #1283: `sync_thread_list` keeps the virtual thread list in step with `thread_cards`.
+
+fn thread_sync_view(cards: usize) -> SharbhDesktopView {
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    view.oc.thread_cards.clear();
+    for i in 0..cards {
+        let _ = view.oc.push_thread_card(
+            srx_kit::ThreadCardKind::ToolCall,
+            format!("card {i}"),
+            "body",
+            None,
+            Vec::new(),
+        );
+    }
+    crate::gpui::thread::sync_thread_list(&mut view);
+    assert_eq!(view.thread_list.item_count(), cards);
+    view
+}
+
+fn list_top(view: &SharbhDesktopView) -> (usize, gpui::Pixels) {
+    let top = view.thread_list.logical_scroll_top();
+    (top.item_ix, top.offset_in_item)
+}
+
+fn scroll_list_to(view: &SharbhDesktopView, item_ix: usize, offset: f32) {
+    view.thread_list.scroll_to(gpui::ListOffset {
+        item_ix,
+        offset_in_item: px(offset),
+    });
+}
+
+#[test]
+fn issue_1283_thread_list_sync_in_place_change_keeps_scroll_offset() {
+    let mut view = thread_sync_view(50);
+    scroll_list_to(&view, 20, 12.0);
+    // Same path as `record_provenance`: a new change id chip on an existing card.
+    view.oc.thread_cards[20]
+        .change_ids
+        .push(srx_proto::ChangeId([9u8; 16]));
+    crate::gpui::thread::sync_thread_list(&mut view);
+    assert_eq!(view.thread_list.item_count(), 50);
+    assert_eq!(list_top(&view), (20, px(12.0)));
+
+    view.oc.thread_cards[20].body.push_str(" more text");
+    crate::gpui::thread::sync_thread_list(&mut view);
+    assert_eq!(list_top(&view), (20, px(12.0)));
+}
+
+#[test]
+fn issue_1283_thread_list_sync_append_keeps_scroll_offset() {
+    let mut view = thread_sync_view(3);
+    scroll_list_to(&view, 1, 5.0);
+    let _ = view.oc.push_thread_card(
+        srx_kit::ThreadCardKind::Prompt,
+        "new",
+        "new body",
+        None,
+        Vec::new(),
+    );
+    crate::gpui::thread::sync_thread_list(&mut view);
+    assert_eq!(view.thread_list.item_count(), 4);
+    assert_eq!(list_top(&view), (1, px(5.0)));
+}
+
+#[test]
+fn issue_1283_thread_list_sync_history_cap_shifts_anchor() {
+    let mut view = thread_sync_view(128);
+    scroll_list_to(&view, 60, 7.0);
+    let _ = view.oc.push_thread_card(
+        srx_kit::ThreadCardKind::Prompt,
+        "over cap",
+        "body",
+        None,
+        Vec::new(),
+    );
+    assert_eq!(
+        view.oc.thread_cards.len(),
+        128,
+        "history cap drops one card"
+    );
+    crate::gpui::thread::sync_thread_list(&mut view);
+    assert_eq!(view.thread_list.item_count(), 128);
+    assert_eq!(list_top(&view), (59, px(7.0)));
+}
+
+#[test]
+fn issue_1283_thread_list_sync_new_chat_and_compact() {
+    let mut view = thread_sync_view(40);
+    view.oc.new_chat();
+    crate::gpui::thread::sync_thread_list(&mut view);
+    assert_eq!(view.thread_list.item_count(), view.oc.thread_cards.len());
+    assert_eq!(view.thread_list.item_count(), 1);
+
+    let mut view = thread_sync_view(40);
+    view.oc.chat_composer.input = "/compact".to_owned();
+    let _ = view.oc.submit_chat_composer();
+    crate::gpui::thread::sync_thread_list(&mut view);
+    assert!(view.oc.thread_cards.len() < 40, "compact must drop cards");
+    assert_eq!(view.thread_list.item_count(), view.oc.thread_cards.len());
+}
+
+#[test]
+fn issue_1283_thread_list_sync_cap_trim_with_first_card_change_shifts_anchor() {
+    let mut view = thread_sync_view(128);
+    scroll_list_to(&view, 60, 7.0);
+    let _ = view.oc.push_thread_card(
+        srx_kit::ThreadCardKind::Prompt,
+        "over cap",
+        "body",
+        None,
+        Vec::new(),
+    );
+    // The same sync also sees new content on the new first card.
+    view.oc.thread_cards[0].body.push_str(" edited");
+    crate::gpui::thread::sync_thread_list(&mut view);
+    assert_eq!(view.thread_list.item_count(), 128);
+    assert_eq!(list_top(&view), (59, px(7.0)));
+}
