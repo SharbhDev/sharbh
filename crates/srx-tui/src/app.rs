@@ -124,6 +124,9 @@ pub fn sanitize_terminal_text(input: &str) -> String {
                 Some('P' | 'X' | '^' | '_') => {
                     let _ = chars.next();
                     while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
                         if next == '\x1b' && chars.peek() == Some(&'\\') {
                             let _ = chars.next();
                             break;
@@ -137,11 +140,47 @@ pub fn sanitize_terminal_text(input: &str) -> String {
             }
             continue;
         }
+        if c == '\u{009B}' {
+            for next in chars.by_ref() {
+                if ('\x40'..='\x7E').contains(&next) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if matches!(
+            c,
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}'
+        ) {
+            while let Some(next) = chars.next() {
+                if next == '\x07' || next == '\u{009C}' {
+                    break;
+                }
+                if next == '\x1b' && chars.peek() == Some(&'\\') {
+                    let _ = chars.next();
+                    break;
+                }
+            }
+            continue;
+        }
         if matches!(c, '\n' | '\t') {
             out.push(c);
             continue;
         }
-        if c < '\u{20}' || c == '\u{7F}' || ('\u{80}'..='\u{9F}').contains(&c) || is_bidi_control(c)
+        if c < '\u{20}'
+            || c == '\u{7F}'
+            || ('\u{80}'..='\u{9F}').contains(&c)
+            || is_bidi_control(c)
+            || matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{2029}'
+                    | '\u{2060}'..='\u{2064}'
+                    | '\u{FEFF}'
+                    | '\u{E0000}'..='\u{E007F}'
+            )
         {
             continue;
         }
@@ -1755,7 +1794,36 @@ impl TuiApp {
             }
             "/marketplace" => SlashCommandResult::MarketplaceCmd(rest.to_owned()),
             "/add-dir" if !rest.is_empty() => {
+                const MAX_EXTRA_DIRS: usize = 32;
+                let bad_dir = rest.len() > 1_024
+                    || std::path::Path::new(rest)
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                    || rest.chars().any(|c| {
+                        c.is_control()
+                            || is_bidi_control(c)
+                            || matches!(
+                                c,
+                                '\u{00AD}'
+                                    | '\u{061C}'
+                                    | '\u{200B}'..='\u{200F}'
+                                    | '\u{2028}'..='\u{2029}'
+                                    | '\u{2060}'..='\u{2064}'
+                                    | '\u{FEFF}'
+                                    | '\u{E0000}'..='\u{E007F}'
+                            )
+                    });
+                if bad_dir {
+                    self.push_chat_line(
+                        "[workspace] Rejected unsafe directory path (traversal or control/BiDi chars).",
+                    );
+                    return SlashCommandResult::None;
+                }
                 if !self.extra_dirs.iter().any(|d| d == rest) {
+                    if self.extra_dirs.len() >= MAX_EXTRA_DIRS {
+                        self.push_chat_line("[workspace] Extra directory cap (32) reached.");
+                        return SlashCommandResult::None;
+                    }
                     self.extra_dirs.push(rest.to_owned());
                 }
                 self.push_chat_line(&format!("[workspace] Added directory: {rest}"));
@@ -2327,5 +2395,37 @@ mod ide_dx_tests {
             Ok(ApprovalDecisionOption::AllowOnce)
         );
         assert!(!rev.dwell_hint_visible);
+    }
+}
+
+#[cfg(test)]
+mod app_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_terminal_text_strips_c1_sequences_and_invisible_tags() {
+        let s =
+            sanitize_terminal_text("ok\u{009B}31mred\u{009D}0;evil\u{009C}\u{200B}\u{E0001}end");
+        assert_eq!(s, "okredend");
+    }
+
+    #[test]
+    fn add_dir_rejects_traversal_and_invisible_chars() {
+        let mut app = TuiApp::new();
+        let ctx = srx_kernel::PathRedactionContext::default();
+        assert_eq!(
+            app.handle_slash_command("/add-dir ../secret", ctx.clone()),
+            SlashCommandResult::None
+        );
+        assert_eq!(
+            app.handle_slash_command("/add-dir safe\u{E0001}dir", ctx.clone()),
+            SlashCommandResult::None
+        );
+        assert!(app.extra_dirs.is_empty());
+        assert_eq!(
+            app.handle_slash_command("/add-dir ./docs", ctx),
+            SlashCommandResult::AddedDir("./docs".to_owned())
+        );
+        assert_eq!(app.extra_dirs, vec!["./docs".to_owned()]);
     }
 }
