@@ -47,6 +47,25 @@ jobs:
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Check clippy disallowed_methods ratchet
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          CLIPPY_RATCHET_MODE: ${{ vars.CLIPPY_RATCHET_MODE || 'warn' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          cargo xtask tdd clippy-ratchet
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            if [ "${CLIPPY_RATCHET_MODE}" = "enforce" ]; then
+              exit "$rc"
+            fi
+            echo "::warning::clippy-ratchet exited with code $rc in warn mode (CLIPPY_RATCHET_MODE=${CLIPPY_RATCHET_MODE})"
+          fi
+
       - name: Run clippy on srx-sandbox proxy, jail, and oci-fetch features
         run: cargo clippy -p srx-sandbox --all-targets --features proxy,jail,oci-fetch -- -D warnings
 

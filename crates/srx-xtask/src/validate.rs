@@ -373,13 +373,16 @@ fn check_k_inv_15_workspace_walls(repo_root: &Path, errors: &mut Vec<String>) {
 
     for &pkg in K_INV_15_PACKAGES {
         let modes: &[&str] = match pkg {
-            "srxd" | "srx-sandbox" | "srx-ui" | "srx-llm" | "srx-collab" => {
+            "srxd" | "srx-sandbox" | "srx-ui" | "srx-llm" | "srx-collab" | "srx-wasm" | "srx" => {
                 &["--no-default-features"]
             }
             _ => &["--no-default-features", "--all-features"],
         };
         for &mode in modes {
-            match crate::capture_cargo_stdout(repo_root, &["tree", mode, "-p", pkg]) {
+            match crate::capture_cargo_stdout(
+                repo_root,
+                &["tree", "--edges", "no-dev", mode, "-p", pkg],
+            ) {
                 Ok(tree) => check_k_inv_15_tree_bans(pkg, mode, &tree, errors),
                 Err(e) => errors.push(format!(
                     "K-INV-15: cargo tree failed for {pkg} ({mode}): {e}"

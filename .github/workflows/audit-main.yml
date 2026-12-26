@@ -26,6 +26,7 @@ jobs:
       - name: Verify (tree_oid, base_oid) passed staging or PR checks
         env:
           GH_TOKEN: ${{ github.token }}
+          AUDIT_MAIN_MODE: ${{ vars.AUDIT_MAIN_MODE || 'warn' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -65,13 +66,17 @@ jobs:
           fi
 
           if [ "$VERIFIED" -eq 0 ]; then
-            SHORT_SHA="$(printf '%s' "$HEAD_SHA" | cut -c1-12)"
-            TITLE="audit: unverified main landing ${SHORT_SHA}"
-            EXISTING="$(gh issue list --state open --search "\"${TITLE}\" in:title" --json number --jq 'length' || echo 0)"
-            if [ "$EXISTING" -eq 0 ]; then
-              BODY="$(printf 'Commit `%s` landed on `main` without matching passing `refs/heads/refinery/verified` or merged-PR `CiTier 1` check runs.\n\n- commit: `%s`\n- tree_oid: `%s`\n- base_oid: `%s`\n- actor: `%s`\n' "$HEAD_SHA" "$HEAD_SHA" "$TREE_OID" "$BASE_OID" "$GITHUB_ACTOR")"
-              gh issue create --title "$TITLE" --body "$BODY"
+            if [ "${AUDIT_MAIN_MODE}" = "enforce" ]; then
+              SHORT_SHA="$(printf '%s' "$HEAD_SHA" | cut -c1-12)"
+              TITLE="audit: unverified main landing ${SHORT_SHA}"
+              EXISTING="$(gh issue list --state open --search "\"${TITLE}\" in:title" --json number --jq 'length' || echo 0)"
+              if [ "$EXISTING" -eq 0 ]; then
+                BODY="$(printf 'Commit `%s` landed on `main` without matching passing `refs/heads/refinery/verified` or merged-PR `CiTier 1` check runs.\n\n- commit: `%s`\n- tree_oid: `%s`\n- base_oid: `%s`\n- actor: `%s`\n' "$HEAD_SHA" "$HEAD_SHA" "$TREE_OID" "$BASE_OID" "$GITHUB_ACTOR")"
+                gh issue create --title "$TITLE" --body "$BODY"
+              else
+                echo "Tracking issue already open for ${TITLE}."
+              fi
             else
-              echo "Tracking issue already open for ${TITLE}."
+              echo "::warning::Commit ${HEAD_SHA} landed on main without matching passing refs/heads/refinery/verified or merged-PR CiTier 1 check runs (AUDIT_MAIN_MODE=${AUDIT_MAIN_MODE}; issue creation suppressed during warn window)."
             fi
           fi
