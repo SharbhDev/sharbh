@@ -766,69 +766,6 @@ pub fn verify_layer_shard(
     bool::from(actual.ct_eq(&descriptor.shard_sha256))
 }
 
-#[cfg(test)]
-mod layer_shard_tests {
-    use super::*;
-    use srx_proto::PipelineStagePlan;
-
-    #[test]
-    fn hashseq_shard_map_is_deterministic_and_rejects_tampering_and_gaps() {
-        let digests = [[1u8; 32], [2u8; 32], [3u8; 32], [4u8; 32]];
-        let sizes = [100u64, 150, 200, 250];
-        let stages = [
-            PipelineStagePlan {
-                stage_index: 0,
-                stage_count: 2,
-                start_layer: 0,
-                end_layer: 2,
-                owns_embedding: true,
-                owns_lm_head: false,
-            },
-            PipelineStagePlan {
-                stage_index: 1,
-                stage_count: 2,
-                start_layer: 2,
-                end_layer: 4,
-                owns_embedding: false,
-                owns_lm_head: true,
-            },
-        ];
-        let map_a = build_layer_shard_map("qwen2.5-coder", &digests, &sizes, &stages);
-        let map_b = build_layer_shard_map("qwen2.5-coder", &digests, &sizes, &stages);
-        assert!(map_a.is_ok());
-        assert_eq!(map_a.as_ref().ok(), map_b.as_ref().ok());
-        let Ok(descs) = map_a else {
-            return;
-        };
-        assert_eq!(descs.len(), 2);
-        assert_eq!(descs[0].byte_len, 250);
-        assert_eq!(descs[1].byte_len, 450);
-        assert!(verify_layer_shard(&descs[0], &digests[0..2], &sizes[0..2]));
-        assert!(verify_layer_shard(&descs[1], &digests[2..4], &sizes[2..4]));
-
-        let mut tampered = digests;
-        tampered[1][0] ^= 0x01;
-        assert!(!verify_layer_shard(
-            &descs[0],
-            &tampered[0..2],
-            &sizes[0..2]
-        ));
-        assert!(!verify_layer_shard(&descs[0], &digests[0..2], &[100, 151]));
-
-        let gapped = [
-            stages[0],
-            PipelineStagePlan {
-                start_layer: 3,
-                ..stages[1]
-            },
-        ];
-        assert!(build_layer_shard_map("qwen2.5-coder", &digests, &sizes, &gapped).is_err());
-
-        let short = [stages[0]];
-        assert!(build_layer_shard_map("qwen2.5-coder", &digests, &sizes, &short).is_err());
-    }
-}
-
 /// Maximum accepted `BEP 52` `magnet:` URI byte length (`4 KiB`).
 pub const MAX_MAGNET_URI_BYTES: usize = 4096;
 
@@ -1027,4 +964,67 @@ pub fn parse_magnet_v2_uri(raw: &str) -> Result<ParsedMagnetV2, CollabError> {
         trackers,
         webseeds,
     })
+}
+
+#[cfg(test)]
+mod layer_shard_tests {
+    use super::*;
+    use srx_proto::PipelineStagePlan;
+
+    #[test]
+    fn hashseq_shard_map_is_deterministic_and_rejects_tampering_and_gaps() {
+        let digests = [[1u8; 32], [2u8; 32], [3u8; 32], [4u8; 32]];
+        let sizes = [100u64, 150, 200, 250];
+        let stages = [
+            PipelineStagePlan {
+                stage_index: 0,
+                stage_count: 2,
+                start_layer: 0,
+                end_layer: 2,
+                owns_embedding: true,
+                owns_lm_head: false,
+            },
+            PipelineStagePlan {
+                stage_index: 1,
+                stage_count: 2,
+                start_layer: 2,
+                end_layer: 4,
+                owns_embedding: false,
+                owns_lm_head: true,
+            },
+        ];
+        let map_a = build_layer_shard_map("qwen2.5-coder", &digests, &sizes, &stages);
+        let map_b = build_layer_shard_map("qwen2.5-coder", &digests, &sizes, &stages);
+        assert!(map_a.is_ok());
+        assert_eq!(map_a.as_ref().ok(), map_b.as_ref().ok());
+        let Ok(descs) = map_a else {
+            return;
+        };
+        assert_eq!(descs.len(), 2);
+        assert_eq!(descs[0].byte_len, 250);
+        assert_eq!(descs[1].byte_len, 450);
+        assert!(verify_layer_shard(&descs[0], &digests[0..2], &sizes[0..2]));
+        assert!(verify_layer_shard(&descs[1], &digests[2..4], &sizes[2..4]));
+
+        let mut tampered = digests;
+        tampered[1][0] ^= 0x01;
+        assert!(!verify_layer_shard(
+            &descs[0],
+            &tampered[0..2],
+            &sizes[0..2]
+        ));
+        assert!(!verify_layer_shard(&descs[0], &digests[0..2], &[100, 151]));
+
+        let gapped = [
+            stages[0],
+            PipelineStagePlan {
+                start_layer: 3,
+                ..stages[1]
+            },
+        ];
+        assert!(build_layer_shard_map("qwen2.5-coder", &digests, &sizes, &gapped).is_err());
+
+        let short = [stages[0]];
+        assert!(build_layer_shard_map("qwen2.5-coder", &digests, &sizes, &short).is_err());
+    }
 }
