@@ -634,17 +634,17 @@ Stage 0 locks the six-tier pure-visual redistribution while `VERSION` stays `0.0
 
 * **Orthogonal axes and bounds:** Decouple `DisplayColorSpace` (`Srgb`, `DisplayP3`, `HdrEdr`) from RAM and VRAM tiers. Split `SurfaceFidelityBounds` into `renderable` and `auto_range`. Replace ordinal checks (`!= Full`) with `TierCapabilities` flags in `srx-kit::morph`.
 * **Memory, refresh, and Zone-0 guards:** Latch HDR swapchain format at window creation. Pair baked zero-FBO specular LUTs with transient purgeable `F5` modal blur targets purged on `Dormant0Hz`. Keep root swapchains opaque above `144 Hz` with scissor-clipped modal blur. Gate VRAM headroom via `srxd` `ResourceLeaseBroker`. Forbid `D3cold`-waking probes. Enforce APCA `Lc >= 75` without CPU readback. Draw Zone 0 in a final `BlendState::Opaque` pass without backdrop texture bindings.
-* **Two-row popover (`0 B` JS web):** Show the `Auto` toggle and live provenance caption on Row 1. Show the symmetrical six-cell `F0`–`F5` rail on Row 2 (`>= 44 px` touch targets). Tuck cross-hardware simulation under progressive disclosure on compact hosts. Hoist radio inputs to `<body>` for `0 B` JS on standard routes of `sharbh.dev`, `shulni.dev`, and `prangri.dev`.
+* **Two-row popover and cross-surface persistence:** Show the `Auto` toggle and live provenance caption on Row 1. Show the symmetrical six-cell `F0`–`F5` rail on Row 2 (`>= 44 px` touch targets). Every surface defaults to `Auto`. Public websites (`sharbh.dev`, `shulni.dev`, `prangri.dev`) persist `morph`, `theme`, `density`, and `cvd` in `localStorage` via a tiny SRI-pinned `assets/prefs.js` helper (`<= 1,024 B` gzip, `script-src 'self'`, zero network, cookies, or DOM injection). App surfaces persist via server-side session plus shared `~/.config/sharbh/config.toml` (`srx-web`, `srx-ui`, `srx-tui`, `srx`) or native `UserDefaults`/`SharedPreferences` plus `SrxMobileBridge` (`app/apple`, `app/android`).
 * **Provenance fields:** Emit `effective_profile`, `clamp_reason`, `shader_pass`, `shader_breaker_tripped`, and `offscreen_targets_allocated` from `srx doctor --json` and `SrxCapRing`.
 
 ### Staged Cross-Repo Rollout (`F0`–`F5`)
 
-* **Stage 0 (Current):** Lock the pure-visual `F0`–`F5` contract in `adr/0021-morph.md` and `design/morph.md` (`sharbh` `origin/main` already tracks `prangri` gitlink `466b95a1`, ahead of `ADR-0011` `c0d0b465`).
-* **Stage 1 (`SharbhDev/sharbh` core):** Update `srx-proto` (`FidelityProfile` `0..=5`, `CapFlags`), `srx-kit::morph` (`TierCapabilities`, `DisplayColorSpace`, unified `default_level_pct`, `parse_str`, golden vectors), `srx-kernel::config`, and `srxd`/`srx-store`.
-* **Stage 2 (`SharbhDev/sharbh` surfaces and site):** Update `srx-ui`, `srx`, `srx-tui`, `srx-web`, `srx-mobile`, `app/apple`, `app/android`, `crates/srx-site`, and `VER-SURF-72..=77`.
-* **Stage 3 (`SharbhDev/prangri`):** Update `pn-core::morph`, golden vectors, Wave 3 `.sn` `@no_trap` fidelity module, `pn-ffi` pods, `G17`/`G18`, and `pn-site`.
-* **Stage 4 (`SharbhDev/shulni`):** Verify `srx-sn` compilation (`-std=c11 -pedantic-errors -Werror`) against updated Wave 3 `.sn`, and update `sn-site`.
-* **Stage 5 (Pin and parity):** Bump `./prangri` and `./shulni` submodule pointers in one signed commit. Add a non-Cargo golden-vector parity check in `srx-xtask`.
+* **Stage 0 (Complete):** Locked the pure-visual `F0`–`F5` contract in `adr/0021-morph.md` and `design/morph.md`.
+* **Stage 1 (Complete — `SharbhDev/sharbh` core):** Updated `srx-proto` (`FidelityProfile` `0..=5`, `CapFlags`), `srx-kit::morph` (`TierCapabilities`, `DisplayColorSpace`, `default_level_pct`, `20` YAML + `30` curated vectors), `srx-kernel::config`, and `srxd`/`srx-store`.
+* **Stage 2 (Complete — `SharbhDev/sharbh` surfaces and site):** Updated `srx-ui`, `srx`, `srx-tui`, `srx-web`, `srx-mobile`, `app/apple`, `app/android`, `crates/srx-site`, and `VER-SURF-72..=77` with `Auto` defaults and persistence.
+* **Stage 3 (Complete — `SharbhDev/prangri` `aa9dd9d`):** Updated `pn-core::morph`, mirrored `20` YAML + `30` curated vectors, Wave 3 `.sn` `@no_trap` fidelity module, `pn-ffi` pods, `G17`/`G18`, and `pn-site` (`prangri.dev` + GH Pages).
+* **Stage 4 (Complete — `SharbhDev/shulni` `1e25630`):** Verified `srx-sn check`, `emit-c11`, and strict ISO C11 (`-std=c11 -pedantic-errors -Werror`) against Stage 3 `wave3/pn_core/src/fidelity.sn`, and updated `sn-site` (`shulni.dev` + GH Pages).
+* **Stage 5 (Complete — Pin and parity):** Kept `./prangri` at `abf1250` (contains `aa9dd9d`), bumped `./shulni` to `1e25630`, and added a non-Cargo golden-vector byte-parity check in `crates/srx-xtask/src/morph.rs`.
 
 ---
 

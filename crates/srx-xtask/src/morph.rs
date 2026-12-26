@@ -131,7 +131,7 @@ const VER_SURF_GATES: &[GateStep] = &[
     },
     GateStep {
         gate: "VER-SURF-72",
-        label: "srx-kit 28 curated Prangri conformance vectors",
+        label: "srx-kit 30 curated Prangri conformance vectors",
         args: &[
             "test",
             "-p",
@@ -495,7 +495,42 @@ fn parse_args(args: &[String]) -> Result<MorphCmd, String> {
     }
 }
 
+const PRANGRI_FIXTURE_PAIRS: &[(&str, &str)] = &[
+    (
+        "crates/srx-kit/tests/fixtures/morph_golden_vectors.yaml",
+        "prangri/crates/pn-core/tests/fixtures/morph_golden_vectors.yaml",
+    ),
+    (
+        "crates/srx-kit/tests/fixtures/morph_vectors_v1.txt",
+        "prangri/.srx/morph-vectors-v1.txt",
+    ),
+];
+
+fn check_prangri_fixture_parity(repo_root: &Path) -> Result<(), String> {
+    for (sharbh_rel, prangri_rel) in PRANGRI_FIXTURE_PAIRS {
+        let prangri_path = repo_root.join(prangri_rel);
+        if !prangri_path.is_file() {
+            println!("NOTE: skipped parity check for missing '{prangri_rel}'.");
+            continue;
+        }
+        let sharbh_path = repo_root.join(sharbh_rel);
+        let sharbh_bytes = std::fs::read(&sharbh_path)
+            .map_err(|e| format!("Failed reading '{sharbh_rel}': {e}"))?;
+        let prangri_bytes = std::fs::read(&prangri_path)
+            .map_err(|e| format!("Failed reading '{prangri_rel}': {e}"))?;
+        if sharbh_bytes != prangri_bytes {
+            return Err(format!(
+                "Fixture byte parity mismatch: '{sharbh_rel}' ({} B) != '{prangri_rel}' ({} B).",
+                sharbh_bytes.len(),
+                prangri_bytes.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn run_check(repo_root: &Path, skip_site: bool) -> Result<(), String> {
+    check_prangri_fixture_parity(repo_root)?;
     for step in VER_SURF_GATES {
         if skip_site && step.gate == "VER-SURF-77" {
             continue;
@@ -819,5 +854,45 @@ mod tests {
         assert_eq!(format_rss_mib("1048576"), "1.0");
         assert_eq!(format_rss_mib("16252928"), "15.5");
         assert_eq!(format_rss_mib("null"), "?");
+    }
+
+    #[test]
+    fn prangri_fixture_parity_skips_missing_and_detects_drift() {
+        let base = std::env::temp_dir().join(format!(
+            "srx-morph-parity-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::create_dir_all(base.join("crates/srx-kit/tests/fixtures"));
+        let _ = std::fs::write(
+            base.join("crates/srx-kit/tests/fixtures/morph_golden_vectors.yaml"),
+            b"yaml-v1\n",
+        );
+        let _ = std::fs::write(
+            base.join("crates/srx-kit/tests/fixtures/morph_vectors_v1.txt"),
+            b"txt-v1\n",
+        );
+        // Uninitialized submodule skips cleanly.
+        assert!(check_prangri_fixture_parity(&base).is_ok());
+
+        let _ = std::fs::create_dir_all(base.join("prangri/crates/pn-core/tests/fixtures"));
+        let _ = std::fs::create_dir_all(base.join("prangri/.srx"));
+        let _ = std::fs::write(
+            base.join("prangri/crates/pn-core/tests/fixtures/morph_golden_vectors.yaml"),
+            b"yaml-v1\n",
+        );
+        let _ = std::fs::write(base.join("prangri/.srx/morph-vectors-v1.txt"), b"txt-v1\n");
+        assert!(check_prangri_fixture_parity(&base).is_ok());
+
+        let _ = std::fs::write(
+            base.join("prangri/.srx/morph-vectors-v1.txt"),
+            b"txt-drifted\n",
+        );
+        assert!(check_prangri_fixture_parity(&base).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
