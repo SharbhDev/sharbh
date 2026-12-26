@@ -80,9 +80,10 @@ if(!oin||!ofrm)return;const f=ofrm.textContent.trim(),c=f.split(":");
 if(c.length>=3){const p=c.slice(2).join(":"),k=Math.min(Math.max(p.length-3,0),p.length-1),ch=p[k]==="A"?"B":"A";oin.value=c[0]+":"+c[1]+":"+p.slice(0,k)+ch+p.slice(k+1);}
 else oin.value=f;runDec();
 });
+const pick=(el,v,d)=>{el.value=v;if(el.selectedIndex<0)el.value=d;};
 const hp=new URLSearchParams(rawHash);
-if(hp.has("preset")){const i=+hp.get("preset")||0;pr.value=String(i);apply(i,0);}
-else if(hp.has("p")){pn.value=hp.get("p")||"0";ac.value=hp.get("a")||"0";au.value=hp.get("au")||"0";ti.value=hp.get("t")||"1";eg.value=hp.get("e")||"1";setBits(cf,+hp.get("f")||0);if(oa&&hp.has("oa"))oa.value=hp.get("oa");if(ot&&hp.has("ot"))ot.value=hp.get("ot");if(oe&&hp.has("oe"))oe.value=hp.get("oe");if(hp.has("of"))setBits(of,+hp.get("of")||0);run(0);}
+if(hp.has("preset")){const raw=+hp.get("preset"),i=Number.isInteger(raw)&&PRESETS[raw]?raw:0;pr.value=String(i);apply(i,0);}
+else if(hp.has("p")){pick(pn,hp.get("p")||"0","0");pick(ac,hp.get("a")||"0","0");pick(au,hp.get("au")||"0","0");pick(ti,hp.get("t")||"1","1");pick(eg,hp.get("e")||"1","1");setBits(cf,(+hp.get("f")||0)&127);if(oa&&hp.has("oa"))pick(oa,hp.get("oa"),oa.value);if(ot&&hp.has("ot"))pick(ot,hp.get("ot"),ot.value);if(oe&&hp.has("oe"))pick(oe,hp.get("oe"),oe.value);if(hp.has("of"))setBits(of,(+hp.get("of")||0)&31);run(0);}
 else apply(0,0);
 if(ex.studio_optical_encode&&ows)runEnc();
 const vp=$("srx-v-preset"),va=$("srx-v-act"),vk=$("srx-v-kind"),vr=$("srx-v-rank"),vt=$("srx-v-att"),vst=$("vault-status"),vout=$("vault-out");
@@ -99,3 +100,16 @@ if(ex.studio_eval_vault&&va)applyV(0);
 }catch(e){say("WASM studio failed ("+(e?.message||"error")+"); showing static receipt.","warn");}})();
 }
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::STUDIO_BOOT_JS;
+
+    #[test]
+    fn hash_permalink_validation_guards_present() {
+        assert!(STUDIO_BOOT_JS.contains("Number.isInteger(raw)&&PRESETS[raw]"));
+        assert!(STUDIO_BOOT_JS.contains("el.selectedIndex<0"));
+        assert!(STUDIO_BOOT_JS.contains("&127"));
+        assert!(STUDIO_BOOT_JS.contains("&31"));
+    }
+}
