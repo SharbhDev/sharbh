@@ -166,7 +166,8 @@ impl CobKind {
             "Plan" => Ok(Self::Plan),
             "Review" => Ok(Self::Review),
             other => Err(CollabError::Transport(format!(
-                "invalid cob kind '{other}'"
+                "invalid cob kind '{}'",
+                sanitize_error_token(other)
             ))),
         }
     }
@@ -436,6 +437,24 @@ pub(crate) fn encode_sshsig_armor(sig: &[u8; 64]) -> String {
     format!("{SSHSIG_BEGIN}ed25519:{}{SSHSIG_END}", hex_encode(sig))
 }
 
+const MAX_ERROR_TOKEN_CHARS: usize = 64;
+
+fn sanitize_error_token(raw: &str) -> String {
+    let mut out = String::new();
+    for (idx, ch) in raw.chars().enumerate() {
+        if idx >= MAX_ERROR_TOKEN_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() || is_invisible_format(ch) {
+            out.push('?');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 pub(crate) const fn is_invisible_format(ch: char) -> bool {
     matches!(
         ch,
@@ -448,6 +467,7 @@ pub(crate) const fn is_invisible_format(ch: char) -> bool {
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{E0000}'..='\u{E007F}'
@@ -487,4 +507,52 @@ pub(crate) fn decode_sshsig_armor(armor: &str, op_id_hex: &str) -> Result<[u8; 6
     raw.try_into().map_err(|_| CollabError::SignatureInvalid {
         op_id_hex: op_id_hex.to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CobKind, CollabError, decode_sshsig_armor, encode_sshsig_armor, is_invisible_format,
+    };
+
+    #[test]
+    fn cob_kind_from_str_exact_sanitizes_and_bounds_invalid_tokens() {
+        assert_eq!(CobKind::from_str_exact("Doc"), Ok(CobKind::Doc));
+        assert_eq!(CobKind::from_str_exact("Plan"), Ok(CobKind::Plan));
+        assert_eq!(CobKind::from_str_exact("Review"), Ok(CobKind::Review));
+
+        let injected = "Bad\x1b[31m\n\u{202E}\u{3164}Kind";
+        let err = CobKind::from_str_exact(injected);
+        let Err(CollabError::Transport(msg)) = err else {
+            panic!("expected transport error for invalid cob kind");
+        };
+        assert!(!msg.contains('\x1b'));
+        assert!(!msg.contains('\n'));
+        assert!(!msg.contains('\u{202E}'));
+        assert!(!msg.contains('\u{3164}'));
+        assert!(msg.contains("Bad?[31m???Kind"));
+
+        let long_input = "a".repeat(200);
+        let Err(CollabError::Transport(long_msg)) = CobKind::from_str_exact(&long_input) else {
+            panic!("expected transport error for overlong cob kind");
+        };
+        assert!(long_msg.ends_with("...'"));
+        assert!(long_msg.len() < 120);
+    }
+
+    #[test]
+    fn invisible_format_blocks_hangul_filler_and_armor_rejects_it() {
+        assert!(is_invisible_format('\u{3164}'));
+        let sig = [0x5Au8; 64];
+        let armor = encode_sshsig_armor(&sig);
+        assert_eq!(decode_sshsig_armor(&armor, "op-1"), Ok(sig));
+
+        let poisoned = format!("{armor}\u{3164}");
+        assert_eq!(
+            decode_sshsig_armor(&poisoned, "op-1"),
+            Err(CollabError::SignatureInvalid {
+                op_id_hex: "op-1".to_owned(),
+            })
+        );
+    }
 }
