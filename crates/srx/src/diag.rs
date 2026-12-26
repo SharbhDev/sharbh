@@ -86,45 +86,104 @@ pub struct DoctorIdentitySummary {
     pub db_mode_0600: Option<bool>,
 }
 
+fn is_extra_invisible_path_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{034F}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{2028}'..='\u{2029}'
+            | '\u{2060}'..='\u{2065}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn is_windows_reserved_filename(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn inactive_identity_summary(db_mode_0600: Option<bool>) -> DoctorIdentitySummary {
+    DoctorIdentitySummary {
+        active: false,
+        srx_id_present: false,
+        id_log_entries: 0,
+        vault_0_epoch: None,
+        vault_1_epoch: None,
+        revoked_devices: 0,
+        db_mode_0600,
+    }
+}
+
 /// Collects secret-free Sharbh Identity health metadata for `srx doctor --identity`.
 pub fn collect_identity_doctor_summary(state_dir: &Path) -> DoctorIdentitySummary {
+    let Ok(dir_meta) = fs::symlink_metadata(state_dir) else {
+        return inactive_identity_summary(None);
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return inactive_identity_summary(None);
+    }
     let db_path = state_dir.join("srx-identity.db");
-    if !db_path.is_file() {
-        return DoctorIdentitySummary {
-            active: false,
-            srx_id_present: false,
-            id_log_entries: 0,
-            vault_0_epoch: None,
-            vault_1_epoch: None,
-            revoked_devices: 0,
-            db_mode_0600: None,
-        };
+    let Ok(db_meta) = fs::symlink_metadata(&db_path) else {
+        return inactive_identity_summary(None);
+    };
+    if db_meta.file_type().is_symlink() || !db_meta.file_type().is_file() {
+        return inactive_identity_summary(Some(false));
     }
     #[cfg(unix)]
     let db_mode_0600 = {
         use std::os::unix::fs::PermissionsExt;
-        fs::symlink_metadata(&db_path)
-            .ok()
-            .map(|m| (m.permissions().mode() & 0o777) == 0o600)
+        Some((db_meta.permissions().mode() & 0o777) == 0o600)
     };
     #[cfg(not(unix))]
     let db_mode_0600 = None;
     let Ok(store) = srx_store::IdentityStore::open(&db_path) else {
+        return inactive_identity_summary(db_mode_0600);
+    };
+    let srx_id_present = store.root().ok().flatten().is_some();
+    let Ok(entries) = store.list_id_log() else {
+        return inactive_identity_summary(db_mode_0600);
+    };
+    let Ok(dag) = srx_collab::merge_id_log_dag(&entries) else {
         return DoctorIdentitySummary {
             active: false,
-            srx_id_present: false,
-            id_log_entries: 0,
+            srx_id_present,
+            id_log_entries: entries.len(),
             vault_0_epoch: None,
             vault_1_epoch: None,
             revoked_devices: 0,
             db_mode_0600,
         };
     };
-    let srx_id_present = store.root().ok().flatten().is_some();
-    let entries = store.list_id_log().unwrap_or_default();
-    let revoked_devices = srx_collab::merge_id_log_dag(&entries)
-        .ok()
-        .map_or(0, |dag| dag.revoked_nodes.len());
+    let revoked_devices = dag.revoked_nodes.len();
     let vault_0_epoch = store
         .vault_epoch(srx_proto::VaultId::AppearanceWallboard)
         .ok()
@@ -147,14 +206,31 @@ pub fn collect_identity_doctor_summary(state_dir: &Path) -> DoctorIdentitySummar
 }
 
 pub(crate) fn validate_out_path(path: &Path) -> Result<(), String> {
-    if path.as_os_str().is_empty()
-        || path.to_string_lossy().chars().any(is_unsafe_path_char)
+    let text = path
+        .to_str()
+        .ok_or_else(|| "output path must be valid UTF-8".to_owned())?;
+    if text.is_empty()
+        || text.ends_with('/')
+        || text.ends_with('\\')
+        || text
+            .chars()
+            .any(|c| is_unsafe_path_char(c) || is_extra_invisible_path_char(c))
         || path.components().any(|c| matches!(c, Component::ParentDir))
     {
         return Err(
             "output path is empty, contains control or BiDi characters, or traverses '..'"
                 .to_owned(),
         );
+    }
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Err("output path must name a regular file".to_owned());
+    };
+    if file_name.is_empty()
+        || file_name.ends_with('.')
+        || file_name.ends_with(' ')
+        || is_windows_reserved_filename(file_name)
+    {
+        return Err("output path filename is invalid or reserved".to_owned());
     }
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -362,5 +438,45 @@ pub fn cmd_diag(action: DiagAction) -> Result<(), String> {
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod diag_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn validate_out_path_rejects_trailing_sep_reserved_names_and_unicode_tags() {
+        assert!(validate_out_path(Path::new("/tmp/out/")).is_err());
+        assert!(validate_out_path(Path::new("/tmp/CON.json")).is_err());
+        assert!(validate_out_path(Path::new("/tmp/NUL")).is_err());
+        assert!(validate_out_path(Path::new("/tmp/out.")).is_err());
+        assert!(validate_out_path(Path::new("/tmp/out ")).is_err());
+        assert!(validate_out_path(Path::new("/tmp/a\u{E0001}b.json")).is_err());
+        assert!(validate_out_path(Path::new("/tmp/a\u{2060}b.json")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_identity_doctor_summary_refuses_symlinked_dir_and_db() {
+        let base = std::env::temp_dir().join(format!("srx_diag_id_sym_{}", std::process::id()));
+        let real_dir = base.join("real");
+        let sym_dir = base.join("sym_dir");
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::create_dir_all(&real_dir);
+        let target_file = real_dir.join("target.db");
+        let _ = fs::write(&target_file, b"not-a-db");
+        let _ = std::os::unix::fs::symlink(&real_dir, &sym_dir);
+        let _ = std::os::unix::fs::symlink(&target_file, real_dir.join("srx-identity.db"));
+
+        let sym_dir_res = collect_identity_doctor_summary(&sym_dir);
+        assert!(!sym_dir_res.active);
+        assert!(!sym_dir_res.srx_id_present);
+
+        let sym_db_res = collect_identity_doctor_summary(&real_dir);
+        assert!(!sym_db_res.active);
+        assert_eq!(sym_db_res.db_mode_0600, Some(false));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
