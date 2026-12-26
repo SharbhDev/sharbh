@@ -191,10 +191,25 @@ fn precheck_json_depth(bytes: &[u8], max_depth: usize) -> Result<(), TaskError> 
 }
 
 fn is_forbidden_env_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
+    let upper = key.trim().to_ascii_uppercase();
     upper.starts_with("DYLD_")
         || upper.starts_with("LD_")
         || (upper.starts_with("CARGO_TARGET_") && upper.ends_with("_RUNNER"))
+        || matches!(
+            upper.as_str(),
+            "RUSTFLAGS"
+                | "CARGO_BUILD_RUSTFLAGS"
+                | "CARGO_ENCODED_RUSTFLAGS"
+                | "GIT_TEMPLATE_DIR"
+                | "GIT_EXTERNAL_DIFF"
+                | "GIT_CONFIG_GLOBAL"
+                | "GIT_CONFIG_SYSTEM"
+                | "PYTHONHOME"
+                | "PYTHONUSERBASE"
+                | "NODE_PATH"
+                | "CDPATH"
+                | "PS4"
+        )
         || FORBIDDEN_TASK_ENV_KEYS
             .iter()
             .any(|banned| upper == *banned)
@@ -527,6 +542,12 @@ impl TaskSpec {
         }
         for (k, v) in &self.env {
             validate_label("env_key", k, 128)?;
+            if k.contains('=') || k.chars().any(char::is_whitespace) {
+                return Err(TaskError::InvalidField {
+                    field: "env_key",
+                    reason: "env key must not contain '=' or whitespace".to_owned(),
+                });
+            }
             if is_forbidden_env_key(k) {
                 return Err(TaskError::ForbiddenEnvKey(k.clone()));
             }
@@ -1445,21 +1466,43 @@ pub fn parse_srx_tasks_toml(raw: &str) -> Result<TasksManifest, TaskError> {
 }
 
 fn is_shell_wrapper_command(cmd: &str) -> bool {
-    let base = cmd
+    if cmd != cmd.trim() || cmd.starts_with("\\\\") || cmd.starts_with("//") {
+        return true;
+    }
+    let after_drive =
+        if cmd.len() >= 2 && cmd.as_bytes()[0].is_ascii_alphabetic() && cmd.as_bytes()[1] == b':' {
+            &cmd[2..]
+        } else {
+            cmd
+        };
+    if after_drive.contains(':') {
+        return true;
+    }
+    let base_raw = cmd
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(cmd)
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
         .to_ascii_lowercase();
-    if matches!(
-        base.as_str(),
-        "sh" | "sh.exe"
-            | "bash"
-            | "bash.exe"
+    if [
+        ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".com", ".js", ".jse", ".wsh", ".wsf", ".hta",
+        ".pif", ".scr", ".msi", ".msc", ".cpl",
+    ]
+    .iter()
+    .any(|ext| base_raw.ends_with(ext))
+    {
+        return true;
+    }
+    let mut stem = base_raw.as_str();
+    while let Some(stripped) = stem.strip_suffix(".exe") {
+        stem = stripped;
+    }
+    matches!(
+        stem,
+        "sh" | "bash"
             | "zsh"
-            | "zsh.exe"
             | "fish"
             | "dash"
-            | "dash.exe"
             | "ash"
             | "csh"
             | "tcsh"
@@ -1474,30 +1517,25 @@ fn is_shell_wrapper_command(cmd: &str) -> bool {
             | "sudo"
             | "doas"
             | "su"
+            | "nice"
+            | "ionice"
+            | "stdbuf"
+            | "chrt"
+            | "taskset"
+            | "script"
+            | "watch"
+            | "time"
             | "osascript"
             | "cmd"
-            | "cmd.exe"
             | "powershell"
-            | "powershell.exe"
+            | "powershell_ise"
             | "pwsh"
-            | "pwsh.exe"
-            | "git-bash.exe"
+            | "git-bash"
             | "wscript"
-            | "wscript.exe"
             | "cscript"
-            | "cscript.exe"
             | "mshta"
-            | "mshta.exe"
             | "wsl"
-            | "wsl.exe"
-    ) {
-        return true;
-    }
-    base.ends_with(".bat")
-        || base.ends_with(".cmd")
-        || base.ends_with(".ps1")
-        || base.ends_with(".vbs")
-        || base.ends_with(".js")
+    )
 }
 
 /// Passive one-way Zed `tasks.json` JSONC importer (`FF-160`).
@@ -1792,4 +1830,69 @@ pub fn plan_zed_task_execution(
         is_background: spec.is_background,
         group: spec.group,
     })
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn task_spec_blocks_trailing_dot_space_unc_ads_double_exe_and_padded_env_keys() {
+        for bad_cmd in [
+            "bash ",
+            "cmd.exe.",
+            "cmd.exe.exe",
+            "script.bat ",
+            "script.hta",
+            "\\\\evil\\share\\cargo.exe",
+            "//evil/share/cargo",
+            "cargo.exe:stream",
+            "/usr/bin/nice",
+        ] {
+            let spec = TaskSpec {
+                label: "t".to_owned(),
+                command: bad_cmd.to_owned(),
+                args: Vec::new(),
+                cwd: None,
+                env: BTreeMap::new(),
+                group: TaskGroup::Build,
+                depends_on: Vec::new(),
+                problem_matchers: Vec::new(),
+                presentation: TaskPresentation::default(),
+                is_background: false,
+                auto_run_denied: true,
+            };
+            assert!(
+                spec.validate().is_err(),
+                "expected rejection for command {bad_cmd:?}"
+            );
+        }
+
+        for bad_env in [
+            " LD_PRELOAD",
+            "PATH ",
+            "FOO=BAR",
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "GIT_EXTERNAL_DIFF",
+        ] {
+            let spec = TaskSpec {
+                label: "t".to_owned(),
+                command: "cargo".to_owned(),
+                args: vec!["test".to_owned()],
+                cwd: None,
+                env: BTreeMap::from([(bad_env.to_owned(), "x".to_owned())]),
+                group: TaskGroup::Test,
+                depends_on: Vec::new(),
+                problem_matchers: Vec::new(),
+                presentation: TaskPresentation::default(),
+                is_background: false,
+                auto_run_denied: true,
+            };
+            assert!(
+                spec.validate().is_err(),
+                "expected rejection for env key {bad_env:?}"
+            );
+        }
+    }
 }
