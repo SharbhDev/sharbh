@@ -124,7 +124,7 @@ pub struct ArcadeHeader {
 pub const HEADER_SIZE: usize = core::mem::size_of::<ArcadeHeader>();
 
 /// Decoded single-frame input snapshot read from linear memory.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InputState {
     pub actions: u8,
     pub lane_click: u8,
@@ -133,6 +133,20 @@ pub struct InputState {
     pub aim_x: f32,
     pub aim_y: f32,
     pub gamepad_buttons: u32,
+}
+
+impl Default for InputState {
+    fn default() -> Self {
+        Self {
+            actions: 0,
+            lane_click: 255,
+            preset_choice: 255,
+            options: 0,
+            aim_x: 0.0,
+            aim_y: 0.0,
+            gamepad_buttons: 0,
+        }
+    }
 }
 
 impl InputState {
@@ -168,4 +182,35 @@ pub fn push_u32(out: &mut Vec<u8>, v: u32) {
 /// Helper to push little-endian `f32` into a bounded byte buffer.
 pub fn push_f32(out: &mut Vec<u8>, v: f32) {
     out.extend_from_slice(&v.to_le_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_input_state_uses_idle_sentinels() {
+        let input = InputState::default();
+        assert_eq!(input.actions, 0);
+        assert_eq!(input.lane_click, 255);
+        assert_eq!(input.preset_choice, 255);
+        assert_eq!(input.options, 0);
+        assert_eq!(input.aim_x, 0.0);
+        assert_eq!(input.aim_y, 0.0);
+        assert_eq!(input.gamepad_buttons, 0);
+    }
+
+    #[test]
+    fn decode_sanitizes_non_finite_and_out_of_range_aim() {
+        let mut buf = [0u8; INPUT_BUF_LEN];
+        buf[1] = 255;
+        buf[2] = 255;
+        buf[4..8].copy_from_slice(&f32::NAN.to_le_bytes());
+        buf[8..12].copy_from_slice(&5.0f32.to_le_bytes());
+        let decoded = InputState::decode(&buf);
+        assert_eq!(decoded.lane_click, 255);
+        assert_eq!(decoded.preset_choice, 255);
+        assert_eq!(decoded.aim_x, 0.0);
+        assert_eq!(decoded.aim_y, 1.0);
+    }
 }
