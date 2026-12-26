@@ -2,7 +2,7 @@
 
 * **Author:** Sarvex ☠ Jatasra (`@sarvex`)
 * **Version:** `0.0.1`
-* **Status:** Implemented (Waves 1–10) / Draft (Security Fixes and Multiplayer Threads)
+* **Status:** Implemented (Waves 1–10, Security Hardening, and Multiplayer Threads)
 * **Date:** 2026-12-26
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Workbench RFC](./workbench.md) | [Shell Pointer](./shell.md) | [Surfaces Spec](../specs/surfaces.md) | [Kernel Spec](../specs/kernel.md) | [Protocol Spec](../specs/proto.md) | [Collab Spec](../specs/collab.md) | [Specification Index](../specs/README.md) | [Feature Freeze](../features/freeze.md) | [Workspace Rules](../AGENTS.md)
@@ -53,13 +53,13 @@ This document defers the items below to [workbench.md](./workbench.md) Wave 3:
 | :--- | :--- | :--- | :--- |
 | Core Configs | `srx-kit` | Passive JSONC importers for `settings.json`, `keymap.json`, `debug.json`, `snippets/*.json`, and `themes/*.json`. | Tighten-only merge (limits can only become stricter). Strips unsafe keys, environment overrides, and cloud URLs. |
 | Provenance Engine | `srx-vcs` | Causal `DeltaLog` keyed on `ChangeId` and `patch_hash`, `ACP v2` event bridge, `Agent Blame`, virtual worktrees, and immutable rewind. | Keyed BLAKE3 prompt digests only. Refuses `delta.dev`, `zed.dev`, and `zed.industries`. |
-| Daemon RPC | `srx-proto`, `srxd` | Live `CMD_DELTA_*` opcodes (`0x00B8`–`0x00BF`) for snapshot, record, fork, switch, rewind, blame, comment, and share. Atomic `delta_state.json` (`<= 4 MiB`, `16,384` ops, `0600`, `O_NOFOLLOW`, keyed HMAC digest). | `srxd` denies `SocketPlane::Worker` on client mutations. Zero `gix` linkage in `srxd`. Zero raw prompts on disk. |
-| Desktop GPUI | `srx-ui` | Relative line numbers, Git gutter marks, inline Edit Prediction, Inline Assistant, EOL `Agent Blame`, Zed theme `players` colors, 8/8 `CMD_DELTA_*` write-through, and worktree/comment lists. | `K-INV-15` clean (no DB/P2P crates in UI). Fail-closed workspace trust. `srx-ui` enforces `TvKioskReadOnly`. |
-| Terminal TUI | `srx-tui` | `/zed` config import, style toggles, trust-gated task/debug, live `srxd` `/delta` commands with offline fallback, and status badge. | Read-only kiosk guard. Scrubs secrets and BiDi control characters on all lines. |
-| Web Surface | `srx-web` | Links to `/delta`. Zero-JS strict-CSP `GET /delta` and `GET /delta/thread` with `?thread=`, `?worktree=`, and `?blame=` filters. Authenticated `/api/v1/daemon/delta*` JSON endpoints (8/8 RPCs). | `POST /delta` returns `405`. Unauthenticated API returns `401`. Blame path checks block traversal. |
-| Mobile Companion | `srx-mobile`, `app/apple`, `app/android` | `MobileDeltaHubState`, native SwiftUI and Jetpack Compose views, `GatewayClient` `/api/v1/daemon/delta*` calls, and `srx://thread/` link validation. | Frozen 8-symbol `srx_mobile.h` C-ABI unchanged. `srx-mobile` blocks TV mutations and cloud hosts. |
-| CLI DX | `srx` | `srx zed {import,audit}`, `srx delta {record,worktrees,comments,share,audit,status,log,blame,fork,switch,rewind,comment}`, `srx [path[:line[:col]]]`, `--diff`, `--wait`, `--add`, and `--new`. | Typed `argv` checks. No shell interpolation. |
-| Website | `srx-site` | Zero-JS, zero-WASM `/zed/`, `/migrate/zed/`, `/docs/guides/zed/`, `/schema/zed-settings.json`, and `/schema/delta-rpc.json` on `sharbh.dev`. | Strict CSP. `Full`-mode dossier link guards validate every link target. |
+| Daemon RPC | `srx-proto`, `srxd` | Live `CMD_DELTA_*` (`0x00B8`–`0x00BF`) and `CMD_COLLAB_*` (`0x00D0`–`0x00D4`, `COLLAB_LIVE_V1 = 1 << 31`) RPCs, atomic `delta_state.json`, and confined `srx-collab-worker` supervision with `60 s` idle reap. | `srxd` denies `SocketPlane::Worker` on client mutations. Zero `gix` or `iroh` linkage in `srxd`. Zero raw prompts on disk. |
+| Desktop GPUI | `srx-ui` | Relative line numbers, Git gutter marks, Edit Prediction, Inline Assistant, EOL `Agent Blame`, `players` colors, Multiplayer Thread titlebar pill, `PendingThreadJoin` `SafetyCapsule`, and bounded `LineDecorationCache`. | `K-INV-15` clean. Fail-closed workspace trust. `500 ms` dwell and keyboard trap on thread join. `srx-ui` enforces `TvKioskReadOnly`. |
+| Terminal TUI | `srx-tui` | `/zed` config import, style toggles, trust-gated task/debug, `/delta` RPCs, `/collab` (`join`, `leave`, `follow`, `voice`, `cursors`), and `DaemonBridge::collab_*`. | Read-only kiosk guard. Shared `srx-policy` relay SSRF, BiDi, and `[REDACTED:SRX]` secret checks on all inputs. |
+| Web Surface | `srx-web` | Zero-JS strict-CSP `GET /delta` and `GET /delta/thread` with `Multiplayer Thread Peer Cursors`. Authenticated `/api/v1/daemon/delta*` and read-only `GET /api/v1/daemon/collab/cursors`. | `POST /delta` returns `405`. Unauthenticated API returns `401`. Blame and `room_id` checks block traversal. |
+| Mobile Companion | `srx-mobile`, `srx-relay`, `app/apple`, `app/android` | `MobileDeltaHubState`, SwiftUI and Compose `Multiplayer Thread` views, `srx-relay` read-only `/api/v1/daemon/collab/cursors`, and `srx://thread/` validation. | Frozen 8-symbol `srx_mobile.h` unchanged. Zero-DNS SSRF checks refuse loopback, private IPs, credentials, and cloud hosts. |
+| CLI DX | `srx` | `srx zed {import,audit}`, `srx delta {record,worktrees,comments,share,audit,status,log,blame,fork,switch,rewind,comment}`, `srx collab {join,leave,follow,voice,cursors}`, `--diff`, `--wait`, `--add`, and `--new`. | Typed `argv` checks. No shell interpolation. Shared `srx-policy` relay and SSRF checks on `delta share` and `collab join`. |
+| Website | `srx-site` | Zero-JS, zero-WASM `/zed/`, `/migrate/zed/`, `/docs/guides/zed/`, `/schema/zed-settings.json`, and `/schema/delta-rpc.json` (`0x00B8`–`0x00BF`, `0x00D0`–`0x00D4`, `COLLAB_LIVE_V1`, `500 ms` dwell). | Strict CSP. `Full`-mode dossier link guards validate every link target. |
 
 ## 2. Live Delta RPC Contract (`0x00B8`–`0x00BF`)
 
