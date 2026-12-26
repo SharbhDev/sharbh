@@ -2542,6 +2542,33 @@ impl SharbhDesktopView {
         let raw = self.oc.chat_composer.input.trim().to_owned();
         let local_status = self.oc.submit_chat_composer();
         if self.shell.daemon_state_dir().is_some() && !raw.is_empty() {
+            match raw.as_str() {
+                "/compact" => {
+                    self.oc_compact();
+                    return;
+                }
+                "/fork" => {
+                    self.oc_fork_session();
+                    return;
+                }
+                "/undo" => {
+                    self.oc_revert(srx_proto::RevertPhaseDto::Undo);
+                    return;
+                }
+                "/redo" => {
+                    self.oc_revert(srx_proto::RevertPhaseDto::Redo);
+                    return;
+                }
+                "/archive" => {
+                    self.oc_archive_session();
+                    return;
+                }
+                "/interrupt" => {
+                    self.oc_interrupt();
+                    return;
+                }
+                _ => {}
+            }
             if let Some(t) = raw.strip_prefix("/rename ").map(str::trim)
                 && !t.is_empty()
             {
@@ -2566,8 +2593,82 @@ impl SharbhDesktopView {
                 }
                 return;
             }
+        } else if (raw == "/undo" || raw == "/redo") && !self.oc.can_mutate_active_session(None) {
+            let phase = if raw == "/undo" {
+                srx_proto::RevertPhaseDto::Undo
+            } else {
+                srx_proto::RevertPhaseDto::Redo
+            };
+            self.oc_revert(phase);
+            return;
         }
         self.status_message = local_status;
+    }
+
+    /// Toggles pin state for `session_id` locally and syncs the updated order to `srxd` when connected.
+    pub fn oc_toggle_pin(&mut self, session_id: String) -> Vec<String> {
+        let updated = self.oc.toggle_pin_local(&session_id);
+        #[cfg(unix)]
+        if let Some(sd) = self.shell.daemon_state_dir() {
+            let ids = updated.clone();
+            let _ = self.dispatch_bg_ipc(move || {
+                let client = DesktopDaemonClient::new(sd);
+                let res = client.sync_pins(&srx_proto::PinSyncReq {
+                    action: srx_proto::PinSyncAction::Replace,
+                    session_ids: ids,
+                });
+                Box::new(move |view| match res {
+                    Ok(resp) => view.oc.pinned_ids = resp.pinned_ids,
+                    Err(e) => view.status_message = format!("Pin sync failed: {e}"),
+                })
+            });
+        }
+        updated
+    }
+
+    /// Executes an undo/redo revert on the active OpenCode session, respecting the stale-mutation lock.
+    pub fn oc_revert(&mut self, phase: srx_proto::RevertPhaseDto) {
+        if !self.oc.can_mutate_active_session(None) {
+            self.status_message =
+                "Session switch refresh in progress; retry once synced.".to_owned();
+            return;
+        }
+        #[cfg(unix)]
+        if let (Some(sd), Some(sid)) = (
+            self.shell.daemon_state_dir(),
+            self.oc.active_session_id.clone(),
+        ) {
+            let _ = self.dispatch_bg_ipc(move || {
+                let client = DesktopDaemonClient::new(sd);
+                let result = client
+                    .revert_chat(&srx_proto::ChatRevertReq {
+                        session_id: sid.clone(),
+                        phase,
+                        target_node_id: None,
+                        expected_worktree_digest: None,
+                    })
+                    .map(|resp| {
+                        let detail = client.get_chat_session(&sid).ok();
+                        (resp, detail)
+                    });
+                Box::new(move |view| match result {
+                    Ok((resp, detail)) => {
+                        if let Some(d) = detail {
+                            view.oc.nodes = d.nodes;
+                            view.oc.inbox = d.inbox;
+                        }
+                        view.status_message = format!(
+                            "Revert {} {}: {} turns.",
+                            resp.phase, resp.status, resp.affected_turns
+                        );
+                    }
+                    Err(e) => view.status_message = format!("Revert failed: {e}"),
+                })
+            });
+            return;
+        }
+        let _ = phase;
+        self.status_message = "Offline: select a live session to revert.".to_owned();
     }
 
     fn oc_create_and_send_prompt(&mut self, prompt: String, btw: bool) {
@@ -14618,7 +14719,6 @@ pub fn run_native_window_with_morph_level(
     requested_profile: Option<srx_proto::FidelityProfile>,
     requested_level_pct: Option<u8>,
 ) -> Result<(), String> {
-    use gpui::px;
     gpui_platform::application()
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {

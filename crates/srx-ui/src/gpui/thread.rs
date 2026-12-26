@@ -750,6 +750,135 @@ pub fn render_thread_stage(
             }
             el.child(starter_row)
         })
+        .when(!kiosk && view.oc.active_session_id.is_some(), |el| {
+            let mut bar = div()
+                .id("thread-oc-session-bar")
+                .debug_selector(|| "thread-oc-session-bar".to_owned())
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(item_gap))
+                .px(px(pad))
+                .py_1()
+                .rounded(px(card_r))
+                .bg(rgba8(chrome.bg_recessed))
+                .border_1()
+                .border_color(rgba8(border))
+                .child(
+                    div()
+                        .id("thread-oc-mode")
+                        .debug_selector(|| "thread-oc-mode".to_owned())
+                        .px_2()
+                        .py_0p5()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_selection))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba8(chrome.accent_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.oc_cycle_agent_mode();
+                            cx.notify();
+                        }))
+                        .child(view.oc.agent_mode.clone()),
+                );
+            for (id, label, action_idx) in [
+                ("thread-oc-compact", "Compact", 0u8),
+                ("thread-oc-fork", "Fork", 1u8),
+                ("thread-oc-undo", "Undo", 2u8),
+                ("thread-oc-redo", "Redo", 3u8),
+                ("thread-oc-archive", "Archive", 4u8),
+                ("thread-oc-interrupt", "Stop", 5u8),
+            ] {
+                bar = bar.child(
+                    div()
+                        .id(id)
+                        .debug_selector(move || id.to_owned())
+                        .px_2()
+                        .py_0p5()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_elevated))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            match action_idx {
+                                0 => this.oc_compact(),
+                                1 => this.oc_fork_session(),
+                                2 => this.oc_revert(srx_proto::RevertPhaseDto::Undo),
+                                3 => this.oc_revert(srx_proto::RevertPhaseDto::Redo),
+                                4 => this.oc_archive_session(),
+                                _ => this.oc_interrupt(),
+                            }
+                            cx.notify();
+                        }))
+                        .child(label),
+                );
+            }
+            el.child(bar)
+        })
+        .when_some(view.oc.btw_answer.clone(), |el, answer| {
+            el.child(
+                div()
+                    .id("thread-btw-banner")
+                    .debug_selector(|| "thread-btw-banner".to_owned())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px(px(pad))
+                    .py_1()
+                    .rounded(px(card_r))
+                    .bg(rgba8(chrome.bg_elevated))
+                    .border_1()
+                    .border_color(rgba8(border))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgba8(chrome.accent_primary))
+                                    .child("[btw]"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgba8(chrome.fg_secondary))
+                                    .child(answer),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("thread-btw-dismiss")
+                            .debug_selector(|| "thread-btw-dismiss".to_owned())
+                            .flex_shrink_0()
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(chip_r))
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_muted))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.oc.btw_answer = None;
+                                cx.notify();
+                            }))
+                            .child("Dismiss"),
+                    ),
+            )
+        })
         .when(!kiosk, |el| {
             el.child(
                 div()
@@ -805,6 +934,7 @@ pub fn render_thread_stage(
                     .child(
                         div()
                             .id("thread-composer-send")
+                            .debug_selector(|| "thread-composer-send".to_owned())
                             .px_3()
                             .py_1()
                             .rounded(px(chip_r))
@@ -814,7 +944,7 @@ pub fn render_thread_stage(
                             .text_color(rgba8(chrome.accent_on_primary))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.status_message = this.oc.submit_chat_composer();
+                                this.submit_chat_composer_live();
                                 cx.notify();
                             }))
                             .child("Send"),

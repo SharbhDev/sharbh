@@ -1349,3 +1349,78 @@ fn phase2b_eval_tab_uses_community_palette() {
     let eval_root = must_some(vcx.debug_bounds("center-stage"), "center-stage");
     assert_non_zero_bounds(eval_root, "center-stage");
 }
+
+#[test]
+fn wave5_thread_session_bar_btw_banner_and_live_composer_headless_e2e() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+
+    // Resting cold boot hides session bar and /btw banner when no session is selected.
+    assert!(vcx.debug_bounds("thread-oc-session-bar").is_none());
+    assert!(vcx.debug_bounds("thread-btw-banner").is_none());
+
+    // Select and refresh an active OpenCode session; action strip renders all controls.
+    let initial_cards = view.read_with(vcx, |v, _| v.oc.thread_cards.len());
+    view.update(vcx, |v, cx| {
+        let _ = v.oc_switch_session("sess-w5".to_owned());
+        assert!(v.oc.complete_session_refresh("sess-w5", "rev-w5".to_owned(), Vec::new(), None));
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    for sel in [
+        "thread-oc-session-bar",
+        "thread-oc-mode",
+        "thread-oc-compact",
+        "thread-oc-fork",
+        "thread-oc-undo",
+        "thread-oc-redo",
+        "thread-oc-archive",
+        "thread-oc-interrupt",
+        "thread-composer-send",
+    ] {
+        assert!(vcx.debug_bounds(sel).is_some(), "expected {sel} to render");
+    }
+
+    // Clicking mode chip cycles Build -> Plan.
+    let mode_bounds = must_some(vcx.debug_bounds("thread-oc-mode"), "thread-oc-mode");
+    vcx.simulate_click(bounds_center(mode_bounds), Modifiers::none());
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    assert_eq!(view.read_with(vcx, |v, _| v.oc.agent_mode.clone()), "Plan");
+
+    // /btw sidecar banner renders read-only and dismisses without mutating thread_cards.
+    view.update(vcx, |v, cx| {
+        v.oc.btw_answer = Some("Sidecar note".to_owned());
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    assert!(vcx.debug_bounds("thread-btw-banner").is_some());
+    let dismiss = must_some(vcx.debug_bounds("thread-btw-dismiss"), "thread-btw-dismiss");
+    vcx.simulate_click(bounds_center(dismiss), Modifiers::none());
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let (btw_after, cards_after) = view.read_with(vcx, |v, _| {
+        (v.oc.btw_answer.clone(), v.oc.thread_cards.len())
+    });
+    assert!(btw_after.is_none());
+    assert_eq!(cards_after, initial_cards);
+
+    // Engaging the stale-mutation lock blocks thread-oc-undo.
+    view.update(vcx, |v, cx| {
+        let _ = v.oc_switch_session("sess-locked".to_owned());
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    let undo = must_some(vcx.debug_bounds("thread-oc-undo"), "thread-oc-undo");
+    vcx.simulate_click(bounds_center(undo), Modifiers::none());
+    vcx.run_until_parked();
+    let msg = view.read_with(vcx, |v, _| v.status_message.clone());
+    assert!(
+        msg.contains("Session switch refresh in progress"),
+        "unexpected undo status: {msg}"
+    );
+}

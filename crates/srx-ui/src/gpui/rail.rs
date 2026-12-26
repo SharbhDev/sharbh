@@ -464,7 +464,7 @@ pub fn render_rail(
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.oc.toggle_pin_local(&pin_sid);
+                                    this.oc_toggle_pin(pin_sid.clone());
                                     cx.notify();
                                 }))
                                 .child(if is_pinned { "Pinned" } else { "Pin" }),
