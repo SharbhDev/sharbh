@@ -320,9 +320,20 @@ pub fn render_outliner_stage(
         DocumentGrammar::ProseSections => "ProseSections",
     };
 
+    let outliner_key = (state.active_rel_path.clone(), state.raw_source_mode);
+    {
+        let mut last_key = view.last_rendered_outliner_key.borrow_mut();
+        if *last_key != outliner_key {
+            *last_key = outliner_key;
+            view.outliner_scroll
+                .set_offset(gpui::point(px(0.0), px(0.0)));
+        }
+    }
+
     let header = div()
         .flex()
         .flex_row()
+        .flex_shrink_0()
         .items_center()
         .justify_between()
         .gap_2()
@@ -455,7 +466,13 @@ pub fn render_outliner_stage(
         );
     }
 
-    let mut blocks_col = div().flex().flex_col().gap_1().flex_1().min_h_0();
+    let mut blocks_col = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .gap_1();
     if state.raw_source_mode {
         blocks_col = blocks_col.child(
             div()
@@ -593,12 +610,27 @@ pub fn render_outliner_stage(
         }
     }
 
-    body = body.child(blocks_col);
+    body = body.child(
+        div()
+            .id("outliner-blocks-scroll")
+            .debug_selector(|| "outliner-blocks-scroll".to_owned())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&view.outliner_scroll)
+            .child(blocks_col),
+    );
 
     if !state.backlinks.is_empty() {
         let mut bl = div()
+            .id("outliner-backlinks-scroll")
             .flex()
             .flex_col()
+            .flex_shrink_0()
+            .max_h(px(120.0))
+            .overflow_y_scroll()
             .gap_1()
             .p_2()
             .rounded(px(card_r))

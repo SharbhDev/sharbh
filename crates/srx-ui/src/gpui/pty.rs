@@ -948,6 +948,7 @@ pub fn render_terminal_pane(
     let mut drawer_bar = div()
         .flex()
         .flex_row()
+        .flex_shrink_0()
         .items_center()
         .gap_1()
         .h(px(26.0))
@@ -975,6 +976,9 @@ pub fn render_terminal_pane(
                 }))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.bottom_drawer_tab != tab {
+                        this.drawer_scroll.set_offset(point(px(0.0), px(0.0)));
+                    }
                     this.bottom_drawer_tab = tab;
                     cx.notify();
                 }))
@@ -982,16 +986,21 @@ pub fn render_terminal_pane(
         );
     }
 
+    if view
+        .last_rendered_drawer_tab
+        .replace(view.bottom_drawer_tab)
+        != view.bottom_drawer_tab
+    {
+        view.drawer_scroll.set_offset(point(px(0.0), px(0.0)));
+    }
     if view.bottom_drawer_tab != BottomDrawerTab::Terminal {
         let mut body = div()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
-            .p_3()
-            .gap_1()
-            .bg(rgba8(chrome.bg_canvas))
-            .text_xs();
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .gap_1();
         match view.bottom_drawer_tab {
             BottomDrawerTab::Problems => {
                 let filter = view.problems_filter_severity;
@@ -1299,7 +1308,21 @@ pub fn render_terminal_pane(
             .border_color(rgba8(pane_border_ref(is_focused, theme_id, chrome)))
             .overflow_hidden()
             .child(drawer_bar)
-            .child(body);
+            .child(
+                div()
+                    .id("bottom-drawer-scroll")
+                    .debug_selector(|| "bottom-drawer-scroll".to_owned())
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .p_3()
+                    .bg(rgba8(chrome.bg_canvas))
+                    .text_xs()
+                    .overflow_y_scroll()
+                    .track_scroll(&view.drawer_scroll)
+                    .child(body),
+            );
     }
 
     div()

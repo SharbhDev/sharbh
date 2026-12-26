@@ -1077,3 +1077,567 @@ fn wave3_browser_and_media_right_drawer_render_headless_e2e() {
         "opening Media tool in right drawer must not hijack active_tab"
     );
 }
+
+#[test]
+fn issue_1283_inspector_diff_single_scroll_owner_and_dynamic_height() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+
+    view.update(vcx, |v, cx| {
+        let mut hunks = Vec::new();
+        for hunk_idx in 0..3u8 {
+            let mut lines = String::from("@@ -1,20 +1,24 @@\n");
+            for line_no in 0..24 {
+                lines.push_str(&format!("+let line_{hunk_idx}_{line_no} = {line_no};\n"));
+            }
+            hunks.push(srx_kit::ReviewHunkEntry {
+                path: format!("crates/srx-ui/src/file_{hunk_idx}.rs"),
+                text: lines,
+                is_human_edit: false,
+                change_id: srx_proto::ChangeId([hunk_idx.saturating_add(1); 16]),
+            });
+        }
+        v.shell.diff_review.hunks = hunks;
+        v.inspector_open = true;
+        v.inspector_tab = InspectorTab::Diff;
+        cx.notify();
+    });
+
+    // Verify compact 880x560 window has one scroll owner and no hardcoded 360 px overflow.
+    vcx.simulate_resize(size(px(880.0), px(560.0)));
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    assert!(
+        vcx.debug_bounds("inspector-scroll").is_none(),
+        "InspectorTab::Diff must not wrap diff list inside inspector-scroll"
+    );
+    let pane_bounds = must_some(
+        vcx.debug_bounds("inspector-diff-pane"),
+        "inspector-diff-pane bounds recorded",
+    );
+    let list_bounds = must_some(
+        vcx.debug_bounds("insp-diff-virtual-list"),
+        "insp-diff-virtual-list bounds recorded",
+    );
+    assert!(
+        list_bounds.size.height > px(100.0) && list_bounds.size.height < px(360.0),
+        "Diff virtual list height must fit 880x560 viewport dynamically, got {:?}",
+        list_bounds.size.height
+    );
+    assert!(
+        list_bounds.bottom() <= pane_bounds.bottom() + px(1.0),
+        "Diff virtual list must stay inside inspector-diff-pane bounds"
+    );
+    let max_y_compact = view.read_with(vcx, |v, _| {
+        v.diff_scroll.0.borrow().base_handle.max_offset().y
+    });
+    assert!(
+        max_y_compact > px(0.0),
+        "Diff virtual list must scroll overflow lines at 880x560, got max_offset.y={max_y_compact:?}"
+    );
+
+    // Verify tall 2560x1440 window expands the diff list beyond 360 px.
+    vcx.simulate_resize(size(px(2560.0), px(1440.0)));
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let tall_list_bounds = must_some(
+        vcx.debug_bounds("insp-diff-virtual-list"),
+        "insp-diff-virtual-list bounds at 2560x1440",
+    );
+    assert!(
+        tall_list_bounds.size.height > px(600.0),
+        "Diff virtual list must fill tall viewport instead of fixed 360 px, got {:?}",
+        tall_list_bounds.size.height
+    );
+
+    // Verify non-Diff inspector tabs still mount inspector-scroll.
+    view.update(vcx, |v, cx| {
+        v.inspector_tab = InspectorTab::Approvals;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    assert!(
+        vcx.debug_bounds("inspector-scroll").is_some(),
+        "Non-Diff inspector tabs must mount inspector-scroll"
+    );
+    assert!(
+        vcx.debug_bounds("inspector-diff-pane").is_none(),
+        "Non-Diff inspector tabs must not mount inspector-diff-pane"
+    );
+}
+
+#[test]
+fn issue_1283_bottom_drawer_tabs_scroll_overflow_items() {
+    use srx_ui::gpui_app::BottomDrawerTab;
+    use srx_ui::ide::LspOverlayDiagnostic;
+    use srx_ui::subsystems::{OutputLogLevel, OutputPanelLine, UiProcessEntry, UiTaskEntry};
+
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+
+    view.update(vcx, |v, cx| {
+        v.set_workspace_mode(WorkspaceMode::IdeFull);
+        v.close_stage_overlay();
+        v.terminal_drawer_open = true;
+        v.terminal_maximized = false;
+        v.terminal_split_axis = srx_kit::PaneSplitAxis::Vertical;
+        v.split_ratio = 0.58;
+
+        for idx in 0..24u32 {
+            v.shell
+                .ide_mut()
+                .lsp_overlay
+                .diagnostics
+                .push(LspOverlayDiagnostic {
+                    path: format!("src/mod_{idx}.rs"),
+                    line: idx,
+                    character: 1,
+                    severity: 1,
+                    code: Some(format!("E0{idx:03}")),
+                    message: format!("Diagnostic row {idx} for scroll verification"),
+                });
+            v.shell
+                .subsystems_mut()
+                .output
+                .channels
+                .entry("Sharbh".to_owned())
+                .or_default()
+                .push(OutputPanelLine {
+                    level: OutputLogLevel::Info,
+                    text: format!("Output channel line {idx}"),
+                });
+            v.shell
+                .subsystems_mut()
+                .debug
+                .console_lines
+                .push(format!("Debug console entry {idx}"));
+            v.shell.subsystems_mut().tasks.tasks.push(UiTaskEntry {
+                label: format!("cargo-task-{idx}"),
+                group: "build".to_owned(),
+                depends_on: Vec::new(),
+                source: "workspace".to_owned(),
+                auto_run_denied: false,
+            });
+            v.shell
+                .subsystems_mut()
+                .processes
+                .processes
+                .push(UiProcessEntry {
+                    pid: 4_000 + idx,
+                    name: format!("srx-worker-{idx}"),
+                    kind: "worker".to_owned(),
+                    protected_daemon: false,
+                    rss_kib: 12_288 + u64::from(idx),
+                });
+        }
+        cx.notify();
+    });
+
+    vcx.simulate_resize(size(px(880.0), px(560.0)));
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let non_terminal_tabs = [
+        BottomDrawerTab::Problems,
+        BottomDrawerTab::Output,
+        BottomDrawerTab::DebugConsole,
+        BottomDrawerTab::Tasks,
+        BottomDrawerTab::Processes,
+    ];
+    for tab in non_terminal_tabs {
+        view.update(vcx, |v, cx| {
+            v.drawer_scroll.set_offset(point(px(0.0), px(0.0)));
+            v.bottom_drawer_tab = tab;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let _ = vcx.refresh();
+
+        assert!(
+            vcx.debug_bounds("bottom-drawer-scroll").is_some(),
+            "Drawer tab {tab:?} must mount bottom-drawer-scroll"
+        );
+        let max_y = view.read_with(vcx, |v, _| v.drawer_scroll.max_offset().y);
+        assert!(
+            max_y > px(0.0),
+            "Drawer tab {tab:?} must expose positive scroll range, got max_offset.y={max_y:?}"
+        );
+        view.update(vcx, |v, cx| {
+            v.drawer_scroll.set_offset(point(px(0.0), -max_y));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let _ = vcx.refresh();
+        let offset_y = view.read_with(vcx, |v, _| v.drawer_scroll.offset().y);
+        assert!(
+            offset_y < px(0.0),
+            "Drawer tab {tab:?} must accept scroll offset, got offset.y={offset_y:?}"
+        );
+    }
+}
+
+#[test]
+fn issue_1283_stage_overlays_outliner_and_inspector_media_browser_scroll() {
+    use srx_ui::gpui_app::MainStageOverlay;
+    use srx_ui::security::PreviewRenderOutput;
+    use srx_ui::workspace::{FilePreviewKind, WorkspacePreviewPayload};
+
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+
+    view.update(vcx, |v, cx| {
+        // Populate excess Board worktrees.
+        let mut live = v.shell.live_state().clone();
+        for idx in 0..20usize {
+            live.worktrees.push(srx_proto::WorktreeRecord {
+                id: format!("wt-{idx}"),
+                slug: format!("worktree-slug-{idx}"),
+                branch: format!("feat/scroll-{idx}"),
+                path: format!("/tmp/wt-{idx}"),
+                base_ref: "main".to_owned(),
+                card_state: srx_proto::WorktreeCardState::Todo,
+                created_ns: 1,
+                updated_ns: 1,
+            });
+        }
+        v.shell.apply_live_state_snapshot(live);
+
+        // Populate excess Roadmap nodes and edges.
+        for idx in 0..20usize {
+            v.shell.plan_board.nodes.push(srx_kit::PlanNode {
+                id: format!("t-{idx:02}"),
+                label: format!("Roadmap task {idx}"),
+                epic: "e-scroll".to_owned(),
+                status: "todo".to_owned(),
+            });
+            if idx > 0 {
+                v.shell.plan_board.edges.push(srx_kit::PlanEdge {
+                    from: format!("t-{:02}", idx - 1),
+                    to: format!("t-{idx:02}"),
+                    cycle_conflict: false,
+                });
+            }
+        }
+        let layout = v.shell.plan_board.compute_layout(false, &[]);
+        v.plan_layout = Some(layout);
+
+        // Populate excess Proposals map and swarm events.
+        let nodes = (0..12u32)
+            .map(|idx| srx_proto::MapRpcNode {
+                file_path: format!("crates/srx-ui/src/node_{idx}.rs"),
+                kind: "file".to_owned(),
+                line: idx + 1,
+            })
+            .collect();
+        v.last_map = Some(srx_proto::MapRpcResponse {
+            completeness: "complete".to_owned(),
+            offline_capable: true,
+            total_scanned: 12,
+            nodes,
+        });
+        for seq in 1..=8u64 {
+            v.shell.swarm_events.push(srx_proto::SwarmPushEvent {
+                seq,
+                run_id: [seq as u8; 16],
+                kind: "wave_update".to_owned(),
+                task_key: format!("t-{seq}"),
+                wave_index: 1,
+                generation: 1,
+                attempt: 1,
+                status: "running".to_owned(),
+                exit_code: None,
+                summary: format!("Swarm event {seq} summary text"),
+                timestamp_ns: 1_700_000_000_000 + seq as i64,
+            });
+        }
+
+        // Populate excess Report draft.
+        let long_report = (0..45)
+            .map(|i| format!("Diagnostic line {i}: scroll verification payload"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let draft_res = v.draft_sanitized_report(
+            "Scroll verification report".to_owned(),
+            long_report,
+            "/repo",
+            "/home",
+        );
+        assert!(draft_res.is_ok(), "draft_sanitized_report must succeed");
+
+        // Populate excess Eval cases.
+        for idx in 0..20usize {
+            v.eval_gate.cases.push(srx_kit::EvalCaseSummary {
+                id: format!("eval-{idx:02}"),
+                schema_name: "patch.v1".to_owned(),
+                passed: true,
+                detail: format!("Eval case {idx} verified"),
+            });
+        }
+
+        // Populate excess Markdown preview for InspectorTab::Media.
+        let md_lines = (0..60)
+            .map(|i| format!("- Preview line {i}: verified scrollable Markdown"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        v.workspace.active_preview = Some(WorkspacePreviewPayload {
+            rel_path: "README.md".to_owned(),
+            kind: FilePreviewKind::Markdown,
+            size_bytes: md_lines.len() as u64,
+            output: PreviewRenderOutput::Markdown {
+                safe_text: md_lines,
+                mermaid_blocks: Vec::new(),
+            },
+        });
+
+        // Populate excess browser @eN refs for InspectorTab::Browser.
+        for idx in 0..20u64 {
+            v.browser_tool.refs.push(srx_proto::BrowserElementRefDto {
+                handle: format!("@e{idx}"),
+                frame_epoch: 1,
+                role: "button".to_owned(),
+                accessible_name: format!("Action button {idx}"),
+            });
+        }
+
+        // Populate excess Outliner blocks.
+        let outliner_md = (0..40)
+            .map(|i| format!("- Outliner block item {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        v.outliner
+            .load_document("journals/scroll_test.md", &outliner_md);
+        cx.notify();
+    });
+
+    vcx.simulate_resize(size(px(880.0), px(560.0)));
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    let overlays = [
+        MainStageOverlay::Board,
+        MainStageOverlay::Roadmap,
+        MainStageOverlay::Proposals,
+        MainStageOverlay::Report,
+        MainStageOverlay::Eval,
+    ];
+    for overlay in overlays {
+        view.update(vcx, |v, cx| {
+            v.open_stage_overlay(overlay);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let _ = vcx.refresh();
+
+        assert!(
+            vcx.debug_bounds("stage-overlay-scroll").is_some(),
+            "Overlay {overlay:?} must mount stage-overlay-scroll"
+        );
+        let max_y = view.read_with(vcx, |v, _| v.overlay_scroll.max_offset().y);
+        assert!(
+            max_y > px(0.0),
+            "Overlay {overlay:?} must scroll overflow content, got max_offset.y={max_y:?}"
+        );
+    }
+
+    // Verify Outliner stage scrolls overflow blocks.
+    view.update(vcx, |v, cx| {
+        v.close_stage_overlay();
+        v.outliner.active = true;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    assert!(
+        vcx.debug_bounds("outliner-blocks-scroll").is_some(),
+        "Outliner stage must mount outliner-blocks-scroll"
+    );
+    let outliner_max_y = view.read_with(vcx, |v, _| v.outliner_scroll.max_offset().y);
+    assert!(
+        outliner_max_y > px(0.0),
+        "Outliner stage must scroll overflow blocks, got max_offset.y={outliner_max_y:?}"
+    );
+
+    // Verify InspectorTab::Media and InspectorTab::Browser scroll inside inspector-scroll.
+    for tab in [InspectorTab::Media, InspectorTab::Browser] {
+        view.update(vcx, |v, cx| {
+            v.outliner.active = false;
+            v.inspector_open = true;
+            v.inspector_tab = tab;
+            v.inspector_scroll.set_offset(point(px(0.0), px(0.0)));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let _ = vcx.refresh();
+        assert!(
+            vcx.debug_bounds("inspector-scroll").is_some(),
+            "InspectorTab::{tab:?} must mount inspector-scroll"
+        );
+        let insp_max_y = view.read_with(vcx, |v, _| v.inspector_scroll.max_offset().y);
+        assert!(
+            insp_max_y > px(0.0),
+            "InspectorTab::{tab:?} must scroll overflow content, got max_offset.y={insp_max_y:?}"
+        );
+    }
+}
+
+#[test]
+fn issue_1283_thread_first_feed_virtualizes_large_card_list_on_composer_input() {
+    use srx_kit::ThreadCardKind;
+    use srx_ui::antigravity::ThreadCard;
+
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+
+    view.update(vcx, |v, cx| {
+        v.set_workspace_mode(WorkspaceMode::ThreadFirst);
+        v.close_stage_overlay();
+        v.oc.thread_cards.clear();
+        for idx in 1..=250u64 {
+            let kind = match idx % 3 {
+                0 => ThreadCardKind::CommandBlock,
+                1 => ThreadCardKind::Prompt,
+                _ => ThreadCardKind::ToolCall,
+            };
+            v.oc.thread_cards.push(ThreadCard {
+                turn_id: idx,
+                kind,
+                title: format!("Turn {idx} action"),
+                body: format!("Card {idx} summary output for virtualized feed."),
+                worktree_id: None,
+                change_ids: Vec::new(),
+                forked_from_turn: None,
+            });
+        }
+        cx.notify();
+    });
+
+    vcx.simulate_resize(size(px(880.0), px(560.0)));
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    assert!(
+        vcx.debug_bounds("thread-feed-scroll").is_some(),
+        "ThreadFirst stage must mount thread-feed-scroll"
+    );
+    let (item_count, initial_rendered, max_y) = view.read_with(vcx, |v, _| {
+        (
+            v.thread_list_state.item_count(),
+            v.last_thread_feed_rendered_items(),
+            v.thread_list_state.max_offset_for_scrollbar().y,
+        )
+    });
+    assert_eq!(item_count, 250, "ListState must track all 250 thread cards");
+    assert!(
+        max_y > px(0.0),
+        "Virtualized thread feed must expose positive scroll range, got max_y={max_y:?}"
+    );
+    assert!(
+        initial_rendered > 0 && initial_rendered < 40,
+        "Virtualized thread feed must render bounded visible cards (rendered {initial_rendered} of 250)"
+    );
+    assert!(
+        vcx.debug_bounds("thread-card-1").is_some(),
+        "Top visible card must render at initial scroll position"
+    );
+    assert!(
+        vcx.debug_bounds("thread-card-250").is_none(),
+        "Off-screen tail card must not render before scroll"
+    );
+
+    // Type into ChatComposer and verify every keystroke keeps rendered work bounded.
+    view.update(vcx, |v, cx| {
+        let _ = v.focus_input(InputTarget::ChatComposer);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    for ch in "hello world".chars() {
+        let s = ch.to_string();
+        view.update(vcx, |v, cx| {
+            let _ = v.handle_key_input_full(&s, Some(&s), false, false, false, false);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let _ = vcx.refresh();
+        let rendered_on_key = view.read_with(vcx, |v, _| v.last_thread_feed_rendered_items());
+        assert!(
+            rendered_on_key > 0 && rendered_on_key < 40,
+            "Composer keystroke must keep rendered card count bounded (actual: {rendered_on_key})"
+        );
+    }
+
+    // Scroll to the end. Verify the tail card renders and the top card leaves the viewport.
+    view.update(vcx, |v, cx| {
+        v.thread_list_state.scroll_to_end();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+
+    assert!(
+        vcx.debug_bounds("thread-card-250").is_some(),
+        "Tail card 250 must render after end scroll"
+    );
+    assert!(
+        vcx.debug_bounds("thread-card-1").is_none(),
+        "Feed must drop top card 1 after end scroll"
+    );
+
+    // Simulate MAX_CHAT_HISTORY sliding-window eviction (drain head + append tail):
+    // scroll anchor must stay near the bottom instead of snapping back to the top card.
+    view.update(vcx, |v, cx| {
+        v.oc.thread_cards.remove(0);
+        v.oc.thread_cards.push(srx_ui::antigravity::ThreadCard {
+            turn_id: 251,
+            kind: srx_kit::ThreadCardKind::Prompt,
+            title: "Turn 251".to_owned(),
+            body: "Sliding-window appended turn.".to_owned(),
+            worktree_id: None,
+            change_ids: Vec::new(),
+            forked_from_turn: None,
+        });
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    assert!(
+        vcx.debug_bounds("thread-card-2").is_none(),
+        "Sliding-window eviction must not snap scroll back to the top card"
+    );
+
+    // External ListState mismatch and clear (N -> 0 -> 1) must sync without panic.
+    view.update(vcx, |v, cx| {
+        v.thread_list_state.reset(0);
+        v.oc.thread_cards.push(srx_ui::antigravity::ThreadCard {
+            turn_id: 252,
+            kind: srx_kit::ThreadCardKind::Prompt,
+            title: "Turn 252".to_owned(),
+            body: "Recovery after mismatch.".to_owned(),
+            worktree_id: None,
+            change_ids: Vec::new(),
+            forked_from_turn: None,
+        });
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.thread_list_state.item_count()),
+        251
+    );
+
+    view.update(vcx, |v, cx| {
+        v.oc.thread_cards.clear();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let _ = vcx.refresh();
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.thread_list_state.item_count()),
+        0
+    );
+}

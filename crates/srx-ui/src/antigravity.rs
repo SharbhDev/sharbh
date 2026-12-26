@@ -1206,8 +1206,10 @@ mod gpui_views {
             div()
                 .flex()
                 .flex_col()
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
                 .gap_2()
-                .flex_1()
                 .debug_selector(|| "browser-qa-tab".to_owned())
                 .child(
                     div()

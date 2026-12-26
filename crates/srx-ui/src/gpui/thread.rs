@@ -10,9 +10,85 @@ use crate::gpui::tokens::{
 use crate::gpui_app::{InputTarget, InspectorTab, SharbhDesktopView};
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, div, list, prelude::FluentBuilder, px,
 };
 use srx_kit::{ChatMode, ThreadCardKind, WorkspaceMode};
+
+const THREAD_CARD_ESTIMATED_HEIGHT_PX: f32 = 88.0;
+
+fn sync_thread_list_state(view: &SharbhDesktopView) {
+    let cards = &view.oc.thread_cards;
+    let cur: Vec<(u64, usize, usize)> = cards
+        .iter()
+        .map(|c| (c.turn_id, c.change_ids.len(), c.body.len()))
+        .collect();
+    let dm = view.effective_density_metrics();
+    let cur_density = Some((dm.card_pad_px, dm.section_gap_px));
+    let mut prev = view.thread_list_sync.borrow_mut();
+
+    let count_matches = view.thread_list_state.item_count() == prev.cards.len();
+    if prev.density_metrics != cur_density || !count_matches {
+        view.thread_list_state
+            .reset_with_uniform_height(cur.len(), px(THREAD_CARD_ESTIMATED_HEIGHT_PX));
+    } else if prev.cards != cur {
+        let prev_len = prev.cards.len();
+        let cur_len = cur.len();
+        if prev_len > 0 && cur_len > prev_len && cur[..prev_len] == prev.cards[..] {
+            // Tail append (single or batch) preserves scroll anchor.
+            view.thread_list_state
+                .splice(prev_len..prev_len, cur_len - prev_len);
+        } else if cur_len > 0 && cur_len < prev_len && prev.cards[..cur_len] == cur[..] {
+            // Tail truncation (for example, thread fork) preserves top scroll anchor.
+            view.thread_list_state.splice(cur_len..prev_len, 0);
+        } else if prev_len > 0
+            && cur_len > 0
+            && prev_len == cur_len
+            && prev
+                .cards
+                .iter()
+                .zip(&cur)
+                .all(|((id_a, _, _), (id_b, _, _))| id_a == id_b)
+        {
+            // In-place card height update (for example, provenance chips added).
+            for (ix, (a, b)) in prev.cards.iter().zip(&cur).enumerate() {
+                if a != b {
+                    view.thread_list_state.splice(ix..(ix + 1), 1);
+                }
+            }
+        } else if let Some(shift) = (1..prev_len).find(|&s| {
+            let keep = prev_len - s;
+            cur_len >= keep && cur[..keep] == prev.cards[s..]
+        }) {
+            // Sliding-window eviction (MAX_CHAT_HISTORY): drain head and append tail.
+            view.thread_list_state.splice(0..shift, 0);
+            let keep = prev_len - shift;
+            if cur_len > keep {
+                view.thread_list_state.splice(keep..keep, cur_len - keep);
+            }
+        } else {
+            view.thread_list_state
+                .reset_with_uniform_height(cur_len, px(THREAD_CARD_ESTIMATED_HEIGHT_PX));
+        }
+    }
+    prev.cards = cur;
+    prev.density_metrics = cur_density;
+    drop(prev);
+
+    if let Some(target) = view.pending_thread_scroll.take() {
+        match target {
+            crate::gpui_app::ThreadScrollTarget::End => {
+                if !cards.is_empty() {
+                    view.thread_list_state.scroll_to_end();
+                }
+            }
+            crate::gpui_app::ThreadScrollTarget::Turn(turn_id) => {
+                if let Some(ix) = cards.iter().position(|c| c.turn_id == turn_id) {
+                    view.thread_list_state.scroll_to_reveal_item(ix);
+                }
+            }
+        }
+    }
+}
 
 fn card_kind_meta(kind: ThreadCardKind) -> (&'static str, &'static str) {
     match kind {
@@ -231,14 +307,32 @@ pub fn render_thread_stage(
                 }),
         );
 
-    let mut feed = div().flex().flex_col().gap(px(gap));
-    for card in &view.oc.thread_cards {
-        feed = feed.child(render_thread_card(view, card, pad, cx));
-    }
+    view.thread_feed_rendered_items.set(0);
+    sync_thread_list_state(view);
+    let render_counter = view.thread_feed_rendered_items.clone();
+    let feed = list(
+        view.thread_list_state.clone(),
+        cx.processor(move |this, ix: usize, _window, cx| {
+            render_counter.set(render_counter.get().saturating_add(1));
+            let Some(card) = this.oc.thread_cards.get(ix) else {
+                return div().into_any_element();
+            };
+            let dm = this.effective_density_metrics();
+            let card_pad = dm.card_pad_px as f32;
+            let card_gap = dm.section_gap_px as f32;
+            div()
+                .pb(px(card_gap))
+                .child(render_thread_card(this, card, card_pad, cx))
+                .into_any_element()
+        }),
+    )
+    .flex_1()
+    .h_full();
 
     let artifacts_strip = div()
         .flex()
         .flex_row()
+        .flex_shrink_0()
         .items_center()
         .gap_2()
         .child(
@@ -707,12 +801,12 @@ pub fn render_thread_stage(
         .child(
             div()
                 .id("thread-feed-scroll")
+                .debug_selector(|| "thread-feed-scroll".to_owned())
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&view.thread_scroll)
+                .overflow_hidden()
                 .child(feed),
         )
         .when(view.turn_zero_starter_chips_visible() && !kiosk, |el| {
@@ -755,6 +849,7 @@ pub fn render_thread_stage(
                 div()
                     .flex()
                     .flex_row()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_2()
                     .p(px(pad))
@@ -872,6 +967,7 @@ fn render_thread_card(
 
     div()
         .id(SharedString::from(format!("thread-card-{turn_id}")))
+        .debug_selector(move || format!("thread-card-{turn_id}"))
         .flex()
         .flex_col()
         .gap_2()
