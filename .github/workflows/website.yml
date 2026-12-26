@@ -425,7 +425,7 @@ jobs:
           echo "${base}/r/ -> HTTP ${relay_code}"
           test "$relay_code" -eq 404
           root_hdrs=$(curl -sSI "${base}/")
-          echo "$root_hdrs" | grep -qi "script-src 'none'"
+          echo "$root_hdrs" | grep -qi "script-src 'self';"
           echo "$root_hdrs" | grep -qi "font-src 'self'"
           for woff_path in dist/website/assets/fonts/*.woff; do
             [ -f "$woff_path" ] || continue
@@ -495,7 +495,7 @@ jobs:
             echo "$og_hdrs" | grep -qi "content-type: image/png"
           done
           contain_hdrs=$(curl -sSI "${base}/contain/")
-          echo "$contain_hdrs" | grep -qi "script-src 'none'"
+          echo "$contain_hdrs" | grep -qi "script-src 'self';"
           replay_hdrs=$(curl -sSI "${base}/contain/replay/")
           echo "$replay_hdrs" | grep -qi "script-src 'self'"
           echo "$replay_hdrs" | grep -qi "connect-src 'none'"
@@ -511,10 +511,10 @@ jobs:
             fi
           done
           inv_hdrs=$(curl -sSI "${base}/investors/")
-          echo "$inv_hdrs" | grep -qi "script-src 'none'"
+          echo "$inv_hdrs" | grep -qi "script-src 'self';"
           echo "$inv_hdrs" | grep -qi "media-src 'self'"
           showcase_hdrs=$(curl -sSI "${base}/showcase/")
-          echo "$showcase_hdrs" | grep -qi "script-src 'none'"
+          echo "$showcase_hdrs" | grep -qi "script-src 'self';"
           for mp4_path in dist/website/assets/pitch/media/*-sharbh-pitch.mp4; do
             [ -f "$mp4_path" ] || continue
             mp4="$(basename "$mp4_path")"
