@@ -5487,6 +5487,9 @@ impl SharbhDesktopView {
             ("Editor: Unfold All", "Fold", "chevron-down"),
             ("Editor: Keymap Standard", "Keymap", "code"),
             ("Editor: Keymap Sublime", "Keymap", "code"),
+            ("Editor: Show Sublime Snippets", "Sublime", "code"),
+            ("Editor: Show Sublime Color Scheme", "Sublime", "eye"),
+            ("Editor: Clear Sublime Color Scheme", "Sublime", "x"),
             ("Editor: Keymap Vim", "Keymap", "code"),
             ("Editor: Keymap Helix", "Keymap", "code"),
             (
@@ -5970,6 +5973,18 @@ impl SharbhDesktopView {
                 let res = self.execute_palette_action("editor: keymap sublime");
                 self.apply_action_status(res);
             }
+            "Editor: Show Sublime Snippets" => {
+                let res = self.execute_palette_action("editor: sublime snippets");
+                self.apply_action_status(res);
+            }
+            "Editor: Show Sublime Color Scheme" => {
+                let res = self.execute_palette_action("editor: sublime color scheme");
+                self.apply_action_status(res);
+            }
+            "Editor: Clear Sublime Color Scheme" => {
+                let res = self.execute_palette_action("editor: clear sublime color scheme");
+                self.apply_action_status(res);
+            }
             "Tools: Open File" => {
                 let res = self.execute_palette_action("tools: open file");
                 self.apply_action_status(res);
@@ -6442,6 +6457,53 @@ impl SharbhDesktopView {
             }
             "editor: keymap sublime" => {
                 self.set_keymap_preset(srx_kit::KeymapPreset::Sublime);
+            }
+            "editor: sublime snippets" => {
+                if self.imported_sublime_snippets.is_empty() {
+                    self.status_message = "No imported Sublime snippets.".to_owned();
+                } else {
+                    let triggers = self
+                        .imported_sublime_snippets
+                        .iter()
+                        .map(|s| s.tab_trigger.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let count = self.imported_sublime_snippets.len();
+                    self.status_message =
+                        format!("Imported Sublime snippets ({count}): {triggers}");
+                }
+            }
+            "editor: sublime color scheme" => {
+                if let Some(scheme) = &self.imported_sublime_color_scheme {
+                    let wcag = match scheme.wcag_aa_globals_ok {
+                        Some(true) => "pass",
+                        Some(false) => "fail",
+                        None => "n/a",
+                    };
+                    let fg = scheme
+                        .globals
+                        .get("foreground")
+                        .map(String::as_str)
+                        .unwrap_or("n/a");
+                    let bg = scheme
+                        .globals
+                        .get("background")
+                        .map(String::as_str)
+                        .unwrap_or("n/a");
+                    self.status_message = format!(
+                        "Sublime color scheme '{}': WCAG AA {wcag} (fg={fg}, bg={bg}).",
+                        scheme.name
+                    );
+                } else {
+                    self.status_message = "No imported Sublime color scheme.".to_owned();
+                }
+            }
+            "editor: clear sublime color scheme" => {
+                if self.shell.is_kiosk_tv() {
+                    return Err(SurfaceError::TvKioskReadOnly);
+                }
+                self.imported_sublime_color_scheme = None;
+                self.status_message = "Cleared imported Sublime color scheme.".to_owned();
             }
             "tools: open file" => {
                 self.open_tool(srx_kit::ToolId::OpenFile)?;

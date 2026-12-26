@@ -460,6 +460,36 @@ pub extern "C" fn srx_web_editor_insert(text_len: u32) -> u32 {
     })
 }
 
+/// Expands a UTF-8 snippet template from `in_buf` at the active caret and stores tabstop count.
+// SAFETY: Exports a flat scalar-only C ABI symbol reading only from owned `HOST.in_buf`.
+#[cfg_attr(target_arch = "wasm32", allow(unsafe_code))]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
+pub extern "C" fn srx_web_editor_expand_snippet() -> u32 {
+    with_host(RC_UNINIT, |host| {
+        if host.island.is_none() {
+            return RC_UNINIT;
+        }
+        let template = match std::str::from_utf8(&host.in_buf) {
+            Ok(s) => s.to_owned(),
+            Err(_) => return RC_INVALID_UTF8,
+        };
+        let Some(island) = host.island.as_mut() else {
+            return RC_UNINIT;
+        };
+        match island.expand_snippet_template(&template) {
+            Ok(tabstops) => {
+                host.out_buf.clear();
+                host.last_count = u32::try_from(tabstops).unwrap_or(u32::MAX);
+                RC_OK
+            }
+            Err(err) => {
+                write_error_out(host, err.to_string());
+                RC_EDIT_FAILED
+            }
+        }
+    })
+}
+
 /// Undoes the active edit transaction.
 // SAFETY: Exports a flat scalar-only C ABI symbol with zero pointer arguments.
 #[cfg_attr(target_arch = "wasm32", allow(unsafe_code))]
@@ -753,6 +783,7 @@ mod tests {
         assert_eq!(srx_web_editor_out_len(), 0);
         assert_eq!(srx_web_editor_open(0, 0), RC_UNINIT);
         assert_eq!(srx_web_editor_insert(0), RC_UNINIT);
+        assert_eq!(srx_web_editor_expand_snippet(), RC_UNINIT);
         assert_eq!(srx_web_editor_undo(), RC_UNINIT);
         assert_eq!(srx_web_editor_redo(), RC_UNINIT);
         assert_eq!(srx_web_editor_soft_undo(), RC_UNINIT);
@@ -938,6 +969,28 @@ mod tests {
         assert_eq!(srx_web_outliner_render_spans(0, 0), RC_OK);
         let spans_json = String::from_utf8(wasm_abi_read_output()).unwrap_or_default();
         assert!(spans_json.starts_with('['));
+        assert_eq!(srx_web_editor_reset(), RC_OK);
+    }
+
+    #[test]
+    fn expand_snippet_wasm_abi_preserves_version_1_and_updates_buffer() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(srx_web_editor_reset(), RC_OK);
+        assert_eq!(srx_web_editor_abi_version(), 1);
+
+        assert_eq!(wasm_abi_write_input(b"main.rs"), RC_OK);
+        assert_eq!(srx_web_editor_open(7, 0), RC_OK);
+
+        assert_eq!(wasm_abi_write_input(&[0xFF, 0xFE]), RC_OK);
+        assert_eq!(srx_web_editor_expand_snippet(), RC_INVALID_UTF8);
+
+        assert_eq!(wasm_abi_write_input(b"fn ${1:name}() {$0}"), RC_OK);
+        assert_eq!(srx_web_editor_expand_snippet(), RC_OK);
+        assert_eq!(srx_web_editor_last_count(), 1);
+
+        assert_eq!(srx_web_editor_read_text(), RC_OK);
+        let text = String::from_utf8(wasm_abi_read_output()).unwrap_or_default();
+        assert_eq!(text, "fn name() {}");
         assert_eq!(srx_web_editor_reset(), RC_OK);
     }
 }

@@ -4332,3 +4332,50 @@ fn bg_ipc_dispatcher_runs_off_registered_main_thread_with_zero_main_thread_ipc_c
     assert_eq!(view.status_message, format!("bg-ok:{worker_tid:?}"));
     assert_eq!(crate::daemon::main_thread_ipc_calls_total(), before_calls);
 }
+
+#[test]
+fn gpui_sublime_wave5c_palette_snippets_and_color_scheme_actions() {
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+
+    view.execute_palette_action("editor: sublime snippets")
+        .unwrap_or_else(|e| panic!("snippets palette action failed: {e}"));
+    assert_eq!(view.status_message, "No imported Sublime snippets.");
+
+    view.execute_palette_action("editor: sublime color scheme")
+        .unwrap_or_else(|e| panic!("color scheme palette action failed: {e}"));
+    assert_eq!(view.status_message, "No imported Sublime color scheme.");
+
+    let xml = "<snippet><content><![CDATA[fn ${1:demo}() {$0}]]></content><tabTrigger>fnd</tabTrigger></snippet>";
+    view.import_sublime_snippet_text(xml)
+        .unwrap_or_else(|e| panic!("snippet import failed: {e}"));
+    let scheme_jsonc = r##"{
+        "name": "Wave5C Dark",
+        "globals": { "background": "#101010", "foreground": "#F0F0F0" },
+        "rules": []
+    }"##;
+    view.import_sublime_color_scheme_text(scheme_jsonc)
+        .unwrap_or_else(|e| panic!("color scheme import failed: {e}"));
+
+    view.execute_palette_action("editor: sublime snippets")
+        .unwrap_or_else(|e| panic!("snippets list action failed: {e}"));
+    assert_eq!(view.status_message, "Imported Sublime snippets (1): fnd");
+
+    view.execute_palette_action("editor: sublime color scheme")
+        .unwrap_or_else(|e| panic!("color scheme show action failed: {e}"));
+    assert!(view.status_message.contains("Wave5C Dark"));
+    assert!(view.status_message.contains("WCAG AA pass"));
+
+    view.execute_palette_action("editor: clear sublime color scheme")
+        .unwrap_or_else(|e| panic!("clear color scheme failed: {e}"));
+    assert!(view.imported_sublime_color_scheme.is_none());
+    assert_eq!(
+        view.status_message,
+        "Cleared imported Sublime color scheme."
+    );
+
+    let mut kiosk = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
+    assert_eq!(
+        kiosk.execute_palette_action("editor: clear sublime color scheme"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+}

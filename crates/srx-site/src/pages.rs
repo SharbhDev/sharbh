@@ -72,10 +72,10 @@ pub fn render_migrate_sublime_page(resolver: &UrlResolver) -> String {
 
     format!(
         "<h1>Migrate from Sublime Text</h1>\n\
-<p class=\"lead\">Import familiar keymaps, projects, and declarative macros passively into <code>sublime.toml</code> without executing untrusted scripts or weakening fail-closed defaults.</p>\n\
+<p class=\"lead\">Import familiar keymaps, projects, declarative macros, snippets, and color schemes passively into <code>sublime.toml</code> without executing untrusted scripts or weakening fail-closed defaults.</p>\n\
 <h2>1. Import Existing Configuration</h2>\n\
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
-<pre><code><span class=\"cli-line\"><span class=\"cli-cmd\">srx import sublime --keymap Default.sublime-keymap --project app.sublime-project --macro trim.sublime-macro</span></span></code></pre></div>\n\
+<pre><code><span class=\"cli-line\"><span class=\"cli-cmd\">srx import sublime --keymap Default.sublime-keymap --project app.sublime-project --macro trim.sublime-macro --snippet rust.sublime-snippet --color-scheme theme.sublime-color-scheme</span></span></code></pre></div>\n\
 <p class=\"prose\">Sharbh writes the imported layer to <code>&lt;config_dir&gt;/sublime.toml</code> below <code>UserGlobal</code> precedence. Review skipped commands, rejected paths, and blocked chords in the structured import report.</p>\n\
 <h2>2. Use Sharbh as Your CLI and Git Editor</h2>\n\
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
@@ -86,6 +86,8 @@ pub fn render_migrate_sublime_page(resolver: &UrlResolver) -> String {
 <tr><td><code>.sublime-keymap</code></td><td>Imported passively</td><td>Unknown commands are listed and skipped; <code>SafetyCapsuleLock</code> chords stay protected</td></tr>\
 <tr><td><code>.sublime-project</code></td><td>Imported passively</td><td>Rejects symlinks, external roots, deep JSON, and sensitive paths</td></tr>\
 <tr><td><code>.sublime-macro</code></td><td>Converted to bounded declarative ops</td><td>Enforces <code>MAX_MACRO_STEPS</code>; zero arbitrary code execution</td></tr>\
+<tr><td><code>.sublime-snippet</code></td><td>Imported passively</td><td>Enforces <code>64 KiB</code> cap with <code>CDATA</code> and basic XML entities; rejects DTD and XXE</td></tr>\
+<tr><td><code>.sublime-color-scheme</code></td><td>Imported passively</td><td>Resolves single-pass variables with strict hex colors and WCAG AA checks</td></tr>\
 <tr><td><code>.sublime-build</code></td><td>Rejected</td><td>Untrusted shell build tasks never run during import</td></tr>\
 <tr><td>Python 3.8 plugins</td><td>Excluded</td><td>Replaced by capability-sandboxed <code>WASI 0.3</code> plugins</td></tr>\
 </tbody></table></div>\n\

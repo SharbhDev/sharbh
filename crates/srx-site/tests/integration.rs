@@ -4896,6 +4896,8 @@ fn sublime_editor_routes_redirect_and_drill_verify_cleanly() {
     let migrate_html = fs::read_to_string(web_out.join("migrate/sublime/index.html"))
         .unwrap_or_else(|e| panic!("read migrate/sublime/index.html: {e}"));
     assert!(migrate_html.contains("srx import sublime"));
+    assert!(migrate_html.contains(".sublime-snippet"));
+    assert!(migrate_html.contains(".sublime-color-scheme"));
     assert!(
         srx_site::verify::verify_tier1_no_executable_scripts(
             std::path::Path::new("migrate/index.html"),

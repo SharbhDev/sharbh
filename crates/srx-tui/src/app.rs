@@ -2326,6 +2326,61 @@ impl TuiApp {
                 self.push_chat_line(&msg);
                 SlashCommandResult::EditorCmd(msg)
             }
+            "/snippet" => {
+                let trimmed = rest.trim();
+                let msg = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("list") {
+                    if self.editor.imported_sublime_snippets.is_empty() {
+                        "[editor] snippets: none".to_owned()
+                    } else {
+                        let triggers = self
+                            .editor
+                            .imported_sublime_snippets
+                            .iter()
+                            .map(|s| s.tab_trigger.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let count = self.editor.imported_sublime_snippets.len();
+                        format!("[editor] snippets ({count}): {triggers}")
+                    }
+                } else {
+                    let trigger = trimmed
+                        .strip_prefix("expand ")
+                        .map(str::trim)
+                        .unwrap_or(trimmed);
+                    if trigger.is_empty() {
+                        "[editor] usage: /snippet [list|expand <trigger>|<trigger>]".to_owned()
+                    } else {
+                        match self.editor.expand_sublime_snippet(trigger) {
+                            Ok(_) => format!("[editor] expanded snippet={trigger}"),
+                            Err(err) => format!("[editor] snippet error: {err}"),
+                        }
+                    }
+                };
+                self.push_chat_line(&msg);
+                SlashCommandResult::EditorCmd(msg)
+            }
+            "/color-scheme" => {
+                let trimmed = rest.trim();
+                let msg = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("show") {
+                    if let Some(scheme) = &self.editor.imported_sublime_color_scheme {
+                        let wcag = match scheme.wcag_aa_globals_ok {
+                            Some(true) => "pass",
+                            Some(false) => "fail",
+                            None => "n/a",
+                        };
+                        format!("[editor] color-scheme={} wcag_aa={wcag}", scheme.name)
+                    } else {
+                        "[editor] color-scheme: none".to_owned()
+                    }
+                } else if trimmed.eq_ignore_ascii_case("clear") {
+                    self.editor.imported_sublime_color_scheme = None;
+                    "[editor] color-scheme cleared".to_owned()
+                } else {
+                    "[editor] usage: /color-scheme [show|clear]".to_owned()
+                };
+                self.push_chat_line(&msg);
+                SlashCommandResult::EditorCmd(msg)
+            }
             "/clear" | "/new" => {
                 self.chat_lines.clear();
                 self.push_chat_line("[session] Started fresh conversation.");
@@ -2716,5 +2771,74 @@ mod ide_dx_tests {
         );
         assert!(!isolated.outliner.active);
         assert_ne!(isolated.active_pane, TuiPane::Editor);
+    }
+
+    #[test]
+    fn tui_slash_sublime_snippet_and_color_scheme_commands() {
+        let ctx = PathRedactionContext::default();
+        let mut app = TuiApp::new();
+
+        let res = app.handle_slash_command("/snippet", ctx.clone());
+        assert!(matches!(
+            res,
+            SlashCommandResult::EditorCmd(ref msg) if msg == "[editor] snippets: none"
+        ));
+
+        let res = app.handle_slash_command("/color-scheme", ctx.clone());
+        assert!(matches!(
+            res,
+            SlashCommandResult::EditorCmd(ref msg) if msg == "[editor] color-scheme: none"
+        ));
+
+        let xml = "<snippet><content><![CDATA[fn ${1:run}() {$0}]]></content><tabTrigger>fnr</tabTrigger></snippet>";
+        app.editor
+            .import_sublime_snippet(xml)
+            .unwrap_or_else(|e| panic!("import snippet failed: {e}"));
+        let scheme = r##"{
+            "name": "TuiContrast",
+            "globals": { "background": "#101010", "foreground": "#F0F0F0" },
+            "rules": []
+        }"##;
+        app.editor
+            .import_sublime_color_scheme(scheme)
+            .unwrap_or_else(|e| panic!("import color scheme failed: {e}"));
+
+        let res = app.handle_slash_command("/snippet list", ctx.clone());
+        assert!(matches!(
+            res,
+            SlashCommandResult::EditorCmd(ref msg) if msg == "[editor] snippets (1): fnr"
+        ));
+
+        let res = app.handle_slash_command("/snippet expand fnr", ctx.clone());
+        assert!(matches!(
+            res,
+            SlashCommandResult::EditorCmd(ref msg) if msg == "[editor] expanded snippet=fnr"
+        ));
+        assert!(app.editor.text().contains("fn run() {}"));
+
+        let res = app.handle_slash_command("/snippet missing", ctx.clone());
+        assert!(matches!(
+            res,
+            SlashCommandResult::EditorCmd(ref msg) if msg.contains("[editor] snippet error:")
+        ));
+
+        let res = app.handle_slash_command("/color-scheme show", ctx.clone());
+        assert!(matches!(
+            res,
+            SlashCommandResult::EditorCmd(ref msg) if msg == "[editor] color-scheme=TuiContrast wcag_aa=pass"
+        ));
+
+        let res = app.handle_slash_command("/color-scheme bad", ctx.clone());
+        assert!(matches!(
+            res,
+            SlashCommandResult::EditorCmd(ref msg) if msg == "[editor] usage: /color-scheme [show|clear]"
+        ));
+
+        let res = app.handle_slash_command("/color-scheme clear", ctx);
+        assert!(matches!(
+            res,
+            SlashCommandResult::EditorCmd(ref msg) if msg == "[editor] color-scheme cleared"
+        ));
+        assert!(app.editor.imported_sublime_color_scheme.is_none());
     }
 }

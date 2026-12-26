@@ -9,7 +9,8 @@ use crate::error::WebError;
 use srx_editor::{
     ByteOffset, CompoundGotoQuery, CursorSelection, EditorSession, FindError,
     MAX_MULTI_CURSOR_LIMIT, MAX_REPLACE_EXPANDED_COMPACT_BYTES, MAX_UNDO_BYTES, MultiCursorState,
-    RopeBuffer, TextBuffer, TextEdit, build_regex_replace_edits, find_regex_in_buffer,
+    RopeBuffer, SnippetContext, TextBuffer, TextEdit, build_regex_replace_edits, expand_snippet,
+    find_regex_in_buffer,
 };
 use srx_kit::{
     BreakpointClass, DEFAULT_REFRESH_MHZ, DpadDir, EffectIntent, FidelityProfile, GpuAdapterKind,
@@ -649,6 +650,24 @@ impl WebEditorIsland {
     ) -> CompoundGotoQuery {
         CompoundGotoQuery::parse(query, path_exists)
     }
+
+    /// Expands a snippet template (`<= 64 KiB`) at the primary caret and returns its tabstop count.
+    pub fn expand_snippet_template(&mut self, template: &str) -> Result<usize, WebError> {
+        const MAX_WEB_SNIPPET_TEMPLATE_BYTES: usize = 64 * 1024;
+        if template.len() > MAX_WEB_SNIPPET_TEMPLATE_BYTES {
+            return Err(WebError::BadRequest(
+                "snippet template exceeds 64 KiB cap".to_owned(),
+            ));
+        }
+        let ctx = SnippetContext {
+            filename: Some(self.rel_path.clone()),
+            clipboard: None,
+            selected_text: None,
+        };
+        let expanded = expand_snippet(template, ByteOffset(0), &ctx);
+        self.insert_text(&expanded.text)?;
+        Ok(expanded.tabstops.len())
+    }
 }
 
 /// Headless `wasm32`-clean runtime coordinating responsive layout, `GlyphGrid`, WebGPU failover,
@@ -867,6 +886,17 @@ mod editor_island_tests {
         assert_eq!(replaced, 2);
         assert!(island.text().contains("#1"));
         assert!(island.toggle_bookmark(0));
+
+        let stops = island
+            .expand_snippet_template("fn ${1:name}() {$0}")
+            .unwrap_or_else(|e| panic!("snippet expansion failed: {e}"));
+        assert_eq!(stops, 1);
+        assert!(island.text().contains("fn name() {}"));
+        assert!(
+            island
+                .expand_snippet_template(&"a".repeat(65 * 1024))
+                .is_err()
+        );
 
         let index_html = include_str!("../index.html");
         assert!(validate_bundle_hygiene(index_html).is_ok());
