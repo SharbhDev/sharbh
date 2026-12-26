@@ -127,6 +127,7 @@ fn is_cacheable_report(report: &VerifyReport) -> bool {
 #[derive(Debug)]
 pub struct SqliteVerifyCache {
     conn: Connection,
+    read_only: bool,
 }
 
 impl SqliteVerifyCache {
@@ -144,7 +145,10 @@ impl SqliteVerifyCache {
         .map_err(|e| VerifyError::Io(format!("verify_cache pragma setup: {e}")))?;
         conn.execute_batch(VERIFY_CACHE_DDL)
             .map_err(|e| VerifyError::Io(format!("init verify_cache schema: {e}")))?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            read_only: false,
+        })
     }
 
     /// Opens or creates an on-disk `verify_cache` rejecting symlinks and non-regular files.
@@ -210,7 +214,10 @@ impl SqliteVerifyCache {
                 }
             }
         }
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            read_only: false,
+        })
     }
 
     /// Opens an existing on-disk `verify_cache` in strict read-only mode without creating files.
@@ -263,7 +270,10 @@ impl SqliteVerifyCache {
                 "missing verify_cache table".to_owned(),
             ));
         }
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            read_only: true,
+        })
     }
 
     /// Looks up a cached [`VerifyReport`] by [`CacheKey`] digest and updates `last_hit_ns`.
@@ -286,14 +296,21 @@ impl SqliteVerifyCache {
                 "verify_cache entry exceeds size cap".to_owned(),
             ));
         }
-        self.conn
-            .execute(
-                "UPDATE verify_cache SET last_hit_ns = ?1 WHERE cache_key_sha256 = ?2",
-                params![now_ns, digest.as_slice()],
-            )
-            .map_err(|e| VerifyError::Io(format!("update verify_cache last_hit_ns: {e}")))?;
         let report: VerifyReport = serde_json::from_str(&json)
             .map_err(|e| VerifyError::InvalidInput(format!("corrupt verify_cache entry: {e}")))?;
+        if report.cache_key.digest_sha256() != digest || !is_cacheable_report(&report) {
+            return Err(VerifyError::InvalidInput(
+                "verify_cache entry failed cache-key or cacheability integrity check".to_owned(),
+            ));
+        }
+        if !self.read_only {
+            self.conn
+                .execute(
+                    "UPDATE verify_cache SET last_hit_ns = ?1 WHERE cache_key_sha256 = ?2",
+                    params![now_ns, digest.as_slice()],
+                )
+                .map_err(|e| VerifyError::Io(format!("update verify_cache last_hit_ns: {e}")))?;
+        }
         Ok(Some(report))
     }
 
@@ -813,12 +830,15 @@ fn scan_blocked_patterns(source: &str, extra_blocked: &[String]) -> Vec<String> 
     let mut hits = Vec::new();
     for line in masked_all.lines() {
         let trimmed = line.trim();
+        let mut matched_skip_call = false;
         for marker in BUILTIN_MARKERS {
+            if *marker == ".skip" && matched_skip_call {
+                continue;
+            }
             if trimmed.contains(marker) {
                 hits.push((*marker).to_owned());
-                // Avoid double-reporting `.skip` when `.skip(` matched.
                 if *marker == ".skip(" {
-                    break;
+                    matched_skip_call = true;
                 }
             }
         }
@@ -1793,5 +1813,117 @@ mod batch_av_tests {
         // Inner allow inside #[cfg(test)] mod is permitted.
         let cfg_test = "#[cfg(test)]\nmod tests {\n  #![allow(clippy::disallowed_methods)]\n}\n";
         assert!(scan_disallowed_method_allows("crates/foo/src/lib.rs", cfg_test).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod lanes_hardening_tests {
+    use super::*;
+
+    fn test_report(seed: u8) -> VerifyReport {
+        let sha384 = Sha384Digest([seed; 48]);
+        let key = CacheKey {
+            tree_sha384: sha384,
+            tool_id: "srx-test".to_owned(),
+            tool_version: "1.0.0".to_owned(),
+            rule_pack_sha256: [seed; 32],
+            lane_config_sha256: [seed.wrapping_add(1); 32],
+        };
+        let env = VerificationEnvelope {
+            schema_version: ProtoVersion::CURRENT,
+            envelope_id: [seed; 16],
+            change_id: ChangeId([seed; 16]),
+            tree_oid: Oid {
+                algo: RepoHashAlgo::Sha256,
+                bytes: [seed; 32],
+            },
+            pre_tree_sha384: sha384,
+            post_tree_sha384: sha384,
+            bucket: Bucket::Deterministic,
+            tier: EvidenceTier::DynamicTest,
+            status: VerificationStatus::Verified,
+            verdict: Verdict::Pass,
+            verifier_id: "srx-test".to_owned(),
+            tool_version: "1.0.0".to_owned(),
+            eval_utc: "2026-01-01T00:00:00Z".to_owned(),
+            duration_ms: 1,
+            evidence_digest: ContentDigest([seed; 32]),
+            read_only_verified: true,
+            summary: "ok".to_owned(),
+        };
+        VerifyReport {
+            envelope: env,
+            lane: VerifyLane::Lane0,
+            assurance_rank: AssuranceRank::ScopedExecutedClean,
+            disposition: Disposition::ShipEligible,
+            attribution: FailureAttribution::NotApplicable,
+            cache_key: key,
+            recorded_ns: 100,
+            replay_tokens: Vec::new(),
+            findings: Vec::new(),
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn open_read_only_supports_get_and_rejects_tampered_rows() -> Result<(), VerifyError> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-verify-lanes-ro-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("verify.db");
+
+        let report = test_report(7);
+        let rw = SqliteVerifyCache::open(&db)?;
+        assert!(rw.insert(&report, 100)?);
+        drop(rw);
+
+        let ro = SqliteVerifyCache::open_read_only(&db)?;
+        let fetched = ro.get(&report.cache_key, 999)?;
+        assert_eq!(
+            fetched.as_ref().map(|r| r.cache_key.clone()),
+            Some(report.cache_key.clone())
+        );
+        assert_eq!(ro.stats()?.newest_hit_ns, Some(100));
+        drop(ro);
+
+        // Tamper stored row with a different cache_key report and ensure get() fails closed.
+        let other = test_report(9);
+        let other_json =
+            serde_json::to_string(&other).map_err(|e| VerifyError::InvalidInput(e.to_string()))?;
+        let conn = Connection::open(&db).map_err(|e| VerifyError::Io(e.to_string()))?;
+        conn.execute(
+            "UPDATE verify_cache SET envelope_json = ?1 WHERE cache_key_sha256 = ?2",
+            params![other_json, report.cache_key.digest_sha256().as_slice()],
+        )
+        .map_err(|e| VerifyError::Io(e.to_string()))?;
+        drop(conn);
+
+        let ro2 = SqliteVerifyCache::open_read_only(&db)?;
+        assert!(matches!(
+            ro2.get(&report.cache_key, 1000),
+            Err(VerifyError::InvalidInput(_))
+        ));
+        drop(ro2);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn anticheat_scans_all_markers_after_skip_and_second_assert_eq_tautology() {
+        let src = "test.skip('x'); #[ignore] sys.exit(0)\nassert_eq!(a, b); assert_eq!(42, 42);\nassert!( true );\nassert_ne!( false , true );\n";
+        let hits = scan_blocked_patterns(src, &[]);
+        assert!(hits.iter().any(|h| h == ".skip("));
+        assert!(!hits.iter().any(|h| h == ".skip"));
+        assert!(hits.iter().any(|h| h == "#[ignore]"));
+        assert!(hits.iter().any(|h| h == "sys.exit(0)"));
+        assert!(hits.iter().any(|h| h == "assert_eq!(x, x)"));
+        assert!(hits.iter().any(|h| h == "assert!(true)"));
+        assert!(hits.iter().any(|h| h == "assert_ne!(bool, !bool)"));
     }
 }

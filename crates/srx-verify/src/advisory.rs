@@ -15,14 +15,32 @@ fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
+fn is_forbidden_advisory_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 fn validate_advisory_path(path: &Path) -> Result<(), VerifyError> {
-    if path.to_string_lossy().chars().any(char::is_control)
+    let raw = path.to_string_lossy();
+    if path.as_os_str().is_empty()
+        || raw.trim().is_empty()
+        || raw != raw.trim()
+        || raw.chars().any(is_forbidden_advisory_char)
         || path
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
     {
         return Err(VerifyError::InvalidInput(
-            "advisory db path contains control char or parent traversal".to_owned(),
+            "advisory db path is empty, padded, or contains traversal/invisible chars".to_owned(),
         ));
     }
     Ok(())
@@ -232,9 +250,11 @@ impl AdvisoryStore {
         validate_advisory_path(path)?;
         let wal_path = sidecar_path(path, "-wal");
         let shm_path = sidecar_path(path, "-shm");
+        let journal_path = sidecar_path(path, "-journal");
         reject_if_symlink_or_nonfile(path)?;
         reject_if_symlink_or_nonfile(&wal_path)?;
         reject_if_symlink_or_nonfile(&shm_path)?;
+        reject_if_symlink_or_nonfile(&journal_path)?;
 
         let resolved = resolve_nofollow_db_path(path);
         let conn = Connection::open_with_flags(
@@ -274,7 +294,8 @@ impl AdvisoryStore {
             use std::os::unix::fs::PermissionsExt;
             let resolved_wal = sidecar_path(&resolved, "-wal");
             let resolved_shm = sidecar_path(&resolved, "-shm");
-            for sidecar in [&resolved_wal, &resolved_shm] {
+            let resolved_journal = sidecar_path(&resolved, "-journal");
+            for sidecar in [&resolved_wal, &resolved_shm, &resolved_journal] {
                 if let Ok(meta) = std::fs::symlink_metadata(sidecar)
                     && meta.file_type().is_file()
                 {
@@ -303,8 +324,10 @@ impl AdvisoryStore {
         }
         let wal_path = sidecar_path(path, "-wal");
         let shm_path = sidecar_path(path, "-shm");
+        let journal_path = sidecar_path(path, "-journal");
         reject_if_symlink_or_nonfile(&wal_path)?;
         reject_if_symlink_or_nonfile(&shm_path)?;
+        reject_if_symlink_or_nonfile(&journal_path)?;
 
         let resolved = resolve_nofollow_db_path(path);
         let conn = Connection::open_with_flags(
@@ -585,5 +608,22 @@ pub fn evaluate_sca_reachability(evidence: &CallGraphEvidence) -> ReachabilityVe
             assurance_rank: AssuranceRank::DeterministicProof,
             state: ReachabilityState::ProvenUnreachable,
         }
+    }
+}
+
+#[cfg(test)]
+mod advisory_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn validate_advisory_path_blocks_padding_bidi_and_unicode_tags() {
+        assert!(validate_advisory_path(Path::new("")).is_err());
+        assert!(validate_advisory_path(Path::new(" advisory.db")).is_err());
+        assert!(validate_advisory_path(Path::new("advisory.db ")).is_err());
+        assert!(validate_advisory_path(Path::new("../advisory.db")).is_err());
+        assert!(validate_advisory_path(Path::new("adv\u{202E}.db")).is_err());
+        assert!(validate_advisory_path(Path::new("adv\u{E0041}.db")).is_err());
+        assert!(validate_advisory_path(Path::new("adv\u{200B}.db")).is_err());
+        assert!(validate_advisory_path(Path::new("/tmp/srx-advisory.db")).is_ok());
     }
 }

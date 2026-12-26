@@ -43,8 +43,31 @@ const NORMALIZED_FORBIDDEN_METADATA_KEYS: &[&str] = &[
 fn is_bidi_override(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
+}
+
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 const FORBIDDEN_METADATA_VALUES: &[&str] = &[
     "sk-",
@@ -662,10 +685,11 @@ pub fn verify_offline_proof_bundle(
     validate_no_raw_prompts_or_secrets(&statement.predicate.metadata)?;
 
     let expected_hex = encode_hex_lower(&expected_artifact_sha256);
-    let subject_matches = statement
-        .subject
-        .iter()
-        .any(|s| s.digest.get("sha256").is_some_and(|h| h == &expected_hex));
+    let subject_matches = statement.subject.iter().any(|s| {
+        s.digest
+            .get("sha256")
+            .is_some_and(|h| ct_eq_bytes(h.as_bytes(), expected_hex.as_bytes()))
+    });
     if !subject_matches {
         return Err(SupplyChainError::SignatureInvalid(
             "statement subject sha256 does not match expected artifact".to_owned(),
@@ -761,9 +785,10 @@ fn is_valid_sha256_hex(hex: &str) -> bool {
 
 fn is_safe_artifact_name(name: &str) -> bool {
     !name.trim().is_empty()
+        && name.len() <= MAX_ARTIFACT_NAME_BYTES
         && !name.starts_with('/')
         && !name.starts_with('\\')
-        && !name.chars().any(char::is_control)
+        && !name.chars().any(|c| c.is_control() || is_bidi_override(c))
         && !name.split(['/', '\\']).any(|seg| seg == "..")
 }
 
@@ -773,7 +798,12 @@ pub fn export_release_attestation_bundle_json(
     trust_root: &TrustRoot,
     signers: &[(&str, &SigningKey)],
 ) -> Result<String, SupplyChainError> {
-    if predicate.version.trim().is_empty() || predicate.version.chars().any(char::is_control) {
+    if predicate.version.trim().is_empty()
+        || predicate
+            .version
+            .chars()
+            .any(|c| c.is_control() || is_bidi_override(c))
+    {
         return Err(SupplyChainError::SignatureInvalid(
             "release version must be non-empty".to_owned(),
         ));
@@ -808,11 +838,18 @@ pub fn export_release_attestation_bundle_json(
     }
     validate_replay_nonce(&predicate.replay_nonce)?;
 
+    let mut seen_art_names: BTreeSet<&str> = BTreeSet::new();
     let mut normalized_artifacts = Vec::with_capacity(predicate.artifacts.len());
     for art in &predicate.artifacts {
         if !is_safe_artifact_name(&art.name) || !is_valid_sha256_hex(&art.sha256_hex) {
             return Err(SupplyChainError::SignatureInvalid(format!(
                 "invalid release artifact entry '{}'",
+                art.name
+            )));
+        }
+        if !seen_art_names.insert(art.name.as_str()) {
+            return Err(SupplyChainError::SignatureInvalid(format!(
+                "duplicate release artifact entry '{}'",
                 art.name
             )));
         }
@@ -1035,24 +1072,66 @@ pub fn verify_release_attestation_bundle_json(
     validate_replay_nonce(&stmt.predicate.replay_nonce)?;
 
     let expected_sbom = expected_sbom_sha256.to_ascii_lowercase();
-    if !stmt
-        .predicate
-        .sbom_sha256_hex
-        .eq_ignore_ascii_case(&expected_sbom)
+    let stmt_sbom_lower = stmt.predicate.sbom_sha256_hex.to_ascii_lowercase();
+    if !is_valid_sha256_hex(&stmt_sbom_lower)
+        || !ct_eq_bytes(stmt_sbom_lower.as_bytes(), expected_sbom.as_bytes())
     {
         return Err(SupplyChainError::SignatureInvalid(
             "release attestation SBOM SHA-256 mismatch".to_owned(),
         ));
     }
 
+    let mut subject_map: BTreeMap<&str, String> = BTreeMap::new();
+    for subj in &stmt.subject {
+        if let Some(hex) = subj.digest.get("sha256")
+            && is_valid_sha256_hex(hex)
+            && subject_map
+                .insert(subj.name.as_str(), hex.to_ascii_lowercase())
+                .is_some()
+        {
+            return Err(SupplyChainError::SignatureInvalid(format!(
+                "duplicate in-toto subject entry '{}'",
+                subj.name
+            )));
+        }
+    }
+    let sbom_subject_ok = subject_map
+        .values()
+        .any(|h| ct_eq_bytes(h.as_bytes(), expected_sbom.as_bytes()));
+    if !sbom_subject_ok {
+        return Err(SupplyChainError::SignatureInvalid(
+            "release attestation in-toto subject missing SBOM SHA-256".to_owned(),
+        ));
+    }
+
     let mut actual_map: BTreeMap<&str, String> = BTreeMap::new();
     for art in &stmt.predicate.artifacts {
-        actual_map.insert(art.name.as_str(), art.sha256_hex.to_ascii_lowercase());
+        if !is_safe_artifact_name(&art.name) || !is_valid_sha256_hex(&art.sha256_hex) {
+            return Err(SupplyChainError::SignatureInvalid(format!(
+                "invalid release artifact entry '{}'",
+                art.name
+            )));
+        }
+        if actual_map
+            .insert(art.name.as_str(), art.sha256_hex.to_ascii_lowercase())
+            .is_some()
+        {
+            return Err(SupplyChainError::SignatureInvalid(format!(
+                "duplicate release artifact entry '{}'",
+                art.name
+            )));
+        }
     }
     for exp in expected_artifacts {
+        if !is_valid_sha256_hex(&exp.sha256_hex) {
+            return Err(SupplyChainError::SignatureInvalid(format!(
+                "invalid expected artifact digest for '{}'",
+                exp.name
+            )));
+        }
         let exp_hex = exp.sha256_hex.to_ascii_lowercase();
         match actual_map.get(exp.name.as_str()) {
-            Some(act) if act == &exp_hex => {}
+            Some(act) if ct_eq_bytes(act.as_bytes(), exp_hex.as_bytes()) => {}
             Some(_) => {
                 return Err(SupplyChainError::SignatureInvalid(format!(
                     "artifact digest mismatch in attestation for '{}'",
@@ -1066,9 +1145,84 @@ pub fn verify_release_attestation_bundle_json(
                 )));
             }
         }
+        let subj_ok = subject_map
+            .get(exp.name.as_str())
+            .is_some_and(|h| ct_eq_bytes(h.as_bytes(), exp_hex.as_bytes()));
+        if !subj_ok {
+            return Err(SupplyChainError::SignatureInvalid(format!(
+                "artifact '{}' missing or mismatched in in-toto subject",
+                exp.name
+            )));
+        }
     }
 
     // Record nonce only after signature, trust root, SBOM, and artifact checks pass.
     replay_store.check_and_record(&stmt.predicate.replay_nonce)?;
     Ok(stmt.predicate)
+}
+
+#[cfg(test)]
+mod dsse_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn bidi_and_safe_artifact_guards_block_unicode_tags_and_fillers() {
+        for ch in [
+            '\u{00AD}',
+            '\u{034F}',
+            '\u{180E}',
+            '\u{200B}',
+            '\u{FEFF}',
+            '\u{E0061}',
+        ] {
+            assert!(is_bidi_override(ch));
+        }
+        assert!(!is_safe_artifact_name("sharbh\u{E0061}.tar.gz"));
+        assert!(!is_safe_artifact_name("sharbh\u{202E}.tar.gz"));
+        assert!(!is_safe_artifact_name("../escape.tar.gz"));
+        assert!(is_safe_artifact_name("sharbh-0.1.0-linux-x86_64.tar.gz"));
+
+        assert!(ct_eq_bytes(b"abcdef", b"abcdef"));
+        assert!(!ct_eq_bytes(b"abcdef", b"abcdeg"));
+        assert!(!ct_eq_bytes(b"abc", b"abcd"));
+    }
+
+    #[test]
+    fn export_release_attestation_rejects_duplicate_artifact_names() {
+        let sk = SigningKey::from_bytes(&[7u8; 32]);
+        let pk = sk.verifying_key().to_bytes().to_vec();
+        let trust_root = TrustRoot {
+            version: 1,
+            not_before_ns: 0,
+            expires_ns: 2_000_000_000_000_000_000,
+            quorum_m: 1,
+            signers: vec![crate::types::TrustRootSigner {
+                key_id: "k1".to_owned(),
+                principal_nfc: "rel@sharbh.dev".to_owned(),
+                public_key_bytes: pk,
+            }],
+            revoked_key_ids: BTreeSet::new(),
+        };
+        let pred = ReleaseAttestationPredicate {
+            version: "0.1.0".to_owned(),
+            sbom_sha256_hex: "aa".repeat(32),
+            about_spdx_verified: true,
+            sigstore_bundle_digest: None,
+            artifacts: vec![
+                ReleaseArtifactDigest {
+                    name: "srx.tar.gz".to_owned(),
+                    sha256_hex: "bb".repeat(32),
+                },
+                ReleaseArtifactDigest {
+                    name: "srx.tar.gz".to_owned(),
+                    sha256_hex: "cc".repeat(32),
+                },
+            ],
+            eval_utc: "2026-12-25T00:00:00Z".to_owned(),
+            replay_nonce: "nonce-dup-1".to_owned(),
+        };
+        assert!(
+            export_release_attestation_bundle_json(&pred, &trust_root, &[("k1", &sk)]).is_err()
+        );
+    }
 }

@@ -105,11 +105,20 @@ const UNIX_O_NONBLOCK: i32 = 0;
 fn is_bidi_override(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -118,21 +127,35 @@ fn is_baseline_invariant_id(id: &str) -> bool {
 }
 
 fn is_disallowed_cvc5_extra_arg(arg: &str) -> bool {
-    let trimmed = arg.trim();
-    trimmed == "-o"
-        || trimmed == "--out"
-        || trimmed == "--output"
-        || trimmed == "--dump"
-        || trimmed.starts_with("-o=")
-        || trimmed.starts_with("--out=")
-        || trimmed.starts_with("--output=")
-        || trimmed.starts_with("--dump-")
-        || trimmed.starts_with("--proof-file")
-        || trimmed.starts_with("--write-")
-        || trimmed.starts_with("--read-")
-        || trimmed.starts_with("--replay")
-        || trimmed.starts_with("--regular-output-channel")
-        || trimmed.starts_with("--diagnostic-output-channel")
+    let lower = arg.trim().to_ascii_lowercase();
+    lower == "-o"
+        || lower.starts_with("-o")
+        || lower == "-i"
+        || lower.starts_with("-i=")
+        || lower == "-t"
+        || lower.starts_with("-t=")
+        || lower == "--in"
+        || lower.starts_with("--in=")
+        || lower == "--input"
+        || lower.starts_with("--input=")
+        || lower == "--out"
+        || lower.starts_with("--out=")
+        || lower == "--output"
+        || lower.starts_with("--output=")
+        || lower == "--err"
+        || lower.starts_with("--err=")
+        || lower == "--dump"
+        || lower.starts_with("--dump=")
+        || lower.starts_with("--dump-")
+        || lower.starts_with("--proof-file")
+        || lower.starts_with("--stats-file")
+        || lower.starts_with("--log")
+        || lower.starts_with("--trace")
+        || lower.starts_with("--write-")
+        || lower.starts_with("--read-")
+        || lower.starts_with("--replay")
+        || lower.starts_with("--regular-output-channel")
+        || lower.starts_with("--diagnostic-output-channel")
 }
 /// Required baseline advice invariant identifier.
 pub const BASELINE_ADVICE_INVARIANT_ID: &str = "inv-5-egress-require-approval";
@@ -1821,10 +1844,9 @@ pub fn verify_org_forbid_overlay_smt(
             format!("OrgMdm Cedar overlay exceeds {MAX_ORG_MDM_V2_CEDAR_BYTES} bytes"),
         ));
     }
-    if overlay_cedar_src
-        .chars()
-        .any(|c| c == '\0' || is_bidi_override(c))
-    {
+    if overlay_cedar_src.chars().any(|c| {
+        c == '\0' || is_bidi_override(c) || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    }) {
         return Ok(blocked_overlay_outcome(
             change_id,
             tree_oid,
@@ -2482,5 +2504,52 @@ forbid (principal, action == Srx::Action::"EgressHttp", resource);
             Err(VerifyError::InvalidInput(_))
         ));
         Ok(())
+    }
+
+    #[test]
+    fn hardening_rejects_case_and_attached_cvc5_flags_zero_pin_and_overlay_controls() {
+        for flag in [
+            "--OUT=/tmp/pwn",
+            "-o/tmp/pwn",
+            "--DUMP=/tmp/pwn",
+            "--stats-file=/tmp/s",
+            "--input=/etc/passwd",
+            "--trace=all",
+            "--lang\u{E0001}",
+        ] {
+            let cfg = Cvc5RunnerConfig {
+                extra_args: vec![flag.to_owned()],
+                ..Cvc5RunnerConfig::default()
+            };
+            assert!(
+                validate_formal_runner_inputs(&cfg, "2026-01-01T00:00:00Z").is_err(),
+                "expected {flag:?} rejected"
+            );
+        }
+
+        let oid = Oid {
+            algo: srx_proto::RepoHashAlgo::Sha1,
+            bytes: [1u8; 32],
+        };
+        let sha = Sha384Digest([2u8; 48]);
+        let cfg = Cvc5RunnerConfig::default();
+        for bad_overlay in [
+            "forbid(principal, action, resource); \x1b[31m",
+            "forbid(principal, action, resource); \u{E0041}",
+        ] {
+            let res = verify_org_forbid_overlay_smt(
+                bad_overlay,
+                &cfg,
+                ChangeId([0u8; 16]),
+                oid,
+                sha,
+                "2026-01-01T00:00:00Z",
+                1_000,
+            );
+            assert!(
+                matches!(res, Ok(ref o) if o.formal.report.disposition == Disposition::Block),
+                "expected overlay blocked"
+            );
+        }
     }
 }
