@@ -23,6 +23,8 @@ pub const MAX_DATALOG_JOINS: usize = 6;
 pub const MAX_DATALOG_STRATA: usize = 3;
 /// Maximum recursive CTE depth permitted for `(ancestor ...)` traversal.
 pub const MAX_DATALOG_RECURSIVE_DEPTH: usize = 8;
+/// Maximum total Datalog clauses (including nested `not` clauses) permitted per query.
+pub const MAX_DATALOG_CLAUSES: usize = 32;
 /// Maximum rows returned by one Datalog query execution.
 pub const MAX_DATALOG_ROWS: usize = 1_000;
 
@@ -72,7 +74,32 @@ fn storage_err(err: rusqlite::Error) -> IndexError {
 fn unquote(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        trimmed[1..trimmed.len() - 1].replace("\\\"", "\"")
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut escaped = false;
+        for ch in inner.chars() {
+            if escaped {
+                match ch {
+                    '\\' | '"' => out.push(ch),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else {
+                out.push(ch);
+            }
+        }
+        if escaped {
+            out.push('\\');
+        }
+        out
     } else {
         trimmed.to_owned()
     }
@@ -111,56 +138,75 @@ fn extract_groups(src: &str) -> Result<Vec<String>, GraphQueryDiagnostic> {
     let mut out = Vec::new();
     let mut chars = src.char_indices().peekable();
     while let Some((start, ch)) = chars.next() {
-        if ch == '[' || ch == '(' {
-            let mut stack = vec![ch];
-            let mut in_str = false;
-            let mut escaped = false;
-            let mut end = None;
-            for (idx, c) in chars.by_ref() {
-                if in_str {
-                    if escaped {
-                        escaped = false;
-                    } else if c == '\\' {
-                        escaped = true;
-                    } else if c == '"' {
-                        in_str = false;
-                    }
-                    continue;
-                }
-                match c {
-                    '"' => in_str = true,
-                    '[' | '(' => stack.push(c),
-                    ']' => {
-                        if stack.pop() != Some('[') {
-                            return Err(diag("DATALOG_SYNTAX", "mismatched ']' in Datalog query"));
-                        }
-                        if stack.is_empty() {
-                            end = Some(idx);
-                            break;
-                        }
-                    }
-                    ')' => {
-                        if stack.pop() != Some('(') {
-                            return Err(diag("DATALOG_SYNTAX", "mismatched ')' in Datalog query"));
-                        }
-                        if stack.is_empty() {
-                            end = Some(idx);
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let Some(close_idx) = end else {
-                return Err(diag("DATALOG_SYNTAX", "unclosed bracket in Datalog query"));
-            };
-            out.push(src[start..=close_idx].to_owned());
+        if ch.is_whitespace() || ch == ',' {
+            continue;
         }
+        if ch == ']' || ch == ')' {
+            return Err(diag(
+                "DATALOG_SYNTAX",
+                format!("unmatched '{ch}' in Datalog query"),
+            ));
+        }
+        if ch != '[' && ch != '(' {
+            return Err(diag(
+                "DATALOG_SYNTAX",
+                format!("unexpected token starting with '{ch}' in Datalog :where section"),
+            ));
+        }
+        let mut stack = vec![ch];
+        let mut in_str = false;
+        let mut escaped = false;
+        let mut end = None;
+        for (idx, c) in chars.by_ref() {
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match c {
+                '"' => in_str = true,
+                '[' | '(' => stack.push(c),
+                ']' => {
+                    if stack.pop() != Some('[') {
+                        return Err(diag("DATALOG_SYNTAX", "mismatched ']' in Datalog query"));
+                    }
+                    if stack.is_empty() {
+                        end = Some(idx);
+                        break;
+                    }
+                }
+                ')' => {
+                    if stack.pop() != Some('(') {
+                        return Err(diag("DATALOG_SYNTAX", "mismatched ')' in Datalog query"));
+                    }
+                    if stack.is_empty() {
+                        end = Some(idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if in_str {
+            return Err(diag(
+                "DATALOG_SYNTAX",
+                "unterminated string literal in Datalog query",
+            ));
+        }
+        let Some(close_idx) = end else {
+            return Err(diag("DATALOG_SYNTAX", "unclosed bracket in Datalog query"));
+        };
+        out.push(src[start..=close_idx].to_owned());
     }
     Ok(out)
 }
 
-fn tokenize_flat(inner: &str) -> Vec<String> {
+fn tokenize_flat(inner: &str) -> Result<Vec<String>, GraphQueryDiagnostic> {
     let mut tokens = Vec::new();
     let mut cur = String::new();
     let mut in_str = false;
@@ -190,10 +236,143 @@ fn tokenize_flat(inner: &str) -> Vec<String> {
             _ => cur.push(ch),
         }
     }
+    if in_str {
+        return Err(diag(
+            "DATALOG_SYNTAX",
+            "unterminated string literal in Datalog clause",
+        ));
+    }
     if !cur.is_empty() {
         tokens.push(cur);
     }
-    tokens
+    Ok(tokens)
+}
+
+fn contains_forbidden_clojure_form(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if b == b'#' && bytes.get(i + 1) == Some(&b'(') {
+            return true;
+        }
+        if b == b':' && bytes[i..].len() >= 5 && bytes[i..i + 5].eq_ignore_ascii_case(b":view") {
+            let next = bytes.get(i + 5).copied();
+            if next
+                .is_none_or(|n| n.is_ascii_whitespace() || matches!(n, b'}' | b']' | b')' | b','))
+            {
+                return true;
+            }
+        }
+        if b == b'(' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            for kw in [
+                b"fn".as_slice(),
+                b"defn".as_slice(),
+                b"eval".as_slice(),
+                b"load-string".as_slice(),
+            ] {
+                if bytes[j..].len() >= kw.len() && bytes[j..j + kw.len()].eq_ignore_ascii_case(kw) {
+                    let after = bytes.get(j + kw.len()).copied();
+                    if after
+                        .is_none_or(|n| n.is_ascii_whitespace() || matches!(n, b'[' | b'(' | b')'))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn check_clause_budget(clause_count: &mut usize) -> Result<(), GraphQueryDiagnostic> {
+    *clause_count += 1;
+    if *clause_count > MAX_DATALOG_CLAUSES {
+        return Err(diag(
+            "DATALOG_TOO_MANY_CLAUSES",
+            format!("query exceeds maximum {MAX_DATALOG_CLAUSES} clauses"),
+        ));
+    }
+    Ok(())
+}
+
+fn split_leading_paren_group(s: &str) -> Result<(&str, &str), GraphQueryDiagnostic> {
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (idx, ch) in s.char_indices() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let end = idx + 1;
+                    return Ok((&s[..end], s[end..].trim()));
+                }
+            }
+            _ => {}
+        }
+    }
+    Err(diag("DATALOG_SYNTAX", "unclosed '(' in Datalog clause"))
+}
+
+fn count_unclosed_brackets(prefix: &str) -> usize {
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for ch in prefix.chars() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth
 }
 
 fn parse_where_groups(
@@ -201,6 +380,7 @@ fn parse_where_groups(
     depth_negation: usize,
     max_strata: &mut usize,
     joins: &mut usize,
+    clause_count: &mut usize,
     rec_depth: &mut u8,
 ) -> Result<Vec<DatalogClause>, GraphQueryDiagnostic> {
     let mut clauses = Vec::new();
@@ -226,8 +406,21 @@ fn parse_where_groups(
                 if nested.is_empty() {
                     return Err(diag("DATALOG_SYNTAX", "empty (not ...) clause"));
                 }
-                let inner_clauses =
-                    parse_where_groups(&nested, next_neg, max_strata, joins, rec_depth)?;
+                check_clause_budget(clause_count)?;
+                let inner_clauses = parse_where_groups(
+                    &nested,
+                    next_neg,
+                    max_strata,
+                    joins,
+                    clause_count,
+                    rec_depth,
+                )?;
+                if inner_clauses.is_empty() {
+                    return Err(diag(
+                        "DATALOG_SYNTAX",
+                        "negated clause produced no filterable predicates",
+                    ));
+                }
                 if inner_clauses
                     .iter()
                     .any(|c| matches!(c, DatalogClause::Ancestor { .. }))
@@ -248,21 +441,37 @@ fn parse_where_groups(
                         "recursive ancestor clause inside nested negation is rejected",
                     ));
                 }
-                let toks = tokenize_flat(rest);
-                if toks.len() < 2 {
+                let toks = tokenize_flat(rest)?;
+                if toks.len() < 2 || toks.len() > 3 {
                     return Err(diag(
                         "DATALOG_SYNTAX",
-                        "(ancestor ?b <target>) requires two arguments",
+                        "(ancestor ?b <target> [1..=8]) requires two or three arguments",
                     ));
                 }
                 let second = unquote(&toks[1]);
-                let parsed_depth = toks
-                    .get(2)
-                    .and_then(|s| s.parse::<u8>().ok())
-                    .unwrap_or(MAX_DATALOG_RECURSIVE_DEPTH as u8);
-                let clamped = parsed_depth.clamp(1, MAX_DATALOG_RECURSIVE_DEPTH as u8);
-                *rec_depth = (*rec_depth).max(clamped);
+                let depth = match toks.get(2) {
+                    Some(raw_d) => {
+                        let d = raw_d.parse::<u8>().map_err(|_| {
+                            diag(
+                                "DATALOG_INVALID_DEPTH",
+                                format!("invalid ancestor depth '{raw_d}'"),
+                            )
+                        })?;
+                        if d == 0 || usize::from(d) > MAX_DATALOG_RECURSIVE_DEPTH {
+                            return Err(diag(
+                                "DATALOG_INVALID_DEPTH",
+                                format!(
+                                    "ancestor depth must be between 1 and {MAX_DATALOG_RECURSIVE_DEPTH}"
+                                ),
+                            ));
+                        }
+                        d
+                    }
+                    None => MAX_DATALOG_RECURSIVE_DEPTH as u8,
+                };
+                *rec_depth = (*rec_depth).max(depth);
                 *joins += 1;
+                check_clause_budget(clause_count)?;
                 let (target_slug, target_uuid) = if second.starts_with('?') {
                     (None, None)
                 } else if second.contains('-') && second.len() >= 8 {
@@ -271,17 +480,18 @@ fn parse_where_groups(
                     (Some(second.to_ascii_lowercase()), None)
                 };
                 clauses.push(DatalogClause::Ancestor {
-                    max_depth: clamped,
+                    max_depth: depth,
                     target_slug,
                     target_uuid,
                 });
             } else if let Some(rest) = trimmed.strip_prefix("get")
                 && rest.starts_with(char::is_whitespace)
             {
-                let toks = tokenize_flat(rest);
+                let toks = tokenize_flat(rest)?;
                 if toks.len() >= 2 {
                     let key = toks[1].trim_start_matches(':').to_ascii_lowercase();
                     *joins += 1;
+                    check_clause_budget(clause_count)?;
                     clauses.push(DatalogClause::HasProperty(key));
                 } else {
                     return Err(diag(
@@ -298,18 +508,17 @@ fn parse_where_groups(
         } else if let Some(inner) = g.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             let trimmed = inner.trim();
             if trimmed.starts_with('(') {
-                let sub = extract_groups(trimmed)?;
-                if let Some(first) = sub.first()
-                    && let Some(get_inner) =
-                        first.strip_prefix("(get").and_then(|s| s.strip_suffix(')'))
+                let (first, after_paren) = split_leading_paren_group(trimmed)?;
+                if let Some(get_inner) =
+                    first.strip_prefix("(get").and_then(|s| s.strip_suffix(')'))
                 {
-                    let gtoks = tokenize_flat(get_inner);
+                    let gtoks = tokenize_flat(get_inner)?;
                     if gtoks.len() < 2 {
                         return Err(diag("DATALOG_SYNTAX", "invalid (get ...) property filter"));
                     }
                     let key = gtoks[1].trim_start_matches(':').to_ascii_lowercase();
-                    let after_paren = trimmed[first.len()..].trim();
                     *joins += 1;
+                    check_clause_budget(clause_count)?;
                     if after_paren.is_empty() {
                         clauses.push(DatalogClause::HasProperty(key));
                     } else {
@@ -325,7 +534,7 @@ fn parse_where_groups(
                     ));
                 }
             } else {
-                let toks = tokenize_flat(trimmed);
+                let toks = tokenize_flat(trimmed)?;
                 if toks.len() < 3 {
                     return Err(diag(
                         "DATALOG_SYNTAX",
@@ -336,12 +545,14 @@ fn parse_where_groups(
                 let val = unquote(&toks[2]);
                 match attr {
                     ":block/marker" => {
+                        check_clause_budget(clause_count)?;
                         clauses.push(DatalogClause::Marker(val.to_ascii_uppercase()));
                     }
                     ":block/priority" => {
                         let p = parse_priority_val(&val).ok_or_else(|| {
                             diag("DATALOG_INVALID_PRIORITY", format!("bad priority '{val}'"))
                         })?;
+                        check_clause_budget(clause_count)?;
                         clauses.push(DatalogClause::Priority(p));
                     }
                     ":block/page" | ":block/refs" => {
@@ -350,11 +561,12 @@ fn parse_where_groups(
                             && let Some(ni) =
                                 next_g.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
                         {
-                            let ntoks = tokenize_flat(ni);
+                            let ntoks = tokenize_flat(ni)?;
                             if ntoks.len() >= 3 && ntoks[0] == toks[2] && ntoks[1] == ":block/name"
                             {
                                 let name = unquote(&ntoks[2]).to_ascii_lowercase();
                                 *joins += 1;
+                                check_clause_budget(clause_count)?;
                                 if is_ref {
                                     clauses.push(DatalogClause::Ref(name));
                                 } else {
@@ -366,6 +578,7 @@ fn parse_where_groups(
                         }
                         if !val.starts_with('?') {
                             *joins += 1;
+                            check_clause_budget(clause_count)?;
                             if is_ref {
                                 clauses.push(DatalogClause::Ref(val.to_ascii_lowercase()));
                             } else {
@@ -378,6 +591,7 @@ fn parse_where_groups(
                     }
                     ":block/name" => {
                         *joins += 1;
+                        check_clause_budget(clause_count)?;
                         clauses.push(DatalogClause::Page(val.to_ascii_lowercase()));
                     }
                     _ => {
@@ -412,13 +626,13 @@ pub fn parse_datalog_query(raw: &str) -> Result<DatalogPlan, GraphQueryDiagnosti
             format!("Datalog query exceeds {MAX_DATALOG_BYTES} bytes"),
         ));
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.contains(":view") || lower.contains("(fn ") || lower.contains("#(") {
+    if contains_forbidden_clojure_form(trimmed) {
         return Err(diag(
             "VIEW_LAMBDA_FORBIDDEN",
             "Clojure :view lambdas and anonymous functions are permanently forbidden in Sharbh",
         ));
     }
+    let lower = trimmed.to_ascii_lowercase();
     if lower.contains("not-join") && lower.contains("ancestor") {
         return Err(diag(
             "DATALOG_UNSTRATIFIED_NEGATION",
@@ -434,32 +648,42 @@ pub fn parse_datalog_query(raw: &str) -> Result<DatalogPlan, GraphQueryDiagnosti
         )
     })?;
     let after_where = &trimmed[where_idx + ":where".len()..];
-    let body = after_where
-        .split("#+END_QUERY")
-        .next()
-        .or_else(|| after_where.split("#+end_query").next())
-        .unwrap_or(after_where)
-        .trim();
+    let after_lower = after_where.to_ascii_lowercase();
+    let body = match after_lower.find("#+end_query") {
+        Some(end_idx) => &after_where[..end_idx],
+        None => after_where,
+    }
+    .trim();
+    let open_brackets_before_where = count_unclosed_brackets(&trimmed[..where_idx]);
     let mut stop_at = body.len();
     let mut depth = 0usize;
     let mut in_str = false;
+    let mut escaped = false;
     for (byte_idx, ch) in body.char_indices() {
-        if ch == '"' {
-            in_str = !in_str;
-            continue;
-        }
         if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
             continue;
         }
         match ch {
+            '"' => in_str = true,
             '[' | '(' => depth += 1,
+            ']' if depth == 0 && open_brackets_before_where > 0 => {
+                stop_at = byte_idx;
+                break;
+            }
             ']' | ')' => depth = depth.saturating_sub(1),
             '}' if depth == 0 => {
                 stop_at = byte_idx;
                 break;
             }
             ':' if depth == 0 => {
-                let tail = &body[byte_idx..];
+                let tail = body[byte_idx..].to_ascii_lowercase();
                 if tail.starts_with(":result-preset")
                     || tail.starts_with(":title")
                     || tail.starts_with(":inputs")
@@ -481,8 +705,22 @@ pub fn parse_datalog_query(raw: &str) -> Result<DatalogPlan, GraphQueryDiagnosti
 
     let mut max_strata = 1usize;
     let mut joins = 0usize;
+    let mut clause_count = 0usize;
     let mut rec_depth = 0u8;
-    let clauses = parse_where_groups(&groups, 0, &mut max_strata, &mut joins, &mut rec_depth)?;
+    let clauses = parse_where_groups(
+        &groups,
+        0,
+        &mut max_strata,
+        &mut joins,
+        &mut clause_count,
+        &mut rec_depth,
+    )?;
+    if clauses.is_empty() {
+        return Err(diag(
+            "DATALOG_EMPTY",
+            ":where produced no filterable clauses",
+        ));
+    }
 
     Ok(DatalogPlan {
         preset,
@@ -531,24 +769,28 @@ fn compile_clause(clause: &DatalogClause, params: &mut Vec<Value>) -> String {
             )
         }
         DatalogClause::Ancestor {
+            max_depth,
             target_slug,
             target_uuid,
-            ..
         } => {
+            params.push(Value::Integer(i64::from(*max_depth)));
+            let d_idx = params.len();
             if let Some(uuid) = target_uuid {
                 params.push(Value::Text(uuid.clone()));
                 let u_idx = params.len();
                 format!(
-                    "EXISTS (SELECT 1 FROM anc a JOIN graph_blocks ab ON ab.block_id = a.parent_id AND ab.vault_id = b.vault_id WHERE a.block_id = b.block_id AND ab.explicit_uuid = ?{u_idx})"
+                    "EXISTS (SELECT 1 FROM anc a JOIN graph_blocks ab ON ab.block_id = a.parent_id AND ab.vault_id = b.vault_id WHERE a.block_id = b.block_id AND a.depth <= ?{d_idx} AND ab.explicit_uuid = ?{u_idx})"
                 )
             } else if let Some(slug) = target_slug {
                 params.push(Value::Text(slug.clone()));
                 let s_idx = params.len();
                 format!(
-                    "EXISTS (SELECT 1 FROM anc a JOIN graph_blocks ab ON ab.block_id = a.parent_id AND ab.vault_id = b.vault_id JOIN graph_pages ap ON ap.page_id = ab.page_id WHERE a.block_id = b.block_id AND LOWER(ap.slug) = ?{s_idx})"
+                    "EXISTS (SELECT 1 FROM anc a JOIN graph_blocks ab ON ab.block_id = a.parent_id AND ab.vault_id = b.vault_id JOIN graph_pages ap ON ap.page_id = ab.page_id WHERE a.block_id = b.block_id AND a.depth <= ?{d_idx} AND LOWER(ap.slug) = ?{s_idx})"
                 )
             } else {
-                "EXISTS (SELECT 1 FROM anc a WHERE a.block_id = b.block_id AND a.parent_id IS NOT NULL)".to_owned()
+                format!(
+                    "EXISTS (SELECT 1 FROM anc a WHERE a.block_id = b.block_id AND a.depth <= ?{d_idx} AND a.parent_id IS NOT NULL)"
+                )
             }
         }
         DatalogClause::Not(inner) => {
@@ -598,7 +840,7 @@ pub fn execute_datalog_query(
         let depth_idx = params.len();
         format!(
             "WITH RECURSIVE anc(block_id, parent_id, depth) AS (\
-                SELECT b0.block_id, b0.parent_id, 0 FROM graph_blocks b0 WHERE b0.vault_id = ?1 \
+                SELECT b0.block_id, b0.parent_id, 1 FROM graph_blocks b0 WHERE b0.vault_id = ?1 \
                 UNION ALL \
                 SELECT a.block_id, p0.parent_id, a.depth + 1 \
                 FROM anc a JOIN graph_blocks p0 ON p0.block_id = a.parent_id AND p0.vault_id = ?1 \
@@ -827,5 +1069,112 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("sqli: {e}"));
         assert!(sqli.rows.is_empty());
+    }
+
+    #[test]
+    fn batch_ax_hardens_parser_lambdas_empty_negation_clauses_and_ancestor_hops() {
+        for bad_fn in [
+            ":where [?b :block/marker \"TODO\"] (fn[r] r)",
+            ":where [?b :block/marker \"TODO\"] (fn\n[r] r)",
+            ":where [?b :block/marker \"TODO\"] (eval 1)",
+        ] {
+            assert_eq!(
+                parse_datalog_query(bad_fn).err().map(|d| d.code),
+                Some("VIEW_LAMBDA_FORBIDDEN".to_owned()),
+                "expected VIEW_LAMBDA_FORBIDDEN for {bad_fn:?}"
+            );
+        }
+
+        // Quoted value containing `:view` and `}` after escaped quote parses cleanly.
+        let quoted_ok = r#"#+begin_query { :where [?b :block/properties ?p] [(get ?p :note) "my:view \"}\" end"] :RESULT-PRESET :list } #+end_query"#;
+        let plan = parse_datalog_query(quoted_ok)
+            .unwrap_or_else(|e| panic!("quoted query should parse: {e:?}"));
+        assert_eq!(plan.clauses.len(), 1);
+        assert_eq!(plan.preset, DatalogResultPreset::List);
+
+        for bad_syntax in [
+            ":where [?b :block/marker \"TODO\"] ]",
+            ":where [?b :block/marker \"TODO\"] trailing",
+            ":where [?b :block/marker \"unterminated]",
+            ":where (not [?b :block/properties ?p])",
+        ] {
+            assert_eq!(
+                parse_datalog_query(bad_syntax).err().map(|d| d.code),
+                Some("DATALOG_SYNTAX".to_owned()),
+                "expected DATALOG_SYNTAX for {bad_syntax:?}"
+            );
+        }
+        assert_eq!(
+            parse_datalog_query(":where [?b :block/properties ?p]")
+                .err()
+                .map(|d| d.code),
+            Some("DATALOG_EMPTY".to_owned())
+        );
+
+        let too_many_clauses = format!(
+            ":where {}",
+            "[?b :block/marker \"TODO\"] ".repeat(MAX_DATALOG_CLAUSES + 1)
+        );
+        assert_eq!(
+            parse_datalog_query(&too_many_clauses).err().map(|d| d.code),
+            Some("DATALOG_TOO_MANY_CLAUSES".to_owned())
+        );
+
+        for bad_depth in [
+            ":where (ancestor ?b \"root-uuid-1\" 0)",
+            ":where (ancestor ?b \"root-uuid-1\" 9)",
+            ":where (ancestor ?b \"root-uuid-1\" \"bad\")",
+        ] {
+            assert_eq!(
+                parse_datalog_query(bad_depth).err().map(|d| d.code),
+                Some("DATALOG_INVALID_DEPTH".to_owned()),
+                "expected DATALOG_INVALID_DEPTH for {bad_depth:?}"
+            );
+        }
+
+        // Verify strict hop bounds on a 3-level hierarchy: root -> child -> grandchild.
+        let idx = SqliteSearchIndex::open_in_memory(Arc::new(OfflineEmbedder::unavailable()))
+            .unwrap_or_else(|e| panic!("open: {e}"));
+        let vault_id = *blake3::hash(b"datalog-hops-vault").as_bytes();
+        let doc = "- Root\n  id:: root-uuid-1\n  - Child\n    - Grandchild\n";
+        index_vault_text(
+            &idx,
+            &vault_id,
+            "pages/tree.md",
+            true,
+            doc,
+            1,
+            *blake3::hash(doc.as_bytes()).as_bytes(),
+            TrustRank::RepoUnverified,
+        )
+        .unwrap_or_else(|e| panic!("index: {e}"));
+        let d1 = execute_datalog_query(
+            &idx,
+            &vault_id,
+            &GraphDatalogQueryReq {
+                vault_root: "/v".to_owned(),
+                query_expr: ":where (ancestor ?b \"root-uuid-1\" 1)".to_owned(),
+                preset: None,
+                limit: 50,
+                cursor: None,
+            },
+        )
+        .unwrap_or_else(|e| panic!("d1: {e}"));
+        assert_eq!(d1.rows.len(), 1);
+        assert!(d1.rows[0].body_redacted.contains("Child"));
+
+        let d2 = execute_datalog_query(
+            &idx,
+            &vault_id,
+            &GraphDatalogQueryReq {
+                vault_root: "/v".to_owned(),
+                query_expr: ":where (ancestor ?b \"root-uuid-1\" 2)".to_owned(),
+                preset: None,
+                limit: 50,
+                cursor: None,
+            },
+        )
+        .unwrap_or_else(|e| panic!("d2: {e}"));
+        assert_eq!(d2.rows.len(), 2);
     }
 }
