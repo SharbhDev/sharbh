@@ -273,23 +273,46 @@ pub struct ExternalLauncher;
 
 /// Returns `true` when `rel_path` targets a sensitive credential or repo-config path.
 pub fn is_sensitive_launch_path(rel_path: &str) -> bool {
-    let lower_path = rel_path.replace('\\', "/").to_ascii_lowercase();
-    if lower_path == ".git/config" || lower_path.ends_with("/.git/config") {
+    let normalized = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let segs: Vec<&str> = normalized
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if segs
+        .windows(2)
+        .any(|w| w[0] == ".git" && matches!(w[1], "config" | "hooks" | "credentials"))
+    {
         return true;
     }
-    Path::new(rel_path).components().any(|comp| {
-        let Component::Normal(seg) = comp else {
-            return false;
-        };
-        let lower = seg.to_string_lossy().to_ascii_lowercase();
-        lower == ".env"
-            || lower.starts_with(".env.")
+    segs.iter().any(|seg| {
+        *seg == ".env"
+            || seg.starts_with(".env.")
             || matches!(
-                lower.as_str(),
-                ".ssh" | ".aws" | ".gnupg" | "id_rsa" | "id_ed25519" | "id_ecdsa"
+                *seg,
+                ".ssh"
+                    | ".aws"
+                    | ".gnupg"
+                    | ".kube"
+                    | ".docker"
+                    | ".srx"
+                    | ".git-credentials"
+                    | ".netrc"
+                    | ".npmrc"
+                    | ".pypirc"
+                    | "id_rsa"
+                    | "id_ed25519"
+                    | "id_ecdsa"
+                    | "id_dsa"
+                    | "id_ed25519_sk"
+                    | "id_ecdsa_sk"
             )
-            || lower.ends_with(".pem")
-            || lower.ends_with(".key")
+            || seg.ends_with(".pem")
+            || seg.ends_with(".key")
+            || seg.ends_with(".p12")
+            || seg.ends_with(".pfx")
+            || seg.ends_with(".jks")
+            || seg.ends_with(".kdbx")
+            || seg.ends_with(".ppk")
     })
 }
 
@@ -297,10 +320,18 @@ fn is_safe_launcher_bin(bin: &str) -> bool {
     !bin.is_empty()
         && bin.len() <= 128
         && !bin.starts_with('-')
-        && !bin.contains('/')
-        && !bin.contains('\\')
-        && !bin.contains('\0')
-        && !bin.chars().any(char::is_control)
+        && !bin.chars().any(|c| {
+            c == '/'
+                || c == '\\'
+                || c == '\0'
+                || c.is_control()
+                || c.is_whitespace()
+                || is_invisible_format(c)
+                || matches!(
+                    c,
+                    ':' | ';' | '&' | '|' | '$' | '`' | '"' | '\'' | '<' | '>'
+                )
+        })
 }
 
 impl ExternalLauncher {
@@ -393,9 +424,12 @@ impl ExternalLauncher {
             || url.len() > 2048
             || url != url.trim()
             || url.starts_with('-')
-            || url
-                .chars()
-                .any(|c| c.is_ascii_whitespace() || c.is_control() || is_invisible_format(c))
+            || url.chars().any(|c| {
+                c.is_ascii_whitespace()
+                    || c.is_control()
+                    || is_invisible_format(c)
+                    || matches!(c, '\\' | '"' | '<' | '>' | '`' | '{' | '}' | '|')
+            })
         {
             return Err(SysError::Unsupported(
                 "invalid system browser URL".to_owned(),
@@ -422,18 +456,30 @@ impl ExternalLauncher {
             };
             let tail = &after_open[close_idx + 1..];
             if !tail.is_empty()
-                && !tail
-                    .strip_prefix(':')
-                    .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                && !tail.strip_prefix(':').is_some_and(|p| {
+                    !p.is_empty()
+                        && p.bytes().all(|b| b.is_ascii_digit())
+                        && p.parse::<u16>().is_ok_and(|port| port > 0)
+                })
             {
                 return Err(SysError::Unsupported(
                     "malformed port in system browser URL".to_owned(),
                 ));
             }
-            &after_open[..close_idx]
+            let inner = &after_open[..close_idx];
+            if inner.parse::<std::net::Ipv6Addr>().is_err() {
+                return Err(SysError::Unsupported(
+                    "invalid IPv6 host in system browser URL".to_owned(),
+                ));
+            }
+            inner
         } else {
             match authority.rsplit_once(':') {
-                Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+                Some((h, port))
+                    if !port.is_empty()
+                        && port.bytes().all(|b| b.is_ascii_digit())
+                        && port.parse::<u16>().is_ok_and(|p| p > 0) =>
+                {
                     h
                 }
                 Some(_) => {
@@ -449,18 +495,26 @@ impl ExternalLauncher {
                 "empty host in system browser URL".to_owned(),
             ));
         }
-        let host_lc = host.to_ascii_lowercase();
-        let is_loopback = host_lc == "localhost"
-            || host_lc == "127.0.0.1"
-            || host_lc == "::1"
-            || host_lc.strip_suffix(".localhost").is_some_and(|prefix| {
-                !prefix.is_empty()
-                    && !prefix.starts_with('.')
-                    && !prefix.ends_with('.')
-                    && prefix
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
-            });
+        let is_loopback = if let Ok(v6) = host.parse::<std::net::Ipv6Addr>() {
+            v6.is_loopback()
+        } else {
+            if host.starts_with('.')
+                || host.ends_with('.')
+                || host.contains("..")
+                || !host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+                || host
+                    .split('.')
+                    .any(|lbl| lbl.is_empty() || lbl.starts_with('-') || lbl.ends_with('-'))
+            {
+                return Err(SysError::Unsupported(
+                    "invalid host in system browser URL".to_owned(),
+                ));
+            }
+            let host_lc = host.to_ascii_lowercase();
+            host_lc == "localhost" || host_lc == "127.0.0.1" || host_lc.ends_with(".localhost")
+        };
         if airgap_local && !is_loopback {
             return Err(SysError::Unsupported(
                 "AirgapLocal blocks non-loopback system browser URLs".to_owned(),
@@ -554,11 +608,10 @@ fn confine_target(workspace_root: &Path, rel_path: &str) -> Result<PathBuf, SysE
             "external launch denied for sensitive path '{rel_path}'"
         )));
     }
-    let target = workspace_root.join(rel);
-    if target.to_string_lossy().starts_with('-') {
+    if cur.to_string_lossy().starts_with('-') {
         return Err(SysError::PathTraversal(rel_path.to_owned()));
     }
-    Ok(target)
+    Ok(cur)
 }
 
 #[cfg(test)]
@@ -743,5 +796,47 @@ mod tests {
         let too_long = format!("https://example.com/{}", "a".repeat(2050));
         assert!(ExternalLauncher::system_browser_command(&too_long, false).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn batch_ax_blocks_dot_git_dot_bypass_bad_bins_and_malformed_browser_urls() {
+        let root = Path::new("/tmp/ws");
+        for bad_path in [
+            ".git/./config",
+            ".git//config",
+            ".git/hooks/pre-commit",
+            ".netrc",
+            "certs/store.p12",
+        ] {
+            assert!(
+                ExternalLauncher::editor_command("zed", root, bad_path).is_err(),
+                "expected sensitive path rejection for {bad_path:?}"
+            );
+        }
+        let allowlist = vec!["open -a evil".to_owned(), "vim\u{202E}".to_owned()];
+        assert!(
+            ExternalLauncher::launcher_command("open -a evil", &allowlist, root, "a.rs").is_err()
+        );
+        assert!(
+            ExternalLauncher::launcher_command("vim\u{202E}", &allowlist, root, "a.rs").is_err()
+        );
+        for bad_url in [
+            "http://localhost:0",
+            "http://localhost:99999",
+            "http://[not-ipv6]/",
+            "http://foo..localhost/",
+            "http://localhost\\@evil.com",
+            "http://example.com/\"evil\"",
+            "http://bad;host/x",
+        ] {
+            assert!(
+                ExternalLauncher::system_browser_command(bad_url, true).is_err(),
+                "expected airgap rejection for {bad_url:?}"
+            );
+            assert!(
+                ExternalLauncher::system_browser_command(bad_url, false).is_err(),
+                "expected rejection for {bad_url:?}"
+            );
+        }
     }
 }
