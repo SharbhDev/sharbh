@@ -277,10 +277,8 @@ pub fn render_tv_wallboard(
             .p_5()
             .rounded(px(card_r))
             .bg(rgba8(chrome.bg_elevated))
-            .when(focused, |el| {
-                el.border_2().border_color(rgba8(chrome.focus_ring))
-            })
-            .when(!focused, |el| el.border_1().border_color(rgba8(border)))
+            .border_2()
+            .border_color(rgba8(if focused { chrome.focus_ring } else { border }))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 let _ = this.focus_tv_tile(tile_id);
@@ -288,6 +286,7 @@ pub fn render_tv_wallboard(
             }))
             .child(
                 div()
+                    .debug_selector(move || format!("tv-tile-inner-{tile_id}"))
                     .flex()
                     .flex_row()
                     .items_center()

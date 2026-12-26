@@ -6219,7 +6219,9 @@ impl SharbhDesktopView {
                         "Nothing to undo.".to_owned()
                     };
                 }
+                self.workspace.sync_active_doc_into_map();
                 self.refresh_active_code_lenses();
+                self.scroll_code_to_cursor();
             }
             "editor: redo" => {
                 if let Some(doc) = self.workspace.active_doc.as_mut() {
@@ -6230,7 +6232,9 @@ impl SharbhDesktopView {
                         "Nothing to redo.".to_owned()
                     };
                 }
+                self.workspace.sync_active_doc_into_map();
                 self.refresh_active_code_lenses();
+                self.scroll_code_to_cursor();
             }
             "editor: toggle fold" => {
                 if let Some(doc) = self.workspace.active_doc.as_mut() {
@@ -7660,6 +7664,21 @@ impl SharbhDesktopView {
         Rc::clone(&self.last_term_metrics_cell)
     }
 
+    /// Returns the number of terminal rows rendered inside bounds on the last frame.
+    #[must_use]
+    pub fn last_term_painted_rows(&self) -> usize {
+        self.term_render_cache.borrow().last_painted_rows()
+    }
+
+    /// Returns the terminal IME preedit text from the last frame, if any.
+    #[must_use]
+    pub fn last_term_painted_ime_preedit(&self) -> Option<String> {
+        self.term_render_cache
+            .borrow()
+            .last_painted_ime_preedit()
+            .map(str::to_owned)
+    }
+
     pub(crate) fn recorded_term_dims(&self, sid: &str) -> Option<(u16, u16)> {
         self.last_term_dims.get(sid).copied()
     }
@@ -7767,22 +7786,59 @@ impl SharbhDesktopView {
         ))
     }
 
-    /// Scrolls the active terminal viewport by pixel delta (preserving fractional trackpad steps).
+    /// Releases an active terminal drag selection and clears empty click anchors.
+    pub fn finish_terminal_drag(&mut self) -> bool {
+        if !self.term_dragging {
+            return false;
+        }
+        self.term_dragging = false;
+        if let Some((a, b)) = self.term_selection
+            && a == b
+        {
+            self.term_selection = None;
+        }
+        true
+    }
+
+    /// Scrolls the active terminal viewport by pixel delta and preserves fractional steps.
     pub fn scroll_active_terminal_px(&mut self, dy_px: f32) {
-        self.term_scroll_accum_px += dy_px;
-        let step = crate::gpui::tokens::TERM_LINE_H;
-        let lines = (self.term_scroll_accum_px / step).trunc() as isize;
+        if !dy_px.is_finite() {
+            return;
+        }
+        if !self.term_scroll_accum_px.is_finite() {
+            self.term_scroll_accum_px = 0.0;
+        }
+        let (_, measured_line_h) = self.last_term_metrics_cell.get();
+        let step = if measured_line_h.is_finite() && measured_line_h >= 8.0 {
+            measured_line_h
+        } else {
+            crate::gpui::tokens::TERM_LINE_H
+        };
+        let clamped_dy = dy_px.clamp(-50_000.0, 50_000.0);
+        self.term_scroll_accum_px =
+            (self.term_scroll_accum_px + clamped_dy).clamp(-50_000.0, 50_000.0);
+        let max_lines = crate::terminal::MAX_TERM_SCROLLBACK_LINES as isize;
+        let raw_lines = (self.term_scroll_accum_px / step).trunc() as isize;
+        let lines = raw_lines.clamp(-max_lines, max_lines);
         if lines == 0 {
             return;
         }
-        self.term_scroll_accum_px -= (lines as f32) * step;
+        if raw_lines != lines {
+            self.term_scroll_accum_px = 0.0;
+        } else {
+            self.term_scroll_accum_px -= (lines as f32) * step;
+        }
+        if !self.term_scroll_accum_px.is_finite() {
+            self.term_scroll_accum_px = 0.0;
+        }
         if let Some(sid) = &self.selected_session
             && let Some(term) = self.terminal_emulators.get_mut(sid)
         {
+            let count = lines.unsigned_abs();
             if lines > 0 {
-                term.scroll_up(lines as usize);
+                term.scroll_up(count);
             } else {
-                term.scroll_down((-lines) as usize);
+                term.scroll_down(count);
             }
         }
     }
@@ -9765,6 +9821,9 @@ impl SharbhDesktopView {
         {
             return Err(SurfaceError::TvKioskReadOnly);
         }
+        if self.active_input != target {
+            self.ime_state.clear();
+        }
         self.active_input = target;
         if target == InputTarget::EditorLine
             && let Some(doc) = &self.workspace.active_doc
@@ -9780,6 +9839,90 @@ impl SharbhDesktopView {
         Ok(())
     }
 
+    fn format_char_count(count: usize) -> String {
+        if count == 1 {
+            "1 character".to_owned()
+        } else {
+            format!("{count} characters")
+        }
+    }
+
+    fn finish_editor_edit(&mut self, res: Result<(), SurfaceError>) {
+        if res.is_ok() {
+            let _ = self.zed_collab.on_local_edit();
+        }
+        self.workspace.sync_active_doc_into_map();
+        self.refresh_active_code_lenses();
+        self.scroll_code_to_cursor();
+        self.apply_action_status(res);
+    }
+
+    /// Scrolls the code viewport so the cursor line stays visible.
+    pub fn scroll_code_to_cursor(&mut self) {
+        if let Some(doc) = self.workspace.active_doc.as_ref()
+            && let Some(vis) = doc.folds.buffer_to_visible_line(doc.cursor_line as u64)
+        {
+            self.code_scroll
+                .scroll_to_item(vis as usize, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// Copies selected editor text when non-empty.
+    pub fn copy_editor_selection(&mut self) -> Option<String> {
+        let text = self.workspace.active_doc.as_ref()?.selected_text()?;
+        let count = Self::format_char_count(text.chars().count());
+        self.status_message = format!("Copied {count}.");
+        Some(text)
+    }
+
+    /// Cuts selected editor text when non-empty (blocked in TV kiosk mode).
+    pub fn cut_editor_selection(&mut self) -> Option<String> {
+        let kiosk = self.shell.is_kiosk_tv();
+        if kiosk {
+            self.status_message = "Action failed: TV kiosk is read-only.".to_owned();
+            return None;
+        }
+        let text = self.workspace.active_doc.as_ref()?.selected_text()?;
+        let res = self
+            .workspace
+            .active_doc
+            .as_mut()
+            .map(|doc| doc.delete_selection(kiosk).map(|_| ()));
+        if let Some(Ok(())) = res {
+            let _ = self.zed_collab.on_local_edit();
+            self.workspace.sync_active_doc_into_map();
+            self.refresh_active_code_lenses();
+            self.scroll_code_to_cursor();
+            let count = Self::format_char_count(text.chars().count());
+            self.status_message = format!("Cut {count}.");
+            Some(text)
+        } else {
+            None
+        }
+    }
+
+    /// Pastes sanitized clipboard text into the editor canvas in one atomic undo step.
+    pub fn paste_into_editor(&mut self, raw: &str) -> Result<(), SurfaceError> {
+        let kiosk = self.shell.is_kiosk_tv();
+        if kiosk {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let clean = crate::gpui::input::sanitize_paste_text(raw)?;
+        let Some(doc) = self.workspace.active_doc.as_mut() else {
+            return Err(SurfaceError::Platform(
+                "No active editor document.".to_owned(),
+            ));
+        };
+        doc.replace_selection_with_text(&clean, false, kiosk)?;
+        let _ = self.zed_collab.on_local_edit();
+        self.workspace.sync_active_doc_into_map();
+        self.refresh_active_code_lenses();
+        self.scroll_code_to_cursor();
+        let count = Self::format_char_count(clean.chars().count());
+        self.status_message = format!("Pasted {count}.");
+        Ok(())
+    }
+
     /// Selects a 0-based line in the active editor document and loads it into `editor_line_buf`.
     pub fn select_editor_line(&mut self, line_idx: usize) -> Result<(), SurfaceError> {
         let Some(doc) = self.workspace.active_doc.as_mut() else {
@@ -9789,6 +9932,7 @@ impl SharbhDesktopView {
         };
         let clamped = line_idx.min(doc.line_count().saturating_sub(1));
         doc.cursor_line = clamped;
+        doc.sync_cursor_state_from_line_col();
         if let Some(vis) = doc.folds.buffer_to_visible_line(clamped as u64) {
             self.code_scroll
                 .scroll_to_item(vis as usize, ScrollStrategy::Nearest);
@@ -10958,29 +11102,158 @@ impl SharbhDesktopView {
                 }
                 self.workspace.sync_active_doc_into_map();
                 self.refresh_active_code_lenses();
+                self.scroll_code_to_cursor();
                 return true;
+            }
+            if mod_primary && !shift && !alt {
+                match lower_key.as_str() {
+                    "a" => {
+                        doc.select_all();
+                        self.scroll_code_to_cursor();
+                        return true;
+                    }
+                    "y" if ctrl && !platform => {
+                        let res = self.execute_palette_action("editor: redo");
+                        self.apply_action_status(res);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            if platform && !ctrl && !alt {
+                match lower_key.as_str() {
+                    "left" => {
+                        doc.move_cursor_cua_home(shift);
+                        self.scroll_code_to_cursor();
+                        return true;
+                    }
+                    "right" => {
+                        doc.move_cursor_cua_end(shift);
+                        self.scroll_code_to_cursor();
+                        return true;
+                    }
+                    "up" => {
+                        doc.move_cursor_cua_doc_start(shift);
+                        self.scroll_code_to_cursor();
+                        return true;
+                    }
+                    "down" => {
+                        doc.move_cursor_cua_doc_end(shift);
+                        self.scroll_code_to_cursor();
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            if ctrl && !platform && !alt {
+                match lower_key.as_str() {
+                    "home" => {
+                        doc.move_cursor_cua_doc_start(shift);
+                        self.scroll_code_to_cursor();
+                        return true;
+                    }
+                    "end" => {
+                        doc.move_cursor_cua_doc_end(shift);
+                        self.scroll_code_to_cursor();
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            let word_mod = (alt && !ctrl && !platform) || (ctrl && !platform && !alt);
+            if word_mod {
+                match lower_key.as_str() {
+                    "left" => {
+                        doc.move_cursor_cua_word_left(shift);
+                        self.scroll_code_to_cursor();
+                        return true;
+                    }
+                    "right" => {
+                        doc.move_cursor_cua_word_right(shift);
+                        self.scroll_code_to_cursor();
+                        return true;
+                    }
+                    "backspace" if !shift => {
+                        let res = doc.delete_word_backward(kiosk).map(|_| ());
+                        self.finish_editor_edit(res);
+                        return true;
+                    }
+                    "delete" if !shift => {
+                        let res = doc.delete_word_forward(kiosk).map(|_| ());
+                        self.finish_editor_edit(res);
+                        return true;
+                    }
+                    _ => {}
+                }
             }
             match lower_key.as_str() {
                 "escape" => {
                     self.active_input = InputTarget::None;
                     return true;
                 }
-                "backspace" => {
-                    let res = doc.backspace_at_cursor(kiosk).map(|_| ());
-                    if res.is_ok() {
-                        let _ = self.zed_collab.on_local_edit();
-                    }
-                    self.workspace.sync_active_doc_into_map();
-                    self.refresh_active_code_lenses();
-                    self.apply_action_status(res);
+                "left" if !mod_primary && !alt => {
+                    doc.move_cursor_cua_left(shift);
+                    self.scroll_code_to_cursor();
                     return true;
                 }
-                "enter" => {
+                "right" if !mod_primary && !alt => {
+                    doc.move_cursor_cua_right(shift);
+                    self.scroll_code_to_cursor();
+                    return true;
+                }
+                "up" if !mod_primary && !alt => {
+                    doc.move_cursor_cua_vertical(-1, shift);
+                    self.scroll_code_to_cursor();
+                    return true;
+                }
+                "down" if !mod_primary && !alt => {
+                    doc.move_cursor_cua_vertical(1, shift);
+                    self.scroll_code_to_cursor();
+                    return true;
+                }
+                "home" if !mod_primary && !alt => {
+                    doc.move_cursor_cua_home(shift);
+                    self.scroll_code_to_cursor();
+                    return true;
+                }
+                "end" if !mod_primary && !alt => {
+                    doc.move_cursor_cua_end(shift);
+                    self.scroll_code_to_cursor();
+                    return true;
+                }
+                "pageup" if !mod_primary && !alt => {
+                    doc.move_cursor_cua_vertical(-20, shift);
+                    self.scroll_code_to_cursor();
+                    return true;
+                }
+                "pagedown" if !mod_primary && !alt => {
+                    doc.move_cursor_cua_vertical(20, shift);
+                    self.scroll_code_to_cursor();
+                    return true;
+                }
+                "backspace" if !mod_primary && !alt => {
+                    let res = match doc.delete_selection(kiosk) {
+                        Ok(true) => Ok(()),
+                        Ok(false) => doc.backspace_at_cursor(kiosk).map(|_| ()),
+                        Err(err) => Err(err),
+                    };
+                    self.finish_editor_edit(res);
+                    return true;
+                }
+                "delete" if !mod_primary && !alt => {
+                    let res = match doc.delete_selection(kiosk) {
+                        Ok(true) => Ok(()),
+                        Ok(false) => doc.delete_at_cursor(kiosk).map(|_| ()),
+                        Err(err) => Err(err),
+                    };
+                    self.finish_editor_edit(res);
+                    return true;
+                }
+                "enter" if !mod_primary && !alt => {
                     let ln = doc.cursor_line + 1;
                     let rel = doc.rel_path.clone();
-                    let res = doc.newline_with_auto_indent(kiosk);
+                    let res = doc.replace_selection_with_newline(kiosk);
                     if res.is_ok() {
-                        let _ = self.zed_collab.on_local_edit();
                         let author = UiDeltaAuthor::Human("local-user".to_owned());
                         let _ = self.zed_delta.record_edit_op(
                             author.clone(),
@@ -10993,19 +11266,12 @@ impl SharbhDesktopView {
                         );
                         self.sync_delta_record_op(&author, &rel, ln, ln + 1, 1, "Inserted newline");
                     }
-                    self.workspace.sync_active_doc_into_map();
-                    self.refresh_active_code_lenses();
-                    self.apply_action_status(res);
+                    self.finish_editor_edit(res);
                     return true;
                 }
-                "tab" if !mod_primary => {
-                    let res = doc.insert_text_at_cursor("    ", kiosk);
-                    if res.is_ok() {
-                        let _ = self.zed_collab.on_local_edit();
-                    }
-                    self.workspace.sync_active_doc_into_map();
-                    self.refresh_active_code_lenses();
-                    self.apply_action_status(res);
+                "tab" if !mod_primary && !alt => {
+                    let res = doc.replace_selection_with_text("    ", false, kiosk);
+                    self.finish_editor_edit(res);
                     return true;
                 }
                 _ if !mod_primary => {
@@ -11018,13 +11284,8 @@ impl SharbhDesktopView {
                         _ => None,
                     };
                     if let Some(chunk) = ch {
-                        let res = doc.insert_text_at_cursor(chunk, kiosk);
-                        if res.is_ok() {
-                            let _ = self.zed_collab.on_local_edit();
-                        }
-                        self.workspace.sync_active_doc_into_map();
-                        self.refresh_active_code_lenses();
-                        self.apply_action_status(res);
+                        let res = doc.replace_selection_with_text(chunk, true, kiosk);
+                        self.finish_editor_edit(res);
                         return true;
                     }
                 }
@@ -13846,7 +14107,11 @@ impl Render for SharbhDesktopView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
-                    if this.finish_resize() {
+                    let mut changed = this.finish_resize();
+                    if this.finish_terminal_drag() {
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }),
@@ -13870,6 +14135,46 @@ impl Render for SharbhDesktopView {
                     {
                         let res = this.paste_into_terminal(&raw);
                         this.apply_action_status(res);
+                        cx.notify();
+                        return;
+                    }
+                }
+                // Handle CUA clipboard shortcuts inside focused EditorCanvas without hijacking
+                // Vim or Helix Ctrl bindings.
+                let editor_allows_clipboard = this.workspace.active_doc.as_ref().is_some_and(|d| {
+                    let is_cua = !matches!(
+                        d.modal.mode(),
+                        srx_editor::KeymapMode::Vim | srx_editor::KeymapMode::Helix
+                    );
+                    (is_cua && (ks.modifiers.platform || ks.modifiers.control))
+                        || (!is_cua && ks.modifiers.platform && !ks.modifiers.control)
+                });
+                if this.active_input == InputTarget::EditorCanvas
+                    && editor_allows_clipboard
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.alt
+                {
+                    let lk = ks.key.to_ascii_lowercase();
+                    if lk == "c" {
+                        if let Some(text) = this.copy_editor_selection() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
+                    } else if lk == "x" {
+                        if let Some(text) = this.cut_editor_selection() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
+                    } else if lk == "v"
+                        && let Some(raw) = cx.read_from_clipboard().and_then(|c| c.text())
+                    {
+                        let res = this.paste_into_editor(&raw);
+                        this.apply_action_status(res);
+                        cx.stop_propagation();
                         cx.notify();
                         return;
                     }

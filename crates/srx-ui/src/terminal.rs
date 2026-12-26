@@ -217,6 +217,8 @@ pub struct CellStyle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalSpan {
     pub text: String,
+    /// Authoritative `(byte_len, col_width)` per grid cell from `alacritty_terminal`.
+    pub cell_clusters: Vec<(u16, u8)>,
     pub fg: TerminalColor,
     pub bg: TerminalColor,
     pub bold: bool,
@@ -225,6 +227,17 @@ pub struct TerminalSpan {
     pub underline: bool,
     pub inverse: bool,
     pub is_cursor: bool,
+}
+
+impl TerminalSpan {
+    /// Returns the total terminal column width of this span.
+    #[must_use]
+    pub fn total_cols(&self) -> usize {
+        self.cell_clusters
+            .iter()
+            .map(|&(_, w)| usize::from(w))
+            .sum()
+    }
 }
 
 /// Single rendered row containing adjacent style spans.
@@ -623,7 +636,8 @@ impl TerminalScreen {
     pub fn visible_rows(&self, max_rows: usize) -> Vec<TerminalRenderRow> {
         let content = self.term.renderable_content();
         let take_rows = max_rows.min(self.rows);
-        let mut grid_rows: Vec<Vec<(char, CellStyle, bool)>> = vec![Vec::new(); self.rows];
+        let mut grid_rows: Vec<Vec<(String, u8, CellStyle, bool)>> = vec![Vec::new(); self.rows];
+        let mut row_cols: Vec<usize> = vec![0; self.rows];
         let show_cursor =
             content.display_offset == 0 && content.cursor.shape != CursorShape::Hidden;
         let cursor_pt = content.cursor.point;
@@ -655,11 +669,26 @@ impl TerminalScreen {
             let is_cursor =
                 show_cursor && indexed.point.line == cursor_pt.line && col == cursor_pt.column.0;
             let ch = if cell.c == '\0' { ' ' } else { cell.c };
-            if let Some(row_buf) = grid_rows.get_mut(view_row) {
-                while row_buf.len() < col {
-                    row_buf.push((' ', CellStyle::default(), false));
+            let mut cell_text = String::with_capacity(4);
+            cell_text.push(ch);
+            if let Some(zw) = cell.zerowidth() {
+                for &combining in zw {
+                    cell_text.push(combining);
                 }
-                row_buf.push((ch, style, is_cursor));
+            }
+            let cell_width: u8 = if cell.flags.contains(Flags::WIDE_CHAR) {
+                2
+            } else {
+                1
+            };
+            if let Some(row_buf) = grid_rows.get_mut(view_row) {
+                let col_pos = &mut row_cols[view_row];
+                while *col_pos < col {
+                    row_buf.push((" ".to_owned(), 1, CellStyle::default(), false));
+                    *col_pos = col_pos.saturating_add(1);
+                }
+                row_buf.push((cell_text, cell_width, style, is_cursor));
+                *col_pos = col_pos.saturating_add(usize::from(cell_width));
             }
         }
 
@@ -703,11 +732,18 @@ impl TerminalScreen {
 
         for view_row in r0..=r1 {
             let line = Line((view_row as i32) - display_offset);
-            let c0 = if view_row == r0 {
+            let mut c0 = if view_row == r0 {
                 start.1.min(max_col)
             } else {
                 0
             };
+            if c0 > 0
+                && grid[line][Column(c0)]
+                    .flags
+                    .contains(Flags::WIDE_CHAR_SPACER)
+            {
+                c0 -= 1;
+            }
             let c1 = if view_row == r1 {
                 end.1.min(max_col)
             } else {
@@ -720,6 +756,11 @@ impl TerminalScreen {
                     continue;
                 }
                 s.push(if cell.c == '\0' { ' ' } else { cell.c });
+                if let Some(zw) = cell.zerowidth() {
+                    for &combining in zw {
+                        s.push(combining);
+                    }
+                }
             }
             lines.push(s.trim_end().to_owned());
         }
@@ -732,19 +773,58 @@ impl TerminalScreen {
         let display_offset = grid.display_offset() as i32;
         let clamped_row = row.min(self.rows.saturating_sub(1));
         let max_col = self.cols.saturating_sub(1);
-        let clamped_col = col.min(max_col);
+        let mut clamped_col = col.min(max_col);
         let line = Line((clamped_row as i32) - display_offset);
+        if clamped_col > 0
+            && grid[line][Column(clamped_col)]
+                .flags
+                .contains(Flags::WIDE_CHAR_SPACER)
+        {
+            clamped_col -= 1;
+        }
         let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':');
         if !is_word(grid[line][Column(clamped_col)].c) {
-            return ((clamped_row, clamped_col), (clamped_row, clamped_col));
+            let end_col = if grid[line][Column(clamped_col)]
+                .flags
+                .contains(Flags::WIDE_CHAR)
+                && clamped_col < max_col
+            {
+                clamped_col + 1
+            } else {
+                clamped_col
+            };
+            return ((clamped_row, clamped_col), (clamped_row, end_col));
         }
         let mut left = clamped_col;
-        while left > 0 && is_word(grid[line][Column(left - 1)].c) {
-            left -= 1;
+        while left > 0 {
+            let prev = &grid[line][Column(left - 1)];
+            if prev.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                if left >= 2 && is_word(grid[line][Column(left - 2)].c) {
+                    left -= 2;
+                    continue;
+                }
+                break;
+            }
+            if is_word(prev.c) {
+                left -= 1;
+            } else {
+                break;
+            }
         }
         let mut right = clamped_col;
-        while right < max_col && is_word(grid[line][Column(right + 1)].c) {
+        if grid[line][Column(right)].flags.contains(Flags::WIDE_CHAR) && right < max_col {
             right += 1;
+        }
+        while right < max_col {
+            let next = &grid[line][Column(right + 1)];
+            if is_word(next.c) {
+                right += 1;
+                if next.flags.contains(Flags::WIDE_CHAR) && right < max_col {
+                    right += 1;
+                }
+            } else {
+                break;
+            }
         }
         ((clamped_row, left), (clamped_row, right))
     }
@@ -760,11 +840,11 @@ impl TerminalScreen {
     }
 }
 
-fn coalesce_grid_row(cells: Vec<(char, CellStyle, bool)>) -> TerminalRenderRow {
+fn coalesce_grid_row(cells: Vec<(String, u8, CellStyle, bool)>) -> TerminalRenderRow {
     let last_used = cells
         .iter()
-        .rposition(|(ch, style, is_cursor)| {
-            *is_cursor || *ch != ' ' || *style != CellStyle::default()
+        .rposition(|(txt, _, style, is_cursor)| {
+            *is_cursor || txt != " " || *style != CellStyle::default()
         })
         .map(|i| i + 1)
         .unwrap_or(0);
@@ -772,7 +852,8 @@ fn coalesce_grid_row(cells: Vec<(char, CellStyle, bool)>) -> TerminalRenderRow {
         return TerminalRenderRow { spans: Vec::new() };
     }
     let mut spans: Vec<TerminalSpan> = Vec::new();
-    for (ch, style, is_cursor) in cells.into_iter().take(last_used) {
+    for (txt, width, style, is_cursor) in cells.into_iter().take(last_used) {
+        let byte_len = u16::try_from(txt.len()).unwrap_or(u16::MAX);
         if let Some(prev) = spans.last_mut()
             && !is_cursor
             && !prev.is_cursor
@@ -784,11 +865,13 @@ fn coalesce_grid_row(cells: Vec<(char, CellStyle, bool)>) -> TerminalRenderRow {
             && prev.underline == style.underline
             && prev.inverse == style.inverse
         {
-            prev.text.push(ch);
+            prev.text.push_str(&txt);
+            prev.cell_clusters.push((byte_len, width));
             continue;
         }
         spans.push(TerminalSpan {
-            text: ch.to_string(),
+            text: txt,
+            cell_clusters: vec![(byte_len, width)],
             fg: style.fg,
             bg: style.bg,
             bold: style.bold,
@@ -1077,6 +1160,25 @@ mod tests {
             TerminalColor::Ansi16(2).to_fg_rgba8(ansi),
             ansi.palette16[2]
         );
+    }
+
+    #[test]
+    fn visible_rows_preserves_wide_cjk_emoji_and_combining_without_spacer_drift() {
+        let mut term = TerminalScreen::new(40, 6);
+        term.feed("日本語 🚀 e\u{0301}x");
+        let rows = term.visible_rows(6);
+        assert_eq!(row_text(&rows[0]), "日本語 🚀 e\u{0301}x ");
+        // 日本語 (6) + space (1) + 🚀 (2) + space (1) + é (1) + x (1) = col 12.
+        assert_eq!(term.cursor_position(), (0, 12));
+        // Authoritative cell_clusters total width matches cursor column 12 plus cursor cell 1.
+        let total_cols: usize = rows[0].spans.iter().map(TerminalSpan::total_cols).sum();
+        assert_eq!(total_cols, 13);
+        // Selecting from column 1 (the spacer half of '日') includes '日' without dropping it.
+        assert_eq!(term.extract_selection((0, 1), (0, 3)), "日本");
+        // Double-click word bounds on column 1 snaps to the full wide word (cols 0..=5).
+        let wb = term.word_bounds_at(0, 1);
+        assert_eq!(wb, ((0, 0), (0, 5)));
+        assert_eq!(term.extract_selection(wb.0, wb.1), "日本語");
     }
 
     #[test]

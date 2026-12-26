@@ -1352,6 +1352,682 @@ impl EditorDocument {
         self.sync_cursor_state_from_line_col();
     }
 
+    /// Returns `true` when the primary selection is collapsed (empty).
+    #[must_use]
+    pub fn is_selection_empty(&self) -> bool {
+        self.cursors
+            .selections
+            .get(self.cursors.primary)
+            .is_none_or(CursorSelection::is_empty)
+    }
+
+    /// Returns selected text for the primary cursor when non-empty.
+    #[must_use]
+    pub fn selected_text(&self) -> Option<String> {
+        let sel = self.cursors.selections.get(self.cursors.primary)?;
+        if sel.is_empty() {
+            return None;
+        }
+        let max_c = self.buffer.len_chars().0;
+        let (raw_start, raw_end) = sel.ordered();
+        let start_c = CharOffset(raw_start.0.min(max_c));
+        let end_c = CharOffset(raw_end.0.min(max_c));
+        if start_c >= end_c {
+            return None;
+        }
+        let start_b = self.buffer.char_to_byte(start_c).ok()?;
+        let end_b = self.buffer.char_to_byte(end_c).ok()?;
+        self.buffer.slice_utf8(start_b..end_b).ok()
+    }
+
+    /// Selects the entire document buffer from offset `0` to `len_chars()`.
+    pub fn select_all(&mut self) {
+        let end = self.buffer.len_chars();
+        self.cursors = MultiCursorState::new(CursorSelection {
+            anchor: CharOffset(0),
+            head: end,
+            preferred_col: None,
+        });
+        self.sync_cursor_line_col_from_state();
+    }
+
+    /// Deletes the active primary selection if non-empty and records one undo step.
+    pub fn delete_selection(&mut self, kiosk_tv: bool) -> Result<bool, SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let Some(sel) = self.cursors.selections.get(self.cursors.primary).copied() else {
+            return Ok(false);
+        };
+        if sel.is_empty() {
+            return Ok(false);
+        }
+        let max_c = self.buffer.len_chars().0;
+        let (raw_start, raw_end) = sel.ordered();
+        let start_c = CharOffset(raw_start.0.min(max_c));
+        let end_c = CharOffset(raw_end.0.min(max_c));
+        if start_c >= end_c {
+            return Ok(false);
+        }
+        let start_b = self
+            .buffer
+            .char_to_byte(start_c)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        let end_b = self
+            .buffer
+            .char_to_byte(end_c)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        self.push_soft_undo();
+        let before = self.cursors.clone();
+        let after = MultiCursorState::new(CursorSelection::caret(start_c));
+        let ts = self.next_edit_ts();
+        let edits = vec![TextEdit {
+            range: start_b..end_b,
+            replacement: String::new(),
+        }];
+        self.undo_tree
+            .apply_and_record(
+                &mut self.buffer,
+                "editor.delete_selection",
+                edits.clone(),
+                before,
+                after.clone(),
+                ts,
+                false,
+            )
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        self.session.bookmarks.adjust_for_edits(&edits);
+        self.cursors = after;
+        self.sync_cursor_line_col_from_state();
+        self.dirty = !self.undo_tree.is_at_saved_checkpoint();
+        self.refresh_derived();
+        Ok(true)
+    }
+
+    /// Replaces the primary selection (or inserts at caret) in one atomic undo step.
+    pub fn replace_selection_with_text(
+        &mut self,
+        text: &str,
+        auto_close: bool,
+        kiosk_tv: bool,
+    ) -> Result<(), SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if text.chars().any(is_bidi_override) {
+            return Err(SurfaceError::Platform(
+                "BiDi override character rejected in editor input.".to_owned(),
+            ));
+        }
+        let sel = self.primary_selection_or_caret();
+        let (start_c, end_c) = sel.ordered();
+        let start_b = self
+            .buffer
+            .char_to_byte(start_c)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        let end_b = self
+            .buffer
+            .char_to_byte(end_c)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        self.push_soft_undo();
+        let before = self.cursors.clone();
+        let (payload, advance_chars) = if auto_close
+            && sel.is_empty()
+            && text.chars().count() == 1
+            && let Some(ch) = text.chars().next()
+            && let Some(close) = auto_close_pair(ch)
+            && matches!(ch, '(' | '[' | '{')
+        {
+            (format!("{ch}{close}"), 1usize)
+        } else {
+            (text.to_owned(), text.chars().count())
+        };
+        let after = MultiCursorState::new(CursorSelection::caret(CharOffset(
+            start_c.0.saturating_add(advance_chars as u64),
+        )));
+        let ts = self.next_edit_ts();
+        let coalesce = sel.is_empty() && advance_chars == 1 && !payload.contains('\n');
+        let edits = vec![TextEdit {
+            range: start_b..end_b,
+            replacement: payload,
+        }];
+        self.undo_tree
+            .apply_and_record(
+                &mut self.buffer,
+                if sel.is_empty() {
+                    "editor.insert"
+                } else {
+                    "editor.replace_selection"
+                },
+                edits.clone(),
+                before,
+                after.clone(),
+                ts,
+                coalesce,
+            )
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        self.session.bookmarks.adjust_for_edits(&edits);
+        if !self.replaying_macro && self.macro_recorder.is_recording() {
+            let _ = self.macro_recorder.record(EditorMacroOp::InsertText {
+                text: text.to_owned(),
+            });
+        }
+        self.cursors = after;
+        self.sync_cursor_line_col_from_state();
+        self.dirty = !self.undo_tree.is_at_saved_checkpoint();
+        self.refresh_derived();
+        Ok(())
+    }
+
+    /// Replaces the primary selection (or inserts at caret) with an auto-indented newline.
+    pub fn replace_selection_with_newline(&mut self, kiosk_tv: bool) -> Result<(), SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let sel = self.primary_selection_or_caret();
+        let (start_c, end_c) = sel.ordered();
+        let start_b = self
+            .buffer
+            .char_to_byte(start_c)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        let end_b = self
+            .buffer
+            .char_to_byte(end_c)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        let start_line = self.buffer.byte_to_line(start_b).unwrap_or(0);
+        let line_text = self.buffer.line_utf8(start_line).unwrap_or_default();
+        let trimmed = line_text
+            .strip_suffix("\r\n")
+            .or_else(|| line_text.strip_suffix('\n'))
+            .unwrap_or(&line_text);
+        let indent: String = trimmed
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let payload = format!("\n{indent}");
+        let advance_chars = payload.chars().count();
+        self.push_soft_undo();
+        let before = self.cursors.clone();
+        let after = MultiCursorState::new(CursorSelection::caret(CharOffset(
+            start_c.0.saturating_add(advance_chars as u64),
+        )));
+        let ts = self.next_edit_ts();
+        let edits = vec![TextEdit {
+            range: start_b..end_b,
+            replacement: payload,
+        }];
+        self.undo_tree
+            .apply_and_record(
+                &mut self.buffer,
+                "editor.newline",
+                edits.clone(),
+                before,
+                after.clone(),
+                ts,
+                false,
+            )
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        self.session.bookmarks.adjust_for_edits(&edits);
+        self.cursors = after;
+        self.sync_cursor_line_col_from_state();
+        self.dirty = !self.undo_tree.is_at_saved_checkpoint();
+        self.refresh_derived();
+        Ok(())
+    }
+
+    fn char_at_offset(&self, offset: CharOffset) -> Option<char> {
+        let len = self.buffer.len_chars().0;
+        if offset.0 >= len {
+            return None;
+        }
+        let b0 = self.buffer.char_to_byte(offset).ok()?;
+        let b1 = self
+            .buffer
+            .char_to_byte(CharOffset(offset.0.saturating_add(1)))
+            .ok()?;
+        self.buffer.slice_utf8(b0..b1).ok()?.chars().next()
+    }
+
+    fn step_char_left(&self, pos: CharOffset) -> CharOffset {
+        if pos.0 == 0 {
+            return CharOffset(0);
+        }
+        let prev = CharOffset(pos.0 - 1);
+        if prev.0 > 0
+            && self.char_at_offset(prev) == Some('\n')
+            && self.char_at_offset(CharOffset(prev.0 - 1)) == Some('\r')
+        {
+            return CharOffset(prev.0 - 1);
+        }
+        prev
+    }
+
+    fn step_char_right(&self, pos: CharOffset) -> CharOffset {
+        let max_c = self.buffer.len_chars().0;
+        if pos.0 >= max_c {
+            return CharOffset(max_c);
+        }
+        if pos.0 + 1 < max_c
+            && self.char_at_offset(pos) == Some('\r')
+            && self.char_at_offset(CharOffset(pos.0 + 1)) == Some('\n')
+        {
+            return CharOffset((pos.0 + 2).min(max_c));
+        }
+        CharOffset((pos.0 + 1).min(max_c))
+    }
+
+    fn word_class(ch: char) -> u8 {
+        if ch == '\r' || ch == '\n' {
+            0
+        } else if ch.is_whitespace() {
+            1
+        } else if ch.is_alphanumeric() || ch == '_' {
+            2
+        } else {
+            3
+        }
+    }
+
+    fn step_word_left(&self, pos: CharOffset) -> CharOffset {
+        let mut cur = self.step_char_left(pos);
+        if cur == pos {
+            return cur;
+        }
+        // If we just stepped across a line break, stop at the end of the previous line.
+        if self
+            .char_at_offset(cur)
+            .is_some_and(|c| c == '\r' || c == '\n')
+        {
+            return cur;
+        }
+        // Skip horizontal whitespace first.
+        while cur.0 > 0 {
+            let prev = self.step_char_left(cur);
+            if self
+                .char_at_offset(cur)
+                .is_some_and(|c| Self::word_class(c) == 1)
+            {
+                if self
+                    .char_at_offset(prev)
+                    .is_some_and(|c| Self::word_class(c) == 0)
+                {
+                    return cur;
+                }
+                cur = prev;
+            } else {
+                break;
+            }
+        }
+        let target_cls = self.char_at_offset(cur).map(Self::word_class).unwrap_or(0);
+        if target_cls == 0 {
+            return cur;
+        }
+        while cur.0 > 0 {
+            let prev = self.step_char_left(cur);
+            if self.char_at_offset(prev).map(Self::word_class) == Some(target_cls) {
+                cur = prev;
+            } else {
+                break;
+            }
+        }
+        cur
+    }
+
+    fn step_word_right(&self, pos: CharOffset) -> CharOffset {
+        let max_c = self.buffer.len_chars().0;
+        if pos.0 >= max_c {
+            return CharOffset(max_c);
+        }
+        let Some(first) = self.char_at_offset(pos) else {
+            return CharOffset(max_c);
+        };
+        let first_cls = Self::word_class(first);
+        if first_cls == 0 {
+            return self.step_char_right(pos);
+        }
+        let mut cur = self.step_char_right(pos);
+        while cur.0 < max_c && self.char_at_offset(cur).map(Self::word_class) == Some(first_cls) {
+            cur = self.step_char_right(cur);
+        }
+        if first_cls != 1 {
+            while cur.0 < max_c && self.char_at_offset(cur).map(Self::word_class) == Some(1) {
+                cur = self.step_char_right(cur);
+            }
+        }
+        cur
+    }
+
+    fn char_offset_for_line_col(&self, line_idx: usize, col: usize) -> CharOffset {
+        let max_line = self.line_count().saturating_sub(1);
+        let clamped_line = line_idx.min(max_line);
+        let Some(range) = self.buffer.line_byte_range(clamped_line as u64) else {
+            return CharOffset(0);
+        };
+        let line_text = self.buffer.slice_utf8(range.clone()).unwrap_or_default();
+        let trimmed = line_text
+            .strip_suffix("\r\n")
+            .or_else(|| line_text.strip_suffix('\n'))
+            .unwrap_or(&line_text);
+        let clamped_col = col.min(trimmed.chars().count());
+        let rel_byte = trimmed
+            .char_indices()
+            .nth(clamped_col)
+            .map(|(b, _)| b)
+            .unwrap_or(trimmed.len());
+        let byte_off = ByteOffset(range.start.0.saturating_add(rel_byte as u64));
+        self.buffer.byte_to_char(byte_off).unwrap_or(CharOffset(0))
+    }
+
+    fn primary_selection_or_caret(&mut self) -> CursorSelection {
+        if let Some(sel) = self.cursors.selections.get(self.cursors.primary).copied() {
+            let max_c = self.buffer.len_chars().0;
+            CursorSelection {
+                anchor: CharOffset(sel.anchor.0.min(max_c)),
+                head: CharOffset(sel.head.0.min(max_c)),
+                preferred_col: sel.preferred_col,
+            }
+        } else {
+            self.sync_cursor_state_from_line_col();
+            self.cursors
+                .selections
+                .get(self.cursors.primary)
+                .copied()
+                .unwrap_or(CursorSelection::caret(CharOffset(0)))
+        }
+    }
+
+    /// Moves the CUA caret one step left, or collapses selection when `extend` is `false`.
+    pub fn move_cursor_cua_left(&mut self, extend: bool) {
+        let sel = self.primary_selection_or_caret();
+        let next = if !extend && !sel.is_empty() {
+            CursorSelection::caret(sel.ordered().0)
+        } else {
+            let new_head = self.step_char_left(sel.head);
+            if extend {
+                CursorSelection {
+                    anchor: sel.anchor,
+                    head: new_head,
+                    preferred_col: None,
+                }
+            } else {
+                CursorSelection::caret(new_head)
+            }
+        };
+        self.cursors = MultiCursorState::new(next);
+        self.sync_cursor_line_col_from_state();
+    }
+
+    /// Moves the CUA caret one step right, or collapses selection when `extend` is `false`.
+    pub fn move_cursor_cua_right(&mut self, extend: bool) {
+        let sel = self.primary_selection_or_caret();
+        let next = if !extend && !sel.is_empty() {
+            CursorSelection::caret(sel.ordered().1)
+        } else {
+            let new_head = self.step_char_right(sel.head);
+            if extend {
+                CursorSelection {
+                    anchor: sel.anchor,
+                    head: new_head,
+                    preferred_col: None,
+                }
+            } else {
+                CursorSelection::caret(new_head)
+            }
+        };
+        self.cursors = MultiCursorState::new(next);
+        self.sync_cursor_line_col_from_state();
+    }
+
+    /// Moves the CUA caret one word left and extends selection when `extend` is `true`.
+    pub fn move_cursor_cua_word_left(&mut self, extend: bool) {
+        let sel = self.primary_selection_or_caret();
+        let new_head = self.step_word_left(sel.head);
+        let next = if extend {
+            CursorSelection {
+                anchor: sel.anchor,
+                head: new_head,
+                preferred_col: None,
+            }
+        } else {
+            CursorSelection::caret(new_head)
+        };
+        self.cursors = MultiCursorState::new(next);
+        self.sync_cursor_line_col_from_state();
+    }
+
+    /// Moves the CUA caret one word right and extends selection when `extend` is `true`.
+    pub fn move_cursor_cua_word_right(&mut self, extend: bool) {
+        let sel = self.primary_selection_or_caret();
+        let new_head = self.step_word_right(sel.head);
+        let next = if extend {
+            CursorSelection {
+                anchor: sel.anchor,
+                head: new_head,
+                preferred_col: None,
+            }
+        } else {
+            CursorSelection::caret(new_head)
+        };
+        self.cursors = MultiCursorState::new(next);
+        self.sync_cursor_line_col_from_state();
+    }
+
+    /// Moves the CUA caret vertically across visible lines and keeps `preferred_col`.
+    pub fn move_cursor_cua_vertical(&mut self, delta_lines: isize, extend: bool) {
+        let sel = self.primary_selection_or_caret();
+        let pref_col = sel
+            .preferred_col
+            .map(|c| c as usize)
+            .unwrap_or(self.cursor_col);
+        let vis_count = self.visible_line_count();
+        let target_line = if vis_count > 0 {
+            let cur_vis = self
+                .folds
+                .buffer_to_visible_line(self.cursor_line as u64)
+                .map(|v| v as usize)
+                .unwrap_or_else(|| {
+                    let mut fallback = 0usize;
+                    for ln in (0..=self.cursor_line).rev() {
+                        if let Some(v) = self.folds.buffer_to_visible_line(ln as u64) {
+                            fallback = v as usize;
+                            break;
+                        }
+                    }
+                    fallback
+                });
+            let max_vis = vis_count.saturating_sub(1);
+            let next_vis = (cur_vis as isize)
+                .saturating_add(delta_lines)
+                .clamp(0, max_vis as isize) as u64;
+            self.folds
+                .visible_to_buffer_line(next_vis, self.line_count() as u64)
+                .map(|b| b as usize)
+                .unwrap_or_else(|| {
+                    let max_line = self.line_count().saturating_sub(1);
+                    (self.cursor_line as isize)
+                        .saturating_add(delta_lines)
+                        .clamp(0, max_line as isize) as usize
+                })
+        } else {
+            0
+        };
+        let target_char = self.char_offset_for_line_col(target_line, pref_col);
+        let pref_u32 = u32::try_from(pref_col).ok();
+        let next = if extend {
+            CursorSelection {
+                anchor: sel.anchor,
+                head: target_char,
+                preferred_col: pref_u32,
+            }
+        } else {
+            CursorSelection {
+                anchor: target_char,
+                head: target_char,
+                preferred_col: pref_u32,
+            }
+        };
+        self.cursors = MultiCursorState::new(next);
+        self.sync_cursor_line_col_from_state();
+    }
+
+    /// Moves the CUA caret to column 0 of the active line.
+    pub fn move_cursor_cua_home(&mut self, extend: bool) {
+        let sel = self.primary_selection_or_caret();
+        let target = self.char_offset_for_line_col(self.cursor_line, 0);
+        let next = if extend {
+            CursorSelection {
+                anchor: sel.anchor,
+                head: target,
+                preferred_col: None,
+            }
+        } else {
+            CursorSelection::caret(target)
+        };
+        self.cursors = MultiCursorState::new(next);
+        self.sync_cursor_line_col_from_state();
+    }
+
+    /// Moves the CUA caret to the end of the active line.
+    pub fn move_cursor_cua_end(&mut self, extend: bool) {
+        let sel = self.primary_selection_or_caret();
+        let target = self.char_offset_for_line_col(self.cursor_line, usize::MAX);
+        let next = if extend {
+            CursorSelection {
+                anchor: sel.anchor,
+                head: target,
+                preferred_col: None,
+            }
+        } else {
+            CursorSelection::caret(target)
+        };
+        self.cursors = MultiCursorState::new(next);
+        self.sync_cursor_line_col_from_state();
+    }
+
+    /// Moves the CUA caret to offset `0` of the document.
+    pub fn move_cursor_cua_doc_start(&mut self, extend: bool) {
+        let sel = self.primary_selection_or_caret();
+        let target = CharOffset(0);
+        let next = if extend {
+            CursorSelection {
+                anchor: sel.anchor,
+                head: target,
+                preferred_col: None,
+            }
+        } else {
+            CursorSelection::caret(target)
+        };
+        self.cursors = MultiCursorState::new(next);
+        self.sync_cursor_line_col_from_state();
+    }
+
+    /// Moves the CUA caret to the end of the document.
+    pub fn move_cursor_cua_doc_end(&mut self, extend: bool) {
+        let sel = self.primary_selection_or_caret();
+        let target = self.buffer.len_chars();
+        let next = if extend {
+            CursorSelection {
+                anchor: sel.anchor,
+                head: target,
+                preferred_col: None,
+            }
+        } else {
+            CursorSelection::caret(target)
+        };
+        self.cursors = MultiCursorState::new(next);
+        self.sync_cursor_line_col_from_state();
+    }
+
+    /// Deletes the active selection or the previous word in one undo step.
+    pub fn delete_word_backward(&mut self, kiosk_tv: bool) -> Result<bool, SurfaceError> {
+        if self.delete_selection(kiosk_tv)? {
+            return Ok(true);
+        }
+        let sel = self.primary_selection_or_caret();
+        let start_c = self.step_word_left(sel.head);
+        if start_c >= sel.head {
+            return Ok(false);
+        }
+        let start_b = self
+            .buffer
+            .char_to_byte(start_c)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        let end_b = self
+            .buffer
+            .char_to_byte(sel.head)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        self.push_soft_undo();
+        let before = self.cursors.clone();
+        let after = MultiCursorState::new(CursorSelection::caret(start_c));
+        let ts = self.next_edit_ts();
+        let edits = vec![TextEdit {
+            range: start_b..end_b,
+            replacement: String::new(),
+        }];
+        self.undo_tree
+            .apply_and_record(
+                &mut self.buffer,
+                "editor.delete_word_backward",
+                edits.clone(),
+                before,
+                after.clone(),
+                ts,
+                false,
+            )
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        self.session.bookmarks.adjust_for_edits(&edits);
+        self.cursors = after;
+        self.sync_cursor_line_col_from_state();
+        self.dirty = !self.undo_tree.is_at_saved_checkpoint();
+        self.refresh_derived();
+        Ok(true)
+    }
+
+    /// Deletes the active selection or the next word in one undo step.
+    pub fn delete_word_forward(&mut self, kiosk_tv: bool) -> Result<bool, SurfaceError> {
+        if self.delete_selection(kiosk_tv)? {
+            return Ok(true);
+        }
+        let sel = self.primary_selection_or_caret();
+        let end_c = self.step_word_right(sel.head);
+        if end_c <= sel.head {
+            return Ok(false);
+        }
+        let start_b = self
+            .buffer
+            .char_to_byte(sel.head)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        let end_b = self
+            .buffer
+            .char_to_byte(end_c)
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        self.push_soft_undo();
+        let before = self.cursors.clone();
+        let after = MultiCursorState::new(CursorSelection::caret(sel.head));
+        let ts = self.next_edit_ts();
+        let edits = vec![TextEdit {
+            range: start_b..end_b,
+            replacement: String::new(),
+        }];
+        self.undo_tree
+            .apply_and_record(
+                &mut self.buffer,
+                "editor.delete_word_forward",
+                edits.clone(),
+                before,
+                after.clone(),
+                ts,
+                false,
+            )
+            .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        self.session.bookmarks.adjust_for_edits(&edits);
+        self.cursors = after;
+        self.sync_cursor_line_col_from_state();
+        self.dirty = !self.undo_tree.is_at_saved_checkpoint();
+        self.refresh_derived();
+        Ok(true)
+    }
+
     /// Reverts the most recent transaction in [`UndoTree`].
     pub fn undo(&mut self, kiosk_tv: bool) -> Result<bool, SurfaceError> {
         if kiosk_tv {
