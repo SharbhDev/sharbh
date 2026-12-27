@@ -477,6 +477,13 @@ impl McpManager {
     }
 
     /// Registers a managed MCP server after it validates launcher or remote-endpoint invariants.
+    ///
+    /// A re-registration revokes the server grants and reaps each active pool of that server.
+    /// The next attach spawns the new configuration.
+    ///
+    /// # Errors
+    /// Returns the first reap error after it quarantines each pool that did not stop. The new
+    /// configuration stays stored, so a retry reaps the remaining pools.
     pub fn register_managed_server(&self, cfg: ManagedServerConfig) -> Result<(), McpError> {
         let server_id = cfg.spec.server_id.clone();
         match &cfg.transport {
@@ -521,29 +528,60 @@ impl McpManager {
             router.register_server(spec)?;
             exists
         };
+        {
+            // Store the new config before the reap so no attach after the reap spawns the old spec.
+            let mut configs = self.lock_configs()?;
+            configs.insert(server_id.clone(), cfg);
+        }
         if overwritten {
-            // Revoke grants and quarantine active pools when a server registration is overwritten.
+            // A re-registration replaces the launch spec, so the old process tree must stop.
+            // Revoke grants, drop the stale drift set, and reap each active pool (`K-INV-18`).
+            // A `Quarantined` state here had no exit: `grant_tool` lifts a quarantine only
+            // through the drift set that this branch removes.
             if let Ok(mut g) = self.grants.lock() {
                 g.retain(|(_, sid, _), _| sid != &server_id);
             }
             if let Ok(mut qt) = self.quarantined_tools.lock() {
                 qt.remove(&server_id);
             }
-            if let Ok(mut pools) = self.pools.lock() {
-                for pool in pools.values_mut() {
-                    if pool.record.server_id == server_id
-                        && matches!(
-                            pool.record.state,
-                            ServerLifecycleState::Running | ServerLifecycleState::Idle { .. }
-                        )
+            let targets: Vec<(ServerPoolKey, i64)> = {
+                let pools = self.lock_pools()?;
+                pools
+                    .iter()
+                    .filter(|(key, pool)| {
+                        key.server_id == server_id
+                            && matches!(
+                                pool.record.state,
+                                ServerLifecycleState::Running
+                                    | ServerLifecycleState::Idle { .. }
+                                    | ServerLifecycleState::Quarantined
+                            )
+                    })
+                    .map(|(key, pool)| (key.clone(), pool.record.started_ns.unwrap_or(0)))
+                    .collect()
+            };
+            let mut first_err = None;
+            for (key, started_ns) in targets {
+                if let Err(err) =
+                    self.reap_server_internal(&key, started_ns, ReapReason::ExplicitShutdown, false)
+                {
+                    // Fail closed: keep a pool that did not stop out of service until a later
+                    // reap or re-registration terminates it. Continue so one failure does not
+                    // leave a sibling pool of the old spec in service.
+                    if let Ok(mut pools) = self.pools.lock()
+                        && let Some(pool) = pools.get_mut(&key)
                     {
                         pool.record.state = ServerLifecycleState::Quarantined;
                     }
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
                 }
             }
+            if let Some(err) = first_err {
+                return Err(err);
+            }
         }
-        let mut configs = self.lock_configs()?;
-        configs.insert(server_id, cfg);
         Ok(())
     }
 
