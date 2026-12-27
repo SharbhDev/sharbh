@@ -4,6 +4,15 @@ use std::path::{Path, PathBuf};
 
 pub const CHANGELOG_DIR: &str = "CHANGELOG.d";
 const ALLOWED_SECTIONS: &[&str] = &["Added", "Changed", "Fixed", "Removed", "Security"];
+const DOC_HEADER_LABELS: &[&str] = &[
+    "**Author:**",
+    "**Date:**",
+    "**Version:**",
+    "**Status:**",
+    "**Standard:**",
+];
+const LINE_HINT: &str =
+    "Allowed: blank, `#` heading, one leading `section:` line, `* ` or `- ` bullet.";
 const MAX_FRAGMENT_BYTES: u64 = 64 * 1024;
 const MAX_CHANGELOG_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -23,6 +32,8 @@ fn has_conflict_marker(line: &str) -> bool {
     line.starts_with("<<<<<<<") || line.starts_with("=======") || line.starts_with(">>>>>>>")
 }
 
+/// Parse one fragment: `#` headings, one leading `section:` line, and `* ` or `- ` bullets.
+/// Reject doc-header bullets and any other non-empty line. The fold drops no text in silence.
 fn parse_fragment(path: &Path) -> Result<ParsedFragment, String> {
     let text = crate::lock::read_regular_utf8_capped(path, MAX_FRAGMENT_BYTES)?;
     let mut section = "Added".to_owned();
@@ -61,10 +72,26 @@ fn parse_fragment(path: &Path) -> Result<ParsedFragment, String> {
             .or_else(|| trimmed.strip_prefix("* "))
         {
             let clean = body.trim();
+            if DOC_HEADER_LABELS
+                .iter()
+                .any(|label| clean.starts_with(label))
+            {
+                return Err(format!(
+                    "doc header bullet in {} at line {}: {trimmed}",
+                    path.display(),
+                    line_no + 1
+                ));
+            }
             if !clean.is_empty() {
                 bullets.push(format!("* {clean}"));
             }
+            continue;
         }
+        return Err(format!(
+            "unsupported line in {} at line {}. {LINE_HINT} Found: {trimmed}",
+            path.display(),
+            line_no + 1
+        ));
     }
 
     if bullets.is_empty() {

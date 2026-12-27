@@ -411,6 +411,60 @@ fn changelog_fragment_folding_and_idempotency() -> TestResult {
 }
 
 #[test]
+fn changelog_fold_rejects_header_metadata_bullets_and_prose() -> TestResult {
+    let fix = TempGitFixture::new("fraghdr")?;
+    let changelog = fix.repo.join("CHANGELOG.md");
+    let original = "# Changelog\n\n## [Unreleased]\n\n### Added\n\n* Existing entry.\n";
+    fs::write(&changelog, original)?;
+    let frag_dir = fix.repo.join(CHANGELOG_DIR);
+    fs::create_dir_all(&frag_dir)?;
+    let bad = frag_dir.join("01-header.md");
+    let bad_text =
+        "# t\n\n* **Author:** X\n* **Version:** 0.0.1\n\nSummary prose.\n\n* Real entry.\n";
+    fs::write(&bad, bad_text)?;
+
+    // Doc-header bullets fail closed in dry-run and real mode; nothing changes on disk.
+    let dry = fold_changelog_fragments(&fix.repo, true);
+    assert!(dry.is_err(), "header bullets folded without error: {dry:?}");
+    let msg = dry.err().unwrap_or_default();
+    assert!(
+        msg.contains("01-header.md"),
+        "error names the fragment: {msg}"
+    );
+    assert!(msg.contains("line 3"), "error names the line: {msg}");
+    assert!(
+        msg.contains("**Author:**"),
+        "error shows the line text: {msg}"
+    );
+    assert!(fold_changelog_fragments(&fix.repo, false).is_err());
+    assert_eq!(fs::read_to_string(&changelog)?, original);
+    assert_eq!(fs::read_to_string(&bad)?, bad_text);
+
+    // Prose that is neither a heading, a section line, nor a bullet fails closed.
+    fs::write(&bad, "# t\n\nSummary prose.\n\n* Real entry.\n")?;
+    let prose = fold_changelog_fragments(&fix.repo, true);
+    assert!(prose.is_err(), "prose line folded without error: {prose:?}");
+    let msg = prose.err().unwrap_or_default();
+    assert!(
+        msg.contains("line 3") && msg.contains("Summary prose."),
+        "{msg}"
+    );
+    assert_eq!(fs::read_to_string(&changelog)?, original);
+
+    // A valid fragment with a heading and a section line still folds.
+    fs::write(&bad, "# t\n\nsection: Fixed\n\n* Real entry.\n")?;
+    let folded = fold_changelog_fragments(&fix.repo, false)?;
+    assert_eq!(folded.fragments_folded, 1);
+    assert_eq!(folded.bullets_added, 1);
+    let updated = fs::read_to_string(&changelog)?;
+    assert!(updated.contains("### Fixed"));
+    assert!(updated.contains("* Real entry."));
+    assert!(!updated.contains("**Author:**"));
+    assert!(!updated.contains("Summary prose."));
+    Ok(())
+}
+
+#[test]
 fn bisect_batch_isolates_culprit_halts_on_toolchain_and_detects_interaction() {
     let rows = vec![
         make_row(1, "a"),
