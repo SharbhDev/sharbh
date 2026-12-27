@@ -334,15 +334,17 @@ fn collect_root(
         }
     }
 
-    let agents_dir =
-        if is_non_symlink_dir(&root.join("rules")) || is_non_symlink_dir(&root.join("skills")) {
-            root.to_path_buf()
-        } else {
-            root.join(".agents")
-        };
-    if !is_non_symlink_dir(&agents_dir) {
+    // The documented `.agents/` tree has priority. The bare-root layout (`rules/` or
+    // `skills/` directly under `root`) applies only when `root` has no `.agents/` directory.
+    // A symlinked `.agents/` does not count, so the bare layout then applies.
+    let dot_agents = root.join(".agents");
+    let agents_dir = if is_non_symlink_dir(&dot_agents) {
+        dot_agents
+    } else if is_non_symlink_dir(&root.join("rules")) || is_non_symlink_dir(&root.join("skills")) {
+        root.to_path_buf()
+    } else {
         return;
-    }
+    };
 
     for p in sorted_child_paths(&agents_dir.join("rules"), 128) {
         if p.extension().and_then(|s| s.to_str()) != Some("md") {

@@ -901,3 +901,60 @@ fn deep_mcp_customizations_plugins_sidecars_hooks_and_sql_invisible_hardening() 
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn dot_agents_tree_wins_over_a_bare_rules_dir_at_the_same_root() {
+    use srx_mcp::discover_customizations;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base = std::env::temp_dir().join(format!(
+        "srx-mcp-cust-agents-{}-{nanos}",
+        std::process::id()
+    ));
+    let repo = base.join("repo");
+    fs::create_dir_all(repo.join("rules")).unwrap_or_else(|e| panic!("mkdir rules: {e}"));
+    fs::create_dir_all(repo.join(".agents/rules"))
+        .unwrap_or_else(|e| panic!("mkdir .agents/rules: {e}"));
+    fs::create_dir_all(repo.join(".agents/skills/lint"))
+        .unwrap_or_else(|e| panic!("mkdir .agents/skills/lint: {e}"));
+    fs::write(repo.join("rules/stray.md"), "# Stray\n")
+        .unwrap_or_else(|e| panic!("write stray: {e}"));
+    fs::write(repo.join(".agents/rules/style.md"), "# Style\n")
+        .unwrap_or_else(|e| panic!("write style: {e}"));
+    fs::write(repo.join(".agents/skills/lint/SKILL.md"), "# Lint\n")
+        .unwrap_or_else(|e| panic!("write skill: {e}"));
+
+    // A root with both layouts must read the documented `.agents/` tree.
+    let snap = discover_customizations(&repo, &repo, &[]);
+    let rule_names: Vec<&str> = snap.rules.iter().map(|r| r.name.as_str()).collect();
+    let skill_names: Vec<&str> = snap.skills.iter().map(|s| s.name.as_str()).collect();
+    assert!(
+        rule_names.contains(&"style"),
+        ".agents/rules/style.md missing from {rule_names:?}"
+    );
+    assert!(
+        skill_names.contains(&"lint"),
+        ".agents/skills/lint missing from {skill_names:?}"
+    );
+    assert!(
+        !rule_names.contains(&"stray"),
+        "bare rules/ must not shadow .agents/: {rule_names:?}"
+    );
+
+    // A root without `.agents/` still uses the bare layout.
+    let bare = base.join("bare");
+    fs::create_dir_all(bare.join("rules")).unwrap_or_else(|e| panic!("mkdir bare rules: {e}"));
+    fs::write(bare.join("rules/only.md"), "# Only\n").unwrap_or_else(|e| panic!("write only: {e}"));
+    let snap_bare = discover_customizations(&bare, &bare, &[]);
+    assert!(
+        snap_bare.rules.iter().any(|r| r.name == "only"),
+        "bare rules/ layout must still load when .agents/ is absent"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
