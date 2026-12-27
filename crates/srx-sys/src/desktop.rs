@@ -537,7 +537,10 @@ impl ExternalLauncher {
         }
     }
 
-    /// Spawns an allowlisted detached OS opener with null stdio and validated arguments.
+    /// Spawns an allowlisted OS opener with null stdio and validated arguments.
+    ///
+    /// The call returns as soon as the child starts. A named reaper thread waits for the
+    /// child, so the opener does not stay in the process table as a zombie.
     pub fn spawn_detached(bin: &str, args: &[String]) -> Result<(), SysError> {
         if !ALLOWED_OS_OPENERS.contains(&bin) {
             return Err(SysError::Unsupported(format!(
@@ -556,15 +559,39 @@ impl ExternalLauncher {
                 ));
             }
         }
-        std::process::Command::new(bin)
-            .args(args)
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
+            .stderr(std::process::Stdio::null());
+        spawn_and_reap(cmd)
             .map(|_| ())
             .map_err(|e| SysError::Io(e.to_string()))
     }
+}
+
+/// Starts a reaper thread, then spawns `cmd`, and returns the child pid.
+///
+/// The reaper thread starts before the child. If the thread cannot start, the function
+/// returns that error and spawns nothing, so a child never runs without a reaper. The
+/// reaper waits for the child and then exits.
+fn spawn_and_reap(mut cmd: std::process::Command) -> std::io::Result<u32> {
+    let (tx, rx) = std::sync::mpsc::channel::<std::process::Child>();
+    std::thread::Builder::new()
+        .name("srx-opener-reap".to_owned())
+        .spawn(move || {
+            if let Ok(mut child) = rx.recv() {
+                let _ = child.wait();
+            }
+        })?;
+    let child = cmd.spawn()?;
+    let pid = child.id();
+    // `send` fails only when the reaper is gone; then wait inline so no zombie remains.
+    if let Err(unsent) = tx.send(child) {
+        let mut child = unsent.0;
+        let _ = child.wait();
+    }
+    Ok(pid)
 }
 
 fn confine_target(workspace_root: &Path, rel_path: &str) -> Result<PathBuf, SysError> {
@@ -893,5 +920,25 @@ mod tests {
         assert!(ExternalLauncher::spawn_detached("open", &["a\nb".to_owned()]).is_err());
         assert!(ExternalLauncher::spawn_detached("open", &["a\u{202E}b".to_owned()]).is_err());
         assert!(ExternalLauncher::spawn_detached("open", &["a\u{200B}b".to_owned()]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_and_reap_leaves_no_zombie() {
+        let pid = spawn_and_reap(std::process::Command::new("true"))
+            .unwrap_or_else(|e| panic!("spawn true: {e}"));
+        let mut stat = String::new();
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let out = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .unwrap_or_else(|e| panic!("ps: {e}"));
+            stat = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if stat.is_empty() {
+                return;
+            }
+        }
+        panic!("child {pid} was not reaped after 2 s; ps stat {stat:?}");
     }
 }
