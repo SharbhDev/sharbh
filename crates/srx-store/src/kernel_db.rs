@@ -2001,13 +2001,7 @@ impl KernelStore {
                 draining,
             ) = item
                 .map_err(|e| KernelError::Storage(format!("row list_llm_pool_hydration: {e}")))?;
-            let default_ring = if provider.eq_ignore_ascii_case("local")
-                || provider.eq_ignore_ascii_case("ollama")
-            {
-                "local"
-            } else {
-                "personal"
-            };
+            let default_ring = default_trust_ring(&provider);
             out.push(LlmPoolHydrationRow {
                 account_id: bytes_to_arr16(&aid)?,
                 provider,
@@ -2028,7 +2022,8 @@ impl KernelStore {
         Ok(out)
     }
 
-    /// Sets `draining` on quota state rows for `account_id` (creating a default `'burst'` row if needed).
+    /// Sets `draining` on quota state rows for `account_id`.
+    /// Creates a `'burst'` row with the provider default `trust_ring` when no row exists.
     pub fn set_llm_account_draining(
         &self,
         account_id: [u8; 16],
@@ -2036,18 +2031,17 @@ impl KernelStore {
         now_ns: i64,
     ) -> Result<bool, KernelError> {
         let conn = self.lock()?;
-        let exists: bool = conn
+        let provider: Option<String> = conn
             .query_row(
-                "SELECT 1 FROM llm_accounts WHERE account_id = ?1",
+                "SELECT provider FROM llm_accounts WHERE account_id = ?1",
                 params![account_id.as_slice()],
-                |_| Ok(true),
+                |r| r.get(0),
             )
             .optional()
-            .map_err(|e| KernelError::Storage(format!("check llm_account exists: {e}")))?
-            .unwrap_or(false);
-        if !exists {
+            .map_err(|e| KernelError::Storage(format!("check llm_account exists: {e}")))?;
+        let Some(provider) = provider else {
             return Ok(false);
-        }
+        };
         let updated = conn
             .execute(
                 "UPDATE llm_account_quota_state SET draining = ?1, updated_ns = ?2 WHERE account_id = ?3",
@@ -2057,9 +2051,14 @@ impl KernelStore {
         if updated == 0 {
             conn.execute(
                 "INSERT INTO llm_account_quota_state (
-                    account_id, window_kind, draining, updated_ns
-                 ) VALUES (?1, 'burst', ?2, ?3)",
-                params![account_id.as_slice(), i64::from(draining), now_ns],
+                    account_id, window_kind, draining, trust_ring, updated_ns
+                 ) VALUES (?1, 'burst', ?2, ?3, ?4)",
+                params![
+                    account_id.as_slice(),
+                    i64::from(draining),
+                    default_trust_ring(&provider),
+                    now_ns
+                ],
             )
             .map_err(|e| KernelError::Storage(format!("set_llm_account_draining insert: {e}")))?;
         }
@@ -6251,6 +6250,16 @@ fn validate_agent_mode_sql(mode: &str) -> Result<&'static str, KernelError> {
         other => Err(KernelError::Storage(format!(
             "invalid agent_mode '{other}'"
         ))),
+    }
+}
+
+/// Returns the default `trust_ring` for an account with no `llm_account_quota_state` row.
+/// A `local` or `ollama` provider maps to `local`. Every other provider maps to `personal`.
+fn default_trust_ring(provider: &str) -> &'static str {
+    if provider.eq_ignore_ascii_case("local") || provider.eq_ignore_ascii_case("ollama") {
+        "local"
+    } else {
+        "personal"
     }
 }
 

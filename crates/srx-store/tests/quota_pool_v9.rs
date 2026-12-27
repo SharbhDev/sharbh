@@ -247,3 +247,122 @@ fn v8_to_v9_migration_dedups_creates_backup_and_enforces_epoch_cas() -> TestResu
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+fn hydrated_ring_and_draining(
+    store: &KernelStore,
+    account_id: [u8; 16],
+) -> Result<(String, bool), Box<dyn std::error::Error>> {
+    let row = store
+        .list_llm_pool_hydration()?
+        .into_iter()
+        .find(|r| r.account_id == account_id)
+        .ok_or("missing hydration row")?;
+    Ok((row.trust_ring, row.draining))
+}
+
+#[test]
+fn draining_toggle_keeps_local_default_ring() -> TestResult {
+    let store = KernelStore::open_in_memory()?;
+    let ollama = [0x33u8; 16];
+    let anthropic = [0x44u8; 16];
+    assert!(store.sync_llm_account_with_epoch(
+        ollama,
+        "ollama",
+        "box",
+        "static_api_key",
+        "healthy",
+        None,
+        0,
+        0,
+        None,
+        1,
+        None,
+        100,
+    )?);
+    assert!(store.sync_llm_account_with_epoch(
+        anthropic,
+        "anthropic",
+        "work",
+        "oauth",
+        "healthy",
+        None,
+        0,
+        0,
+        None,
+        1,
+        None,
+        100,
+    )?);
+
+    // No quota row yet: hydration applies the provider default ring.
+    assert_eq!(
+        hydrated_ring_and_draining(&store, ollama)?,
+        ("local".to_owned(), false)
+    );
+    assert_eq!(
+        hydrated_ring_and_draining(&store, anthropic)?,
+        ("personal".to_owned(), false)
+    );
+
+    // The first drain creates the quota row; the ring must not change.
+    assert!(store.set_llm_account_draining(ollama, true, 101)?);
+    assert!(store.set_llm_account_draining(anthropic, true, 101)?);
+    assert_eq!(
+        hydrated_ring_and_draining(&store, ollama)?,
+        ("local".to_owned(), true)
+    );
+    assert_eq!(
+        hydrated_ring_and_draining(&store, anthropic)?,
+        ("personal".to_owned(), true)
+    );
+
+    // A mixed-case provider name follows the same case-insensitive rule.
+    let ollama_mixed = [0x66u8; 16];
+    assert!(store.sync_llm_account_with_epoch(
+        ollama_mixed,
+        "Ollama",
+        "desk",
+        "static_api_key",
+        "healthy",
+        None,
+        0,
+        0,
+        None,
+        1,
+        None,
+        100,
+    )?);
+    assert_eq!(
+        hydrated_ring_and_draining(&store, ollama_mixed)?,
+        ("local".to_owned(), false)
+    );
+    assert!(store.set_llm_account_draining(ollama_mixed, true, 101)?);
+    assert_eq!(
+        hydrated_ring_and_draining(&store, ollama_mixed)?,
+        ("local".to_owned(), true)
+    );
+
+    // The persisted rows carry the provider default ring, not the DDL default.
+    let rows = store.list_llm_account_quota_states()?;
+    assert_eq!(rows.len(), 3);
+    for row in &rows {
+        assert_eq!(row.window_kind, "burst");
+        assert!(row.draining);
+        let expected = if row.account_id == anthropic {
+            "personal"
+        } else {
+            "local"
+        };
+        assert_eq!(row.trust_ring, expected);
+    }
+
+    // Undrain keeps the ring; an unknown account returns false and creates no row.
+    assert!(store.set_llm_account_draining(ollama, false, 102)?);
+    assert_eq!(
+        hydrated_ring_and_draining(&store, ollama)?,
+        ("local".to_owned(), false)
+    );
+    assert!(!store.set_llm_account_draining([0x55u8; 16], true, 103)?);
+    assert_eq!(store.list_llm_account_quota_states()?.len(), 3);
+    Ok(())
+}
