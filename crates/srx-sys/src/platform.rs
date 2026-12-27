@@ -2,7 +2,7 @@
 
 use crate::{ConfinedDir, CowClone, NativeFs, OsClock, OsEnv, OsFs, PortScanner, SysError};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Maximum directory recursion depth permitted during tree cloning.
@@ -63,6 +63,12 @@ impl CowClone for NativeCowClone {
                         parent.display()
                     )));
                 }
+                let existing = canonical_existing_ancestor(dst_path)?;
+                if existing.starts_with(src_dir.as_path()) {
+                    return Err(SysError::PathTraversal(format!(
+                        "clone destination lies inside source: {dst}"
+                    )));
+                }
                 fs::create_dir_all(dst_path)
                     .map_err(|e| SysError::Io(format!("create dst `{dst}` failed: {e}")))?;
             }
@@ -71,6 +77,13 @@ impl CowClone for NativeCowClone {
             }
         }
         let dst_dir = ConfinedDir::open(dst_path)?;
+        if dst_dir.as_path().starts_with(src_dir.as_path())
+            || src_dir.as_path().starts_with(dst_dir.as_path())
+        {
+            return Err(SysError::PathTraversal(format!(
+                "clone source and destination must not nest: `{src}` and `{dst}`"
+            )));
+        }
         let mut files_copied = 0usize;
         let mut total_bytes = 0u64;
         copy_recursive(
@@ -82,6 +95,35 @@ impl CowClone for NativeCowClone {
             &mut total_bytes,
         )
     }
+}
+
+/// Returns the canonical path of `path` or of its nearest ancestor that exists.
+fn canonical_existing_ancestor(path: &Path) -> Result<PathBuf, SysError> {
+    for anc in path.ancestors() {
+        let probe = if anc.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            anc
+        };
+        match fs::symlink_metadata(probe) {
+            Ok(_) => {
+                return fs::canonicalize(probe).map_err(|e| {
+                    SysError::Io(format!("canonicalize `{}` failed: {e}", probe.display()))
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(SysError::Io(format!(
+                    "stat ancestor `{}` failed: {e}",
+                    probe.display()
+                )));
+            }
+        }
+    }
+    Err(SysError::Io(format!(
+        "no existing ancestor for `{}`",
+        path.display()
+    )))
 }
 
 fn copy_recursive(

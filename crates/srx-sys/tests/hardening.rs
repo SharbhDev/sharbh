@@ -99,6 +99,95 @@ fn deterministic_tar_supports_ustar_prefix_and_rejects_fifo_and_dir_dst() {
 }
 
 #[test]
+fn native_cow_clone_rejects_nested_source_and_destination() {
+    let src = unique_dir("clone-nest-src");
+    if let Err(e) = fs::create_dir_all(src.join("real")) {
+        panic!("mkdir real failed: {e}");
+    }
+    if let Err(e) = fs::write(src.join("data.txt"), b"nested") {
+        panic!("write data.txt failed: {e}");
+    }
+    let cloner = NativeCowClone;
+
+    // A missing destination inside the source is rejected before any directory is created.
+    let inner = src.join("sub");
+    let res = cloner.clone_tree(&src.to_string_lossy(), &inner.to_string_lossy());
+    assert!(
+        matches!(res, Err(SysError::PathTraversal(_))),
+        "missing dst inside src: {res:?}"
+    );
+    assert!(!inner.exists());
+
+    // A missing deeper destination is rejected and no intermediate directory appears.
+    let deep = src.join("a/b");
+    let res = cloner.clone_tree(&src.to_string_lossy(), &deep.to_string_lossy());
+    assert!(
+        matches!(res, Err(SysError::PathTraversal(_))),
+        "deep dst inside src: {res:?}"
+    );
+    assert!(!src.join("a").exists());
+
+    // An existing destination inside the source is rejected and stays empty.
+    if let Err(e) = fs::create_dir_all(&inner) {
+        panic!("mkdir sub failed: {e}");
+    }
+    let res = cloner.clone_tree(&src.to_string_lossy(), &inner.to_string_lossy());
+    assert!(
+        matches!(res, Err(SysError::PathTraversal(_))),
+        "existing dst inside src: {res:?}"
+    );
+    assert!(!inner.join("data.txt").exists());
+    assert!(!inner.join("sub").exists());
+
+    // A source inside the destination is rejected.
+    let res = cloner.clone_tree(&inner.to_string_lossy(), &src.to_string_lossy());
+    assert!(
+        matches!(res, Err(SysError::PathTraversal(_))),
+        "src inside dst: {res:?}"
+    );
+
+    // Equal roots are rejected.
+    let res = cloner.clone_tree(&src.to_string_lossy(), &src.to_string_lossy());
+    assert!(
+        matches!(res, Err(SysError::PathTraversal(_))),
+        "src equals dst: {res:?}"
+    );
+
+    #[cfg(unix)]
+    {
+        // A symlinked alias of the source does not bypass the check.
+        let alias_parent = unique_dir("clone-nest-alias");
+        let alias = alias_parent.join("alias");
+        if let Err(e) = std::os::unix::fs::symlink(&src, &alias) {
+            panic!("symlink alias failed: {e}");
+        }
+        let via_alias = alias.join("real/copy");
+        let res = cloner.clone_tree(&src.to_string_lossy(), &via_alias.to_string_lossy());
+        assert!(
+            matches!(res, Err(SysError::PathTraversal(_))),
+            "dst through alias: {res:?}"
+        );
+        assert!(!src.join("real/copy").exists());
+        let _ = fs::remove_dir_all(&alias_parent);
+    }
+
+    // A sibling destination outside the source still works.
+    let dst = unique_dir("clone-nest-dst");
+    if let Err(e) = cloner.clone_tree(&src.to_string_lossy(), &dst.to_string_lossy()) {
+        panic!("clone_tree to sibling failed: {e}");
+    }
+    let copied = match fs::read(dst.join("data.txt")) {
+        Ok(b) => b,
+        Err(e) => panic!("read copied file failed: {e}"),
+    };
+    assert_eq!(copied, b"nested");
+    assert!(dst.join("sub").is_dir());
+
+    let _ = fs::remove_dir_all(&src);
+    let _ = fs::remove_dir_all(&dst);
+}
+
+#[test]
 fn native_cow_clone_copies_safely_and_rejects_symlink_dst_and_fifo() {
     let src = unique_dir("clone-src");
     let dst = unique_dir("clone-dst");
