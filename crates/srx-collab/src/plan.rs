@@ -15,6 +15,11 @@ pub const MAX_HOT_PROSE_SHARDS: usize = 8;
 pub const MAX_PLAN_SHARD_BYTES: usize = 512 * 1024;
 /// Maximum total shards (hot + cold) held in one [`PlanShardIndex`].
 pub const MAX_TOTAL_PLAN_SHARDS: usize = 512;
+/// Maximum distinct task or epic nodes in one [`PlanShardIndex`]. The `specs/collab.md`
+/// `5,000`-task sync target fits with headroom.
+pub const MAX_PLAN_NODES: usize = 32_768;
+/// Maximum dependency edges in one [`PlanShardIndex`] (four edges per node at the node cap).
+pub const MAX_PLAN_EDGES: usize = 131_072;
 const MAX_SHARD_ID_BYTES: usize = 128;
 const SHARD_SIGN_DOMAIN: &[u8] = b"SRX-PLAN-SHARD-V1\0";
 
@@ -175,12 +180,26 @@ impl PlanShardIndex {
         self.cold_shards.len()
     }
 
-    pub fn upsert_node(&mut self, node: PlanCrNode) {
+    /// Inserts or replaces one task node. Fails closed when a new id exceeds [`MAX_PLAN_NODES`].
+    pub fn upsert_node(&mut self, node: PlanCrNode) -> Result<(), CollabError> {
+        if !self.nodes.contains_key(&node.id) && self.nodes.len() >= MAX_PLAN_NODES {
+            return Err(CollabError::Transport(format!(
+                "plan node cap exceeded: {MAX_PLAN_NODES}"
+            )));
+        }
         self.nodes.insert(node.id.clone(), node);
+        Ok(())
     }
 
-    pub fn add_edge(&mut self, edge: PlanCrEdge) {
+    /// Appends one dependency edge. Fails closed when the count exceeds [`MAX_PLAN_EDGES`].
+    pub fn add_edge(&mut self, edge: PlanCrEdge) -> Result<(), CollabError> {
+        if self.edges.len() >= MAX_PLAN_EDGES {
+            return Err(CollabError::Transport(format!(
+                "plan edge cap exceeded: {MAX_PLAN_EDGES}"
+            )));
+        }
         self.edges.push(edge);
+        Ok(())
     }
 
     /// Inserts a signed prose shard into the hot LRU cache (`<= 8` hot docs), evicting LRU to cold.
@@ -237,6 +256,9 @@ impl PlanShardIndex {
 
     /// Computes full Tarjan SCCs independently of DFS order and quarantines every cycle node
     /// and intra-SCC edge with `cycle_conflict = true` (`CLB-03`, `FF-131`).
+    ///
+    /// The search keeps its work stack on the heap. A dependency chain that spans every node
+    /// runs on a `2 MiB` thread stack without overflow.
     pub fn quarantine_cycles(&mut self) -> Vec<Vec<String>> {
         // Clear previous marks before full recompute.
         for node in self.nodes.values_mut() {
@@ -246,94 +268,93 @@ impl PlanShardIndex {
             edge.cycle_conflict = false;
         }
 
-        let mut node_ids: BTreeSet<String> = self.nodes.keys().cloned().collect();
-        let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        // Sorted ids give deterministic vertex numbers; `adj` holds sorted, deduplicated targets.
+        let mut node_ids: BTreeSet<&str> = self.nodes.keys().map(String::as_str).collect();
         for edge in &self.edges {
-            node_ids.insert(edge.from_id.clone());
-            node_ids.insert(edge.to_id.clone());
-            adj.entry(edge.from_id.clone())
-                .or_default()
-                .insert(edge.to_id.clone());
+            node_ids.insert(edge.from_id.as_str());
+            node_ids.insert(edge.to_id.as_str());
         }
-
-        struct TarjanState<'a> {
-            adj: &'a BTreeMap<String, BTreeSet<String>>,
-            index: usize,
-            indices: BTreeMap<String, usize>,
-            lowlink: BTreeMap<String, usize>,
-            stack: Vec<String>,
-            on_stack: BTreeSet<String>,
-            sccs: Vec<Vec<String>>,
+        let ids: Vec<&str> = node_ids.into_iter().collect();
+        let vertex: BTreeMap<&str, usize> =
+            ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        let mut targets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); ids.len()];
+        for edge in &self.edges {
+            if let (Some(&from), Some(&to)) = (
+                vertex.get(edge.from_id.as_str()),
+                vertex.get(edge.to_id.as_str()),
+            ) {
+                targets[from].insert(to);
+            }
         }
+        let adj: Vec<Vec<usize>> = targets
+            .into_iter()
+            .map(|set| set.into_iter().collect())
+            .collect();
 
-        fn strongconnect(v: &str, st: &mut TarjanState<'_>) {
-            let v_idx = st.index;
-            st.index += 1;
-            st.indices.insert(v.to_owned(), v_idx);
-            st.lowlink.insert(v.to_owned(), v_idx);
-            st.stack.push(v.to_owned());
-            st.on_stack.insert(v.to_owned());
-
-            if let Some(neighbors) = st.adj.get(v) {
-                for w in neighbors {
-                    if !st.indices.contains_key(w) {
-                        strongconnect(w, st);
-                        let w_low = st.lowlink.get(w).copied().unwrap_or(v_idx);
-                        if let Some(v_low) = st.lowlink.get_mut(v) {
-                            *v_low = (*v_low).min(w_low);
-                        }
-                    } else if st.on_stack.contains(w) {
-                        let w_idx = st.indices.get(w).copied().unwrap_or(v_idx);
-                        if let Some(v_low) = st.lowlink.get_mut(v) {
-                            *v_low = (*v_low).min(w_idx);
+        // Iterative Tarjan: `work` holds one `(vertex, next neighbor position)` frame per level.
+        let n = ids.len();
+        let mut index: Vec<Option<usize>> = vec![None; n];
+        let mut lowlink: Vec<usize> = vec![0; n];
+        let mut on_stack: Vec<bool> = vec![false; n];
+        let mut stack: Vec<usize> = Vec::new();
+        let mut work: Vec<(usize, usize)> = Vec::new();
+        let mut next_index = 0usize;
+        let mut sccs: Vec<Vec<usize>> = Vec::new();
+        for root in 0..n {
+            if index[root].is_some() {
+                continue;
+            }
+            index[root] = Some(next_index);
+            lowlink[root] = next_index;
+            next_index += 1;
+            stack.push(root);
+            on_stack[root] = true;
+            work.push((root, 0));
+            while let Some(frame) = work.last_mut() {
+                let v = frame.0;
+                if let Some(&w) = adj[v].get(frame.1) {
+                    frame.1 += 1;
+                    if index[w].is_none() {
+                        index[w] = Some(next_index);
+                        lowlink[w] = next_index;
+                        next_index += 1;
+                        stack.push(w);
+                        on_stack[w] = true;
+                        work.push((w, 0));
+                    } else if on_stack[w]
+                        && let Some(w_idx) = index[w]
+                    {
+                        lowlink[v] = lowlink[v].min(w_idx);
+                    }
+                    continue;
+                }
+                work.pop();
+                if let Some(&(parent, _)) = work.last() {
+                    lowlink[parent] = lowlink[parent].min(lowlink[v]);
+                }
+                if index[v] == Some(lowlink[v]) {
+                    let mut scc = Vec::new();
+                    while let Some(w) = stack.pop() {
+                        on_stack[w] = false;
+                        scc.push(w);
+                        if w == v {
+                            break;
                         }
                     }
+                    sccs.push(scc);
                 }
-            }
-
-            let v_low = st.lowlink.get(v).copied().unwrap_or(v_idx);
-            if v_low == v_idx {
-                let mut scc = Vec::new();
-                while let Some(w) = st.stack.pop() {
-                    st.on_stack.remove(&w);
-                    let done = w == v;
-                    scc.push(w);
-                    if done {
-                        break;
-                    }
-                }
-                scc.sort();
-                st.sccs.push(scc);
             }
         }
 
-        let mut st = TarjanState {
-            adj: &adj,
-            index: 0,
-            indices: BTreeMap::new(),
-            lowlink: BTreeMap::new(),
-            stack: Vec::new(),
-            on_stack: BTreeSet::new(),
-            sccs: Vec::new(),
-        };
-        for id in &node_ids {
-            if !st.indices.contains_key(id) {
-                strongconnect(id, &mut st);
-            }
-        }
-
-        let mut quarantined_sccs = Vec::new();
-        let mut quarantined_nodes = BTreeSet::new();
-        for scc in st.sccs {
-            let is_self_loop = scc.len() == 1
-                && adj
-                    .get(&scc[0])
-                    .is_some_and(|targets| targets.contains(&scc[0]));
+        let mut quarantined_sccs: Vec<Vec<String>> = Vec::new();
+        let mut quarantined_nodes: BTreeSet<String> = BTreeSet::new();
+        for scc in sccs {
+            let is_self_loop = matches!(scc.as_slice(), [v] if adj[*v].contains(v));
             if scc.len() >= 2 || is_self_loop {
-                for n in &scc {
-                    quarantined_nodes.insert(n.clone());
-                }
-                quarantined_sccs.push(scc);
+                let mut names: Vec<String> = scc.iter().map(|&v| ids[v].to_owned()).collect();
+                names.sort();
+                quarantined_nodes.extend(names.iter().cloned());
+                quarantined_sccs.push(names);
             }
         }
         quarantined_sccs.sort();

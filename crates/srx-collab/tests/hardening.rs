@@ -8,12 +8,13 @@ use srx_collab::{
     AvRoomTransport, BlobPointer, BlobSwarm, ChangeId, CobKind, CobStore, CollabDb, CollabError,
     CollabSurfaceKind, ContentDigest, CrdtDeltaFrame, CrdtOp, CrdtStore, DEFAULT_TRANSFER_TTL_NS,
     EgressTier, LocalAvRoomTransport, LocalBlobSwarm, LocalCrdtStore, LocalMeshTransport,
-    MAX_COB_PAYLOAD_BYTES, MAX_COLLAB_SNAPSHOT_BYTES, MAX_PINS, MAX_PLAN_SHARD_BYTES,
-    MAX_SWARM_CAS_ENTRIES, MAX_TRANSFER_TTL_NS, MAX_WAN_FRAME_BYTES, MailboxEntry, MeshTransport,
-    PeerIdentity, PeerRegistry, PlanShardIndex, SessionId, SignedCobStore, TransferDirection,
-    TransferManifest, compute_bep52_merkle_root, crdt::MAX_CRDT_DOCS, mesh::MAX_AV_ROOMS,
-    mesh::MAX_SDP_BYTES, sign_cob_op, sign_sdp_offer, sign_transfer_manifest, validate_proxy_url,
-    verify_cob_op, verify_sdp_offer, verify_transfer_manifest,
+    MAX_COB_PAYLOAD_BYTES, MAX_COLLAB_SNAPSHOT_BYTES, MAX_PINS, MAX_PLAN_EDGES, MAX_PLAN_NODES,
+    MAX_PLAN_SHARD_BYTES, MAX_SWARM_CAS_ENTRIES, MAX_TRANSFER_TTL_NS, MAX_WAN_FRAME_BYTES,
+    MailboxEntry, MeshTransport, PeerIdentity, PeerRegistry, PlanCrEdge, PlanCrNode,
+    PlanShardIndex, SessionId, SignedCobStore, TransferDirection, TransferManifest,
+    compute_bep52_merkle_root, crdt::MAX_CRDT_DOCS, mesh::MAX_AV_ROOMS, mesh::MAX_SDP_BYTES,
+    sign_cob_op, sign_sdp_offer, sign_transfer_manifest, validate_proxy_url, verify_cob_op,
+    verify_sdp_offer, verify_transfer_manifest,
 };
 use srx_policy::LinearSecretMatcher;
 use srx_proto::{
@@ -1059,5 +1060,110 @@ fn collab_pass2_invisibles_cob_armor_and_store_hardening() -> Result<(), Box<dyn
         torrent_meta_blake3: Some([0u8; 32]),
     };
     assert!(db.put_blob_manifest_files(&[bad_row]).is_err());
+    Ok(())
+}
+
+fn plan_node(id: &str) -> PlanCrNode {
+    PlanCrNode {
+        id: id.to_owned(),
+        title: id.to_owned(),
+        prose_shard: String::new(),
+        cycle_conflict: false,
+    }
+}
+
+fn plan_edge(from: &str, to: &str) -> PlanCrEdge {
+    PlanCrEdge {
+        from_id: from.to_owned(),
+        to_id: to.to_owned(),
+        lamport: 1,
+        peer_id: [0x07; 32],
+        cycle_conflict: false,
+    }
+}
+
+/// Chain probe result: acyclic SCCs, acyclic block flag, cyclic SCC sizes, cyclic block flag.
+type ChainProbe = (Vec<Vec<String>>, bool, Vec<usize>, bool);
+
+#[test]
+fn plan_scc_deep_chain_small_stack_and_graph_caps() -> Result<(), Box<dyn std::error::Error>> {
+    // COL-4: a 20,000-edge chain must not overflow a 2 MiB thread stack (tokio worker default).
+    const CHAIN_EDGES: usize = 20_000;
+    let worker = std::thread::Builder::new()
+        .name("plan-scc-2mib".to_owned())
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| -> Result<ChainProbe, CollabError> {
+            let genesis = [0x77; 32];
+            let mut commits = BTreeSet::new();
+            commits.insert(genesis);
+            let mut idx = PlanShardIndex::new_pinned(genesis, &commits)?;
+            let tail = format!("n{CHAIN_EDGES}");
+            for i in 0..=CHAIN_EDGES {
+                idx.upsert_node(plan_node(&format!("n{i}")))?;
+            }
+            for i in 0..CHAIN_EDGES {
+                idx.add_edge(plan_edge(&format!("n{i}"), &format!("n{}", i + 1)))?;
+            }
+            let acyclic = idx.quarantine_cycles();
+            let acyclic_blocked = idx.is_dispatch_blocked("n0") || idx.is_dispatch_blocked(&tail);
+            // One back edge turns the whole chain into a single deep SCC.
+            idx.add_edge(plan_edge(&tail, "n0"))?;
+            let cyclic: Vec<usize> = idx.quarantine_cycles().iter().map(Vec::len).collect();
+            let cyclic_blocked = idx.is_dispatch_blocked("n0") && idx.is_dispatch_blocked(&tail);
+            Ok((acyclic, acyclic_blocked, cyclic, cyclic_blocked))
+        })
+        .unwrap_or_else(|e| panic!("spawn plan scc thread failed: {e}"));
+    let (acyclic, acyclic_blocked, cyclic, cyclic_blocked) = worker
+        .join()
+        .unwrap_or_else(|_| panic!("plan scc thread panicked"))?;
+    assert!(
+        acyclic.is_empty(),
+        "acyclic chain produced sccs: {acyclic:?}"
+    );
+    assert!(!acyclic_blocked);
+    assert_eq!(cyclic, vec![CHAIN_EDGES + 1]);
+    assert!(cyclic_blocked);
+
+    // Cycle detection still quarantines the 3-cycle and the self-loop, not the acyclic node.
+    let genesis = [0x78; 32];
+    let mut commits = BTreeSet::new();
+    commits.insert(genesis);
+    let mut idx = PlanShardIndex::new_pinned(genesis, &commits)?;
+    for id in ["a", "b", "c", "d", "e"] {
+        idx.upsert_node(plan_node(id))?;
+    }
+    for (from, to) in [("a", "b"), ("b", "c"), ("c", "a"), ("d", "d"), ("e", "a")] {
+        idx.add_edge(plan_edge(from, to))?;
+    }
+    let sccs = idx.quarantine_cycles();
+    assert_eq!(
+        sccs,
+        vec![
+            vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
+            vec!["d".to_owned()]
+        ]
+    );
+    for id in ["a", "b", "c", "d"] {
+        assert!(idx.is_dispatch_blocked(id), "{id} must be quarantined");
+    }
+    assert!(!idx.is_dispatch_blocked("e"));
+
+    // Node and edge caps fail closed; an upsert of a stored id at the cap still succeeds.
+    let mut idx = PlanShardIndex::new_pinned(genesis, &commits)?;
+    for i in 0..MAX_PLAN_NODES {
+        idx.upsert_node(plan_node(&format!("n{i}")))?;
+    }
+    assert!(matches!(
+        idx.upsert_node(plan_node("overflow")),
+        Err(CollabError::Transport(_))
+    ));
+    idx.upsert_node(plan_node("n0"))?;
+    for _ in 0..MAX_PLAN_EDGES {
+        idx.add_edge(plan_edge("n0", "n1"))?;
+    }
+    assert!(matches!(
+        idx.add_edge(plan_edge("n0", "n1")),
+        Err(CollabError::Transport(_))
+    ));
     Ok(())
 }

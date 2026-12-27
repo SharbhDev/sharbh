@@ -277,7 +277,7 @@ fn ff_131_sharded_plan_genesis_tarjan_scc_and_materialize() -> Result<(), Box<dy
             title: id.to_owned(),
             prose_shard: format!("shard-{id}"),
             cycle_conflict: false,
-        });
+        })?;
     }
     idx.add_edge(PlanCrEdge {
         from_id: "A".to_owned(),
@@ -285,21 +285,21 @@ fn ff_131_sharded_plan_genesis_tarjan_scc_and_materialize() -> Result<(), Box<dy
         lamport: 1,
         peer_id: [1; 32],
         cycle_conflict: false,
-    });
+    })?;
     idx.add_edge(PlanCrEdge {
         from_id: "B".to_owned(),
         to_id: "A".to_owned(),
         lamport: 99,
         peer_id: [2; 32],
         cycle_conflict: false,
-    });
+    })?;
     idx.add_edge(PlanCrEdge {
         from_id: "C".to_owned(),
         to_id: "A".to_owned(),
         lamport: 2,
         peer_id: [1; 32],
         cycle_conflict: false,
-    });
+    })?;
 
     let sccs = idx.quarantine_cycles();
     assert_eq!(sccs, vec![vec!["A".to_owned(), "B".to_owned()]]);

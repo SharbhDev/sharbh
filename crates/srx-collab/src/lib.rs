@@ -102,8 +102,8 @@ pub use mesh::{
     verify_sdp_offer, verify_transfer_manifest,
 };
 pub use plan::{
-    MAX_HOT_PROSE_SHARDS, MAX_PLAN_SHARD_BYTES, MAX_TOTAL_PLAN_SHARDS, PlanCrEdge, PlanCrNode,
-    PlanShardIndex,
+    MAX_HOT_PROSE_SHARDS, MAX_PLAN_EDGES, MAX_PLAN_NODES, MAX_PLAN_SHARD_BYTES,
+    MAX_TOTAL_PLAN_SHARDS, PlanCrEdge, PlanCrNode, PlanShardIndex,
 };
 pub use soak::{CollabSoakStats, MAX_COLLAB_SOAK_CYCLES, run_collab_soak_cycles};
 pub use store::{
