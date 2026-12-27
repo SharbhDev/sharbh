@@ -1664,17 +1664,7 @@ pub fn parse_gateway_headers_from_map(
 fn map_http_response_error(status: u16, headers: &hyper::HeaderMap) -> LlmError {
     if status == 429 {
         let now_ns = crate::quota::system_now_ns();
-        let pairs: Vec<(&str, &str)> = headers
-            .iter()
-            .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str(), s)))
-            .collect();
-        let rl = RateLimitHeaders::from_headers(
-            &pairs
-                .into_iter()
-                .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                .collect::<Vec<_>>(),
-            now_ns,
-        );
+        let rl = rate_limit_headers(headers, now_ns);
         let reset_ms_opt = rl.quota_reset_ms.or(rl.retry_after_ms);
         let is_rolling = matches!(
             rl.limit_kind,
@@ -1702,7 +1692,32 @@ fn map_http_response_error(status: u16, headers: &hyper::HeaderMap) -> LlmError 
                 .or_else(|| parse_retry_after_header(headers)),
         );
     }
+    if status == 529 {
+        // RFC 9110 §10.2.3 allows `Retry-After` as an HTTP-date. `RateLimitHeaders` parses
+        // that form. The integer fallback below does not.
+        let now_ns = crate::quota::system_now_ns();
+        let rl = rate_limit_headers(headers, now_ns);
+        return map_http_status(
+            status,
+            rl.retry_after_ms
+                .map(|ms| ms.min(MAX_RETRY_AFTER_MS))
+                .or_else(|| parse_retry_after_header(headers)),
+        );
+    }
     map_http_status(status, parse_retry_after_header(headers))
+}
+
+/// Parses the rate-limit headers of a response with the shared `srx-llm` parser.
+fn rate_limit_headers(headers: &hyper::HeaderMap, now_ns: i64) -> RateLimitHeaders {
+    let pairs: Vec<(String, String)> = headers
+        .iter()
+        .filter_map(|(k, v)| {
+            v.to_str()
+                .ok()
+                .map(|s| (k.as_str().to_owned(), s.to_owned()))
+        })
+        .collect();
+    RateLimitHeaders::from_headers(&pairs, now_ns)
 }
 
 fn map_http_status(status: u16, retry_after_ms: Option<u64>) -> LlmError {

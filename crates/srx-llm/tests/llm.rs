@@ -4808,3 +4808,110 @@ fn wave5a_multi_protocol_grammar_framing_non_stream_parity_and_stream_errors() {
         Err(LlmError::TransportFailed { ref detail }) if detail == "Bedrock stream error: throttlingException"
     ));
 }
+
+/// Formats `now + delta_secs` as an RFC 9110 IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`).
+fn http_date_after_secs(delta_secs: u64) -> String {
+    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let total = now.saturating_add(delta_secs);
+    let days = i64::try_from(total / 86_400).unwrap_or(0);
+    let secs = total % 86_400;
+    // Civil date from days since 1970-01-01 (proleptic Gregorian calendar).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let weekday = usize::try_from((days + 4).rem_euclid(7)).unwrap_or(0);
+    let month_idx = usize::try_from(month - 1).unwrap_or(0);
+    format!(
+        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
+        WEEKDAYS[weekday],
+        day,
+        MONTHS[month_idx],
+        year,
+        secs / 3_600,
+        (secs % 3_600) / 60,
+        secs % 60
+    )
+}
+
+#[tokio::test]
+async fn hyper_local_client_maps_http_date_retry_after_on_529() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind: {e}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("addr: {e}"))
+        .port();
+    let retry_date = http_date_after_secs(30);
+    let responses = [
+        format!(
+            "HTTP/1.1 529 Overloaded\r\nRetry-After: {retry_date}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+        format!(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: {retry_date}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+    ];
+    let srv = tokio::spawn(async move {
+        for resp in responses {
+            if let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf).await;
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let client = HyperLocalClient::new(
+        format!("http://127.0.0.1:{port}"),
+        EngineKind::LlamaServer,
+        None,
+        None,
+        None,
+        0,
+    )
+    .unwrap_or_else(|e| panic!("client: {e}"));
+    let req = make_req(
+        9,
+        9,
+        9,
+        ModelIntent::Standard,
+        CacheRetention::Default,
+        GrammarConstraint::None,
+    );
+    let acct = AccountHandle("acct-retry-date".to_owned());
+
+    // 1) 529 with `Retry-After` as an HTTP-date 30 s ahead (RFC 9110 §10.2.3).
+    match client.complete(&acct, req.clone()).await {
+        Err(LlmError::RateLimited { retry_after_ms }) => assert!(
+            (25_000..=30_000).contains(&retry_after_ms),
+            "529 HTTP-date Retry-After mapped to {retry_after_ms} ms"
+        ),
+        other => panic!("expected RateLimited for 529 HTTP-date, got {other:?}"),
+    }
+
+    // 2) 429 with the same HTTP-date keeps its delay.
+    match client.complete(&acct, req).await {
+        Err(LlmError::RateLimited { retry_after_ms }) => assert!(
+            (25_000..=30_000).contains(&retry_after_ms),
+            "429 HTTP-date Retry-After mapped to {retry_after_ms} ms"
+        ),
+        other => panic!("expected RateLimited for 429 HTTP-date, got {other:?}"),
+    }
+
+    srv.await.unwrap_or_else(|e| panic!("server: {e}"));
+}
