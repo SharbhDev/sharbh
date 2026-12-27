@@ -27,6 +27,7 @@ use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Config as TermConfig;
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::Processor;
 
 /// Actor-owned VT backend trait (intentionally not `Send`; lives on one actor thread).
@@ -142,6 +143,8 @@ impl VtBackend for AlacrittyVtBackend {
         self.snapshot(self.seq_id, 1024 * 1024)
     }
 
+    /// Emits the visible rows as text. Skips wide-char spacer cells so one
+    /// double-width glyph yields one `char` and a handover replay keeps the layout.
     fn snapshot(&self, seq_id: SeqId, max_bytes: usize) -> Result<VtSnapshot, PtyError> {
         let grid = self.term.grid();
         let rows = usize::from(self.size.rows.max(1));
@@ -151,8 +154,14 @@ impl VtBackend for AlacrittyVtBackend {
         for r in 0..rows {
             let mut row_text = String::with_capacity(cols);
             for c in 0..cols {
-                let ch = grid[Line(r as i32)][Column(c)].c;
-                row_text.push(ch);
+                let cell = &grid[Line(r as i32)][Column(c)];
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                row_text.push(cell.c);
             }
             let trimmed = row_text.trim_end().to_owned();
             if used_bytes.saturating_add(trimmed.len()) > max_bytes {
@@ -188,6 +197,9 @@ impl VtBackend for AlacrittyVtBackend {
         Ok(blob)
     }
 
+    /// Rebuilds the grid from a handover blob and then places the cursor with
+    /// `CUP`. `CUP` clamps a `cursor_col` equal to `cols` to the last column and
+    /// clears the VT pending-wrap flag, which the snapshot does not carry.
     fn restore_handover(&mut self, blob: &[u8]) -> Result<(), PtyError> {
         if blob.is_empty() {
             return Err(PtyError::VtFailure {
@@ -247,6 +259,12 @@ impl VtBackend for AlacrittyVtBackend {
             }
             self.processor.advance(&mut self.term, line.as_bytes());
         }
+        let cup = format!(
+            "\x1b[{};{}H",
+            u32::from(snap.cursor_row) + 1,
+            u32::from(snap.cursor_col) + 1
+        );
+        self.processor.advance(&mut self.term, cup.as_bytes());
         Ok(())
     }
 }

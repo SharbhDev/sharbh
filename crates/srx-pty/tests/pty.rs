@@ -2,14 +2,14 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use srx_proto::{ClientHello, HandshakeAuth, Ready, ReconnectSecret, SocketPlane};
 use srx_pty::{
-    AgentState, AlacrittyBackendFactory, BoundedOscParser, ByteOffset, ComposerGuard,
-    DualChannelStatus, EscapeGuard, FencedWriteOutcome, FencedWriteRequest, FlowControlState,
-    GridSize, HIGH_WATER_BYTES, HOOK_SILENCE_FALLBACK_NS, HibernationState, IdempotencyKey,
-    ImageStorageConfig, InlineImageProtocol, InlineImageStore, LOW_WATER_BYTES,
+    AgentState, AlacrittyBackendFactory, AlacrittyVtBackend, BoundedOscParser, ByteOffset,
+    ComposerGuard, DualChannelStatus, EscapeGuard, FencedWriteOutcome, FencedWriteRequest,
+    FlowControlState, GridSize, HIGH_WATER_BYTES, HOOK_SILENCE_FALLBACK_NS, HibernationState,
+    IdempotencyKey, ImageStorageConfig, InlineImageProtocol, InlineImageStore, LOW_WATER_BYTES,
     MAX_OSC_PAYLOAD_BYTES, Osc8Verdict, Osc133Mark, OscEvent, ProtoVersion, PtyError, ReplayBuffer,
-    SeqId, SessionId, ShellKind, StdinWaitSource, VtActorHandle, build_stdin_wait_prompt,
-    evaluate_fenced_write, generate_shell_init, negotiate_protocol_version, validate_osc8_link,
-    verify_reconnect_handshake,
+    SeqId, SessionId, ShellKind, StdinWaitSource, VtActorHandle, VtBackend, VtBackendFactory,
+    build_stdin_wait_prompt, evaluate_fenced_write, generate_shell_init,
+    negotiate_protocol_version, validate_osc8_link, verify_reconnect_handshake,
 };
 
 #[test]
@@ -228,6 +228,47 @@ fn pty08_pty18_pty23_osc_bounds_auth_and_escape_guards() -> Result<(), Box<dyn s
         validate_osc8_link("https://example.com/\u{202E}txt", "doc"),
         Osc8Verdict::Blocked(_)
     ));
+    Ok(())
+}
+
+fn build_vt() -> Result<AlacrittyVtBackend, PtyError> {
+    AlacrittyBackendFactory {
+        session_cookie: [0xAB; 16],
+        hmac_key: [0xCD; 32],
+    }
+    .build(GridSize::default())
+}
+
+#[test]
+fn pty10_snapshot_skips_wide_char_spacers() -> Result<(), Box<dyn std::error::Error>> {
+    let mut vt = build_vt()?;
+    vt.advance("漢字 ok".as_bytes(), 64)?;
+    let snap = vt.snapshot(SeqId(1), 1 << 20)?;
+    assert_eq!(snap.visible_lines[0], "漢字 ok");
+
+    let blob = vt.encode_handover(1 << 20)?;
+    let mut restored = build_vt()?;
+    restored.restore_handover(&blob)?;
+    let restored_snap = restored.snapshot(SeqId(1), 1 << 20)?;
+    assert_eq!(restored_snap.visible_lines, snap.visible_lines);
+    assert_eq!(restored_snap.visible_lines[0], "漢字 ok");
+    Ok(())
+}
+
+#[test]
+fn pty10_handover_restores_cursor() -> Result<(), Box<dyn std::error::Error>> {
+    let mut vt = build_vt()?;
+    vt.advance(b"ab\r\ncd\x1b[1;2H", 64)?;
+    let snap = vt.snapshot(SeqId(1), 1 << 20)?;
+    assert_eq!((snap.cursor_row, snap.cursor_col), (0, 1));
+
+    let blob = vt.encode_handover(1 << 20)?;
+    let mut restored = build_vt()?;
+    restored.restore_handover(&blob)?;
+    let restored_snap = restored.snapshot(SeqId(1), 1 << 20)?;
+    assert_eq!((restored_snap.cursor_row, restored_snap.cursor_col), (0, 1));
+    assert_eq!(restored_snap.visible_lines, snap.visible_lines);
+    assert_eq!(restored_snap.visible_lines[..2], ["ab", "cd"]);
     Ok(())
 }
 
