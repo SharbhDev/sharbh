@@ -60,6 +60,12 @@ fn drain_bounded_reader<R: Read>(
     Ok(out)
 }
 
+/// Runs `cmd` with piped output, a wall-clock `timeout`, and capped capture buffers.
+///
+/// On success the function joins the reader threads and returns the captured output.
+/// On timeout, or when `try_wait` fails, it kills and reaps the direct child and returns
+/// at once. It does not join the reader threads on those paths, because a grandchild
+/// can keep the pipe write ends open. The detached threads end when the pipe closes.
 pub(crate) fn run_command_bounded(
     cmd: &mut Command,
     stdin_bytes: Option<&[u8]>,
@@ -120,13 +126,12 @@ pub(crate) fn run_command_bounded(
             Ok(None) => {
                 let now = Instant::now();
                 if now >= deadline {
+                    // Do not join the reader threads here. A grandchild can hold the
+                    // pipe write ends open after the direct child is killed, and a
+                    // join would block until it exits. The dropped handles detach the
+                    // threads, which end when the last writer closes the pipe.
                     let _ = child.kill();
                     let _ = child.wait();
-                    if let Some(h) = stdin_handle {
-                        let _ = h.join();
-                    }
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
                     return Err(BoundedCommandError::TimedOut);
                 }
                 let wait_for = POLL_INTERVAL.min(deadline.saturating_duration_since(now));
@@ -135,11 +140,6 @@ pub(crate) fn run_command_bounded(
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                if let Some(h) = stdin_handle {
-                    let _ = h.join();
-                }
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
                 return Err(BoundedCommandError::Io(e.to_string()));
             }
         }
@@ -738,6 +738,27 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(5),
             "bounded command timeout took too long: {elapsed:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_bounded_timeout_does_not_wait_for_grandchildren() {
+        // The background `sleep` is a grandchild that keeps the pipe write ends open
+        // after the direct child is killed.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & sleep 30"]);
+
+        let started = Instant::now();
+        let res = run_command_bounded(&mut cmd, None, Duration::from_millis(120), 1_024, 1_024);
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(res, Err(BoundedCommandError::TimedOut)),
+            "command with a grandchild must time out"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "bounded command timeout waited for the grandchild: {elapsed:?}"
         );
     }
 
