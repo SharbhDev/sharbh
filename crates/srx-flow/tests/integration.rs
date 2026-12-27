@@ -340,6 +340,124 @@ fn enqueue_with_wt_root(
     Ok(num.parse::<u64>()?)
 }
 
+#[test]
+fn cleanup_archive_ghost_fails_closed_when_git_cannot_snapshot() -> TestResult {
+    let fix = TempGitFixture::new("ghost-lock")?;
+    let wt_root_str = fix.wt_root.to_string_lossy().into_owned();
+    if wt_root_str.starts_with("/tmp") || wt_root_str.starts_with("/private/tmp") {
+        return Ok(());
+    }
+    let bin = env!("CARGO_BIN_EXE_srx-flow");
+    let repo_s = fix.repo.to_string_lossy().into_owned();
+    let started = Command::new(bin)
+        .env("SRX_WORKTREE_ROOT", &fix.wt_root)
+        .args(["start", "ghost-wt", "--base", "main", "--repo", &repo_s])
+        .output()?;
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let wt_path = PathBuf::from(String::from_utf8_lossy(&started.stdout).trim());
+    let wt_str = wt_path.to_string_lossy().into_owned();
+    let wip = wt_path.join("wip.txt");
+    fs::write(&wip, "uncommitted work\n")?;
+
+    let cleanup = || {
+        Command::new(bin)
+            .env("SRX_WORKTREE_ROOT", &fix.wt_root)
+            .args(["cleanup", "ghost-wt", "--archive-ghost", "--repo", &repo_s])
+            .output()
+    };
+    let git_path = |name: &str| -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let out = Command::new("git")
+            .args(["-C", &wt_str, "rev-parse", "--git-path", name])
+            .output()?;
+        assert!(out.status.success());
+        let raw = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        Ok(if raw.is_absolute() {
+            raw
+        } else {
+            wt_path.join(raw)
+        })
+    };
+
+    // A stale index.lock makes `git add -A` and `git write-tree` fail. The worktree must survive.
+    let lock = git_path("index.lock")?;
+    fs::write(&lock, "")?;
+    let locked = cleanup()?;
+    assert!(
+        !locked.status.success(),
+        "cleanup must fail when the ghost snapshot cannot stage changes: {}",
+        String::from_utf8_lossy(&locked.stdout)
+    );
+    assert!(
+        wip.is_file(),
+        "cleanup removed the worktree without a usable snapshot"
+    );
+    fs::remove_file(&lock)?;
+
+    // A corrupt index makes `git status` fail; an unknown state must not count as clean.
+    let index = git_path("index")?;
+    fs::write(&index, b"not an index")?;
+    let unknown = cleanup()?;
+    assert!(
+        !unknown.status.success(),
+        "cleanup must fail when it cannot read the worktree status: {}",
+        String::from_utf8_lossy(&unknown.stdout)
+    );
+    assert!(
+        wip.is_file(),
+        "cleanup removed a worktree whose status was unknown"
+    );
+    fs::remove_file(&index)?;
+    let rebuilt = Command::new("git")
+        .args(["-C", &wt_str, "read-tree", "HEAD"])
+        .output()?;
+    assert!(rebuilt.status.success());
+
+    // An unreadable file makes `git add -A` fail while `git status` and `git write-tree`
+    // succeed. The snapshot must not drop the file in silence.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let sealed = wt_path.join("sealed.txt");
+        fs::write(&sealed, "unreadable work\n")?;
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000))?;
+        // A privileged user can still read the file; assert only when the trigger is real.
+        if fs::read(&sealed).is_err() {
+            let partial = cleanup()?;
+            assert!(
+                !partial.status.success(),
+                "cleanup must fail when the ghost snapshot cannot stage every file: {}",
+                String::from_utf8_lossy(&partial.stdout)
+            );
+            assert!(
+                wip.is_file(),
+                "cleanup removed the worktree with a partial snapshot"
+            );
+        }
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o644))?;
+    }
+
+    // With Git healthy again, the archive path succeeds and the snapshot holds the work.
+    let archived = cleanup()?;
+    assert!(
+        archived.status.success(),
+        "{}",
+        String::from_utf8_lossy(&archived.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&archived.stdout);
+    let ghost_ref = stdout
+        .split_whitespace()
+        .find(|t| t.starts_with("refs/sharbh/ghost/flow-ghost-wt-"))
+        .ok_or("ghost ref missing from cleanup output")?;
+    let files = fix.git(&["ls-tree", "-r", "--name-only", ghost_ref])?;
+    assert!(files.lines().any(|l| l == "wip.txt"), "{files}");
+    assert!(!wt_path.exists());
+    Ok(())
+}
+
 fn make_row(id: u64, slug: &str) -> QueueRow {
     QueueRow {
         queue_id: id,

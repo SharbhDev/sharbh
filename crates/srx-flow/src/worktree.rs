@@ -531,9 +531,20 @@ pub fn cleanup_worktree(
         ));
     }
 
-    let dirty = is_worktree_dirty(&dst);
+    // `--force` discards uncommitted work by request. Every other path must know the real
+    // state: an unreadable status aborts before the destructive removal below.
+    let dirty = if force {
+        false
+    } else {
+        worktree_dirty_checked(&dst).map_err(|e| {
+            format!(
+                "cannot read the status of worktree '{}': {e}. Repair the Git worktree (for example a corrupt index), or pass --force to discard uncommitted work.",
+                dst.display()
+            )
+        })?
+    };
     let mut ghost_ref = None;
-    if dirty && !force {
+    if dirty {
         if archive_ghost {
             let ref_name = write_ghost_snapshot(&dst, slug)?;
             ghost_ref = Some(ref_name);
@@ -602,7 +613,7 @@ pub fn sweep_worktrees(
 
 fn write_ghost_snapshot(wt: &Path, slug: &str) -> Result<String, String> {
     let ts = now_epoch_secs();
-    let _ = git_run(wt, &["add", "-A"]);
+    git_run(wt, &["add", "-A"])?;
     let tree = git_output(wt, &["write-tree"])?;
     let tree_oid = tree.trim();
     let parent = git_output(wt, &["rev-parse", "HEAD"])?;
@@ -652,29 +663,21 @@ pub fn read_meta_field(wt: &Path, key: &str) -> Option<String> {
     None
 }
 
-pub fn is_worktree_dirty(wt: &Path) -> bool {
-    let mut cmd = hardened_git_cmd(wt);
-    cmd.args(["status", "--porcelain"]);
-    let Ok(out) = run_command_bounded(
-        &mut cmd,
-        None,
-        GIT_CMD_TIMEOUT,
-        MAX_CMD_STDOUT_BYTES,
-        MAX_CMD_STDERR_BYTES,
-    ) else {
-        return false;
-    };
-    if !out.status.success() {
-        return false;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
+/// Report whether the worktree holds uncommitted changes.
+///
+/// Return `Err` when `git status` does not start, times out, or exits non-zero. Destructive
+/// callers use this variant so an unknown state never counts as clean.
+pub fn worktree_dirty_checked(wt: &Path) -> Result<bool, String> {
+    let text = git_output(wt, &["status", "--porcelain"])?;
+    Ok(text.lines().any(|line| {
         let trimmed = line.trim();
-        if !trimmed.is_empty() && !trimmed.ends_with(META_FILE_NAME) {
-            return true;
-        }
-    }
-    false
+        !trimmed.is_empty() && !trimmed.ends_with(META_FILE_NAME)
+    }))
+}
+
+/// Lenient variant for read-only views such as `list`: an unreadable status counts as clean.
+pub fn is_worktree_dirty(wt: &Path) -> bool {
+    worktree_dirty_checked(wt).unwrap_or(false)
 }
 
 pub fn git_output(repo: &Path, args: &[&str]) -> Result<String, String> {
