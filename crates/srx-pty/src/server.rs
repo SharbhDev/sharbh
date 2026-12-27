@@ -41,6 +41,7 @@ pub const MAX_IDEMPOTENCY_KEYS: usize = 128;
 /// Default replay buffer byte cap per VT session (`64 KiB`).
 pub const DEFAULT_REPLAY_CAP_BYTES: usize = 64 * 1024;
 
+/// Default handshake read deadline and response write deadline for one control connection.
 #[cfg(unix)]
 const SOCKET_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -381,6 +382,7 @@ pub struct UnixPtyServer {
     socket_path: PathBuf,
     listener: UnixListener,
     nonce_counter: AtomicU64,
+    io_timeout: Duration,
 }
 
 #[cfg(unix)]
@@ -457,7 +459,23 @@ impl UnixPtyServer {
             socket_path: path,
             listener,
             nonce_counter: AtomicU64::new(1),
+            io_timeout: SOCKET_IO_TIMEOUT,
         })
+    }
+
+    /// Overrides the default `5 s` handshake read deadline and response write deadline.
+    ///
+    /// The deadline covers the `ClientHello`, `Ready`, and response frames of each connection.
+    /// Command reads after the handshake have no deadline. A zero value keeps the default,
+    /// because `set_read_timeout(Some(Duration::ZERO))` fails and would remove the deadline.
+    #[must_use]
+    pub fn with_io_timeout(mut self, io_timeout: Duration) -> Self {
+        self.io_timeout = if io_timeout.is_zero() {
+            SOCKET_IO_TIMEOUT
+        } else {
+            io_timeout
+        };
+        self
     }
 
     /// Returns the bound Unix socket path.
@@ -494,12 +512,15 @@ impl UnixPtyServer {
     }
 
     /// Accepts one connection, verifies `ReconnectSecret`, and serves `CMD_*` frames until EOF or kill.
+    ///
+    /// The `io_timeout` deadline applies to the handshake reads and to every response write.
+    /// An idle controller keeps its connection: command reads have no deadline.
     pub fn serve_one_connection(&self, state: &mut PtyGroupState) -> Result<(), PtyError> {
         let (mut stream, _) = self.listener.accept().map_err(|e| PtyError::VtFailure {
             reason: format!("accept failed: {e}"),
         })?;
-        let _ = stream.set_read_timeout(Some(SOCKET_IO_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(SOCKET_IO_TIMEOUT));
+        let _ = stream.set_read_timeout(Some(self.io_timeout));
+        let _ = stream.set_write_timeout(Some(self.io_timeout));
 
         let mut rx_seq = srx_proto::StreamSeqTracker::new();
         let (hello_hdr, hello_env) =
@@ -574,6 +595,10 @@ impl UnixPtyServer {
             &daemon_nonce,
             &ready,
         )?;
+        // `specs/pty.md` scopes disconnects to stalled observers, never to the controller.
+        // Clear the handshake read deadline so an idle controller keeps its connection.
+        // The write deadline stays armed so a stalled client still fails its response write.
+        let _ = stream.set_read_timeout(None);
 
         let mut tx_seq = 1u64;
         while let Ok((hdr, env)) = read_wire_frame(&mut stream, false, &mut rx_seq) {
@@ -753,6 +778,28 @@ mod tests {
 
         assert!(sock.exists(), "Drop must not unlink a swapped regular file");
         let _ = fs::remove_file(&sock);
+        let _ = fs::remove_dir(&base);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_pty_server_with_io_timeout_zero_keeps_default() -> Result<(), String> {
+        let base = std::env::temp_dir().join(format!("srx-pty-srv-tmo-{}", std::process::id()));
+        fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+        let sock = base.join("tmo.sock");
+
+        let srv = UnixPtyServer::bind(&sock).map_err(|e| e.to_string())?;
+        assert_eq!(srv.io_timeout, SOCKET_IO_TIMEOUT);
+        let srv = srv.with_io_timeout(Duration::ZERO);
+        assert_eq!(
+            srv.io_timeout, SOCKET_IO_TIMEOUT,
+            "zero must keep the default"
+        );
+        let srv = srv.with_io_timeout(Duration::from_millis(500));
+        assert_eq!(srv.io_timeout, Duration::from_millis(500));
+        drop(srv);
+
         let _ = fs::remove_dir(&base);
         Ok(())
     }

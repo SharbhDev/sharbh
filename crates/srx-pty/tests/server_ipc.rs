@@ -21,7 +21,7 @@ fn pty_unix_server_enforces_hmac_handshake_and_serves_live_vt_mux() {
     use std::os::unix::net::UnixStream;
     use std::sync::Arc;
     use std::thread;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -141,11 +141,76 @@ fn pty_unix_server_enforces_hmac_handshake_and_serves_live_vt_mux() {
         "expected ProtocolSkewRejected, got {r2:?}"
     );
 
-    // Connection 3: valid handshake + full VT mux lifecycle over wire frames.
-    let s3 = Arc::clone(&server);
-    let sock3 = sock_path.clone();
+    // Connection 3: an idle controller outlives the handshake read deadline. A second server
+    // shortens that deadline to 500 ms; the client pauses 1 s after CMD_ATTACH and must
+    // receive the CMD_LIST_MANIFESTS response (`specs/pty.md` disconnects stalled observers only).
+    let idle_timeout = Duration::from_millis(500);
+    let idle_sock = dir.join("idle.sock");
+    let idle_server = UnixPtyServer::bind(&idle_sock)
+        .unwrap_or_else(|e| panic!("bind idle: {e}"))
+        .with_io_timeout(idle_timeout);
+    let idle_secret = ReconnectSecret::from_bytes([0x55u8; 32]);
+    let idle_path = idle_sock.clone();
+    let idle_thread = thread::spawn(move || -> Result<Vec<SessionManifest>, String> {
+        let mut stream = UnixStream::connect(&idle_path).map_err(|e| format!("conn idle: {e}"))?;
+        let (mut rx_seq, mut tx_seq) =
+            perform_handshake(&mut stream, ProtoVersion::CURRENT, &idle_secret)?;
+        let mut call = |kind: u16, body_bytes: Vec<u8>| -> Result<Vec<u8>, String> {
+            let env = RpcEnvelope {
+                proto_version: ProtoVersion::CURRENT,
+                kind,
+                body_bytes,
+                ext_bytes: Vec::new(),
+            };
+            write_wire_frame(
+                &mut stream,
+                SocketPlane::Client,
+                FrameFlags::empty(),
+                tx_seq,
+                &env,
+                false,
+            )
+            .map_err(|e| format!("write cmd {kind:#06x}: {e}"))?;
+            tx_seq = tx_seq.saturating_add(1);
+            let (_h, resp) = read_wire_frame(&mut stream, false, &mut rx_seq)
+                .map_err(|e| format!("read resp {kind:#06x}: {e}"))?;
+            Ok(resp.body_bytes)
+        };
+        let attach = AttachSessionRequest {
+            session_id,
+            cols: 80,
+            rows: 24,
+        };
+        let snap_raw = call(
+            CMD_ATTACH,
+            postcard::to_allocvec(&attach).unwrap_or_default(),
+        )?;
+        let snap: VtSnapshot =
+            postcard::from_bytes(&snap_raw).map_err(|e| format!("decode idle snap: {e}"))?;
+        if snap.size.cols != 80 || snap.size.rows != 24 {
+            return Err(format!("unexpected idle snapshot size {:?}", snap.size));
+        }
+        thread::sleep(idle_timeout * 2);
+        let manifests_raw = call(CMD_LIST_MANIFESTS, Vec::new())?;
+        postcard::from_bytes(&manifests_raw).map_err(|e| format!("decode idle manifests: {e}"))
+    });
+    let r_idle = idle_server.serve_one_connection(&mut state);
+    let idle_manifests = idle_thread
+        .join()
+        .unwrap_or_else(|_| panic!("idle controller thread panicked"))
+        .unwrap_or_else(|e| panic!("idle controller lost its connection: {e}"));
+    assert_eq!(idle_manifests.len(), 1);
+    assert!(r_idle.is_ok(), "serve idle conn failed: {r_idle:?}");
+    assert!(!state.is_shutdown_requested());
+    assert_eq!(state.session_count(), 1);
+    drop(idle_server);
+
+    // Connection 4: valid handshake + full VT mux lifecycle over wire frames. CMD_ATTACH now
+    // re-attaches to the session that connection 3 created.
+    let s4 = Arc::clone(&server);
+    let sock4 = sock_path.clone();
     let client_thread = thread::spawn(move || {
-        let mut stream = UnixStream::connect(&sock3).unwrap_or_else(|e| panic!("conn3: {e}"));
+        let mut stream = UnixStream::connect(&sock4).unwrap_or_else(|e| panic!("conn4: {e}"));
         let (mut rx_seq, mut tx_seq) =
             perform_handshake(&mut stream, ProtoVersion::CURRENT, &client_secret)
                 .unwrap_or_else(|e| panic!("valid handshake failed: {e}"));
@@ -266,8 +331,8 @@ fn pty_unix_server_enforces_hmac_handshake_and_serves_live_vt_mux() {
         assert_eq!(killed.terminated_sessions, 1);
     });
 
-    let r3 = s3.serve_one_connection(&mut state);
-    assert!(r3.is_ok(), "serve conn3 failed: {r3:?}");
+    let r4 = s4.serve_one_connection(&mut state);
+    assert!(r4.is_ok(), "serve conn4 failed: {r4:?}");
     let _ = client_thread.join();
     assert!(state.is_shutdown_requested());
     assert_eq!(state.session_count(), 0);
