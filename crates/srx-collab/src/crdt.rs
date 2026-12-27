@@ -405,7 +405,10 @@ impl LocalCrdtStore {
             .unwrap_or_default())
     }
 
-    /// Exports live visible entries for `doc_id` as a `CLB-10`-validated `CrdtDeltaFrame`.
+    /// Exports the latest op per key for `doc_id` as a `CLB-10`-validated `CrdtDeltaFrame`.
+    ///
+    /// The frame carries tombstones, so a fresh peer learns each deletion and a stale
+    /// replay of the deleted value cannot resurrect the key there (`COL-01`, `CLB-01`).
     ///
     /// Named `export_shallow_snapshot_frame` so `CrdtStore::export_shallow_snapshot` is not shadowed.
     pub fn export_shallow_snapshot_frame(&self, doc_id: &str) -> Result<Vec<u8>, CollabError> {
@@ -413,7 +416,7 @@ impl LocalCrdtStore {
         let docs = self.lock_docs()?;
         let ops: Vec<CrdtOp> = docs
             .get(doc_id)
-            .map(|d| d.latest.values().filter(|o| !o.deleted).cloned().collect())
+            .map(|d| d.latest.values().cloned().collect())
             .unwrap_or_default();
         if ops.len() > MAX_DELTA_OPS {
             return Err(CollabError::Transport(format!(
@@ -649,6 +652,12 @@ impl CrdtStore for LocalCrdtStore {
             .map_err(|e| CollabError::Transport(format!("encode interop JSON: {e}")))
     }
 
+    /// Drops every superseded op from the log and keeps the latest op per key.
+    ///
+    /// Tombstones that `latest` references stay in the log. `export_delta` serializes the
+    /// log. A tombstone that leaves the log never reaches a fresh peer, and a stale replay
+    /// of the deleted value then diverges there (`COL-01`, `CLB-01`). `blocked_ops` stays
+    /// unchanged.
     fn compact(&self, doc_id: &str, target_rss_bytes: usize) -> Result<usize, CollabError> {
         validate_doc_id(doc_id)?;
         let mut docs = self.lock_docs()?;
@@ -656,9 +665,7 @@ impl CrdtStore for LocalCrdtStore {
             return Ok(0);
         };
         let active_ids: BTreeSet<[u8; 32]> = state.latest.values().map(|o| o.op_id).collect();
-        state
-            .ops
-            .retain(|id, op| active_ids.contains(id) && !op.deleted);
+        state.ops.retain(|id, _| active_ids.contains(id));
         let after = state.estimated_bytes();
         self.compactions_count.fetch_add(1, Ordering::Relaxed);
         if after > target_rss_bytes {

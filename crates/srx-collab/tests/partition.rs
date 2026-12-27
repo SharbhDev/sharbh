@@ -172,6 +172,60 @@ fn partition_compensating_rollback_blocks_delayed_resurrection_after_heal()
 }
 
 #[test]
+fn partition_compact_keeps_tombstone_for_fresh_peer_after_stale_replay()
+-> Result<(), Box<dyn std::error::Error>> {
+    let peer_a = LocalCrdtStore::new();
+    let peer_b = LocalCrdtStore::new();
+    for p in [&peer_a, &peer_b] {
+        p.doc_open("doc")?;
+    }
+
+    // Peer B authors `K=v1`. Peer A receives it, deletes `K`, writes another key, and compacts.
+    let stale = make_op(0x21, 1, 2, "K", Some("v1"), false);
+    let tombstone = make_op(0x22, 2, 1, "K", None, true);
+    let keep = make_op(0x23, 3, 1, "other", Some("kept"), false);
+    peer_b.apply_op("doc", stale.clone())?;
+    peer_a.apply_op("doc", stale)?;
+    peer_a.apply_op("doc", tombstone)?;
+    peer_a.apply_op("doc", keep)?;
+    assert!(peer_a.compact("doc", 4096)? <= 4096);
+
+    // Fresh peer C bootstraps from A through `export_delta`; fresh peer D through the
+    // shallow snapshot frame. Both must learn the `K` tombstone.
+    let peer_c = LocalCrdtStore::new();
+    peer_c.doc_open("doc")?;
+    peer_c.apply_delta("doc", &peer_a.export_delta("doc", &0u64.to_le_bytes())?)?;
+    let peer_d = LocalCrdtStore::new();
+    peer_d.doc_open("doc")?;
+    peer_d.import_shallow_snapshot("doc", &peer_a.export_shallow_snapshot_frame("doc")?)?;
+
+    // Peer B replays the stale `K=v1` op to every peer after the heal.
+    let stale_delta = peer_b.export_delta("doc", &0u64.to_le_bytes())?;
+    for p in [&peer_a, &peer_c, &peer_d] {
+        p.apply_delta("doc", &stale_delta)?;
+    }
+
+    let expected = peer_a.snapshot_map("doc")?;
+    assert!(
+        !expected.contains_key("K"),
+        "peer A resurrected deleted key"
+    );
+    assert_eq!(expected.get("other").map(String::as_str), Some("kept"));
+    for (label, peer) in [("C", &peer_c), ("D", &peer_d)] {
+        let view = peer.snapshot_map("doc")?;
+        assert!(
+            !view.contains_key("K"),
+            "peer {label} resurrected deleted key"
+        );
+        assert_eq!(
+            view, expected,
+            "peer {label} diverged from compacted peer A"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn partition_bep27_airgap_and_offline_sync_queue_replay_invariants()
 -> Result<(), Box<dyn std::error::Error>> {
     // Full DiscoveryPolicy matrix across (EgressTier x public_release).
