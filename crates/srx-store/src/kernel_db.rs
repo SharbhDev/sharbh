@@ -1,5 +1,6 @@
 //! Single-writer `srx-kernel.db` store implementing DAG, leases, ports, checkpoints, and `plan_exec_links`.
 
+use crate::audit_db::{MAX_AUDIT_PAYLOAD_BYTES, require_clean_text};
 use crate::ddl::{
     KERNEL_SCHEMA_VERSION, KERNEL_V1_DDL, KERNEL_V1_USER_VERSION, KERNEL_V2_DDL,
     KERNEL_V2_SINGLE_HEAVY_GPU_INDEX_DDL, KERNEL_V2_USER_VERSION, KERNEL_V3_DDL,
@@ -378,6 +379,18 @@ fn validate_clean_field(field: &str, value: &str, max_bytes: usize) -> Result<()
     {
         return Err(KernelError::Storage(format!(
             "{field} must be 1..={max_bytes} bytes and free of control or BiDi chars"
+        )));
+    }
+    Ok(())
+}
+
+/// Rejects an `audit_outbox` row that `srx-audit.db` would refuse at mirror time.
+/// Applies the same `actor` and `payload_jcs` rules as `AuditStore::append_event_with_ext`.
+fn validate_outbox_entry(actor: &str, payload_jcs: &str) -> Result<(), KernelError> {
+    require_clean_text("actor", actor)?;
+    if payload_jcs.len() > MAX_AUDIT_PAYLOAD_BYTES {
+        return Err(KernelError::Storage(format!(
+            "audit payload_jcs exceeds {MAX_AUDIT_PAYLOAD_BYTES} bytes"
         )));
     }
     Ok(())
@@ -2280,7 +2293,9 @@ impl KernelStore {
 
     /// Enqueues an `AuditOutboxEntry` in `audit_outbox` inside `srx-kernel.db`.
     /// Returns the existing `OutboxSeq` if `event_id` matches identical fields.
+    /// Rejects an `actor` or `payload_jcs` that `srx-audit.db` would refuse at mirror time.
     pub fn enqueue_audit_outbox(&self, entry: &AuditOutboxEntry) -> Result<OutboxSeq, KernelError> {
+        validate_outbox_entry(&entry.actor, &entry.payload_jcs)?;
         let mut conn = self.lock()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -2896,6 +2911,7 @@ impl KernelStore {
     ) -> Result<(), KernelError> {
         let event_id = Uuid::now_v7();
         let jcs = to_jcs(&payload)?;
+        validate_outbox_entry(actor, &jcs)?;
         tx.execute(
             "INSERT INTO audit_outbox (event_id, category, actor, payload_jcs, created_ns)
              VALUES (?1, ?2, ?3, ?4, ?5)",

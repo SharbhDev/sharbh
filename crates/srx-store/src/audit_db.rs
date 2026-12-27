@@ -147,7 +147,7 @@ fn checked_i64(field: &str, value: u64) -> Result<i64, KernelError> {
         .map_err(|_| KernelError::Storage(format!("{field} exceeds i64::MAX ({value})")))
 }
 
-fn require_clean_text(field: &str, value: &str) -> Result<(), KernelError> {
+pub(crate) fn require_clean_text(field: &str, value: &str) -> Result<(), KernelError> {
     if value
         .chars()
         .any(|c| c.is_control() || is_invisible_format(c))

@@ -262,6 +262,102 @@ fn outbox_relay_uses_bounded_drain_and_o1_pending_count() {
 }
 
 #[test]
+fn outbox_rejects_entries_the_audit_ledger_would_refuse() {
+    let kernel = KernelStore::open_in_memory().unwrap_or_else(|e| panic!("open kernel: {e}"));
+    let audit = AuditStore::open_in_memory(BreakerConfig::default())
+        .unwrap_or_else(|e| panic!("open audit: {e}"));
+    let relay = SqliteOutboxRelay::new(&kernel, &audit);
+
+    assert!(
+        kernel
+            .enqueue_audit_outbox(&sample_entry(Uuid::now_v7(), "bad\nactor", "{}", 1))
+            .is_err(),
+        "control character in actor must fail at enqueue"
+    );
+    assert!(
+        kernel
+            .enqueue_audit_outbox(&sample_entry(Uuid::now_v7(), "bad\u{202E}actor", "{}", 2))
+            .is_err(),
+        "BiDi character in actor must fail at enqueue"
+    );
+    assert!(
+        kernel
+            .enqueue_audit_outbox(&sample_entry(Uuid::now_v7(), "  ", "{}", 3))
+            .is_err(),
+        "blank actor must fail at enqueue"
+    );
+    let oversize = format!(r#"{{"blob":"{}"}}"#, "x".repeat(MAX_AUDIT_PAYLOAD_BYTES));
+    assert!(
+        kernel
+            .enqueue_audit_outbox(&sample_entry(Uuid::now_v7(), "sarvex", &oversize, 4))
+            .is_err(),
+        "payload above MAX_AUDIT_PAYLOAD_BYTES must fail at enqueue"
+    );
+    assert_eq!(
+        relay
+            .pending_count()
+            .unwrap_or_else(|e| panic!("pending_count: {e}")),
+        0
+    );
+
+    let _ = kernel
+        .enqueue_audit_outbox(&sample_entry(Uuid::now_v7(), "sarvex", r#"{"n":1}"#, 5))
+        .unwrap_or_else(|e| panic!("enqueue clean entry: {e}"));
+    assert_eq!(
+        relay
+            .drain_batch(10, 500)
+            .unwrap_or_else(|e| panic!("drain: {e}")),
+        1
+    );
+    assert_eq!(
+        relay
+            .pending_count()
+            .unwrap_or_else(|e| panic!("pending after drain: {e}")),
+        0
+    );
+}
+
+/// Documents the relay stall that the producer guard prevents: a row that bypasses the guard
+/// heads every batch and blocks all younger rows. A follow-up may park such a row instead.
+#[test]
+fn outbox_relay_still_stalls_on_a_pre_guard_row() {
+    let dir = temp_dir("outbox-stall");
+    let kernel_path = dir.join("srx-kernel.db");
+    let kernel = KernelStore::open(&kernel_path).unwrap_or_else(|e| panic!("open kernel: {e}"));
+    let audit = AuditStore::open_in_memory(BreakerConfig::default())
+        .unwrap_or_else(|e| panic!("open audit: {e}"));
+    let relay = SqliteOutboxRelay::new(&kernel, &audit);
+
+    let raw = rusqlite::Connection::open(&kernel_path).unwrap_or_else(|e| panic!("raw open: {e}"));
+    raw.execute(
+        "INSERT INTO audit_outbox (event_id, category, actor, payload_jcs, created_ns)
+         VALUES (?1, 'PolicyDecision', ?2, '{}', 1)",
+        rusqlite::params![Uuid::now_v7().as_bytes().as_slice(), "bad\nactor"],
+    )
+    .unwrap_or_else(|e| panic!("raw insert: {e}"));
+    let _ = kernel
+        .enqueue_audit_outbox(&sample_entry(Uuid::now_v7(), "sarvex", r#"{"n":1}"#, 2))
+        .unwrap_or_else(|e| panic!("enqueue clean entry: {e}"));
+
+    for attempt in 0..2 {
+        assert!(
+            relay.drain_batch(10, 500).is_err(),
+            "rejected head row must fail drain attempt {attempt}"
+        );
+        assert_eq!(
+            relay
+                .pending_count()
+                .unwrap_or_else(|e| panic!("pending_count: {e}")),
+            2,
+            "no row is mirrored while the head row is rejected"
+        );
+    }
+    drop(raw);
+    drop(kernel);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn file_edit_intents_rejects_backslash_paths() {
     let kernel = KernelStore::open_in_memory().unwrap_or_else(|e| panic!("open kernel: {e}"));
     for bad in ["src\\main.rs", "foo\\..\\bar"] {
