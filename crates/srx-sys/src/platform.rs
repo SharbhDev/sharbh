@@ -38,6 +38,7 @@ impl OsEnv for SystemEnv {
 }
 
 /// Symlink-rejecting recursive tree cloner (safe fallback copy without hardlinks).
+/// Copied files keep their Unix `rwx` bits; setuid, setgid, and sticky bits are dropped.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NativeCowClone;
 
@@ -174,7 +175,14 @@ fn copy_recursive(
                     "clone exceeds total size limit of {MAX_CLONE_TOTAL_BYTES} bytes"
                 )));
             }
-            NativeFs.write_atomic_under(dst_root, &rel_str, &bytes)?;
+            #[cfg(unix)]
+            let mode = {
+                use std::os::unix::fs::PermissionsExt;
+                Some(meta.permissions().mode())
+            };
+            #[cfg(not(unix))]
+            let mode = None;
+            NativeFs.write_atomic_under_mode(dst_root, &rel_str, &bytes, mode)?;
             *files_copied = files_copied.saturating_add(1);
             *total_bytes = next_total;
         } else {

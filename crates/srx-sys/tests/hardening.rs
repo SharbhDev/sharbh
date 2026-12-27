@@ -188,6 +188,74 @@ fn native_cow_clone_copies_safely_and_rejects_symlink_dst_and_fifo() {
 
 #[cfg(unix)]
 #[test]
+fn native_cow_clone_keeps_file_modes_and_strips_setuid() {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode_of(path: &std::path::Path) -> u32 {
+        match fs::metadata(path) {
+            Ok(m) => m.permissions().mode() & 0o7777,
+            Err(e) => panic!("stat {}: {e}", path.display()),
+        }
+    }
+
+    let src = unique_dir("clone-mode-src");
+    let dst = unique_dir("clone-mode-dst");
+    if let Err(e) = fs::create_dir_all(src.join("scripts")) {
+        panic!("mkdir scripts failed: {e}");
+    }
+    let script = src.join("scripts/run.sh");
+    let note = src.join("notes.txt");
+    let suid = src.join("scripts/suid");
+    let sticky = src.join("scripts/sticky");
+    for (path, body, mode) in [
+        (&script, "#!/bin/sh\n", 0o755),
+        (&note, "plain", 0o644),
+        (&suid, "#!/bin/sh\n", 0o4755),
+        (&sticky, "#!/bin/sh\n", 0o1755),
+    ] {
+        if let Err(e) = fs::write(path, body) {
+            panic!("write {}: {e}", path.display());
+        }
+        if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(mode)) {
+            panic!("chmod {}: {e}", path.display());
+        }
+    }
+    // Some file systems drop the setuid or sticky bit. Assert each strip only when the bit is set.
+    let suid_applied = mode_of(&suid) & 0o4000 != 0;
+    let sticky_applied = mode_of(&sticky) & 0o1000 != 0;
+
+    let cloner = NativeCowClone;
+    if let Err(e) = cloner.clone_tree(&src.to_string_lossy(), &dst.to_string_lossy()) {
+        panic!("clone_tree failed: {e}");
+    }
+
+    assert_eq!(
+        mode_of(&dst.join("scripts/run.sh")),
+        0o755,
+        "executable bit lost"
+    );
+    assert_eq!(
+        mode_of(&dst.join("notes.txt")),
+        0o644,
+        "plain file mode changed"
+    );
+    if suid_applied {
+        assert_eq!(mode_of(&dst.join("scripts/suid")), 0o755, "setuid bit kept");
+    }
+    if sticky_applied {
+        assert_eq!(
+            mode_of(&dst.join("scripts/sticky")),
+            0o755,
+            "sticky bit kept"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&src);
+    let _ = fs::remove_dir_all(&dst);
+}
+
+#[cfg(unix)]
+#[test]
 fn advisory_file_lock_rejects_symlink_lock_path() {
     let dir = unique_dir("lock");
     let target = dir.join("real.lock");

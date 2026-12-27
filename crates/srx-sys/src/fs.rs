@@ -220,6 +220,17 @@ mod imp {
         rel_path: &str,
         bytes: &[u8],
     ) -> Result<(), SysError> {
+        write_atomic_under_mode(root, rel_path, bytes, None)
+    }
+
+    /// Writes `bytes` atomically beneath `root` and applies the permission bits in `mode`
+    /// to the temp file before the rename. `None` keeps the private `0600` creation mode.
+    pub(super) fn write_atomic_under_mode(
+        root: &ConfinedDir,
+        rel_path: &str,
+        bytes: &[u8],
+        mode: Option<u32>,
+    ) -> Result<(), SysError> {
         let parts = validate_rel_components(rel_path)?;
         let (leaf, parents) = match parts.split_last() {
             Some(pair) => pair,
@@ -248,7 +259,10 @@ mod imp {
         .map_err(|e| SysError::Io(format!("create temp failed: {e}")))?;
 
         let mut tmp_file = File::from(tmp_fd);
-        let write_res = tmp_file.write_all(bytes).and_then(|()| tmp_file.sync_all());
+        let write_res = tmp_file
+            .write_all(bytes)
+            .and_then(|()| apply_mode(&tmp_file, mode))
+            .and_then(|()| tmp_file.sync_all());
         if let Err(e) = write_res {
             let _ = unlinkat(&stage_fd, tmp_name.as_str(), AtFlags::empty());
             return Err(SysError::Io(format!("write temp failed: {e}")));
@@ -258,7 +272,7 @@ mod imp {
         if let Err(e) = renameat(&stage_fd, tmp_name.as_str(), &parent_fd, leaf.as_str()) {
             let _ = unlinkat(&stage_fd, tmp_name.as_str(), AtFlags::empty());
             if in_git_tmp {
-                return write_atomic_sibling(&parent_fd, leaf, bytes);
+                return write_atomic_sibling(&parent_fd, leaf, bytes, mode);
             }
             return Err(SysError::Io(format!("atomic rename failed: {e}")));
         }
@@ -266,7 +280,27 @@ mod imp {
         Ok(())
     }
 
-    fn write_atomic_sibling(parent_fd: &OwnedFd, leaf: &str, bytes: &[u8]) -> Result<(), SysError> {
+    /// Applies the `rwx` bits of `mode` to the open temp file through `fchmod`.
+    /// The mask drops the setuid, setgid, and sticky bits, so a clone never creates
+    /// a privileged binary.
+    fn apply_mode(file: &File, mode: Option<u32>) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(mode) = mode else {
+            return Ok(());
+        };
+        let masked = mode & 0o777;
+        // The temp file is already open with `O_EXCL | O_NOFOLLOW`; this is an fd-based chmod.
+        #[allow(clippy::disallowed_methods)]
+        let perms = std::fs::Permissions::from_mode(masked);
+        file.set_permissions(perms)
+    }
+
+    fn write_atomic_sibling(
+        parent_fd: &OwnedFd,
+        leaf: &str,
+        bytes: &[u8],
+        mode: Option<u32>,
+    ) -> Result<(), SysError> {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp_name = format!(".srx-tmp-{}-{seq}", std::process::id());
         let tmp_fd = openat(
@@ -277,7 +311,11 @@ mod imp {
         )
         .map_err(|e| SysError::Io(format!("create sibling temp failed: {e}")))?;
         let mut tmp_file = File::from(tmp_fd);
-        if let Err(e) = tmp_file.write_all(bytes).and_then(|()| tmp_file.sync_all()) {
+        let write_res = tmp_file
+            .write_all(bytes)
+            .and_then(|()| apply_mode(&tmp_file, mode))
+            .and_then(|()| tmp_file.sync_all());
+        if let Err(e) = write_res {
             let _ = unlinkat(parent_fd, tmp_name.as_str(), AtFlags::empty());
             return Err(SysError::Io(format!("write sibling temp failed: {e}")));
         }
@@ -360,6 +398,17 @@ mod imp {
         rel_path: &str,
         bytes: &[u8],
     ) -> Result<(), SysError> {
+        write_atomic_under_mode(root, rel_path, bytes, None)
+    }
+
+    /// Writes `bytes` atomically beneath `root`. Windows has no Unix mode bits, so `_mode`
+    /// is accepted for API parity and ignored.
+    pub(super) fn write_atomic_under_mode(
+        root: &ConfinedDir,
+        rel_path: &str,
+        bytes: &[u8],
+        _mode: Option<u32>,
+    ) -> Result<(), SysError> {
         let target = resolve_under(root, rel_path)?;
         let parent = target
             .parent()
@@ -405,6 +454,19 @@ impl NativeFs {
         rel_path: &str,
     ) -> Result<std::fs::File, SysError> {
         imp::open_read_nofollow_under(root, rel_path)
+    }
+
+    /// Writes `bytes` atomically beneath `root` and applies the Unix permission bits in
+    /// `mode` to the temp file before the rename. Setuid, setgid, and sticky bits are dropped.
+    /// `None` keeps the private `0600` creation mode. Non-Unix targets ignore `mode`.
+    pub(crate) fn write_atomic_under_mode(
+        &self,
+        root: &ConfinedDir,
+        rel_path: &str,
+        bytes: &[u8],
+        mode: Option<u32>,
+    ) -> Result<(), SysError> {
+        imp::write_atomic_under_mode(root, rel_path, bytes, mode)
     }
 }
 
