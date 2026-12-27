@@ -1161,39 +1161,147 @@ impl PlanEngine for DefaultPlanEngine {
     }
 }
 
+/// Upper bound on one glob segment for the overlap matcher. It mirrors
+/// `MAX_OWNED_GLOB_BYTES` in `dag.rs`. A longer segment reports overlap (fail-closed).
+const MAX_OVERLAP_SEGMENT_BYTES: usize = 256;
+
+/// Upper bound on the `(i, j)` grid. A larger grid reports overlap (fail-closed).
+const MAX_OVERLAP_GRID_CELLS: usize = 16 * 1024;
+
+/// One glob token inside a path segment. The matcher handles `*` before this type.
+#[derive(Clone, Copy)]
+enum GlobToken<'a> {
+    /// `?`: matches one character.
+    Any,
+    /// One literal character.
+    Lit(char),
+    /// `[set]` with optional `!` or `^` negation. `body` holds the raw members.
+    Class { negated: bool, body: &'a [char] },
+}
+
+/// Parses the glob token that starts at `pos` and returns it with its length in chars.
+/// An unterminated `[` is a literal. A `]` in the first body position is a member.
+fn glob_token(seg: &[char], pos: usize) -> (GlobToken<'_>, usize) {
+    match seg[pos] {
+        '?' => (GlobToken::Any, 1),
+        '[' => {
+            let mut k = pos + 1;
+            let negated = matches!(seg.get(k), Some('!' | '^'));
+            if negated {
+                k += 1;
+            }
+            let body_start = k;
+            if matches!(seg.get(k), Some(']')) {
+                k += 1;
+            }
+            while k < seg.len() && seg[k] != ']' {
+                k += 1;
+            }
+            if k >= seg.len() {
+                return (GlobToken::Lit('['), 1);
+            }
+            let body = &seg[body_start..k];
+            (GlobToken::Class { negated, body }, k + 1 - pos)
+        }
+        c => (GlobToken::Lit(c), 1),
+    }
+}
+
+/// Reports whether a `[set]` body with optional negation contains `c`. Ranges use `-`.
+fn class_contains(negated: bool, body: &[char], c: char) -> bool {
+    let mut k = 0;
+    let mut hit = false;
+    while k < body.len() {
+        if k + 2 < body.len() && body[k + 1] == '-' {
+            hit |= body[k] <= c && c <= body[k + 2];
+            k += 3;
+        } else {
+            hit |= body[k] == c;
+            k += 1;
+        }
+    }
+    hit != negated
+}
+
+/// Reports whether the character sets of two tokens can intersect.
+/// Two sets stay conservative and always intersect.
+fn glob_tokens_intersect(a: GlobToken<'_>, b: GlobToken<'_>) -> bool {
+    match (a, b) {
+        (GlobToken::Any, _) | (_, GlobToken::Any) => true,
+        (GlobToken::Lit(x), GlobToken::Lit(y)) => x == y,
+        (GlobToken::Class { negated, body }, GlobToken::Lit(c))
+        | (GlobToken::Lit(c), GlobToken::Class { negated, body }) => {
+            class_contains(negated, body, c)
+        }
+        (GlobToken::Class { .. }, GlobToken::Class { .. }) => true,
+    }
+}
+
+/// Reports whether two glob path segments can match one common string.
+///
+/// The check is a product-automaton emptiness test over the two patterns. It fills an
+/// `(i, j)` grid from the end of both segments, so it needs no recursion. A `*` on either
+/// side consumes zero or more tokens of the other side. For other tokens, the test compares
+/// the character sets. `?` meets every token, a literal meets an equal literal, and a `[set]`
+/// meets a literal that it contains. Two sets stay conservative and always meet.
+/// An unterminated `[` is a literal. Two unequal literal segments return `false` at once.
+///
+/// The result is sound: the function reports every real overlap. It is exact except for the
+/// set-versus-set case. A segment above `MAX_OVERLAP_SEGMENT_BYTES` reports overlap, so an
+/// oversize glob cannot pass the gate. A grid above `MAX_OVERLAP_GRID_CELLS` also reports
+/// overlap, so a hostile manifest cannot stall the planner. Cost is `O(|a| * |b|)` time and
+/// memory inside those bounds.
 fn segment_pattern_overlap(a: &str, b: &str) -> bool {
     if a == b || a == "*" || b == "*" {
         return true;
     }
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    // Handle prefix/suffix matching around '*' conservatively for static overlap checks.
-    if let (Some(a_pos), None) = (a.find('*'), b.find('*')) {
-        let prefix = &a[..a_pos];
-        let suffix = &a[a_pos + 1..];
-        return b.starts_with(prefix)
-            && b.ends_with(suffix)
-            && b.len() >= prefix.len() + suffix.len();
+    if !a.contains(['*', '?', '[']) && !b.contains(['*', '?', '[']) {
+        return false;
     }
-    if let (None, Some(b_pos)) = (a.find('*'), b.find('*')) {
-        let prefix = &b[..b_pos];
-        let suffix = &b[b_pos + 1..];
-        return a.starts_with(prefix)
-            && a.ends_with(suffix)
-            && a.len() >= prefix.len() + suffix.len();
+    if a.len() > MAX_OVERLAP_SEGMENT_BYTES || b.len() > MAX_OVERLAP_SEGMENT_BYTES {
+        return true;
     }
-    // Both have wildcards: check longest literal prefix/suffix compatibility.
-    if let (Some(ap), Some(bp)) = (a.find('*'), b.find('*')) {
-        let min_p = ap.min(bp);
-        if ab[..min_p] != bb[..min_p] {
-            return false;
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let (n, m) = (a.len(), b.len());
+    if (n + 1) * (m + 1) > MAX_OVERLAP_GRID_CELLS {
+        return true;
+    }
+    let width = m + 1;
+    // reach[i * width + j] is true when a[i..] and b[j..] can match one common string.
+    let mut reach = vec![false; (n + 1) * width];
+    reach[n * width + m] = true;
+    for i in (0..=n).rev() {
+        for j in (0..=m).rev() {
+            if i == n && j == m {
+                continue;
+            }
+            let mut hit = false;
+            if i < n && a[i] == '*' {
+                hit |= reach[(i + 1) * width + j];
+                if j < m {
+                    let skip = if b[j] == '*' { 1 } else { glob_token(&b, j).1 };
+                    hit |= reach[i * width + j + skip];
+                }
+            }
+            if !hit && j < m && b[j] == '*' {
+                hit |= reach[i * width + j + 1];
+                if i < n {
+                    let skip = if a[i] == '*' { 1 } else { glob_token(&a, i).1 };
+                    hit |= reach[(i + skip) * width + j];
+                }
+            }
+            if !hit && i < n && j < m && a[i] != '*' && b[j] != '*' {
+                let (ta, la) = glob_token(&a, i);
+                let (tb, lb) = glob_token(&b, j);
+                if glob_tokens_intersect(ta, tb) {
+                    hit = reach[(i + la) * width + j + lb];
+                }
+            }
+            reach[i * width + j] = hit;
         }
-        let a_suf = &a[a.rfind('*').map_or(a.len(), |i| i + 1)..];
-        let b_suf = &b[b.rfind('*').map_or(b.len(), |i| i + 1)..];
-        let min_s = a_suf.len().min(b_suf.len());
-        return a_suf.as_bytes()[a_suf.len() - min_s..] == b_suf.as_bytes()[b_suf.len() - min_s..];
     }
-    false
+    reach[0]
 }
 
 fn glob_segments_overlap(a: &[&str], b: &[&str]) -> bool {
@@ -1760,5 +1868,88 @@ mod plan_edit_tests {
         let crlf_str = std::str::from_utf8(&edited_crlf).unwrap_or("");
         assert!(crlf_str.contains("title = \"CRLF Title\"\r\n"));
         assert!(crlf_str.contains("# CRLF\r\nLine 2\r\n"));
+    }
+
+    #[test]
+    fn segment_pattern_overlap_is_sound_for_stars_questions_and_classes() {
+        let overlapping = [
+            ("*test*.rs", "mytestfile.rs"),
+            ("lib?.rs", "libx.rs"),
+            ("x?", "xa"),
+            ("*.[ch]", "main.c"),
+            ("a?*.rs", "ab.rs"),
+            ("*-?.md", "t-1.md"),
+            ("a*b*c", "a*c"),
+            ("*.rs", "plan.rs"),
+            ("*", "anything"),
+            ("[a-c]x", "bx"),
+            ("[!a]x", "bx"),
+            ("[^a]x", "bx"),
+            ("[]]x", "]x"),
+            ("a[b", "a[b"),
+            ("a[b", "a?b"),
+            ("?x", "\u{e9}x"),
+            // Two sets stay conservative.
+            ("[ab]", "[cd]"),
+        ];
+        for (a, b) in overlapping {
+            assert!(
+                segment_pattern_overlap(a, b),
+                "expected overlap `{a}` vs `{b}`"
+            );
+            assert!(
+                segment_pattern_overlap(b, a),
+                "expected overlap `{b}` vs `{a}`"
+            );
+        }
+
+        let disjoint = [
+            ("*test*.rs", "main.rs"),
+            ("lib?.rs", "libxy.rs"),
+            ("*.[ch]", "main.rs"),
+            ("[a-c]x", "dx"),
+            ("[!a]x", "ax"),
+            ("a[b", "a[c"),
+            ("a*b", "b*a*c"),
+            ("x?", "x"),
+            // Two unequal literals never overlap.
+            ("crates", "src"),
+            // An empty range makes an empty class.
+            ("[z-a]", "x"),
+        ];
+        for (a, b) in disjoint {
+            assert!(
+                !segment_pattern_overlap(a, b),
+                "expected no overlap `{a}` vs `{b}`"
+            );
+            assert!(
+                !segment_pattern_overlap(b, a),
+                "expected no overlap `{b}` vs `{a}`"
+            );
+        }
+
+        // An oversize segment fails closed; a segment at the cap still gets an exact answer.
+        let at_cap = format!("{}?", "a".repeat(MAX_OVERLAP_SEGMENT_BYTES - 1));
+        assert_eq!(at_cap.len(), MAX_OVERLAP_SEGMENT_BYTES);
+        assert!(!segment_pattern_overlap(&at_cap, "x"));
+        let oversize = format!("{}?", "a".repeat(MAX_OVERLAP_SEGMENT_BYTES));
+        assert!(segment_pattern_overlap(&oversize, "x"));
+
+        // A grid above the cell budget fails closed even without a common witness.
+        let heavy_a = "*a".repeat(65);
+        let heavy_b = "*b".repeat(65);
+        assert!(heavy_a.len() <= MAX_OVERLAP_SEGMENT_BYTES);
+        assert!((heavy_a.len() + 1) * (heavy_b.len() + 1) > MAX_OVERLAP_GRID_CELLS);
+        assert!(segment_pattern_overlap(&heavy_a, &heavy_b));
+
+        // The segment DP with `**` stays unchanged.
+        assert!(globs_overlap("crates/a/**", "crates/a/src/lib.rs"));
+        assert!(globs_overlap(
+            "crates/srx-kernel/src/*.rs",
+            "crates/srx-kernel/src/plan.rs"
+        ));
+        assert!(!globs_overlap("crates/a/**", "crates/b/**"));
+        assert!(!globs_overlap("src/*test*.rs", "src/main.rs"));
+        assert!(!globs_overlap("src/a/b.rs", "src/a/b/c.rs"));
     }
 }

@@ -1506,3 +1506,99 @@ fn swarm_alias_and_llm_config_hardening() {
         );
     }
 }
+
+#[test]
+fn glob_overlap_detects_multistar_question_and_class_patterns() {
+    use srx_proto::{WorkDispatchManifest, WorkTaskSpec};
+
+    let manifest = |ga: &str, gb: &str| WorkDispatchManifest {
+        epic_key: "e-glob".to_owned(),
+        tasks: vec![
+            WorkTaskSpec {
+                key: "t-a".to_owned(),
+                depends_on: vec![],
+                owned_globs: vec![ga.to_owned()],
+                verify_cmd: "cargo test -p srx-kernel".to_owned(),
+            },
+            WorkTaskSpec {
+                key: "t-b".to_owned(),
+                depends_on: vec![],
+                owned_globs: vec![gb.to_owned()],
+                verify_cmd: "cargo test -p srx-kernel".to_owned(),
+            },
+        ],
+        max_concurrency: 2,
+        budget_micro_usd: 1_000_000,
+    };
+
+    // Each pair matches at least one common path. V-SWM-05 must reject each pair in both orders.
+    let overlapping = [
+        ("src/*test*.rs", "src/mytestfile.rs"),
+        ("src/lib?.rs", "src/libx.rs"),
+        ("src/x?", "src/xa"),
+        ("src/*.[ch]", "src/main.c"),
+        ("src/a?*.rs", "src/ab.rs"),
+        ("docs/*-?.md", "docs/t-1.md"),
+        ("src/a*b*c", "src/a*c"),
+        (
+            "crates/srx-kernel/src/*.rs",
+            "crates/srx-kernel/src/plan.rs",
+        ),
+        ("crates/a/**", "crates/a/src/lib.rs"),
+    ];
+    for (ga, gb) in overlapping {
+        assert!(
+            WorkDagPlanner::validate_manifest(&manifest(ga, gb)).is_err(),
+            "expected glob overlap rejection for `{ga}` vs `{gb}`"
+        );
+        assert!(
+            WorkDagPlanner::validate_manifest(&manifest(gb, ga)).is_err(),
+            "expected glob overlap rejection for `{gb}` vs `{ga}`"
+        );
+    }
+
+    // Disjoint pairs still pass, so the matcher stays exact for literal, `?`, and `[set]` tokens.
+    let disjoint = [
+        ("src/*test*.rs", "src/main.rs"),
+        ("src/lib?.rs", "src/libxy.rs"),
+        ("src/*.[ch]", "src/main.rs"),
+        ("src/[!a]*.rs", "src/abc.rs"),
+        ("crates/a/**", "crates/b/**"),
+        ("src/a/b.rs", "src/a/b/c.rs"),
+    ];
+    for (ga, gb) in disjoint {
+        WorkDagPlanner::validate_manifest(&manifest(ga, gb))
+            .unwrap_or_else(|e| panic!("expected disjoint globs `{ga}` vs `{gb}`: {e}"));
+    }
+
+    // RCPSP serializes the overlapping pair: `t-b` waits until `t-a` finishes.
+    let tasks = vec![
+        RcpspTask {
+            key: "t-a".to_owned(),
+            priority: srx_proto::PlanPriority::P0,
+            duration_ticks: 2,
+            resource_units: 1,
+            depends_on: vec![],
+            owned_globs: vec!["src/*test*.rs".to_owned()],
+        },
+        RcpspTask {
+            key: "t-b".to_owned(),
+            priority: srx_proto::PlanPriority::P1,
+            duration_ticks: 1,
+            resource_units: 1,
+            depends_on: vec![],
+            owned_globs: vec!["src/mytestfile.rs".to_owned()],
+        },
+    ];
+    let sched = RcpspScheduler::schedule(&tasks, 2, 2).unwrap_or_else(|e| panic!("schedule: {e}"));
+    let slot = |k: &str| {
+        sched
+            .tasks
+            .iter()
+            .find(|t| t.key == k)
+            .unwrap_or_else(|| panic!("missing slot {k}"))
+    };
+    assert_eq!(slot("t-a").start_tick, 0);
+    assert_eq!(slot("t-b").start_tick, slot("t-a").finish_tick);
+    assert_eq!(slot("t-b").start_tick, 2);
+}
