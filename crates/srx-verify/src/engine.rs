@@ -227,6 +227,11 @@ impl VerifyScheduler {
     }
 
     /// Executes one backend with mandatory liveness self-test and pre/post SHA-384 verification.
+    ///
+    /// A cache hit returns the cached verdict bound to the current request. The returned
+    /// envelope carries the `change_id`, `tree_oid`, and `eval_utc` of this request and a
+    /// fresh `envelope_id`. The report `recorded_ns` is `now_ns` and the report metadata
+    /// has `cache_hit = true`. The cache entry does not change.
     pub fn run_backend(
         &mut self,
         backend: &dyn VerifierBackend,
@@ -252,7 +257,16 @@ impl VerifyScheduler {
         };
 
         if let Some(hit) = self.cache.get(&cache_key) {
-            return Ok(hit.clone());
+            let mut report = hit.clone();
+            report.envelope.envelope_id = *Uuid::now_v7().as_bytes();
+            report.envelope.change_id = req.change_id;
+            report.envelope.tree_oid = req.tree_oid;
+            report.envelope.eval_utc = req.eval_utc.clone();
+            report.recorded_ns = now_ns;
+            report
+                .metadata
+                .insert("cache_hit".to_owned(), "true".to_owned());
+            return Ok(report);
         }
 
         // Mandatory two-halves liveness self-test before inspecting target.

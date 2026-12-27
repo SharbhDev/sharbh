@@ -860,3 +860,74 @@ fn tree_hash_covers_every_byte_and_keeps_the_small_file_format() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cache_hit_binds_the_report_to_the_current_request() {
+    let dir = std::env::temp_dir().join(format!("srx-verify-cache-bind-{}", Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    std::fs::write(dir.join("a.rs"), b"fn a() {}\n").unwrap_or_else(|e| panic!("write: {e}"));
+
+    let backend = MockBackend {
+        id: "mock-cache-bind",
+        bucket: Bucket::Deterministic,
+        clean_ok: true,
+        planted_ok: true,
+        status: VerificationStatus::Verified,
+        disposition: Disposition::ShipEligible,
+        mutate_file: None,
+        calls: AtomicU32::new(0),
+    };
+    let mut sched = VerifyScheduler::new();
+    let req_a = sample_request(&dir.display().to_string(), vec!["a.rs".to_owned()]);
+    let r1 = sched
+        .run_backend(&backend, &req_a, [1u8; 32], [2u8; 32], 100)
+        .unwrap_or_else(|e| panic!("first run: {e}"));
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(sched.cache.len(), 1);
+
+    // Same tree content, new change identity and evaluation time.
+    let mut req_b = req_a.clone();
+    req_b.change_id = ChangeId([9u8; 16]);
+    req_b.tree_oid = Oid {
+        algo: RepoHashAlgo::Sha256,
+        bytes: [8u8; 32],
+    };
+    req_b.eval_utc = "2026-12-26T10:00:00Z".to_owned();
+    let r2 = sched
+        .run_backend(&backend, &req_b, [1u8; 32], [2u8; 32], 200)
+        .unwrap_or_else(|e| panic!("second run: {e}"));
+
+    // Served from cache: the backend did not run again and the verdict is unchanged.
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(r2.cache_key, r1.cache_key);
+    assert_eq!(r2.envelope.status, r1.envelope.status);
+    assert_eq!(r2.envelope.verdict, r1.envelope.verdict);
+    assert_eq!(r2.disposition, r1.disposition);
+    assert_eq!(r2.envelope.pre_tree_sha384, r1.envelope.pre_tree_sha384);
+
+    // Bound to request B, not to request A.
+    assert_eq!(r2.envelope.change_id, req_b.change_id);
+    assert_eq!(r2.envelope.tree_oid, req_b.tree_oid);
+    assert_eq!(r2.envelope.eval_utc, req_b.eval_utc);
+    assert_eq!(r2.recorded_ns, 200);
+    assert_ne!(r2.envelope.envelope_id, r1.envelope.envelope_id);
+
+    // The cached entry itself keeps the identity of the request that produced it.
+    let cached = sched
+        .cache
+        .get(&r1.cache_key)
+        .unwrap_or_else(|| panic!("cache entry missing"));
+    assert_eq!(cached.envelope.change_id, req_a.change_id);
+    assert_eq!(cached.envelope.eval_utc, req_a.eval_utc);
+    assert_eq!(cached.recorded_ns, 100);
+
+    // The hit is marked as such; the fresh report and the cache entry carry no mark.
+    assert_eq!(
+        r2.metadata.get("cache_hit").map(String::as_str),
+        Some("true")
+    );
+    assert!(!r1.metadata.contains_key("cache_hit"));
+    assert!(!cached.metadata.contains_key("cache_hit"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

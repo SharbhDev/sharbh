@@ -1,0 +1,2 @@
+section: Fixed
+* An `srx-verify` cache hit now returns the cached verdict bound to the current request. The envelope carries the `change_id`, `tree_oid`, and `eval_utc` of the request and a fresh `envelope_id`. The report `recorded_ns` is the current time and the report metadata has `cache_hit = true`. A later request with the same tree content no longer receives the identity of the first request.
