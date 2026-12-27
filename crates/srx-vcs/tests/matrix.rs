@@ -322,6 +322,39 @@ fn vcs_04_ghost_rollback_expected_tree_guard_and_startup_gc()
 }
 
 #[test]
+fn vcs_04_ghost_rollback_restores_clean_checkpoint_via_main_odb()
+-> Result<(), Box<dyn std::error::Error>> {
+    let repo = TempDir::new("ghost-clean-repo")?;
+    let odb = TempDir::new("ghost-clean-odb")?;
+    let writer = make_writer(repo.path(), odb.path());
+    writer.init_repo(repo.path(), RepoHashAlgo::Sha1, false)?;
+    fs::write(repo.path().join("doc.txt"), b"base\n")?;
+    git_commit_all(repo.path(), "base")?;
+
+    // A clean checkpoint reuses the HEAD tree; that object lives only in the main object store.
+    let change_id = ChangeId([0x44; 16]);
+    let ghost = writer.write_ghost_commit(repo.path(), &change_id, "cp-clean")?;
+    let runner = HardenedGitRunner::new();
+    let head_tree_hex = runner.run_utf8(repo.path(), &["rev-parse", "HEAD^{tree}"], &[])?;
+    assert_eq!(srx_vcs::parse_oid_hex(&head_tree_hex)?, ghost.tree_oid);
+    // The ghost ODB alone does not hold that tree; only the alternate does.
+    let (code, _, _) = runner.run_status(
+        odb.path(),
+        &["cat-file", "-e", &format!("{head_tree_hex}^{{tree}}")],
+        &[],
+    )?;
+    assert_ne!(code, 0, "tree must live only in the main object store");
+
+    // Rollback must resolve the ghost tree through the main object store alternate.
+    fs::write(repo.path().join("doc.txt"), b"edited\n")?;
+    let current_tree = writer.snapshot_worktree_tree_oid(repo.path())?;
+    let report = writer.rollback_to_ghost(repo.path(), &ghost, &current_tree)?;
+    assert_eq!(report.restored_tree_oid, ghost.tree_oid);
+    assert_eq!(fs::read(repo.path().join("doc.txt"))?, b"base\n");
+    Ok(())
+}
+
+#[test]
 fn vcs_05_ai_blame_keyed_digest_rebase_and_taste_feed_dedup()
 -> Result<(), Box<dyn std::error::Error>> {
     // Seeded 256-case deterministic property check for keyed prompt digest & patch hash invariance.

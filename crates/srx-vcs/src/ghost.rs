@@ -396,16 +396,19 @@ impl GhostOdbManager {
         let _wt_lock = self.acquire_lock(&wt_lock_name, &ghost.checkpoint_id)?;
         let _ledger_lock = self.acquire_lock("ledger.lock", &ghost.checkpoint_id)?;
 
-        // Confirm target tree exists inside ghost-odb before touching the worktree.
+        // Confirm the target tree is reachable before any worktree change. A clean-worktree
+        // checkpoint stores its tree only in the main object store, so pass the alternate.
+        let main_objects = resolve_main_objects_dir(&self.runner, worktree)?;
+        let alt_str = main_objects.to_string_lossy().into_owned();
         let ghost_tree_hex = oid_to_hex(&ghost.tree_oid);
         let (exists_code, _, _) = self.runner.run_status(
             &self.config.odb_root,
             &["cat-file", "-e", &format!("{ghost_tree_hex}^{{tree}}")],
-            &[],
+            &[("GIT_ALTERNATE_OBJECT_DIRECTORIES", alt_str.as_str())],
         )?;
         if exists_code != 0 {
             return Err(VcsError::Io(format!(
-                "ghost tree {ghost_tree_hex} is missing from ghost-odb"
+                "ghost tree {ghost_tree_hex} is not in ghost-odb or the main object store"
             )));
         }
 
@@ -432,13 +435,11 @@ impl GhostOdbManager {
             updated_ns: now_ns,
         })?;
 
-        let main_objects = resolve_main_objects_dir(&self.runner, worktree)?;
         let exclude_args = read_info_exclude_patterns(worktree);
         let tmp_idx = self.alloc_tmp_index("rollback");
         let res = (|| {
             let odb_str = self.config.odb_root.to_string_lossy().into_owned();
             let wt_str = worktree.to_string_lossy().into_owned();
-            let alt_str = main_objects.to_string_lossy().into_owned();
             let idx_str = tmp_idx.to_string_lossy().into_owned();
             let env = [
                 ("GIT_DIR", odb_str.as_str()),
