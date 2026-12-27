@@ -392,33 +392,11 @@ pub fn check_dependency_lane(
     }
 }
 
-/// Compute a lowercase 64-hex SHA-256 digest using OS tooling (`shasum` or `sha256sum`).
-pub fn sha256_bytes_via_os(data: &[u8]) -> Result<String, String> {
-    let candidates: &[(&str, &[&str])] = &[("shasum", &["-a", "256"]), ("sha256sum", &[])];
-    for &(bin, args) in candidates {
-        let mut cmd = Command::new(bin);
-        cmd.args(args);
-        let Ok(out) = run_command_bounded(
-            &mut cmd,
-            Some(data),
-            GIT_CMD_TIMEOUT,
-            4_096,
-            MAX_CMD_STDERR_BYTES,
-        ) else {
-            continue;
-        };
-        if !out.status.success() {
-            continue;
-        }
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        if let Some(hex) = stdout.split_whitespace().next()
-            && hex.len() == 64
-            && hex.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Ok(hex.to_ascii_lowercase());
-        }
-    }
-    Err("no SHA-256 tool succeeded (tried shasum -a 256 and sha256sum).".to_owned())
+/// Compute a lowercase 64-hex SHA-256 digest in pure Rust with zero subprocesses.
+///
+/// The `promote` manifest digest must not depend on `shasum` or `sha256sum` on the host.
+pub fn sha256_bytes(data: &[u8]) -> Result<String, String> {
+    crate::report::sha256_hex(data)
 }
 
 /// Append one AdeSpanEvent-aligned JSONL diagnostic line with secret redaction.
@@ -976,7 +954,7 @@ fn collect_promote_data(repo: &Path) -> Result<PromoteData, String> {
     for oid in &sorted_oids {
         canonical.push_str(&format!("commit={oid}\n"));
     }
-    let manifest_sha256 = sha256_bytes_via_os(canonical.as_bytes())?;
+    let manifest_sha256 = sha256_bytes(canonical.as_bytes())?;
     Ok(PromoteData {
         tip,
         tree,
@@ -1190,6 +1168,19 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].slug, "demo");
+    }
+
+    #[test]
+    fn sha256_bytes_matches_fips_180_4_vectors() -> Result<(), String> {
+        assert_eq!(
+            sha256_bytes(b"abc")?,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_bytes(b"")?,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        Ok(())
     }
 
     #[cfg(unix)]
