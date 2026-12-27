@@ -545,6 +545,21 @@ fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Return the merge base of `a` and `b`.
+/// A missing merge base or an unknown object is a defect of the queued row, so it maps to
+/// `CodeDefect`. A git spawn failure maps to `ToolchainFault`.
+fn merge_base(repo: &Path, a: &str, b: &str) -> Result<String, FailureAttribution> {
+    let mut cmd = hardened_git_cmd(repo);
+    cmd.args(["merge-base", a, b]);
+    let out = run_command_bounded(&mut cmd, None, GIT_CMD_TIMEOUT, 4_096, MAX_CMD_STDERR_BYTES)
+        .map_err(|_| FailureAttribution::ToolchainFault)?;
+    let oid = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if !out.status.success() || oid.is_empty() {
+        return Err(FailureAttribution::CodeDefect);
+    }
+    Ok(oid)
+}
+
 fn should_sync_docs(stage: &Path, base_oid: &str) -> bool {
     if !stage.join("crates/srx-xtask/Cargo.toml").is_file() {
         return false;
@@ -590,6 +605,9 @@ fn eval_subset(
             }
             continue;
         }
+        // Land every commit of the worktree after its merge base, not only the tip.
+        let base = merge_base(stage, cur_tip, &row.head_oid)?;
+        let range = format!("{base}..{}", row.head_oid);
         let mut cp_cmd = hardened_git_cmd(stage);
         cp_cmd
             .args([
@@ -601,7 +619,7 @@ fn eval_subset(
                 "user.email=sarvex.jatasra@gmail.com",
                 "cherry-pick",
                 "--no-edit",
-                &row.head_oid,
+                &range,
             ])
             .env("SRX_WORKER", "1");
         let cp_status = run_command_bounded(

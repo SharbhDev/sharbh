@@ -769,6 +769,97 @@ fn end_to_end_step_folds_changelog_and_advances_verified_ref() -> TestResult {
 }
 
 #[test]
+fn step_lands_every_commit_of_a_diverged_multi_commit_worktree() -> TestResult {
+    let fix = TempGitFixture::new("e2e-range")?;
+    let wt_root_str = fix.wt_root.to_string_lossy().into_owned();
+    if wt_root_str.starts_with("/tmp") || wt_root_str.starts_with("/private/tmp") {
+        return Ok(());
+    }
+
+    let bin = env!("CARGO_BIN_EXE_srx-flow");
+    let run_bin = |args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+        let out = Command::new(bin)
+            .env("SRX_WORKTREE_ROOT", &fix.wt_root)
+            .args(args)
+            .output()?;
+        if !out.status.success() {
+            return Err(format!(
+                "srx-flow {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            )
+            .into());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let commit_file = |wt: &Path, name: &str| -> TestResult {
+        fs::write(wt.join(name), format!("{name}\n"))?;
+        let wt_str = wt.to_string_lossy().into_owned();
+        let add_out = Command::new("git")
+            .args(["-C", &wt_str, "add", name])
+            .output()?;
+        assert!(add_out.status.success(), "git add {name} failed");
+        let subject = format!("feat: add {name}");
+        let commit_out = Command::new("git")
+            .args([
+                "-C",
+                &wt_str,
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                &subject,
+            ])
+            .output()?;
+        assert!(commit_out.status.success(), "git commit {name} failed");
+        Ok(())
+    };
+
+    // wt-a carries one commit; wt-b carries two commits. Both branch from main.
+    let repo_s = fix.repo.to_string_lossy().into_owned();
+    let wt_a = PathBuf::from(run_bin(&[
+        "start", "wt-a", "--base", "main", "--owner", "worker-a", "--repo", &repo_s,
+    ])?);
+    let wt_b = PathBuf::from(run_bin(&[
+        "start", "wt-b", "--base", "main", "--owner", "worker-b", "--repo", &repo_s,
+    ])?);
+    commit_file(&wt_a, "a.txt")?;
+    commit_file(&wt_b, "b1.txt")?;
+    commit_file(&wt_b, "b2.txt")?;
+
+    let _ = run_bin(&["enqueue", "wt-a", "--target", "main", "--repo", &repo_s])?;
+    let _ = run_bin(&["enqueue", "wt-b", "--target", "main", "--repo", &repo_s])?;
+    let step_out = run_bin(&["step", "--max-batch", "4", "--repo", &repo_s])?;
+    assert!(step_out.contains("landed=2"), "step output: {step_out}");
+    assert!(
+        step_out.contains("attribution=Ok"),
+        "step output: {step_out}"
+    );
+
+    // After wt-a lands by fast-forward, wt-b diverges from the stage tip and must be
+    // cherry-picked as a range. Every commit after the merge base must reach the verified tip.
+    let tree_files = fix.git(&["ls-tree", "-r", "--name-only", VERIFIED_REF])?;
+    for name in ["a.txt", "b1.txt", "b2.txt"] {
+        assert!(
+            tree_files.lines().any(|l| l == name),
+            "{name} missing from verified tree: {tree_files}"
+        );
+    }
+    let range = format!("main..{VERIFIED_REF}");
+    let subjects = fix.git(&["log", "--reverse", "--format=%s", &range])?;
+    assert_eq!(
+        subjects.lines().collect::<Vec<_>>(),
+        ["feat: add a.txt", "feat: add b1.txt", "feat: add b2.txt"],
+        "verified tip must carry every worktree commit in order"
+    );
+
+    assert!(!fix.wt_root.join(STAGE_WORKTREE_NAME).exists());
+    let _ = run_bin(&["cleanup", "wt-a", "--repo", &repo_s])?;
+    let _ = run_bin(&["cleanup", "wt-b", "--repo", &repo_s])?;
+    Ok(())
+}
+
+#[test]
 fn secret_redaction_and_build_env_isolation() -> TestResult {
     let raw = "tok=ghp_abc123456 auth='Bearer eyJhbGci.xyz' key=sk-ant-999 aws=AKIAIOSFODNN7EXAMPLE disk-error ok";
     let redacted = redact_secrets(raw);
