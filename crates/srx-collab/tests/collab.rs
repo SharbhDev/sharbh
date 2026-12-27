@@ -414,6 +414,81 @@ fn clb_02_03_signed_cob_store_revocation_and_review_badge() -> Result<(), Box<dy
 }
 
 #[test]
+fn col_05_cob_verify_chain_independent_of_append_order() -> Result<(), Box<dyn std::error::Error>> {
+    let sk = SigningKey::from_bytes(&[0x53; 32]);
+    let mut peers = PeerRegistry::new();
+    peers.register(peer_from_key(&sk, "order-peer", false));
+    let store = SignedCobStore::new(peers);
+    let cid = ChangeId([0x78; 16]);
+    let sign = |object_id: &str, op_id: u8, parents: Vec<[u8; 32]>, payload: &[u8]| {
+        sign_cob_op(
+            &sk,
+            CobKind::Review,
+            object_id,
+            [op_id; 32],
+            parents,
+            Some(cid),
+            payload.to_vec(),
+            i64::from(op_id),
+        )
+    };
+
+    // Reversed delivery: child B lands before parent A. Both are valid and signed.
+    let op_a = sign("rev-order", 0x0a, Vec::new(), b"root");
+    let op_b = sign("rev-order", 0x0b, vec![[0x0a; 32]], b"child");
+    store.append_signed(&op_b)?;
+    store.append_signed(&op_a)?;
+    let stored: Vec<u8> = store
+        .list_ops(CobKind::Review, "rev-order")?
+        .iter()
+        .map(|op| op.op_id[0])
+        .collect();
+    assert_eq!(stored, vec![0x0b, 0x0a]);
+    store.verify_chain(CobKind::Review, "rev-order")?;
+
+    // A parent that never arrived: the chain is incomplete, not tampered.
+    let orphan = sign("rev-absent", 0x0c, vec![[0x0d; 32]], b"orphan");
+    store.append_signed(&orphan)?;
+    match store.verify_chain(CobKind::Review, "rev-absent") {
+        Err(CollabError::Transport(msg)) => assert!(msg.contains("absent parent"), "{msg}"),
+        other => panic!("expected Transport for an absent parent, got {other:?}"),
+    }
+
+    // Two validly signed ops that name each other as parent form a cycle.
+    let cyc_a = sign("rev-cycle", 0x0e, vec![[0x0f; 32]], b"cycle-a");
+    let cyc_b = sign("rev-cycle", 0x0f, vec![[0x0e; 32]], b"cycle-b");
+    store.append_signed(&cyc_a)?;
+    store.append_signed(&cyc_b)?;
+    match store.verify_chain(CobKind::Review, "rev-cycle") {
+        Err(CollabError::CycleConflict { nodes }) => {
+            assert_eq!(nodes, vec!["0e".repeat(32), "0f".repeat(32)]);
+        }
+        other => panic!("expected CycleConflict for a parent cycle, got {other:?}"),
+    }
+
+    // One flipped armor nibble stays SignatureInvalid and never enters the chain.
+    let mut tampered = sign("rev-order", 0x10, vec![[0x0b; 32]], b"comment-3");
+    let armor = tampered.sshsig_armor.clone();
+    let pos = armor
+        .find("ed25519:")
+        .map(|p| p + "ed25519:".len())
+        .unwrap_or_else(|| panic!("armor body missing in {armor}"));
+    let nibble = if &armor[pos..pos + 1] == "0" {
+        "1"
+    } else {
+        "0"
+    };
+    tampered.sshsig_armor = format!("{}{}{}", &armor[..pos], nibble, &armor[pos + 1..]);
+    assert!(matches!(
+        store.append_signed(&tampered),
+        Err(CollabError::SignatureInvalid { .. })
+    ));
+    store.verify_chain(CobKind::Review, "rev-order")?;
+    assert_eq!(store.list_ops(CobKind::Review, "rev-order")?.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn col_02_clb_04_bep52_pointers_private_lock_and_byzantine_block()
 -> Result<(), Box<dyn std::error::Error>> {
     let airgap = DiscoveryPolicy::for_tier(EgressTier::AirgapLocal, true);

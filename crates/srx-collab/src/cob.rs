@@ -185,6 +185,57 @@ pub fn verify_cob_op(op: &CobOp, peers: &PeerRegistry) -> Result<(), CollabError
         .map_err(|_| CollabError::SignatureInvalid { op_id_hex: op_hex })
 }
 
+/// Checks that every parent of every op in `ops` is present and that parent links form no cycle.
+///
+/// The check does not depend on `Vec` order, because mesh and mailbox delivery reorder ops.
+/// An absent parent returns `CollabError::Transport`; the chain is incomplete, not tampered.
+/// A parent cycle returns `CollabError::CycleConflict` with the sorted hex `op_id` of each op in or
+/// below the cycle.
+fn verify_parent_dag(ops: &[CobOp]) -> Result<(), CollabError> {
+    let index: BTreeMap<[u8; 32], usize> = ops
+        .iter()
+        .enumerate()
+        .map(|(idx, op)| (op.op_id, idx))
+        .collect();
+    let mut unresolved = vec![0usize; ops.len()];
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); ops.len()];
+    for (idx, op) in ops.iter().enumerate() {
+        for parent in &op.parent_op_ids {
+            let Some(&parent_idx) = index.get(parent) else {
+                return Err(CollabError::Transport(format!(
+                    "cob op {} references absent parent {}",
+                    hex_encode(&op.op_id),
+                    hex_encode(parent)
+                )));
+            };
+            unresolved[idx] += 1;
+            children[parent_idx].push(idx);
+        }
+    }
+    let mut ready: Vec<usize> = (0..ops.len()).filter(|&idx| unresolved[idx] == 0).collect();
+    let mut resolved = 0usize;
+    while let Some(idx) = ready.pop() {
+        resolved += 1;
+        for &child in &children[idx] {
+            unresolved[child] = unresolved[child].saturating_sub(1);
+            if unresolved[child] == 0 {
+                ready.push(child);
+            }
+        }
+    }
+    if resolved == ops.len() {
+        return Ok(());
+    }
+    let mut nodes: Vec<String> = ops
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| unresolved[*idx] > 0)
+        .map(|(_, op)| hex_encode(&op.op_id))
+        .collect();
+    nodes.sort_unstable();
+    Err(CollabError::CycleConflict { nodes })
+}
+
 /// Thread-safe signed COB store enforcing single-writer per-peer chains and review badges.
 pub struct SignedCobStore {
     peers: PeerRegistry,
@@ -261,19 +312,10 @@ impl CobStore for SignedCobStore {
 
     fn verify_chain(&self, kind: CobKind, object_id: &str) -> Result<(), CollabError> {
         let ops = self.list_ops(kind, object_id)?;
-        let mut seen = BTreeSet::new();
         for op in &ops {
             verify_cob_op(op, &self.peers)?;
-            for parent in &op.parent_op_ids {
-                if !seen.contains(parent) {
-                    return Err(CollabError::SignatureInvalid {
-                        op_id_hex: hex_encode(&op.op_id),
-                    });
-                }
-            }
-            seen.insert(op.op_id);
         }
-        Ok(())
+        verify_parent_dag(&ops)
     }
 
     fn attach_review_badge(
