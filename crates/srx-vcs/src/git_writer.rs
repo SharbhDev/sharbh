@@ -181,6 +181,9 @@ impl HardenedGitWriter {
     }
 
     /// Creates an isolated worktree inside `.staging/` with CoW fallback and optional `.worktreeinclude`.
+    ///
+    /// Every CoW clone failure except `CowProbeError::NoSpace` falls back to a sparse or standard
+    /// checkout (`VCS-03`, `VCS-13`). A `NoSpace` failure returns `CowFallbackExhausted`.
     pub fn create_worktree_with_options(
         &self,
         id: &ChangeId,
@@ -258,12 +261,11 @@ impl HardenedGitWriter {
                             .run(&staged_dir, &["checkout", "--force", "--", "."], &[])?;
                     strat
                 }
-                Err(fail)
-                    if matches!(
-                        fail.kind,
-                        CowProbeError::CrossDevice | CowProbeError::Unsupported
-                    ) =>
-                {
+                // The CoW clone only seeds the checkout. A symlink, a file cap, or an I/O
+                // fault must not stop worktree creation. Only `NoSpace` stays fatal: a full
+                // volume also blocks the checkout, and the `ENOSPC` matrix test expects
+                // `CowFallbackExhausted`.
+                Err(fail) if fail.kind != CowProbeError::NoSpace => {
                     clear_dir_except_git(&staged_dir)?;
                     if !opts.sparse_paths.is_empty() {
                         let mut sparse_args = vec!["sparse-checkout", "set", "--no-cone", "--"];

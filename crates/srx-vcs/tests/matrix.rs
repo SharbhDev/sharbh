@@ -260,6 +260,61 @@ fn vcs_03_cow_exdev_and_enotsup_fallback() -> Result<(), Box<dyn std::error::Err
 }
 
 #[test]
+fn vcs_03_cow_io_and_symlink_failures_fall_back() -> Result<(), Box<dyn std::error::Error>> {
+    let repo = TempDir::new("cow-fb-repo")?;
+    let odb = TempDir::new("cow-fb-odb")?;
+    let base_writer = make_writer(repo.path(), odb.path());
+    base_writer.init_repo(repo.path(), RepoHashAlgo::Sha1, false)?;
+    fs::write(repo.path().join("keep.txt"), b"keep\n")?;
+    git_commit_all(repo.path(), "seed")?;
+    let head = GixVcsReader::open(repo.path())?
+        .resolve_ref("HEAD")?
+        .unwrap_or_else(|| panic!("expected HEAD"));
+
+    // Injected `Io` and `SymlinkBlocked` faults fall back to a standard worktree.
+    for (tag, kind) in [
+        (0x30u8, CowProbeError::Io),
+        (0x31u8, CowProbeError::SymlinkBlocked),
+    ] {
+        let wt = TempDir::new("cow-fb-wt")?;
+        let dst = wt.path().join("tree");
+        let writer = make_writer(repo.path(), odb.path())
+            .with_cow_backend(Arc::new(FailingCowBackend { kind }));
+        let strat = writer.create_worktree(&ChangeId([tag; 16]), &head, &dst)?;
+        assert_eq!(strat, WorktreeStrategy::StandardWorktree, "{kind:?}");
+        assert_eq!(fs::read(dst.join("keep.txt"))?, b"keep\n", "{kind:?}");
+    }
+
+    // `NoSpace` stays fatal and leaves no destination behind.
+    let wt_full = TempDir::new("cow-fb-full")?;
+    let dst_full = wt_full.path().join("never");
+    let w_full =
+        make_writer(repo.path(), odb.path()).with_cow_backend(Arc::new(FailingCowBackend {
+            kind: CowProbeError::NoSpace,
+        }));
+    assert!(matches!(
+        w_full.create_worktree(&ChangeId([0x32; 16]), &head, &dst_full),
+        Err(VcsError::CowFallbackExhausted { .. })
+    ));
+    assert!(!dst_full.exists());
+
+    // The native backend stops at an untracked symlink; the worktree still gets created.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("keep.txt", repo.path().join("link"))?;
+        let wt = TempDir::new("cow-fb-native")?;
+        let dst = wt.path().join("tree");
+        let writer = make_writer(repo.path(), odb.path())
+            .with_cow_backend(Arc::new(NativeCowStrategyBackend));
+        let strat = writer.create_worktree(&ChangeId([0x33; 16]), &head, &dst)?;
+        assert_eq!(strat, WorktreeStrategy::StandardWorktree);
+        assert_eq!(fs::read(dst.join("keep.txt"))?, b"keep\n");
+        assert!(fs::symlink_metadata(dst.join("link")).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn vcs_04_ghost_rollback_expected_tree_guard_and_startup_gc()
 -> Result<(), Box<dyn std::error::Error>> {
     let repo = TempDir::new("ghost-repo")?;
