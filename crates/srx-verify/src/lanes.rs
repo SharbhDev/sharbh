@@ -1039,6 +1039,9 @@ pub fn compute_file_assertion_delta(
 }
 
 /// Evaluates a `VerifyLane::Lane2` [`MutationReport`] (`W-06`, `V-TEST-29`, `V-INV-19`).
+///
+/// Only a report that kills every mutant is `Verified`. A report with zero survivors and
+/// `killed_mutants != total_mutants` returns `Disposition::Hold` and `AssuranceRank::CoverageGap`.
 pub fn evaluate_mutation_report(
     report: &MutationReport,
 ) -> (VerificationStatus, Disposition, AssuranceRank) {
@@ -1054,6 +1057,16 @@ pub fn evaluate_mutation_report(
         (
             VerificationStatus::Unknown {
                 reason: UnknownReason::NotApplicable,
+            },
+            Disposition::Hold,
+            AssuranceRank::CoverageGap,
+        )
+    } else if report.killed_mutants != report.total_mutants {
+        // No mutant survived, so a killed count that differs from the total means mutants
+        // with no recorded outcome (timeout, unviable, skipped). That is not a clean pass.
+        (
+            VerificationStatus::Unknown {
+                reason: UnknownReason::SolverInconclusive,
             },
             Disposition::Hold,
             AssuranceRank::CoverageGap,

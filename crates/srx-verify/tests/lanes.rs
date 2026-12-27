@@ -2,7 +2,7 @@
 #![deny(rust_2018_idioms)]
 
 //! Integration tests for `V-TEST-08`, `V-TEST-12`, `V-TEST-14`, `V-TEST-18`,
-//! `V-TEST-28`, `V-TEST-29`, `V-TEST-30`, and `V-INV-21`.
+//! `V-TEST-28`, `V-TEST-29`, `V-TEST-30`, `V-INV-02`, `V-INV-19`, and `V-INV-21`.
 
 use srx_proto::{
     AssuranceRank, Bucket, ChangeId, ContentDigest, Disposition, EvidenceTier, IdempotencyKey, Oid,
@@ -742,6 +742,80 @@ fn cli_lane2_lean4_verus_and_mutation_gates() -> Result<(), Box<dyn std::error::
         m_rep_surv.assurance_rank,
         AssuranceRank::UnverifiedCandidate
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn v_inv_19_mutation_report_holds_when_mutants_are_unaccounted()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::process::Command;
+
+    let partial = MutationReport {
+        change_id: ChangeId([6u8; 16]),
+        tree_oid: Oid {
+            algo: RepoHashAlgo::Sha256,
+            bytes: [7u8; 32],
+        },
+        total_mutants: 5,
+        killed_mutants: 3,
+        survived_mutants: 0,
+        survived_ids: Vec::new(),
+        assurance_rank: AssuranceRank::ScopedExecutedClean,
+        recorded_ns: 300,
+    };
+
+    // Two mutants have no outcome. That is a coverage gap, not a clean pass (V-INV-02).
+    let (st, disp, rank) = evaluate_mutation_report(&partial);
+    assert_eq!(
+        st,
+        VerificationStatus::Unknown {
+            reason: UnknownReason::SolverInconclusive
+        }
+    );
+    assert_eq!(disp, Disposition::Hold);
+    assert_eq!(rank, AssuranceRank::CoverageGap);
+
+    let rep = evaluate_mutation_report_envelope(
+        &partial,
+        Sha384Digest([8u8; 48]),
+        "2026-12-26T00:00:00Z",
+    )?;
+    assert_eq!(rep.disposition, Disposition::Hold);
+    assert_ne!(rep.envelope.status, VerificationStatus::Verified);
+    assert_ne!(rep.envelope.verdict, Verdict::Pass);
+
+    // Boundary: a report that kills every mutant stays a clean pass.
+    let complete = MutationReport {
+        killed_mutants: 5,
+        ..partial.clone()
+    };
+    let (st_ok, disp_ok, rank_ok) = evaluate_mutation_report(&complete);
+    assert_eq!(st_ok, VerificationStatus::Verified);
+    assert_eq!(disp_ok, Disposition::ShipEligible);
+    assert_eq!(rank_ok, AssuranceRank::ScopedExecutedClean);
+
+    // CLI: `lane2 --mutation-json` with the partial report exits non-zero and holds.
+    let dir = std::env::temp_dir().join(format!(
+        "srx-verify-mutation-partial-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("partial.json");
+    std::fs::write(&path, serde_json::to_vec(&partial)?)?;
+    let out = Command::new(env!("CARGO_BIN_EXE_srx-verify"))
+        .args(["lane2", "--mutation-json"])
+        .arg(&path)
+        .args(["--eval-utc", "2026-12-26T00:00:00Z", "--json"])
+        .output()?;
+    assert!(
+        !out.status.success(),
+        "unaccounted mutants must not exit with success"
+    );
+    let cli_rep: VerifyReport = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(cli_rep.disposition, Disposition::Hold);
+    assert_ne!(cli_rep.envelope.verdict, Verdict::Pass);
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
