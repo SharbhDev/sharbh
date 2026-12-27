@@ -595,3 +595,75 @@ fn desktop_pass2_reserved_names_symlink_root_sensitive_paths_and_browser_urls() 
         );
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_root_link_parent_accepts_tmp_and_rejects_user_symlink_parent() {
+    use srx_sys::{open_new_private_file, remove_regular_file_nofollow};
+    use std::path::Path;
+
+    let stem = format!("srx-sys-test-{}", std::process::id());
+    let real_tmp = Path::new("/private/tmp");
+
+    // 1. open_new_private_file creates and removes the file through the `/tmp` root link.
+    let priv_file = PathBuf::from(format!("/tmp/{stem}.bin"));
+    let _ = fs::remove_file(&priv_file);
+    let created = open_new_private_file(&priv_file, "secret")
+        .unwrap_or_else(|e| panic!("create under /tmp: {e}"));
+    drop(created);
+    assert!(real_tmp.join(format!("{stem}.bin")).is_file());
+    remove_regular_file_nofollow(&priv_file, "secret")
+        .unwrap_or_else(|e| panic!("remove under /tmp: {e}"));
+    assert!(!real_tmp.join(format!("{stem}.bin")).exists());
+
+    // 2. AdvisoryFileLock opens the lock parent through the `/tmp` root link.
+    let locker = AdvisoryFileLock::new();
+    let lock_path = format!("/tmp/{stem}.lock");
+    let _ = fs::remove_file(&lock_path);
+    let locked = locker
+        .try_lock_exclusive(&lock_path)
+        .unwrap_or_else(|e| panic!("lock under /tmp: {e}"));
+    assert!(locked);
+    locker
+        .unlock(&lock_path)
+        .unwrap_or_else(|e| panic!("unlock under /tmp: {e}"));
+    let _ = fs::remove_file(&lock_path);
+
+    // 3. DeterministicTarArchive writes the archive through the `/tmp` root link.
+    let src = unique_dir("root-link-tar-src");
+    fs::write(src.join("ok.txt"), b"ok").unwrap_or_else(|e| panic!("write ok: {e}"));
+    let tar_dst = format!("/tmp/{stem}.tar");
+    let _ = fs::remove_file(&tar_dst);
+    DeterministicTarArchive
+        .write_deterministic(&src.to_string_lossy(), &tar_dst)
+        .unwrap_or_else(|e| panic!("tar under /tmp: {e}"));
+    assert!(real_tmp.join(format!("{stem}.tar")).is_file());
+    let _ = fs::remove_file(&tar_dst);
+
+    // 4. A user-owned symlink parent stays rejected on every path.
+    let root = unique_dir("root-link-user-sym");
+    let real_dir = root.join("real");
+    let sym_dir = root.join("sym");
+    fs::create_dir_all(&real_dir).unwrap_or_else(|e| panic!("mkdir real: {e}"));
+    std::os::unix::fs::symlink(&real_dir, &sym_dir).unwrap_or_else(|e| panic!("symlink: {e}"));
+    assert!(matches!(
+        open_new_private_file(&sym_dir.join("new.bin"), "secret"),
+        Err(SysError::PathTraversal(_))
+    ));
+    assert!(matches!(
+        locker.try_lock_exclusive(&sym_dir.join("a.lock").to_string_lossy()),
+        Err(SysError::PathTraversal(_))
+    ));
+    assert!(matches!(
+        DeterministicTarArchive.write_deterministic(
+            &src.to_string_lossy(),
+            &sym_dir.join("o.tar").to_string_lossy()
+        ),
+        Err(SysError::PathTraversal(_))
+    ));
+    assert!(!real_dir.join("new.bin").exists());
+    assert!(!real_dir.join("a.lock").exists());
+    assert!(!real_dir.join("o.tar").exists());
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&src);
+}

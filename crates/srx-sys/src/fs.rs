@@ -454,12 +454,13 @@ pub fn validate_clean_dir_path(path: &Path, label: &str) -> Result<(), SysError>
 }
 
 #[cfg(unix)]
-fn check_parent_dir_not_symlink(path: &Path) -> Result<&Path, SysError> {
+fn check_parent_dir_not_symlink(path: &Path) -> Result<PathBuf, SysError> {
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let parent_meta = std::fs::symlink_metadata(parent)
+    let parent = resolve_parent_dir(parent)?;
+    let parent_meta = std::fs::symlink_metadata(&parent)
         .map_err(|e| SysError::Io(format!("stat parent `{}` failed: {e}", parent.display())))?;
     if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
         return Err(SysError::PathTraversal(format!(
@@ -491,7 +492,7 @@ pub fn open_regular_read_nofollow(path: &Path) -> Result<std::fs::File, SysError
         })?;
         let dir_fd = openat(
             rustix::fs::CWD,
-            parent,
+            &parent,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )
@@ -569,6 +570,23 @@ fn is_system_root_symlink(_path: &Path) -> bool {
     false
 }
 
+/// Resolves a parent directory that is one of the macOS root links (`/tmp`, `/var`, `/etc`).
+///
+/// `check_ancestors_no_symlink` already accepts these links. Their canonical `/private/...`
+/// path lets a later `O_DIRECTORY | O_NOFOLLOW` open succeed. Every other path is unchanged.
+#[cfg(unix)]
+pub(crate) fn resolve_parent_dir(parent: &Path) -> Result<PathBuf, SysError> {
+    if !is_system_root_symlink(parent) {
+        return Ok(parent.to_path_buf());
+    }
+    std::fs::canonicalize(parent).map_err(|e| {
+        SysError::Io(format!(
+            "canonicalize parent `{}` failed: {e}",
+            parent.display()
+        ))
+    })
+}
+
 pub(crate) fn check_ancestors_no_symlink(path: &Path) -> Result<(), SysError> {
     for anc in path.ancestors() {
         if anc.as_os_str().is_empty() || is_system_root_symlink(anc) {
@@ -607,7 +625,7 @@ pub fn open_new_private_file(path: &Path, label: &str) -> Result<std::fs::File, 
         })?;
         let dir_fd = openat(
             rustix::fs::CWD,
-            parent,
+            &parent,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )
@@ -731,7 +749,7 @@ pub fn remove_regular_file_nofollow(path: &Path, label: &str) -> Result<(), SysE
         })?;
         let dir_fd = openat(
             rustix::fs::CWD,
-            parent,
+            &parent,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )

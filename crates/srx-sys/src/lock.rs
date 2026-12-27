@@ -120,12 +120,13 @@ impl FileLock for AdvisoryFileLock {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| SysError::Io(format!("create lock dir failed: {e}")))?;
             }
+            let parent = crate::fs::resolve_parent_dir(parent)?;
             let name = key.file_name().ok_or_else(|| {
                 SysError::PathTraversal(format!("missing lock file name: {path}"))
             })?;
             let dir_fd = openat(
                 rustix::fs::CWD,
-                parent,
+                &parent,
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::empty(),
             )

@@ -106,12 +106,13 @@ fn open_tar_dst(dst_path: &Path, dst: &str) -> Result<File, SysError> {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
+        let parent = crate::fs::resolve_parent_dir(parent)?;
         let name = dst_path
             .file_name()
             .ok_or_else(|| SysError::PathTraversal(format!("missing tar file name: {dst}")))?;
         let dir_fd = openat(
             rustix::fs::CWD,
-            parent,
+            &parent,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )
