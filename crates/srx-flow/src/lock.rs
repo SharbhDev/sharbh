@@ -318,8 +318,12 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 }
 
 /// Parse an RFC-3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`) into Unix epoch seconds.
+/// Non-ASCII input returns `Err` before any byte-offset slice.
 pub fn parse_rfc3339_epoch_secs(ts: &str) -> Result<u64, String> {
     let s = ts.trim();
+    if !s.is_ascii() {
+        return Err(format!("non-ASCII byte in RFC-3339 timestamp '{ts}'"));
+    }
     let bytes = s.as_bytes();
     if bytes.len() < 20
         || bytes[4] != b'-'

@@ -1360,6 +1360,11 @@ fn rfc3339_parsing_and_claim_age_edge_cases() -> TestResult {
     );
     assert!(parse_rfc3339_epoch_secs("2025-02-29T00:00:00Z").is_err());
     assert!(parse_rfc3339_epoch_secs("2100-02-29T00:00:00Z").is_err());
+    // Non-ASCII bytes must return `Err`, not a char-boundary panic (FLW-6).
+    assert!(parse_rfc3339_epoch_secs("2026-01-01T00:00:€€Z").is_err());
+    assert!(parse_rfc3339_epoch_secs("2026-01-01T00:00:0€Z").is_err());
+    assert!(parse_rfc3339_epoch_secs("2026-é1-01T00:00:00Z").is_err());
+    assert!(parse_rfc3339_epoch_secs("2026-01-01T00:00:00+é:00").is_err());
 
     assert_eq!(
         age_since_rfc3339_secs("2024-02-29T12:30:45Z", epoch_2024 + 3600)?,
