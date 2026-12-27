@@ -92,24 +92,9 @@ pub const MAX_MCP_SEARCH_QUERY_BYTES: usize = 256;
 /// Hard ceiling on [`McpSearchReq::max_results`].
 pub const HARD_MAX_MCP_SEARCH_RESULTS: u32 = 100;
 
+/// Returns `true` for control scalars and the canonical invisible-format table (`ADR-0034`).
 fn is_unsafe_ptc_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{3164}'
-                | '\u{FEFF}'
-                | '\u{FFA0}'
-                | '\u{E0000}'..='\u{E007F}'
-        )
+    crate::unicode::is_invisible_or_control(c)
 }
 
 /// Typed validation error for [`PtcScriptLimits`].
@@ -1182,6 +1167,17 @@ mod tests {
             .validate()
             .is_err()
         );
+        for cap in ["fs\u{FFFA}read", "fs\u{3164}read", "fs\u{206A}read"] {
+            assert!(
+                PtcRunReq {
+                    declared_capabilities: vec![String::from(cap)],
+                    ..base_run.clone()
+                }
+                .validate()
+                .is_err(),
+                "capability {cap:?}"
+            );
+        }
         assert!(
             PtcRunReq {
                 declared_capabilities: vec![String::from("bad\u{202E}cap")],
@@ -1272,6 +1268,19 @@ mod tests {
             .validate()
             .is_err()
         );
+        for ch in ['\u{00AD}', '\u{2062}', '\u{206A}', '\u{3164}', '\u{FFF9}'] {
+            assert!(
+                McpSearchReq {
+                    session_id: SessionId([1u8; 16]),
+                    query: alloc::format!("x{ch}y"),
+                    max_results: 10,
+                }
+                .validate()
+                .is_err(),
+                "U+{:04X}",
+                ch as u32
+            );
+        }
     }
 
     #[test]

@@ -409,21 +409,9 @@ impl UiDensity {
         }
     }
 
-    /// Parses a density preset name or `"spacious"` alias, rejecting control and BiDi chars.
+    /// Parses a density preset name or `"spacious"` alias; rejects control and invisible chars.
     pub fn parse_str(s: &str) -> Option<Self> {
-        if s.chars().any(|c| {
-            c.is_control()
-                || matches!(
-                    c,
-                    '\u{00AD}'
-                        | '\u{061C}'
-                        | '\u{200B}'..='\u{200F}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
-                        | '\u{FEFF}'
-                        | '\u{E0000}'..='\u{E007F}'
-                )
-        }) {
+        if s.chars().any(crate::unicode::is_invisible_or_control) {
             return None;
         }
         let trimmed = s.trim_matches(|c: char| c.is_ascii_whitespace());
@@ -1290,26 +1278,9 @@ pub struct PluginPushApprovalCard {
     pub expires_ns: i64,
 }
 
+/// Returns `true` when any scalar is a control or canonical invisible-format scalar (`ADR-0034`).
 fn has_unsafe_push_chars(text: &str) -> bool {
-    text.chars().any(|c| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{00AD}'
-                    | '\u{034F}'
-                    | '\u{061C}'
-                    | '\u{115F}'..='\u{1160}'
-                    | '\u{17B4}'..='\u{17B5}'
-                    | '\u{180E}'
-                    | '\u{200B}'..='\u{200F}'
-                    | '\u{2028}'..='\u{202E}'
-                    | '\u{2060}'..='\u{2069}'
-                    | '\u{3164}'
-                    | '\u{FEFF}'
-                    | '\u{FFA0}'
-                    | '\u{E0000}'..='\u{E007F}'
-            )
-    })
+    text.chars().any(crate::unicode::is_invisible_or_control)
 }
 
 fn is_valid_push_plugin_id(id: &str) -> bool {
@@ -1618,6 +1589,15 @@ mod plugin_tests {
             let mut bad = valid.clone();
             bad.bundle_cas_digest = bad_digest.to_string();
             assert!(encode_plugin_push_payload(&bad).is_err());
+        }
+        for ch in ['\u{00AD}', '\u{2062}', '\u{206A}', '\u{3164}', '\u{FFF9}'] {
+            let mut bad = valid.clone();
+            bad.license_spdx = alloc::format!("MIT{ch}");
+            assert!(
+                encode_plugin_push_payload(&bad).is_err(),
+                "U+{:04X}",
+                ch as u32
+            );
         }
         let mut with_filler = valid;
         with_filler.bucket_summary = vec!["Files\u{034F}: ok".to_string()];

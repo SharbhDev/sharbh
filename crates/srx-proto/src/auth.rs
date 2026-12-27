@@ -1,5 +1,6 @@
 //! Peer identity, capability tokens, handshake messages, and RPC envelopes.
 
+use crate::unicode::is_invisible_format;
 use crate::{CapFlags, MAX_HANDSHAKE_FRAME_BYTES, ProtoError, ProtoVersion, SocketPlane};
 use alloc::format;
 use alloc::string::String;
@@ -296,26 +297,6 @@ pub trait PeerAuthenticator: Send + Sync {
 }
 
 const MAX_TOFU_PEER_ID_BYTES: usize = 256;
-
-const fn is_invisible_format(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'..='\u{1160}'
-            | '\u{17B4}'..='\u{17B5}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{3164}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
-}
 
 /// Persisted `V1 -> V2` Trust-On-First-Use PQC envelope pin (`ADR-0010` §5, `G17.5`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

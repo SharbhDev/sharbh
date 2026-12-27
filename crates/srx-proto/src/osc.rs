@@ -82,11 +82,9 @@ pub fn parse_osc_sequence(input: &[u8]) -> Result<OscEvent, ProtoError> {
     }
 }
 
+/// Returns `true` when any scalar is a canonical bidi override or isolate control (`ADR-0034`).
 fn contains_bidi_control(s: &str) -> bool {
-    s.chars().any(|c| {
-        let code = c as u32;
-        matches!(code, 0x202A..=0x202E | 0x2066..=0x2069 | 0x200E | 0x200F | 0x061C)
-    })
+    s.chars().any(crate::unicode::is_bidi_override)
 }
 
 fn has_control_char(s: &str) -> bool {

@@ -36,24 +36,10 @@ pub fn account_fingerprint(account_id: [u8; 16]) -> String {
     out
 }
 
+/// Returns `true` for the canonical invisible-format table (`ADR-0034`) plus variation
+/// selectors `U+FE00..=U+FE0F`.
 fn is_invisible_or_bidi(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'..='\u{1160}'
-            | '\u{17B4}'..='\u{17B5}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{3164}'
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
+    crate::unicode::is_invisible_format(c) || matches!(c, '\u{FE00}'..='\u{FE0F}')
 }
 
 /// Scrubs a raw account label to prevent leaking emails or credentials over wire or telemetry.
@@ -838,6 +824,10 @@ mod llm_label_tests {
         assert_eq!(scrub_handle_label("work-primary", id), "work-primary");
         assert_eq!(
             scrub_handle_label("  work\u{202E}\u{E0041}-primary  ", id),
+            "work-primary"
+        );
+        assert_eq!(
+            scrub_handle_label("work\u{00AD}\u{2062}\u{206A}\u{3164}\u{FFF9}-primary", id),
             "work-primary"
         );
         assert_eq!(

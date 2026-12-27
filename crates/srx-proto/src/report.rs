@@ -88,18 +88,10 @@ pub enum ReportBoundsError {
     InvalidCrateScope,
 }
 
+/// Returns `true` for `C1` controls and the canonical invisible-format table (`ADR-0034`).
+/// The body validator permits `\n`, `\r`, and `\t`, so `C0` controls stay with the callers.
 fn is_disallowed_invisible_or_bidi(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0080}'..='\u{009F}'
-            | '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{FEFF}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
+    matches!(c, '\u{0080}'..='\u{009F}') || crate::unicode::is_invisible_format(c)
 }
 
 fn has_disallowed_report_control(s: &str) -> bool {
@@ -274,6 +266,17 @@ mod tests {
             lsep.validate_bounds(),
             Err(ReportBoundsError::InvalidTitleControlChars)
         );
+
+        for ch in ['\u{00AD}', '\u{2062}', '\u{206A}', '\u{3164}', '\u{FFF9}'] {
+            let mut filler = sample_bug_draft();
+            filler.title = alloc::format!("Fix{ch}bug");
+            assert_eq!(
+                filler.validate_bounds(),
+                Err(ReportBoundsError::InvalidTitleControlChars),
+                "U+{:04X}",
+                ch as u32
+            );
+        }
     }
 
     #[test]

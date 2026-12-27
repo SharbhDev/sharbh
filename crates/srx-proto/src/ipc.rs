@@ -1,5 +1,7 @@
 //! Local IPC transport traits and platform adapters (`std` feature).
 
+#[cfg(unix)]
+use crate::unicode::is_invisible_format;
 use crate::{PeerEvidence, ProtoError};
 
 /// Owned OS IPC handle passed via ancillary messages.
@@ -343,25 +345,6 @@ fn fresh_client_nonce() -> [u8; 32] {
 
 #[cfg(unix)]
 const MAX_IPC_ERROR_DETAIL_BYTES: usize = 512;
-
-#[cfg(unix)]
-const fn is_invisible_format(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'..='\u{1160}'
-            | '\u{17B4}'..='\u{17B5}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
-}
 
 #[cfg(unix)]
 fn validate_ipc_socket_path(socket_path: &std::path::Path) -> Result<(), ProtoError> {
@@ -741,6 +724,14 @@ mod tests {
         assert!(validate_ipc_socket_path(Path::new(" /tmp/srx.sock")).is_err());
         assert!(validate_ipc_socket_path(Path::new("/tmp/srx\u{202E}.sock")).is_err());
         assert!(validate_ipc_socket_path(Path::new("/tmp/srx\u{E0001}.sock")).is_err());
+        for ch in ['\u{00AD}', '\u{2062}', '\u{206A}', '\u{3164}', '\u{FFF9}'] {
+            let path = format!("/tmp/srx{ch}.sock");
+            assert!(
+                validate_ipc_socket_path(Path::new(&path)).is_err(),
+                "U+{:04X}",
+                ch as u32
+            );
+        }
     }
 
     #[test]
