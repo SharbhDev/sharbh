@@ -11,10 +11,10 @@ use srx_pty::{
     AgentState, AlacrittyBackendFactory, AttachSessionRequest, BoundedOscParser, ByteOffset,
     CMD_KILL_GROUP, CMD_LIST_MANIFESTS, ComposerGuard, DualChannelStatus, EscapeGuard,
     FencedWriteOutcome, FencedWriteRequest, GridSize, HibernationState, IdempotencyKey,
-    MAX_HANDOVER_BLOB_BYTES, MAX_OSC_PAYLOAD_BYTES, MAX_VT_ADVANCE_BYTES, Osc8Verdict, OscEvent,
-    ProtoVersion, PtyError, PtyGroupState, ReplayBuffer, ResizeSessionRequest, SeqId, SessionId,
-    StdinWaitSource, VtActorHandle, VtBackend, VtBackendFactory, VtSnapshot, WorkspaceGroupId,
-    build_stdin_wait_prompt, validate_osc8_link, verify_reconnect_handshake,
+    MAX_HANDOVER_BLOB_BYTES, MAX_OSC_PAYLOAD_BYTES, MAX_VT_ADVANCE_BYTES, Osc8Verdict, Osc133Mark,
+    OscEvent, ProtoVersion, PtyError, PtyGroupState, ReplayBuffer, ResizeSessionRequest, SeqId,
+    SessionId, StdinWaitSource, VtActorHandle, VtBackend, VtBackendFactory, VtSnapshot,
+    WorkspaceGroupId, build_stdin_wait_prompt, validate_osc8_link, verify_reconnect_handshake,
 };
 use std::process::Command;
 
@@ -473,6 +473,9 @@ fn deep_osc_c1_invisible_split_secret_vt_pixel_and_handshake_hardening()
         "\x1b[>0q",
         "\u{009B}>q",
         "\x1b]52;c;?",
+        "\u{009B}14t\x1b[0m",
+        "\x1b[0m\u{009B}18t\x1b[0m",
+        "\u{009B}21;0t\x1b[?25h",
     ] {
         assert!(EscapeGuard::is_blocked_query(q), "expected blocked: {q:?}");
     }
@@ -510,6 +513,23 @@ fn deep_osc_c1_invisible_split_secret_vt_pixel_and_handshake_hardening()
     let c1_stream = "\u{009D}133;A\u{009C}".as_bytes();
     let c1_events = parser.scan_stream(c1_stream, SeqId(5), ByteOffset(0));
     assert_eq!(c1_events.len(), 1);
+    // A bare ESC, CAN, or SUB ends an unterminated OSC, as `vte` does, so the next OSC survives.
+    for (abort, stream, offset) in [
+        ("ESC", &b"\x1b]0;title\x1b[0m\x1b]133;A\x07"[..], 13),
+        ("CAN", &b"\x1b]0;title\x18\x1b]133;A\x07"[..], 10),
+        ("SUB", &b"\x1b]0;title\x1a\x1b]133;A\x07"[..], 10),
+    ] {
+        let events = parser.scan_stream(stream, SeqId(5), ByteOffset(0));
+        assert_eq!(
+            events,
+            vec![OscEvent::Prompt133 {
+                seq_id: SeqId(5),
+                mark: Osc133Mark::PromptStart,
+                command_offset: ByteOffset(offset),
+            }],
+            "{abort}: expected one PromptStart event"
+        );
+    }
 
     // build_stdin_wait_prompt strips invisible chars and catches split secrets.
     let prompt = build_stdin_wait_prompt(

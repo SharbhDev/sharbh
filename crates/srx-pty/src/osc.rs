@@ -394,6 +394,9 @@ impl BoundedOscParser {
     }
 
     /// Extracts all OSC payloads from an arbitrary byte stream, counting overflows.
+    ///
+    /// An OSC ends at `BEL`, `ST`, `CAN`, `SUB`, or a bare `ESC`, as the `vte` engine does.
+    /// A `CAN`, `SUB`, or bare `ESC` stays in the stream, so the scan continues at that byte.
     pub fn scan_stream(
         &mut self,
         input: &[u8],
@@ -424,6 +427,11 @@ impl BoundedOscParser {
                         terminated = true;
                         break;
                     }
+                    if input[end] == 0x18 || input[end] == 0x1A || input[end] == 0x1B {
+                        next = end;
+                        terminated = true;
+                        break;
+                    }
                     end += 1;
                 }
                 if terminated {
@@ -445,9 +453,18 @@ impl BoundedOscParser {
     }
 }
 
+/// Finds the first `CSI` introducer, either 7-bit `ESC [` or C1 `U+009B`.
+fn find_csi_introducer(seq: &str) -> Option<usize> {
+    match (seq.find("\x1b["), seq.find('\u{009B}')) {
+        (Some(esc), Some(c1)) => Some(esc.min(c1)),
+        (esc, c1) => esc.or(c1),
+    }
+}
+
+/// Scans every `CSI` in order and reports a blocked `14/16/18/19/20/21 t` window query.
 fn has_blocked_csi_t_query(seq: &str) -> bool {
     let mut rest = seq;
-    while let Some(idx) = rest.find("\x1b[").or_else(|| rest.find('\u{009B}')) {
+    while let Some(idx) = find_csi_introducer(rest) {
         let prefix_len = if rest[idx..].starts_with("\x1b[") {
             2
         } else {
