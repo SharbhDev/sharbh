@@ -233,8 +233,10 @@ impl<'a> AgentPolicyGate<'a> {
             },
         };
         let mut decision = self.engine.evaluate(&req, now_ns)?;
+        // Monotonic approval rule: every risk at or above ExternalMutation requires human
+        // approval after a Cedar Permit (`specs/sandbox.md` Section 4 item 6; Invariant 4 bound).
         if decision.verdict == PolicyVerdict::Permit
-            && action_risk == ActionRisk::ExternalMutation
+            && action_risk >= ActionRisk::ExternalMutation
             && !input.human_approved
         {
             decision.verdict = PolicyVerdict::RequireApproval {

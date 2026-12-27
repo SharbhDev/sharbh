@@ -386,3 +386,57 @@ fn deep_policy_invisible_paths_secrets_receipts_and_entities() {
         Err(ReportPolicyError::SecretDetected { .. })
     ));
 }
+
+#[test]
+fn gate_requires_approval_for_destructive_or_privilege_risk() {
+    let engine = CedarPolicyEngine::new([7u8; 32]).unwrap_or_else(|e| panic!("cedar init: {e}"));
+    let gate = AgentPolicyGate::new(&engine);
+    let mut input = AgentToolPolicyInput {
+        session_id: SessionId([1u8; 16]),
+        principal_id: "srx-agent".to_owned(),
+        autonomy_mode: AutonomyMode::PairXp,
+        sandbox_tier: SandboxTier::Tier2OsSandbox,
+        egress_tier: EgressTier::InternetRelay,
+        agent_mode: AgentMode::Build,
+        surface_kind: SurfaceKind::Cli,
+        tool_name: "deploy".to_owned(),
+        server_id: None,
+        resource_path: "src/lib.rs".to_owned(),
+        pinned_allowlist_match: false,
+        tainted_by_untrusted_read: false,
+        source_trust_rank: TrustRank::OperatorSigned,
+        expected_source_digest: None,
+        declassification: None,
+        ptc_readonly_only: false,
+        multi_origin_taint: false,
+        human_approved: false,
+        action_risk_override: None,
+    };
+
+    // Every risk at or above ExternalMutation requires approval after a Cedar Permit.
+    for risk in [
+        ActionRisk::ExternalMutation,
+        ActionRisk::DestructiveOrPrivilege,
+    ] {
+        input.action_risk_override = Some(risk);
+        input.human_approved = false;
+        let dec = gate
+            .evaluate_tool(&input, 100)
+            .unwrap_or_else(|e| panic!("{risk:?} unapproved: {e}"));
+        assert!(
+            matches!(
+                dec.verdict,
+                PolicyVerdict::RequireApproval { ref advice_reason }
+                    if advice_reason == "ptc_external_mutation_non_reversible"
+            ),
+            "{risk:?} without approval must require approval, got {:?}",
+            dec.verdict
+        );
+
+        input.human_approved = true;
+        let dec = gate
+            .evaluate_tool(&input, 100)
+            .unwrap_or_else(|e| panic!("{risk:?} approved: {e}"));
+        assert_eq!(dec.verdict, PolicyVerdict::Permit, "{risk:?} with approval");
+    }
+}
