@@ -1500,28 +1500,42 @@ async fn worker_bt_public_bare_magnet_fetches_piece_layer_and_payload() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[tokio::test]
-async fn bep52_chunked_hash_request_verifies_merkle_proof_layers_and_survives_byzantine_peer() {
+/// Runs one chunked `HashRequest` fetch against a Byzantine peer and a conforming peer.
+///
+/// Peer 1 serves a valid chunk `0` and tampers the uncle proof of chunk `tamper_index`. Peer 2
+/// acts as a `BEP 52` seeder: it returns `proof_layers - (log2(length) - 1)` uncle hashes and
+/// records `(index, proof_layers, uncle count)` for each request it serves.
+async fn run_chunked_hash_request_case(
+    num_pieces: usize,
+    max_chunk_len: usize,
+    tamper_index: u32,
+    expected_proof_layers: u32,
+    expected_uncles: usize,
+    expected_p2_indices: &[u32],
+) {
     let piece_len = BEP52_BLOCK_BYTES;
-    // 5 pieces -> padded tree width 8; max_chunk_len 2 -> proof_layers = 2, chunks at 0, 2, 4.
-    let (data, piece_hashes, root) = build_test_payload(piece_len, 5);
-    let build_chunk = |hashes: &[[u8; 32]], start: usize, chunk_len: usize| -> Vec<[u8; 32]> {
-        let mut out = Vec::with_capacity(chunk_len + 2);
-        for i in 0..chunk_len {
-            let idx = start + i;
-            out.push(if idx < hashes.len() {
-                hashes[idx]
-            } else {
-                [0u8; 32]
-            });
-        }
-        let proof = build_bep52_merkle_proof(hashes, start, chunk_len)
-            .unwrap_or_else(|e| panic!("build_bep52_merkle_proof({start}): {e}"));
-        out.extend(proof);
-        out
-    };
+    let (data, piece_hashes, root) = build_test_payload(piece_len, num_pieces);
+    // A conforming seeder omits the first log2(length) - 1 proof layers but still counts them.
+    let build_chunk =
+        |hashes: &[[u8; 32]], start: usize, chunk_len: usize, proof_layers: u32| -> Vec<[u8; 32]> {
+            let omitted_layers = chunk_len.trailing_zeros() - 1;
+            let uncles = proof_layers.saturating_sub(omitted_layers) as usize;
+            let mut out = Vec::with_capacity(chunk_len + uncles);
+            for i in 0..chunk_len {
+                let idx = start + i;
+                out.push(if idx < hashes.len() {
+                    hashes[idx]
+                } else {
+                    [0u8; 32]
+                });
+            }
+            let proof = build_bep52_merkle_proof(hashes, start, chunk_len)
+                .unwrap_or_else(|e| panic!("build_bep52_merkle_proof({start}): {e}"));
+            out.extend(proof.into_iter().take(uncles));
+            out
+        };
 
-    // Peer 1 serves valid chunk 0, then tampers chunk 1's uncle proof.
+    // Peer 1 serves valid chunk 0, then tampers the uncle proof of chunk `tamper_index`.
     let p1_listener = TcpListener::bind("127.0.0.1:0")
         .await
         .unwrap_or_else(|e| panic!("bind p1: {e}"));
@@ -1548,9 +1562,9 @@ async fn bep52_chunked_hash_request_verifies_merkle_proof_layers_and_survives_by
             proof_layers,
         }) = read_bt_message(&mut sock).await
         {
-            let mut reply = build_chunk(&p1_hashes, index as usize, length as usize);
-            if index == 2 {
-                // Corrupt the first uncle hash in proof_layers.
+            let mut reply = build_chunk(&p1_hashes, index as usize, length as usize, proof_layers);
+            if index == tamper_index {
+                // Corrupt the uncle hash closest to the root.
                 let last = reply.len() - 1;
                 reply[last][0] ^= 0xA5;
             }
@@ -1566,14 +1580,14 @@ async fn bep52_chunked_hash_request_verifies_merkle_proof_layers_and_survives_by
                 },
             )
             .await;
-            if index == 2 {
+            if index == tamper_index {
                 break;
             }
         }
         let _ = sock.shutdown().await;
     });
 
-    // Peer 2 records requested chunk indices and serves valid chunks for whatever remains.
+    // Peer 2 records the wire fields it serves and returns conforming chunks for the remainder.
     let p2_listener = TcpListener::bind("127.0.0.1:0")
         .await
         .unwrap_or_else(|e| panic!("bind p2: {e}"));
@@ -1581,7 +1595,7 @@ async fn bep52_chunked_hash_request_verifies_merkle_proof_layers_and_survives_by
         .local_addr()
         .unwrap_or_else(|e| panic!("p2 addr: {e}"));
     let p2_hashes = piece_hashes.clone();
-    let p2_seen = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let p2_seen = Arc::new(Mutex::new(Vec::<(u32, u32, usize)>::new()));
     let p2_seen_clone = Arc::clone(&p2_seen);
     let p2_task = tokio::spawn(async move {
         let Ok((mut sock, _)) = p2_listener.accept().await else {
@@ -1602,11 +1616,10 @@ async fn bep52_chunked_hash_request_verifies_merkle_proof_layers_and_survives_by
             proof_layers,
         }) = read_bt_message(&mut sock).await
         {
-            assert_eq!(proof_layers, 2);
+            let reply = build_chunk(&p2_hashes, index as usize, length as usize, proof_layers);
             if let Ok(mut g) = p2_seen_clone.lock() {
-                g.push(index);
+                g.push((index, proof_layers, reply.len() - length as usize));
             }
-            let reply = build_chunk(&p2_hashes, index as usize, length as usize);
             let _ = write_bt_message(
                 &mut sock,
                 &BtMessage::Hashes {
@@ -1635,19 +1648,41 @@ async fn bep52_chunked_hash_request_verifies_merkle_proof_layers_and_survives_by
         data.len() as u64,
         piece_len as u32,
         &[p1_addr, p2_addr],
-        2,
+        max_chunk_len,
         &cfg,
     )
-    .await
-    .unwrap_or_else(|e| panic!("fetch_bep52_piece_layer_chunked_from_peers: {e}"));
+    .await;
     let _ = p1_task.await;
     let _ = p2_task.await;
 
+    let seen = p2_seen.lock().map(|g| g.clone()).unwrap_or_default();
+    let expected_seen: Vec<(u32, u32, usize)> = expected_p2_indices
+        .iter()
+        .map(|&index| (index, expected_proof_layers, expected_uncles))
+        .collect();
+    assert_eq!(
+        seen, expected_seen,
+        "conforming peer saw (index, proof_layers, uncles)"
+    );
+    let out = out.unwrap_or_else(|e| panic!("fetch_bep52_piece_layer_chunked_from_peers: {e}"));
     assert_eq!(out.byzantine_hash_drops, 1);
     assert_eq!(out.ssrf_blocks, 0);
     assert_eq!(out.piece_hashes, piece_hashes);
-    let seen = p2_seen.lock().map(|g| g.clone()).unwrap_or_default();
-    assert_eq!(seen, vec![2, 4]);
+}
+
+#[tokio::test]
+async fn bep52_chunked_hash_request_verifies_merkle_proof_layers_and_survives_byzantine_peer() {
+    // 5 pieces -> padded tree width 8 -> proof_layers = 2 on the wire (BEP 52 counts the layers
+    // above the base layer up to the root). Chunks of 2 omit zero layers, so each reply carries
+    // 2 uncle hashes. Chunks start at 0, 2, 4.
+    run_chunked_hash_request_case(5, 2, 2, 2, 2, &[2, 4]).await;
+}
+
+#[tokio::test]
+async fn bep52_chunked_hash_request_counts_omitted_proof_layers_for_chunks_of_four() {
+    // 8 pieces -> tree width 8 -> proof_layers = 2 on the wire. Chunks of 4 omit the first
+    // log2(4) - 1 = 1 layer, so each reply carries 2 - 1 = 1 uncle hash. Chunks start at 0, 4.
+    run_chunked_hash_request_case(8, 4, 4, 2, 1, &[4]).await;
 }
 
 #[tokio::test]
@@ -2158,6 +2193,16 @@ async fn bep52_seed_server_and_leech_client_multi_file_chunked_proof_round_trip(
     ));
     assert!(matches!(
         server.handle_hash_request(root0, 0, 0, 2, 1),
+        BtMessage::HashReject { .. }
+    ));
+    // BEP 52 counts the omitted layer: 5 pieces give 8 leaves, so a chunk of 4 needs
+    // proof_layers 2 and the reply carries 2 - (log2(4) - 1) = 1 uncle hash.
+    match server.handle_hash_request(root0, 0, 0, 4, 2) {
+        BtMessage::Hashes { hashes, .. } => assert_eq!(hashes.len(), 5),
+        other => panic!("expected Hashes for proof_layers 2, got {other:?}"),
+    }
+    assert!(matches!(
+        server.handle_hash_request(root0, 0, 0, 4, 1),
         BtMessage::HashReject { .. }
     ));
 

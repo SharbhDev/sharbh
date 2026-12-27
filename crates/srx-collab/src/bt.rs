@@ -1540,8 +1540,36 @@ pub struct PieceLayerFetchOutcome {
     pub byzantine_hash_drops: u64,
 }
 
-/// Builds the `BEP 52` `proof_layers` uncle hash list for a power-of-two chunk within
-/// `piece_hashes`.
+/// Computes the `BEP 52` `HashRequest` `proof_layers` value and the uncle hash count for one
+/// power-of-two chunk of `length` piece hashes inside a padded piece layer of `tree_leaves`.
+///
+/// `BEP 52` counts proof layers from the layer above the base layer up to the root. A client
+/// requests `log2(tree_leaves) - 1` layers to reach `pieces_root`. The reply omits the first
+/// `log2(length) - 1` layers because the chunk already covers them. The omitted layers still
+/// count toward `proof_layers`, so the reply carries `proof_layers - (log2(length) - 1)` uncle
+/// hashes.
+pub fn bep52_hash_request_proof_layers(
+    tree_leaves: usize,
+    length: usize,
+) -> Result<(u32, usize), CollabError> {
+    if tree_leaves < 2 || !tree_leaves.is_power_of_two() {
+        return Err(CollabError::Transport(
+            "BEP 52 tree width must be a power of two of at least 2".to_owned(),
+        ));
+    }
+    if length < 2 || !length.is_power_of_two() || length > tree_leaves {
+        return Err(CollabError::Transport(format!(
+            "BEP 52 length {length} must be a power of two in 2..={tree_leaves}"
+        )));
+    }
+    let proof_layers = tree_leaves.trailing_zeros() - 1;
+    let omitted_layers = length.trailing_zeros() - 1;
+    Ok((proof_layers, (proof_layers - omitted_layers) as usize))
+}
+
+/// Builds the `BEP 52` uncle hash list for a power-of-two chunk within `piece_hashes`. The list
+/// holds one uncle per layer from the chunk root up to `pieces_root`, which is
+/// `log2(tree_leaves) - log2(chunk_len)` hashes, as [`bep52_hash_request_proof_layers`] counts.
 pub fn build_bep52_merkle_proof(
     piece_hashes: &[[u8; 32]],
     chunk_index: usize,
@@ -1598,8 +1626,9 @@ pub fn build_bep52_merkle_proof(
     Ok(proof)
 }
 
-/// Verifies one chunk of `BEP 52` piece-layer hashes and its `proof_layers` uncle path against
-/// `pieces_root` in constant time.
+/// Verifies one chunk of `BEP 52` piece-layer hashes and its uncle path against `pieces_root`
+/// in constant time. `proof_hashes` holds `log2(tree_leaves) - log2(chunk_len)` uncles, the
+/// `proof_layers` count minus the `log2(chunk_len) - 1` omitted layers.
 pub fn verify_bep52_hash_chunk_proof(
     pieces_root: [u8; 32],
     piece_count: usize,
@@ -1724,9 +1753,9 @@ pub async fn fetch_bep52_piece_layer_chunked_from_peers(
     let chunk_len = tree_leaves.min(max_chunk_len);
     let chunk_len_u32 = u32::try_from(chunk_len)
         .map_err(|_| CollabError::Transport("BEP 52 chunk_len exceeds u32".to_owned()))?;
-    let proof_layers = tree_leaves.trailing_zeros() - chunk_len.trailing_zeros();
+    let (proof_layers, uncle_count) = bep52_hash_request_proof_layers(tree_leaves, chunk_len)?;
     let expected_hashes_len = chunk_len
-        .checked_add(proof_layers as usize)
+        .checked_add(uncle_count)
         .ok_or_else(|| CollabError::Transport("BEP 52 Hashes count overflow".to_owned()))?;
     if 49usize.saturating_add(expected_hashes_len.saturating_mul(32)) > MAX_BT_MESSAGE_BYTES {
         return Err(CollabError::Transport(
@@ -4075,7 +4104,10 @@ impl BtSeedServer {
         if len_usize > tree_leaves {
             return reject();
         }
-        let expected_proof = tree_leaves.trailing_zeros() - len_usize.trailing_zeros();
+        let Ok((expected_proof, _)) = bep52_hash_request_proof_layers(tree_leaves, len_usize)
+        else {
+            return reject();
+        };
         if proof_layers != expected_proof {
             return reject();
         }
@@ -4657,5 +4689,56 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bep52_hash_request_proof_layers_count_omitted_layers() {
+        // (tree_leaves, length) -> (wire proof_layers, uncle hashes in the reply).
+        let table: [(usize, usize, u32, usize); 8] = [
+            (2, 2, 0, 0),
+            (4, 2, 1, 1),
+            (8, 2, 2, 2),
+            (8, 4, 2, 1),
+            (8, 8, 2, 0),
+            (1024, 2, 9, 9),
+            (1024, 512, 9, 1),
+            (
+                MAX_BLOB_PIECE_COUNT as usize,
+                BEP52_MAX_HASH_REQUEST_LEN,
+                17,
+                9,
+            ),
+        ];
+        for (tree_leaves, length, proof_layers, uncles) in table {
+            let got = bep52_hash_request_proof_layers(tree_leaves, length)
+                .unwrap_or_else(|e| panic!("proof layers ({tree_leaves}, {length}): {e}"));
+            assert_eq!(
+                got,
+                (proof_layers, uncles),
+                "tree_leaves={tree_leaves} length={length}"
+            );
+        }
+        for (tree_leaves, length) in [(0, 2), (1, 2), (3, 2), (8, 0), (8, 1), (8, 3), (8, 16)] {
+            assert!(
+                bep52_hash_request_proof_layers(tree_leaves, length).is_err(),
+                "tree_leaves={tree_leaves} length={length}"
+            );
+        }
+
+        // 1,024 pieces with the default 512-hash chunk: the seeder sends one uncle hash and the
+        // client verifies it against the root.
+        let piece_hashes: Vec<[u8; 32]> = (0..1024u32)
+            .map(|i| {
+                let mut hash = [0u8; 32];
+                hash[..4].copy_from_slice(&i.to_be_bytes());
+                hash
+            })
+            .collect();
+        let root = compute_bep52_merkle_root_from_pieces(&piece_hashes);
+        let proof = build_bep52_merkle_proof(&piece_hashes, 512, 512)
+            .unwrap_or_else(|e| panic!("build_bep52_merkle_proof: {e}"));
+        assert_eq!(proof.len(), 1);
+        verify_bep52_hash_chunk_proof(root, 1024, 512, 512, &piece_hashes[512..], &proof)
+            .unwrap_or_else(|e| panic!("verify_bep52_hash_chunk_proof: {e}"));
     }
 }
