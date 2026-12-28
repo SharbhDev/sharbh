@@ -1,0 +1,2 @@
+section: Fixed
+* Re-anchor the plugin fault window at the previous fault in `srx-kernel`. `apply_plugin_fault` reset the `5`-in-`60 s` counter to `1` when the window that started at the first fault expired. Five faults inside `60 s` that crossed that boundary did not quarantine the plugin. When the window expires and the previous fault is less than `60 s` old, the counter now restarts at `2`. The window then starts at that fault. The `plugin_health` schema is unchanged.

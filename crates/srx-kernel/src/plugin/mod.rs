@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const PLUGIN_EVICTION_RANK: u8 = 0;
 /// Fault count within [`PLUGIN_CRASH_WINDOW_NS`] that quarantines a plugin bundle.
 pub const PLUGIN_CRASH_QUARANTINE_LIMIT: u32 = 5;
-/// Sliding fault window for plugin quarantine (`60 s`).
+/// Approximate sliding fault window for plugin quarantine (`60 s`); see [`apply_plugin_fault`].
 pub const PLUGIN_CRASH_WINDOW_NS: i64 = 60_000_000_000;
 /// Hard timeout to terminate a revoked plugin (`1 s`).
 pub const PLUGIN_CRL_KILL_TIMEOUT_MS: u64 = 1_000;
@@ -71,7 +71,9 @@ pub fn validate_plugin_transition(
     }
 }
 
-/// Sliding-window fault tracker keyed by `(plugin_id, bundle_cas_digest)`.
+/// Fault tracker keyed by `(plugin_id, bundle_cas_digest)` with an approximate sliding window.
+///
+/// The record keeps a counter, the window anchor, and the last fault time, not each fault.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginFaultRecord {
@@ -84,14 +86,27 @@ pub struct PluginFaultRecord {
     pub last_reason: Option<String>,
 }
 
-/// Records one plugin fault in a sliding `60 s` window.
+/// Records one plugin fault in an approximate sliding `60 s` window.
 ///
-/// Returns `true` when this fault triggers quarantine (`>= 5` faults within `60 s`).
+/// When the window that starts at `window_start_ns` expires, the function checks the
+/// previous fault. If that fault is less than `60 s` old, the window re-anchors at it and
+/// the counter restarts at `2`. Otherwise the counter restarts at `1`. The approximation
+/// keeps the previous fault and drops earlier faults, so it can under-count a burst that
+/// spans two anchors.
+///
+/// Returns `true` when this fault triggers quarantine (`>= 5` faults within the window).
 pub fn apply_plugin_fault(rec: &mut PluginFaultRecord, now_ns: i64, reason: &str) -> bool {
     let within_window =
         rec.crash_count > 0 && now_ns.saturating_sub(rec.window_start_ns) < PLUGIN_CRASH_WINDOW_NS;
     if within_window {
         rec.crash_count = rec.crash_count.saturating_add(1);
+    } else if rec.crash_count > 0
+        && now_ns.saturating_sub(rec.last_fault_ns) < PLUGIN_CRASH_WINDOW_NS
+    {
+        // The first anchor expired, but the previous fault is less than `60 s` old.
+        // Re-anchor the window at that fault and count it plus this fault.
+        rec.crash_count = 2;
+        rec.window_start_ns = rec.last_fault_ns;
     } else {
         rec.crash_count = 1;
         rec.window_start_ns = now_ns;
@@ -441,8 +456,63 @@ mod tests {
             t0 + 61_000_000_000,
             "late"
         ));
-        assert_eq!(rec_reset.crash_count, 1);
+        // The fault at 61 s lands 58 s after the fault at 3 s, so the window re-anchors there.
+        assert_eq!(rec_reset.crash_count, 2);
         assert!(rec_reset.quarantined_ns.is_none());
+    }
+
+    fn fresh_fault_record(digest: &str) -> PluginFaultRecord {
+        PluginFaultRecord {
+            plugin_id: "acme/lint".to_owned(),
+            bundle_cas_digest: digest.to_owned(),
+            crash_count: 0,
+            window_start_ns: 0,
+            last_fault_ns: 0,
+            quarantined_ns: None,
+            last_reason: None,
+        }
+    }
+
+    #[test]
+    fn fault_window_re_anchors_at_previous_fault_when_first_anchor_expires() {
+        let mut rec = fresh_fault_record("blake3:dd");
+        let t0 = 1_000_000_000_000i64;
+        // Faults at 0, 59.5, 60.5, 61, and 61.5 s: the first anchor at t0 expires at 60.5 s.
+        for ms in [0i64, 59_500, 60_500, 61_000, 61_500] {
+            assert!(
+                !apply_plugin_fault(&mut rec, t0 + ms * 1_000_000, "crash"),
+                "fault at {ms} ms must not quarantine"
+            );
+        }
+        // Five faults (59.5 s .. 62 s) sit inside one 60 s span, so the sixth quarantines.
+        assert!(
+            apply_plugin_fault(&mut rec, t0 + 62_000_000_000, "crash-6"),
+            "sixth fault inside 60 s of the previous five must quarantine"
+        );
+        assert_eq!(rec.crash_count, 5);
+        assert_eq!(rec.window_start_ns, t0 + 59_500_000_000);
+        assert_eq!(rec.quarantined_ns, Some(t0 + 62_000_000_000));
+    }
+
+    #[test]
+    fn fault_window_resets_when_gap_to_previous_fault_reaches_60s() {
+        let mut rec = fresh_fault_record("blake3:ee");
+        let t0 = 1_000_000_000_000i64;
+        // Three four-fault bursts (100 ms apart). Each burst starts 60.1 s after the
+        // previous fault, so the previous fault never carries over.
+        let mut t = t0;
+        for burst in 0..3u32 {
+            for step in 0..4u32 {
+                assert!(
+                    !apply_plugin_fault(&mut rec, t, "burst"),
+                    "burst {burst} fault {step} must not quarantine"
+                );
+                assert_eq!(rec.crash_count, step + 1);
+                t += 100_000_000;
+            }
+            t += 60_000_000_000;
+        }
+        assert!(rec.quarantined_ns.is_none());
     }
 
     #[test]
