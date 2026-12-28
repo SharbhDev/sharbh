@@ -38,7 +38,7 @@ use srx_verify::{
     export_offline_proof_bundle, export_release_attestation_bundle_json,
     extract_tree_borrows_advisories, generate_cyclonedx_16_sbom_json,
     generate_workspace_cyclonedx_16_sbom_json, hash_confined_tree_sha384, ingest_incident_alert,
-    ingest_sarif_bytes, is_valid_rfc3339_utc, normalized_code_token_hash,
+    ingest_sarif_bytes, is_valid_rfc3339_utc, mutation_tree_digest, normalized_code_token_hash,
     parse_cargo_metadata_components, parse_deferred_register, record_replay_tape,
     replay_tape_offline, run_cedar_invariant_witness_checks, run_cvc5_formal_proof,
     scan_disallowed_method_allows, scan_secrets_lane0, sign_suppression_event,
@@ -2084,7 +2084,7 @@ fn run_cli_lane2(args: &[String]) -> Result<ExitCode, String> {
         let raw = read_regular_text_bounded(&path, "mutation-json", MAX_CLI_FILE_BYTES)?;
         let mut_report: MutationReport =
             serde_json::from_str(&raw).map_err(|e| format!("invalid MutationReport JSON: {e}"))?;
-        evaluate_mutation_report_envelope(&mut_report, Sha384Digest([0u8; 48]), &utc)
+        evaluate_mutation_report_envelope(&mut_report, mutation_tree_digest(&mut_report), &utc)
             .map_err(|e| format!("mutation evaluation failed: {e}"))?
     } else if let Some(path) = cargo_mutants_path {
         let cid_hex =
@@ -2099,7 +2099,7 @@ fn run_cli_lane2(args: &[String]) -> Result<ExitCode, String> {
         let raw =
             read_regular_text_bounded(&path, "cargo-mutants-json", MAX_CARGO_MUTANTS_JSON_BYTES)?;
         let mut_report = parse_cargo_mutants_outcomes(&raw, change_id, tree_oid, recorded_ns)?;
-        evaluate_mutation_report_envelope(&mut_report, Sha384Digest([0u8; 48]), &utc)
+        evaluate_mutation_report_envelope(&mut_report, mutation_tree_digest(&mut_report), &utc)
             .map_err(|e| format!("cargo-mutants evaluation failed: {e}"))?
     } else {
         return Err("missing lane2 mode".to_owned());

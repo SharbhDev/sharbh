@@ -748,6 +748,76 @@ fn cli_lane2_lean4_verus_and_mutation_gates() -> Result<(), Box<dyn std::error::
 }
 
 #[test]
+fn cli_lane2_mutation_cache_rows_differ_per_tree() -> Result<(), Box<dyn std::error::Error>> {
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let dir = std::env::temp_dir().join(format!("srx-verify-lane2-trees-{nanos}"));
+    std::fs::create_dir_all(&dir)?;
+    let db = dir.join("verify_cache.sqlite3");
+
+    // Two clean reports that differ only in `tree_oid` must take two `verify_cache` rows.
+    let first = MutationReport {
+        change_id: ChangeId([9u8; 16]),
+        tree_oid: Oid {
+            algo: RepoHashAlgo::Sha256,
+            bytes: [0x0a; 32],
+        },
+        total_mutants: 2,
+        killed_mutants: 2,
+        survived_mutants: 0,
+        survived_ids: Vec::new(),
+        assurance_rank: AssuranceRank::ScopedExecutedClean,
+        recorded_ns: 400,
+    };
+    let second = MutationReport {
+        tree_oid: Oid {
+            algo: RepoHashAlgo::Sha256,
+            bytes: [0x0b; 32],
+        },
+        ..first.clone()
+    };
+    let mut reports = Vec::new();
+    for (name, fixture) in [("first.json", &first), ("second.json", &second)] {
+        let path = dir.join(name);
+        std::fs::write(&path, serde_json::to_vec(fixture)?)?;
+        let out = Command::new(env!("CARGO_BIN_EXE_srx-verify"))
+            .args(["lane2", "--mutation-json"])
+            .arg(&path)
+            .arg("--cache-db")
+            .arg(&db)
+            .args(["--eval-utc", "2026-12-28T00:00:00Z", "--json"])
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let rep: VerifyReport = serde_json::from_slice(&out.stdout)?;
+        assert_eq!(rep.disposition, Disposition::ShipEligible);
+        reports.push(rep);
+    }
+    let cache = SqliteVerifyCache::open(&db)?;
+    assert_eq!(
+        cache.count()?,
+        2,
+        "two trees must not share one verify_cache row"
+    );
+    assert_ne!(
+        reports[0].cache_key.digest_sha256(),
+        reports[1].cache_key.digest_sha256()
+    );
+    for rep in &reports {
+        assert_ne!(rep.cache_key.tree_sha384, Sha384Digest([0u8; 48]));
+        assert_eq!(rep.envelope.pre_tree_sha384, rep.cache_key.tree_sha384);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
 fn v_inv_19_mutation_report_holds_when_mutants_are_unaccounted()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::process::Command;

@@ -10,6 +10,7 @@ use crate::{
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha384};
 use srx_proto::{
     AssuranceRank, Bucket, BufferRev, ByteOffset, ByteSpan, ChangeId, ContentDigest, Disposition,
     EvidenceTier, Oid, ProtoVersion, RepoHashAlgo, Sha384Digest, UnknownReason, Verdict,
@@ -1430,6 +1431,21 @@ fn lane2_envelope_id(verifier_id: &str, evidence_digest: [u8; 32]) -> [u8; 16] {
     let mut out = [0u8; 16];
     out.copy_from_slice(&full.as_bytes()[..16]);
     out
+}
+
+/// Derives the lane-2 cache tree digest of a [`MutationReport`] as an identity digest over its
+/// `tree_oid` and `change_id`. The value is not a content hash of the worktree: the CLI mutation
+/// path has no worktree to hash. Two reports over different trees take different `verify_cache`
+/// rows.
+pub fn mutation_tree_digest(report: &MutationReport) -> Sha384Digest {
+    let mut hasher = Sha384::new();
+    hasher.update(b"srx.verify.mutation.tree/v1\0");
+    hasher.update([report.tree_oid.algo as u8]);
+    hasher.update(report.tree_oid.bytes);
+    hasher.update(report.change_id.0);
+    let mut out = [0u8; 48];
+    out.copy_from_slice(&hasher.finalize());
+    Sha384Digest(out)
 }
 
 /// Evaluates a [`MutationReport`] into a canonical `VerifyLane::Lane2` [`VerifyReport`]
