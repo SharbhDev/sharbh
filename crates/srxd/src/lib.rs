@@ -40,14 +40,15 @@ use srx_kernel::{
     AuditCategory, AuditLedger, AuditOutboxEntry, BreakerConfig, ChangeId, ConfigResolver,
     DEFAULT_LOOP_MAX_GENERATIONS, DefaultConfigResolver, DefaultPlanEngine, FsMdmPolicyLoader,
     IdempotencyKey, LlmConfig, MAX_LOOP_GENERATIONS, MAX_TITLE_BYTES, MdmPolicyLoader,
-    MemoryPressureSample, MicroUsd, OutboxRelay, OutboxSeq, PlanEngine, PressureLevel,
-    ResourceGrant, ResourceLeaseBroker, ResourcePriority, ResourceRequest, SecurityAxes,
-    Sha256Digest, Sha384Digest, SwarmComputeReceiptInput, SwarmVerifyReceiptInput, TaskId,
-    WORK_ATTEMPT_CAP, WorkDagPlanner, WorkerId, apply_key_dep_edit, apply_task_edit,
-    build_plan_edges, canonicalize_json_str, classify_pressure, compute_work_concurrency_cap,
-    extract_plan_body_markdown, is_valid_plan_key, parse_plan_kind_str, parse_plan_priority_str,
-    parse_plan_status_str, plan_kind_str, plan_priority_str, plan_status_str,
-    set_llm_engine_in_toml, sync_readme_guarded_blocks, to_jcs, toml_to_jcs,
+    MemoryPressureSample, MicroUsd, OutboxRelay, OutboxSeq, PlanDepError, PlanEngine,
+    PressureLevel, ResourceGrant, ResourceLeaseBroker, ResourcePriority, ResourceRequest,
+    SecurityAxes, Sha256Digest, Sha384Digest, SwarmComputeReceiptInput, SwarmVerifyReceiptInput,
+    TaskId, WORK_ATTEMPT_CAP, WorkDagPlanner, WorkerId, apply_dep_op_with_keys, apply_key_dep_edit,
+    apply_task_edit, build_plan_edges, canonicalize_json_str, classify_pressure,
+    compute_work_concurrency_cap, extract_plan_body_markdown, is_valid_plan_key,
+    parse_plan_kind_str, parse_plan_priority_str, parse_plan_status_str, plan_kind_str,
+    plan_priority_str, plan_status_str, set_llm_engine_in_toml, sync_readme_guarded_blocks, to_jcs,
+    toml_to_jcs,
 };
 use srx_policy::{
     CEDAR_BASELINE_POLICIES_SRC, CEDAR_SCHEMA_SRC, CedarPolicyEngine, LinearSecretMatcher,
@@ -5864,6 +5865,16 @@ impl DaemonRuntime {
 
         let by_id: BTreeMap<PlanItemId, &PlanItemSummary> =
             existing.iter().map(|item| (item.id, item)).collect();
+        // Mirror `validate_proposal_batch`: tasks created by this batch are valid blockers.
+        let mut id_to_key: BTreeMap<PlanItemId, String> = existing
+            .iter()
+            .map(|item| (item.id, item.key.clone()))
+            .collect();
+        for batch_entry in &req.batch.entries {
+            if let PlanOp::CreateTask { id, key, .. } = &batch_entry.op {
+                id_to_key.entry(*id).or_insert_with(|| key.clone());
+            }
+        }
         let mut applied_count: u32 = 0;
 
         for (idx, entry) in req.batch.entries.iter().enumerate() {
@@ -5935,15 +5946,32 @@ impl DaemonRuntime {
                     let raw = NativeFs
                         .read_capped_under(&root, &rel, 256 * 1024)
                         .map_err(|e| DaemonError::Io(e.to_string()))?;
-                    let patched = match engine.apply_plan_op(&raw, expected, &entry.op) {
+                    // `depends_on` holds plan keys, so dependency ops resolve the blocker
+                    // id to its key before the edit (`PLAN_UNRESOLVED_EDGE` on a miss).
+                    let applied = match &entry.op {
+                        PlanOp::AddDep { .. } | PlanOp::RemoveDep { .. } => apply_dep_op_with_keys(
+                            &raw, expected, &entry.op, &id_to_key,
+                        )
+                        .map_err(|e| {
+                            let code = match e {
+                                PlanDepError::UnresolvedBlocker(_) => "PLAN_UNRESOLVED_EDGE",
+                                PlanDepError::Kernel(_) => "PLAN_APPLY_CONFLICT",
+                            };
+                            (code, e.to_string())
+                        }),
+                        _ => engine
+                            .apply_plan_op(&raw, expected, &entry.op)
+                            .map_err(|e| ("PLAN_APPLY_CONFLICT", e.to_string())),
+                    };
+                    let patched = match applied {
                         Ok(bytes) => bytes,
-                        Err(e) => {
+                        Err((code, message)) => {
                             return Ok(PlanProposalApplyResponse::Conflict {
                                 conflicts: vec![PlanProposalConflict {
                                     entry_index,
                                     key_or_path: target.key.clone(),
-                                    code: "PLAN_APPLY_CONFLICT".to_owned(),
-                                    message: e.to_string(),
+                                    code: code.to_owned(),
+                                    message,
                                 }],
                             });
                         }

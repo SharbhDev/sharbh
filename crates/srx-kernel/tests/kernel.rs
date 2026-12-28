@@ -260,6 +260,164 @@ fn plan_engine_enforces_caps_cycles_sanitization_and_crlf_patch() {
     assert!(!md1.contains("<Sugiyama>"));
 }
 
+const DEP_A_ID: PlanItemId = PlanItemId([0xA1; 16]);
+const DEP_B_ID: PlanItemId = PlanItemId([0xB2; 16]);
+const DEP_A_UUID: &str = "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1";
+const DEP_B_UUID: &str = "b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2";
+
+fn dep_task(key: &str, id: &str, depends_on: &str) -> Vec<u8> {
+    format!(
+        "<!-- srx:plan:meta -->\n```toml\nschema_version = 1\nid = \"{id}\"\nkey = \"{key}\"\n\
+         kind = \"task\"\ntitle = \"{key}\"\nstatus = \"todo\"\npriority = \"p1\"\n\
+         depends_on = {depends_on}\nlabels = []\n```\n\n# Body {key}\n"
+    )
+    .into_bytes()
+}
+
+fn dep_id_to_key() -> std::collections::BTreeMap<PlanItemId, String> {
+    [(DEP_A_ID, "t-a".to_owned()), (DEP_B_ID, "t-b".to_owned())]
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn add_dep_op_resolves_to_key_and_builds_edge() {
+    let engine = DefaultPlanEngine;
+    let raw_a = dep_task("t-a", DEP_A_UUID, "[]");
+    let raw_b = dep_task("t-b", DEP_B_UUID, "[]");
+    let id_to_key = dep_id_to_key();
+    let op = PlanOp::AddDep {
+        id: DEP_B_ID,
+        blocker: DEP_A_ID,
+    };
+
+    // Stale digest rejected before any edit.
+    assert!(apply_dep_op_with_keys(&raw_b, ContentDigest([0xFF; 32]), &op, &id_to_key).is_err());
+
+    let patched = apply_dep_op_with_keys(&raw_b, ContentDigest::compute(&raw_b), &op, &id_to_key)
+        .unwrap_or_else(|e| panic!("add dep failed: {e}"));
+    assert!(patched.ends_with(b"# Body t-b\n"));
+
+    let a = engine
+        .parse_meta_slice("t-a", &raw_a)
+        .unwrap_or_else(|e| panic!("parse t-a: {e}"));
+    let b = engine
+        .parse_meta_slice("t-b", &patched)
+        .unwrap_or_else(|e| panic!("parse t-b: {e}"));
+    assert_eq!(a.id, DEP_A_ID);
+    assert_eq!(b.id, DEP_B_ID);
+    assert_eq!(b.depends_on, vec!["t-a".to_owned()]);
+
+    let items = vec![a, b];
+    let edges = build_plan_edges(&items);
+    assert_eq!(
+        edges,
+        vec![PlanEdge {
+            from: DEP_A_ID,
+            to: DEP_B_ID,
+            cycle_conflict: false,
+        }]
+    );
+    let diags = engine.validate_graph(&items, &edges);
+    assert!(
+        !diags.iter().any(|d| d.code == "PLAN_UNRESOLVED_EDGE"),
+        "unexpected diagnostics: {diags:?}"
+    );
+
+    // A second add is idempotent.
+    let again = apply_dep_op_with_keys(&patched, ContentDigest::compute(&patched), &op, &id_to_key)
+        .unwrap_or_else(|e| panic!("second add failed: {e}"));
+    assert_eq!(again, patched);
+}
+
+#[test]
+fn remove_dep_op_removes_the_key() {
+    let engine = DefaultPlanEngine;
+    let raw_b = dep_task("t-b", DEP_B_UUID, "[\"t-a\", \"t-c\"]");
+    let id_to_key = dep_id_to_key();
+    let op = PlanOp::RemoveDep {
+        id: DEP_B_ID,
+        blocker: DEP_A_ID,
+    };
+
+    let patched = apply_dep_op_with_keys(&raw_b, ContentDigest::compute(&raw_b), &op, &id_to_key)
+        .unwrap_or_else(|e| panic!("remove dep failed: {e}"));
+    let b = engine
+        .parse_meta_slice("t-b", &patched)
+        .unwrap_or_else(|e| panic!("parse t-b: {e}"));
+    assert_eq!(b.depends_on, vec!["t-c".to_owned()]);
+    assert!(patched.ends_with(b"# Body t-b\n"));
+}
+
+#[test]
+fn dep_op_with_unknown_blocker_is_rejected() {
+    let ghost = PlanItemId([0xC3; 16]);
+    let raw_b = dep_task("t-b", DEP_B_UUID, "[]");
+    let digest = ContentDigest::compute(&raw_b);
+    let id_to_key = dep_id_to_key();
+
+    let ops = [
+        PlanOp::AddDep {
+            id: DEP_B_ID,
+            blocker: ghost,
+        },
+        PlanOp::RemoveDep {
+            id: DEP_B_ID,
+            blocker: ghost,
+        },
+    ];
+    for op in &ops {
+        let err = match apply_dep_op_with_keys(&raw_b, digest, op, &id_to_key) {
+            Ok(_) => panic!("unknown blocker accepted for {op:?}"),
+            Err(e) => e,
+        };
+        assert_eq!(err, PlanDepError::UnresolvedBlocker(ghost));
+        let message = err.to_string();
+        assert!(
+            message.contains("c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3"),
+            "message lacks the blocker uuid: {message}"
+        );
+    }
+
+    // Non-dependency ops never enter the key-resolving path.
+    let scalar = PlanOp::SetScalarField {
+        id: DEP_B_ID,
+        field: PlanScalarField::Status,
+        value_json: "\"done\"".into(),
+    };
+    assert!(matches!(
+        apply_dep_op_with_keys(&raw_b, digest, &scalar, &id_to_key),
+        Err(PlanDepError::Kernel(KernelError::PlanInvalid(_)))
+    ));
+}
+
+#[test]
+fn apply_plan_op_rejects_raw_dep_ops() {
+    let engine = DefaultPlanEngine;
+    let raw_b = dep_task("t-b", DEP_B_UUID, "[\"t-a\"]");
+    let digest = ContentDigest::compute(&raw_b);
+
+    let ops = [
+        PlanOp::AddDep {
+            id: DEP_B_ID,
+            blocker: DEP_A_ID,
+        },
+        PlanOp::RemoveDep {
+            id: DEP_B_ID,
+            blocker: DEP_A_ID,
+        },
+    ];
+    for op in &ops {
+        assert!(
+            matches!(
+                engine.apply_plan_op(&raw_b, digest, op),
+                Err(KernelError::PlanInvalid(_))
+            ),
+            "apply_plan_op accepted {op:?}"
+        );
+    }
+}
+
 #[test]
 fn report_engine_redacts_paths_builds_offline_bundle_and_metadata_only_audit() {
     use srx_policy::LinearSecretMatcher;

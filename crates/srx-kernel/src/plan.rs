@@ -50,6 +50,7 @@ pub trait PlanEngine: Send + Sync {
     ) -> Result<String, KernelError>;
 
     /// Applies one `PlanOp` after `expected_blake3` match and preserves `[ext]`, body bytes, and line endings.
+    /// Dependency ops (`AddDep`, `RemoveDep`) go through [`apply_dep_op_with_keys`], which resolves the blocker id to its plan key.
     fn apply_plan_op(
         &self,
         raw_doc: &[u8],
@@ -430,6 +431,53 @@ pub fn apply_key_dep_edit(
     out.extend_from_slice(patched.as_bytes());
     out.extend_from_slice(&raw_doc[end..]);
     Ok(out)
+}
+
+/// Failure of [`apply_dep_op_with_keys`].
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PlanDepError {
+    /// The blocker id has no plan key in the supplied map (`PLAN_UNRESOLVED_EDGE`).
+    #[error("blocker `{}` has no plan key", plan_item_uuid(.0))]
+    UnresolvedBlocker(PlanItemId),
+    /// The op is not a dependency edit, the digest is stale, or the key edit failed.
+    #[error(transparent)]
+    Kernel(#[from] KernelError),
+}
+
+fn plan_item_uuid(id: &PlanItemId) -> Uuid {
+    Uuid::from_bytes(id.0)
+}
+
+/// Applies one `AddDep` or `RemoveDep` [`PlanOp`] through the blocker plan key.
+///
+/// `depends_on` holds plan keys, so the blocker [`PlanItemId`] resolves through
+/// `id_to_key` before the edit. The edit delegates to [`apply_key_dep_edit`], which
+/// checks `expected_blake3`, the key shape, and [`MAX_DEPENDS_ON`].
+pub fn apply_dep_op_with_keys(
+    raw_doc: &[u8],
+    expected_blake3: ContentDigest,
+    op: &PlanOp,
+    id_to_key: &BTreeMap<PlanItemId, String>,
+) -> Result<Vec<u8>, PlanDepError> {
+    let (blocker, add) = match op {
+        PlanOp::AddDep { blocker, .. } => (blocker, true),
+        PlanOp::RemoveDep { blocker, .. } => (blocker, false),
+        _ => {
+            return Err(KernelError::PlanInvalid(
+                "apply_dep_op_with_keys accepts only AddDep and RemoveDep".into(),
+            )
+            .into());
+        }
+    };
+    let Some(blocker_key) = id_to_key.get(blocker) else {
+        return Err(PlanDepError::UnresolvedBlocker(*blocker));
+    };
+    Ok(apply_key_dep_edit(
+        raw_doc,
+        Some(expected_blake3),
+        blocker_key,
+        add,
+    )?)
 }
 
 fn parse_kind(s: &str) -> Result<PlanKind, KernelError> {
@@ -1121,26 +1169,11 @@ impl PlanEngine for DefaultPlanEngine {
                     }
                 }
             }
-            PlanOp::AddDep { blocker, .. } => {
-                let blocker_str = Uuid::from_bytes(blocker.0).to_string();
-                let mut arr = doc
-                    .get("depends_on")
-                    .and_then(toml_edit::Item::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                if !arr.iter().any(|v| v.as_str() == Some(blocker_str.as_str())) {
-                    arr.push(blocker_str);
-                }
-                doc["depends_on"] = toml_edit::value(arr);
-            }
-            PlanOp::RemoveDep { blocker, .. } => {
-                let blocker_str = Uuid::from_bytes(blocker.0).to_string();
-                if let Some(arr) = doc
-                    .get_mut("depends_on")
-                    .and_then(toml_edit::Item::as_array_mut)
-                {
-                    arr.retain(|v| v.as_str() != Some(blocker_str.as_str()));
-                }
+            PlanOp::AddDep { .. } | PlanOp::RemoveDep { .. } => {
+                return Err(KernelError::PlanInvalid(
+                    "AddDep and RemoveDep require key resolution; use apply_dep_op_with_keys"
+                        .into(),
+                ));
             }
             PlanOp::CreateTask { .. } | PlanOp::PatchBody { .. } => {
                 return Err(KernelError::PlanInvalid(

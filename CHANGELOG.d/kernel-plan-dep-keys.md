@@ -1,0 +1,2 @@
+section: Fixed
+* `PLAN_PROPOSE_APPLY` now writes the blocker plan key for `AddDep` and `RemoveDep` entries in `srx-kernel`. `apply_plan_op` rejects both ops and the new `apply_dep_op_with_keys` resolves the blocker id to its key before the edit. A proposal-applied dependency now builds a DAG edge, a removal now takes effect, and an unknown blocker returns `PLAN_UNRESOLVED_EDGE` instead of `Applied`.

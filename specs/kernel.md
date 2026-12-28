@@ -1992,6 +1992,7 @@ pub trait PlanEngine: Send + Sync {
         edges: &[srx_proto::PlanEdge],
     ) -> Result<String, KernelError>;
     /// Applies one `PlanOp` after `expected_blake3` match and preserves `[ext]`, body bytes, and line endings.
+    /// Dependency ops (`AddDep`, `RemoveDep`) go through `apply_dep_op_with_keys`, which resolves the blocker id to its plan key.
     fn apply_plan_op(
         &self,
         raw_doc: &[u8],

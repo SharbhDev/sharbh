@@ -1959,6 +1959,108 @@ mod unix_tests {
                 .unwrap_or_else(|e| panic!("read plan README: {e}"));
             assert!(readme.contains("n_t_alpha --> n_t_beta"));
 
+            // 7b. PLAN_PROPOSE_APPLY resolves RemoveDep and AddDep to plan keys.
+            {
+                use srx_kernel::{DefaultPlanEngine, PlanEngine};
+                use srx_proto::{
+                    PlanGetRequest, PlanGetResponse, PlanItemId, PlanOp, PlanProposalApplyRequest,
+                    PlanProposalApplyResponse, PlanProposalBatch, PlanProposalEntry,
+                };
+                let parse_task = |key: &str| {
+                    let raw = std::fs::read(work_dir_t.join(format!("plan/tasks/{key}.md")))
+                        .unwrap_or_else(|e| panic!("read {key}: {e}"));
+                    DefaultPlanEngine
+                        .parse_meta_slice(key, &raw)
+                        .unwrap_or_else(|e| panic!("parse {key}: {e}"))
+                };
+                let mut propose_apply = |entries: Vec<PlanProposalEntry>| {
+                    let bundle_blake3 = DefaultPlanEngine::compute_bundle_blake3(&entries, &[])
+                        .unwrap_or_else(|e| panic!("bundle digest: {e}"));
+                    let req = PlanProposalApplyRequest {
+                        batch: PlanProposalBatch {
+                            entries,
+                            tainted_sources: Vec::new(),
+                            bundle_blake3,
+                        },
+                        declassification: None,
+                    };
+                    let bytes = client
+                        .call_raw(
+                            rpc_kind::PLAN_PROPOSE_APPLY,
+                            serde_json::to_vec(&req).unwrap_or_default(),
+                        )
+                        .unwrap_or_else(|e| panic!("propose apply: {e}"));
+                    serde_json::from_slice::<PlanProposalApplyResponse>(&bytes)
+                        .unwrap_or_else(|e| panic!("decode propose apply: {e}"))
+                };
+                let alpha = parse_task("t-alpha");
+                let beta = parse_task("t-beta");
+                let removed = propose_apply(vec![PlanProposalEntry {
+                    expected_blake3: Some(beta.content_blake3),
+                    op: PlanOp::RemoveDep {
+                        id: beta.id,
+                        blocker: alpha.id,
+                    },
+                }]);
+                assert!(
+                    matches!(
+                        removed,
+                        PlanProposalApplyResponse::Applied {
+                            applied_count: 1,
+                            ..
+                        }
+                    ),
+                    "proposal RemoveDep: {removed:?}"
+                );
+                let beta = parse_task("t-beta");
+                assert!(beta.depends_on.is_empty(), "{:?}", beta.depends_on);
+                let restored = propose_apply(vec![PlanProposalEntry {
+                    expected_blake3: Some(beta.content_blake3),
+                    op: PlanOp::AddDep {
+                        id: beta.id,
+                        blocker: alpha.id,
+                    },
+                }]);
+                assert!(
+                    matches!(
+                        restored,
+                        PlanProposalApplyResponse::Applied {
+                            applied_count: 1,
+                            ..
+                        }
+                    ),
+                    "proposal AddDep: {restored:?}"
+                );
+                let beta = parse_task("t-beta");
+                let ghost = propose_apply(vec![PlanProposalEntry {
+                    expected_blake3: Some(beta.content_blake3),
+                    op: PlanOp::AddDep {
+                        id: beta.id,
+                        blocker: PlanItemId([0xC3; 16]),
+                    },
+                }]);
+                match ghost {
+                    PlanProposalApplyResponse::Conflict { conflicts } => assert!(
+                        conflicts.iter().any(|c| c.code == "PLAN_UNRESOLVED_EDGE"),
+                        "{conflicts:?}"
+                    ),
+                    other => panic!("expected Conflict, got {other:?}"),
+                }
+                let got: PlanGetResponse = serde_json::from_slice(
+                    &client
+                        .call_raw(
+                            rpc_kind::PLAN_GET,
+                            serde_json::to_vec(&PlanGetRequest {
+                                key: "t-beta".to_owned(),
+                            })
+                            .unwrap_or_default(),
+                        )
+                        .unwrap_or_else(|e| panic!("plan get: {e}")),
+                )
+                .unwrap_or_else(|e| panic!("decode plan get: {e}"));
+                assert_eq!(got.item.depends_on, vec!["t-alpha".to_owned()]);
+            }
+
             // 8. Worker plane is denied PLAN_MUTATE.
             let worker_env = srx_proto::RpcEnvelope {
                 proto_version: srx_proto::ProtoVersion::CURRENT,
