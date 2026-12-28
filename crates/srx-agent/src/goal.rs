@@ -104,6 +104,9 @@ pub struct SteerHandle {
 
 impl SteerHandle {
     /// Queues one high-priority `Steer` interrupt for the next safe tool boundary.
+    ///
+    /// Each `Steer` ranks ahead of every `Queue` message. Multiple `Steer`
+    /// messages keep FIFO order.
     pub fn push_steer(&self, text: impl Into<String>) {
         if let Ok(mut guard) = self.pending.lock() {
             let bounded = truncate_steer_msg(text.into());
@@ -114,13 +117,18 @@ impl SteerHandle {
                 {
                     let _ = guard.remove(pos);
                 } else {
-                    let _ = guard.pop_back();
+                    let _ = guard.pop_front();
                 }
             }
-            guard.push_front(InboxMessage {
+            let msg = InboxMessage {
                 mode: crate::InboxMode::Steer,
                 text: bounded,
-            });
+            };
+            let pos = guard
+                .iter()
+                .position(|m| m.mode == crate::InboxMode::Queue)
+                .unwrap_or(guard.len());
+            guard.insert(pos, msg);
         }
     }
 

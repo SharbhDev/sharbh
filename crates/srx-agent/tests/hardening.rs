@@ -715,6 +715,45 @@ fn checkpoint_ledger_and_steer_handle_enforce_path_and_queue_bounds()
 }
 
 #[test]
+fn steer_handle_drains_multiple_steers_fifo() {
+    let steer = srx_agent::SteerHandle::default();
+    steer.push_steer("first");
+    steer.push_queue("queued");
+    steer.push_steer("second");
+    steer.push_steer("third");
+    assert!(steer.has_pending_steer());
+
+    let drained = steer.drain_steer();
+    assert_eq!(drained, ["first", "second", "third"]);
+    assert!(!steer.has_pending_steer());
+    assert!(steer.drain_steer().is_empty());
+
+    // `SteerHandle` exposes no `Queue` reader, so the Debug view proves retention.
+    let debug = format!("{steer:?}");
+    assert!(
+        debug.contains("mode: Queue"),
+        "queue entry missing: {debug}"
+    );
+    assert!(debug.contains("\"queued\""), "queue text missing: {debug}");
+    assert!(
+        !debug.contains("mode: Steer"),
+        "steer entry retained: {debug}"
+    );
+
+    // A full handle with zero `Queue` entries evicts the oldest `Steer`.
+    let full = srx_agent::SteerHandle::default();
+    let max_entries = srx_agent::goal::MAX_STEER_QUEUE_ENTRIES;
+    for i in 0..=max_entries {
+        full.push_steer(format!("s-{i}"));
+    }
+    let kept = full.drain_steer();
+    assert_eq!(kept.len(), max_entries);
+    assert!(!kept.iter().any(|s| s == "s-0"), "oldest steer retained");
+    assert_eq!(kept[0], "s-1");
+    assert_eq!(kept[max_entries - 1], format!("s-{max_entries}"));
+}
+
+#[test]
 fn os_command_runner_rejects_canonical_invisible_program_chars() {
     use srx_agent::{CommandRunner, OsCommandRunner};
     use srx_proto::{EgressTier, SandboxTier};
