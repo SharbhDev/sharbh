@@ -5430,9 +5430,7 @@ impl DaemonRuntime {
                 let root = ConfinedDir::open(&self.config.workspace_root)
                     .map_err(|e| DaemonError::Io(e.to_string()))?;
                 let rel = format!("plan/tasks/{key}.md");
-                let raw = NativeFs
-                    .read_capped_under(&root, &rel, srx_kernel::MAX_PLAN_DOC_BYTES as u64)
-                    .map_err(|e| DaemonError::Io(e.to_string()))?;
+                let raw = read_plan_doc_capped(&root, &rel)?;
                 let expected = match expected_blake3_hex.as_deref() {
                     Some(hex) => srx_proto::ContentDigest(decode_hex_32(hex)?),
                     None => srx_proto::ContentDigest::compute(&raw),
@@ -5451,7 +5449,7 @@ impl DaemonRuntime {
                     )
                     .map_err(|e| DaemonError::BadRequest(e.to_string()))?;
                 let dest = tasks_dir.join(format!("{key}.md"));
-                atomic_write_bytes(&dest, &patched)?;
+                write_plan_doc_capped(&dest, &rel, &patched)?;
                 key.clone()
             }
             PlanMutationOp::AddDep {
@@ -5492,9 +5490,7 @@ impl DaemonRuntime {
                 let root = ConfinedDir::open(&self.config.workspace_root)
                     .map_err(|e| DaemonError::Io(e.to_string()))?;
                 let rel = format!("plan/tasks/{key}.md");
-                let raw = NativeFs
-                    .read_capped_under(&root, &rel, srx_kernel::MAX_PLAN_DOC_BYTES as u64)
-                    .map_err(|e| DaemonError::Io(e.to_string()))?;
+                let raw = read_plan_doc_capped(&root, &rel)?;
                 let expected = match expected_blake3_hex.as_deref() {
                     Some(hex) => Some(srx_proto::ContentDigest(decode_hex_32(hex)?)),
                     None => None,
@@ -5502,7 +5498,7 @@ impl DaemonRuntime {
                 let patched = apply_key_dep_edit(&raw, expected, blocker_key, true)
                     .map_err(|e| DaemonError::BadRequest(e.to_string()))?;
                 let dest = tasks_dir.join(format!("{key}.md"));
-                atomic_write_bytes(&dest, &patched)?;
+                write_plan_doc_capped(&dest, &rel, &patched)?;
                 key.clone()
             }
             PlanMutationOp::RemoveDep {
@@ -5519,9 +5515,7 @@ impl DaemonRuntime {
                 let root = ConfinedDir::open(&self.config.workspace_root)
                     .map_err(|e| DaemonError::Io(e.to_string()))?;
                 let rel = format!("plan/tasks/{key}.md");
-                let raw = NativeFs
-                    .read_capped_under(&root, &rel, srx_kernel::MAX_PLAN_DOC_BYTES as u64)
-                    .map_err(|e| DaemonError::Io(e.to_string()))?;
+                let raw = read_plan_doc_capped(&root, &rel)?;
                 let expected = match expected_blake3_hex.as_deref() {
                     Some(hex) => Some(srx_proto::ContentDigest(decode_hex_32(hex)?)),
                     None => None,
@@ -5529,7 +5523,7 @@ impl DaemonRuntime {
                 let patched = apply_key_dep_edit(&raw, expected, blocker_key, false)
                     .map_err(|e| DaemonError::BadRequest(e.to_string()))?;
                 let dest = tasks_dir.join(format!("{key}.md"));
-                atomic_write_bytes(&dest, &patched)?;
+                write_plan_doc_capped(&dest, &rel, &patched)?;
                 key.clone()
             }
             PlanMutationOp::UpdateTask {
@@ -5584,9 +5578,7 @@ impl DaemonRuntime {
                 let root = ConfinedDir::open(&self.config.workspace_root)
                     .map_err(|e| DaemonError::Io(e.to_string()))?;
                 let rel = format!("plan/tasks/{key}.md");
-                let raw = NativeFs
-                    .read_capped_under(&root, &rel, srx_kernel::MAX_PLAN_DOC_BYTES as u64)
-                    .map_err(|e| DaemonError::Io(e.to_string()))?;
+                let raw = read_plan_doc_capped(&root, &rel)?;
                 let expected = match expected_blake3_hex.as_deref() {
                     Some(hex) => Some(srx_proto::ContentDigest(decode_hex_32(hex)?)),
                     None => None,
@@ -5600,7 +5592,7 @@ impl DaemonRuntime {
                 )
                 .map_err(|e| DaemonError::BadRequest(e.to_string()))?;
                 let dest = tasks_dir.join(format!("{key}.md"));
-                atomic_write_bytes(&dest, &patched)?;
+                write_plan_doc_capped(&dest, &rel, &patched)?;
                 key.clone()
             }
             PlanMutationOp::DeleteTask {
@@ -5632,9 +5624,7 @@ impl DaemonRuntime {
                     let root = ConfinedDir::open(&self.config.workspace_root)
                         .map_err(|e| DaemonError::Io(e.to_string()))?;
                     let rel = format!("plan/tasks/{key}.md");
-                    let raw = NativeFs
-                        .read_capped_under(&root, &rel, srx_kernel::MAX_PLAN_DOC_BYTES as u64)
-                        .map_err(|e| DaemonError::Io(e.to_string()))?;
+                    let raw = read_plan_doc_capped(&root, &rel)?;
                     let expected = srx_proto::ContentDigest(decode_hex_32(hex)?);
                     if srx_proto::ContentDigest::compute(&raw) != expected {
                         return Err(DaemonError::BadRequest(
@@ -5790,9 +5780,7 @@ impl DaemonRuntime {
         let root = ConfinedDir::open(&self.config.workspace_root)
             .map_err(|e| DaemonError::Io(e.to_string()))?;
         let rel = format!("plan/tasks/{}.md", req.key);
-        let raw = NativeFs
-            .read_capped_under(&root, &rel, srx_kernel::MAX_PLAN_DOC_BYTES as u64)
-            .map_err(|e| DaemonError::Io(e.to_string()))?;
+        let raw = read_plan_doc_capped(&root, &rel)?;
         let summary = DefaultPlanEngine
             .parse_meta_slice(&req.key, &raw)
             .map_err(|e| DaemonError::BadRequest(e.to_string()))?;
@@ -5932,9 +5920,13 @@ impl DaemonRuntime {
                     let root = ConfinedDir::open(&self.config.workspace_root)
                         .map_err(|e| DaemonError::Io(e.to_string()))?;
                     let rel = format!("plan/tasks/{}.md", target.key);
-                    let raw = NativeFs
-                        .read_capped_under(&root, &rel, 256 * 1024)
-                        .map_err(|e| DaemonError::Io(e.to_string()))?;
+                    let raw = match read_plan_doc_capped(&root, &rel) {
+                        Ok(raw) => raw,
+                        Err(DaemonError::BadRequest(message)) => {
+                            return Ok(oversized_conflict(entry_index, &target.key, message));
+                        }
+                        Err(e) => return Err(e),
+                    };
                     let patched = match engine.apply_plan_op(&raw, expected, &entry.op) {
                         Ok(bytes) => bytes,
                         Err(e) => {
@@ -5949,7 +5941,13 @@ impl DaemonRuntime {
                         }
                     };
                     let dest = tasks_dir.join(format!("{}.md", target.key));
-                    atomic_write_bytes(&dest, &patched)?;
+                    match write_plan_doc_capped(&dest, &rel, &patched) {
+                        Ok(()) => {}
+                        Err(DaemonError::BadRequest(message)) => {
+                            return Ok(oversized_conflict(entry_index, &target.key, message));
+                        }
+                        Err(e) => return Err(e),
+                    }
                     applied_count = applied_count.saturating_add(1);
                 }
                 PlanOp::PatchBody { id, .. } => {
@@ -10565,6 +10563,52 @@ pub fn load_confined_plan_items(
         }
     }
     Ok(items)
+}
+
+/// Builds the `BadRequest` error for a plan document above `MAX_PLAN_DOC_BYTES`.
+fn plan_doc_oversized(rel: &str) -> DaemonError {
+    let cap = srx_kernel::MAX_PLAN_DOC_BYTES;
+    DaemonError::BadRequest(format!(
+        "{rel} exceeds the plan document cap of {cap} bytes"
+    ))
+}
+
+/// Reads one confined `plan/tasks/*.md` document under the `MAX_PLAN_DOC_BYTES` cap.
+///
+/// The read takes one byte more than the cap. A document above the cap returns
+/// `DaemonError::BadRequest`, so no edit path writes a truncated document back.
+fn read_plan_doc_capped(root: &ConfinedDir, rel: &str) -> Result<Vec<u8>, DaemonError> {
+    let cap = srx_kernel::MAX_PLAN_DOC_BYTES;
+    let raw = NativeFs
+        .read_capped_under(root, rel, (cap as u64).saturating_add(1))
+        .map_err(|e| DaemonError::Io(e.to_string()))?;
+    if raw.len() > cap {
+        return Err(plan_doc_oversized(rel));
+    }
+    Ok(raw)
+}
+
+/// Writes one patched `plan/tasks/*.md` document after the `MAX_PLAN_DOC_BYTES` check.
+///
+/// The `srx-kernel` edit functions have no output-length guard. A patched document
+/// above the cap returns `DaemonError::BadRequest` and leaves the file unchanged.
+fn write_plan_doc_capped(dest: &Path, rel: &str, bytes: &[u8]) -> Result<(), DaemonError> {
+    if bytes.len() > srx_kernel::MAX_PLAN_DOC_BYTES {
+        return Err(plan_doc_oversized(rel));
+    }
+    atomic_write_bytes(dest, bytes)
+}
+
+/// Builds the `PLAN_DOC_OVERSIZED` conflict response for one proposal entry.
+fn oversized_conflict(entry_index: u32, key: &str, message: String) -> PlanProposalApplyResponse {
+    PlanProposalApplyResponse::Conflict {
+        conflicts: vec![PlanProposalConflict {
+            entry_index,
+            key_or_path: key.to_owned(),
+            code: "PLAN_DOC_OVERSIZED".to_owned(),
+            message,
+        }],
+    }
 }
 
 fn decode_json<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, DaemonError> {

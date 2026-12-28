@@ -1,0 +1,2 @@
+section: Fixed
+* Reject a `plan/tasks/*.md` document above the `256 KiB` cap in `srxd` instead of a silent truncation. `PLAN_MUTATE` and `PLAN_GET` now read one byte past `MAX_PLAN_DOC_BYTES` and return `BadRequest` when the document is larger. `PLAN_PROPOSE_APPLY` returns a `PLAN_DOC_OVERSIZED` conflict row for that entry. `srxd` also rejects a patched document that grows past the cap before the write. Before this change, `srxd` edited the first `256 KiB` and wrote the result back, so the document lost its tail.
