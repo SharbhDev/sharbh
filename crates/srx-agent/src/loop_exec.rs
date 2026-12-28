@@ -2444,6 +2444,8 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
         self.journal = ToolExecJournal::from_records(snap.tool_journal);
         let reconciled = self.journal.reconcile_open();
         self.tools.checkpoints.restore_checkpoints(snap.checkpoints);
+        // Count after restore: the ledger drops unsafe paths and caps entries.
+        self.tools.checkpoint_count = self.tools.checkpoints.all_checkpoints().len();
         self.mode_audit_log = snap.mode_audit_log;
         self.spent_usd_micros = snap.spent_usd_micros;
         self.run_counter = self.run_counter.max(snap.run_counter);

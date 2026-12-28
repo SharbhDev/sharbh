@@ -785,6 +785,84 @@ async fn ff023_v_agt_20_v_agt_25_snapshot_roundtrip_crash_reconcile_and_edit_rev
 }
 
 #[tokio::test]
+async fn restore_snapshot_restores_checkpoint_count() {
+    let ws = temp_dir("ckpt-count");
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        if let Err(e) = std::fs::write(ws.join(name), "old\n") {
+            panic!("write {name}: {e}");
+        }
+    }
+    let write_call = |id: &str, path: &str| {
+        serde_json::json!({
+            "tool_calls": [{
+                "id": id,
+                "name": "write_file",
+                "arguments": { "path": path, "content": "new\n" }
+            }]
+        })
+        .to_string()
+    };
+
+    // First runner: three pre-image checkpoints on three distinct files.
+    let t1 = MockLlmTransport::with_replies(vec![
+        chunk_reply(&write_call("1", "a.txt"), 0),
+        chunk_reply(&write_call("2", "b.txt"), 0),
+        chunk_reply(&write_call("3", "c.txt"), 0),
+        chunk_reply("done", 0),
+    ]);
+    let mut r1 = match AgentLoopRunner::new(t1, AgentLoopConfig::for_workspace(ws.clone(), "mock"))
+    {
+        Ok(r) => r,
+        Err(e) => panic!("runner1: {e}"),
+    };
+    let out1 = match r1.run_prompt("rewrite", CancelToken::new(), |_| {}).await {
+        Ok(o) => o,
+        Err(e) => panic!("run1: {e}"),
+    };
+    assert_eq!(out1.checkpoint_count, 3);
+    assert_eq!(r1.tools().checkpoint_count(), 3);
+    assert_eq!(r1.tools().checkpoints.all_checkpoints().len(), 3);
+    let snap = match r1.snapshot() {
+        Ok(s) => s,
+        Err(e) => panic!("snapshot: {e}"),
+    };
+    assert_eq!(snap.checkpoints.len(), 3);
+
+    // Fresh runner: the restored count must equal the restored ledger size.
+    let t2 = MockLlmTransport::with_replies(vec![
+        chunk_reply(&write_call("4", "d.txt"), 0),
+        chunk_reply("done", 0),
+    ]);
+    let mut r2 = match AgentLoopRunner::new(t2, AgentLoopConfig::for_workspace(ws.clone(), "mock"))
+    {
+        Ok(r) => r,
+        Err(e) => panic!("runner2: {e}"),
+    };
+    assert_eq!(r2.tools().checkpoint_count(), 0);
+    if let Err(e) = r2.restore_snapshot(snap) {
+        panic!("restore: {e}");
+    }
+    assert_eq!(r2.tools().checkpoints.all_checkpoints().len(), 3);
+    assert_eq!(
+        r2.tools().checkpoint_count(),
+        3,
+        "restore_snapshot must restore checkpoint_count with the ledger"
+    );
+
+    // One more mutation on the restored runner reports N + 1, not 1.
+    let out2 = match r2
+        .run_prompt("rewrite more", CancelToken::new(), |_| {})
+        .await
+    {
+        Ok(o) => o,
+        Err(e) => panic!("run2: {e}"),
+    };
+    assert_eq!(out2.checkpoint_count, 4);
+    assert_eq!(r2.tools().checkpoints.all_checkpoints().len(), 4);
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[tokio::test]
 async fn ff024_v_agt_04_btw_readonly_snapshot_cache_none_and_zero_tools() {
     let ws = temp_dir("ff024");
     let target = ws.join("untouched.txt");
