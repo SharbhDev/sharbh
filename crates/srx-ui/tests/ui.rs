@@ -1186,6 +1186,76 @@ fn editor_document_enforces_confinement_protected_paths_secrets_and_kiosk() {
 }
 
 #[test]
+fn save_confined_rejects_external_change_since_open() {
+    use srx_ui::EditorDocument;
+
+    let dir = std::env::temp_dir().join(format!("srx-ui-ws-conflict-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    let notes = dir.join("notes.txt");
+    std::fs::write(&notes, "alpha\n").unwrap_or_else(|e| panic!("notes: {e}"));
+
+    let mut doc = EditorDocument::open_confined(&dir, "notes.txt")
+        .unwrap_or_else(|e| panic!("open notes: {e}"));
+    doc.append_line("buffer edit", false)
+        .unwrap_or_else(|e| panic!("append: {e}"));
+    assert!(doc.dirty);
+
+    // Another process changes the file after open; the explicit save must not overwrite it.
+    std::fs::write(&notes, "external\n").unwrap_or_else(|e| panic!("external write: {e}"));
+    let err = match doc.save_confined(&dir, false) {
+        Err(SurfaceError::Platform(msg)) => msg,
+        other => panic!("expected save conflict, got {other:?}"),
+    };
+    assert!(err.contains("conflict"), "unexpected error text: {err}");
+    assert!(err.contains("notes.txt"), "error names the file: {err}");
+    let on_disk = std::fs::read(&notes).unwrap_or_default();
+    assert_eq!(on_disk, b"external\n");
+    assert!(doc.dirty, "buffer stays dirty after a refused save");
+    assert!(doc.buffer.to_bytes().ends_with(b"buffer edit\n"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_confined_updates_expected_hash_after_save() {
+    use srx_ui::EditorDocument;
+
+    let dir = std::env::temp_dir().join(format!("srx-ui-ws-rehash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    let notes = dir.join("notes.txt");
+    std::fs::write(&notes, "alpha\n").unwrap_or_else(|e| panic!("notes: {e}"));
+
+    let mut doc = EditorDocument::open_confined(&dir, "notes.txt")
+        .unwrap_or_else(|e| panic!("open notes: {e}"));
+    let open_hash = doc.expected_blake3;
+    doc.append_line("first", false)
+        .unwrap_or_else(|e| panic!("append first: {e}"));
+    let written = doc
+        .save_confined(&dir, false)
+        .unwrap_or_else(|e| panic!("save first: {e}"));
+    let on_disk = std::fs::read(&notes).unwrap_or_default();
+    assert_eq!(written, on_disk.len());
+    assert_eq!(on_disk, b"alpha\nfirst\n");
+    assert_ne!(doc.expected_blake3, open_hash);
+    assert_eq!(doc.expected_blake3, *blake3::hash(&on_disk).as_bytes());
+    assert_eq!(doc.session.expected_blake3, doc.expected_blake3);
+    assert!(!doc.dirty);
+
+    // A second save with no external change succeeds only if the hash moved to the saved bytes.
+    doc.append_line("second", false)
+        .unwrap_or_else(|e| panic!("append second: {e}"));
+    doc.save_confined(&dir, false)
+        .unwrap_or_else(|e| panic!("save second: {e}"));
+    let on_disk = std::fs::read(&notes).unwrap_or_default();
+    assert_eq!(on_disk, b"alpha\nfirst\nsecond\n");
+    assert_eq!(doc.expected_blake3, *blake3::hash(&on_disk).as_bytes());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn preview_confined_handles_markdown_mermaid_raw_fallback_png_and_pdf() {
     use srx_ui::{FilePreviewKind, PreviewRenderOutput, preview_confined};
 

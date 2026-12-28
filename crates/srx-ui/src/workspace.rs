@@ -2288,7 +2288,8 @@ impl EditorDocument {
         self.search_matches.len()
     }
 
-    /// Atomically saves the buffer to `root/rel_path` after kiosk, protected-path, secret, and symlink checks.
+    /// Atomically saves the buffer to `root/rel_path` after kiosk, protected-path, secret, symlink,
+    /// and on-disk BLAKE3 conflict checks.
     pub fn save_confined(&mut self, root: &Path, kiosk_tv: bool) -> Result<usize, SurfaceError> {
         if kiosk_tv {
             return Err(SurfaceError::TvKioskReadOnly);
@@ -2305,6 +2306,17 @@ impl EditorDocument {
             return Err(SurfaceError::SecretBlocked);
         }
         let target = resolve_confined_path(root, &self.rel_path)?;
+        if target.exists() {
+            let disk_bytes =
+                read_capped_regular_file(&target, MAX_EDITOR_FILE_BYTES, &self.rel_path)?;
+            let disk_hash = *blake3::hash(&disk_bytes).as_bytes();
+            if disk_hash != self.expected_blake3 {
+                return Err(SurfaceError::Platform(format!(
+                    "save conflict detected for '{}': file changed on disk",
+                    self.rel_path
+                )));
+            }
+        }
         let parent = target.parent().ok_or_else(|| {
             SurfaceError::Platform(format!("invalid parent directory for '{}'", self.rel_path))
         })?;
