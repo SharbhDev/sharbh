@@ -1,0 +1,2 @@
+section: Fixed
+* Match single-level globs such as `src/*.rs` in `srx-agent` rule scopes. `RuleLoader::matches_path` now splits each glob and path on `/`, where `**` matches zero or more segments and `*` or `?` match inside one segment. Rules with `dir/*.ext` or `**/dir/*.ext` globs now apply to the files they name. A glob without `/`, such as `Cargo.toml`, now also scopes nested files like `vendor/x/Cargo.toml`, the same any-depth rule the old `*.ext` form already had. A glob with a leading `/` stays anchored to the repository root.

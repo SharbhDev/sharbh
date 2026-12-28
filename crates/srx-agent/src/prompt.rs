@@ -425,47 +425,89 @@ impl RuleLoader {
     }
 }
 
+/// Returns `true` when `pattern` matches `path` under the rule-scope glob grammar.
+///
+/// The matcher removes one leading `./` from each input and splits both on `/`. It drops
+/// empty segments from `//` or a trailing `/`. A segment that is exactly `**` matches zero
+/// or more whole segments. Inside one segment, `*` matches any run of characters except
+/// `/`, `?` matches one character except `/`, and every other character matches itself.
+/// The grammar has no character classes and no escapes. A pattern without `/` matches the
+/// final path segment at any depth, like a `.gitignore` entry. A pattern with a leading `/`
+/// is anchored: it matches from the first path segment only, and the any-depth rule does
+/// not apply. An absolute path never matches, because rule paths are repository-relative.
+/// Both levels use an iterative two-pointer scan, so the match runs in `O(n * m)` time with
+/// no recursion.
 fn simple_glob_match(pattern: &str, path: &str) -> bool {
     let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
     let path = path.strip_prefix("./").unwrap_or(path);
-    if let Some((prefix, suffix)) = pattern.split_once("/**/") {
-        let prefix = prefix.trim_end_matches('/');
-        if !prefix.is_empty() && !path.starts_with(&format!("{prefix}/")) {
-            return false;
-        }
-        let rest = if prefix.is_empty() {
-            path
-        } else {
-            &path[prefix.len() + 1..]
-        };
-        if let Some((mid, end_pat)) = suffix.split_once('/') {
-            return rest.split('/').enumerate().any(|(i, seg)| {
-                if seg == mid {
-                    let tail = rest.split('/').skip(i + 1).collect::<Vec<_>>().join("/");
-                    return simple_glob_match(end_pat, &tail);
+    if path.starts_with('/') {
+        return false;
+    }
+    let anchored = pattern.starts_with('/');
+    let pattern_segments: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let path_segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if !anchored
+        && let [single] = pattern_segments.as_slice()
+        && *single != "**"
+    {
+        return path_segments
+            .last()
+            .is_some_and(|name| segment_matches(single, name));
+    }
+    let mut pi = 0;
+    let mut si = 0;
+    let mut star: Option<(usize, usize)> = None;
+    while si < path_segments.len() {
+        match pattern_segments.get(pi) {
+            Some(&"**") => {
+                star = Some((pi, si));
+                pi += 1;
+            }
+            Some(seg) if segment_matches(seg, path_segments[si]) => {
+                pi += 1;
+                si += 1;
+            }
+            _ => match star {
+                Some((star_pi, star_si)) => {
+                    pi = star_pi + 1;
+                    si = star_si + 1;
+                    star = Some((star_pi, star_si + 1));
                 }
-                false
-            });
+                None => return false,
+            },
         }
-        if let Some(ext) = suffix.strip_prefix("*.") {
-            return rest.ends_with(&format!(".{ext}"));
+    }
+    pattern_segments.iter().skip(pi).all(|seg| *seg == "**")
+}
+
+/// Matches one path segment against one pattern segment with `*` and `?` wildcards.
+fn segment_matches(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let mut pi = 0;
+    let mut ti = 0;
+    let mut star: Option<(usize, usize)> = None;
+    while ti < text.len() {
+        match pattern.get(pi) {
+            Some('*') => {
+                star = Some((pi, ti));
+                pi += 1;
+            }
+            Some(&c) if c == '?' || c == text[ti] => {
+                pi += 1;
+                ti += 1;
+            }
+            _ => match star {
+                Some((star_pi, star_ti)) => {
+                    pi = star_pi + 1;
+                    ti = star_ti + 1;
+                    star = Some((star_pi, star_ti + 1));
+                }
+                None => return false,
+            },
         }
-        return rest.ends_with(&format!("/{suffix}")) || rest == suffix;
     }
-    if let Some(suffix) = pattern.strip_prefix("**/*") {
-        return path.ends_with(suffix);
-    }
-    if let Some(prefix) = pattern.strip_suffix("/**") {
-        let prefix = prefix.trim_end_matches('/');
-        if prefix.is_empty() {
-            return true;
-        }
-        return path == prefix || path.starts_with(&format!("{prefix}/"));
-    }
-    if let Some(ext) = pattern.strip_prefix("*.") {
-        return path.ends_with(&format!(".{ext}"));
-    }
-    path == pattern
+    pattern.iter().skip(pi).all(|c| *c == '*')
 }
 
 /// Returns compact OpenAI-compatible JSON schemas for all `9` frozen `Zone 0` tools.

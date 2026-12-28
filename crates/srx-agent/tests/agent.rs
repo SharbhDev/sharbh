@@ -384,6 +384,75 @@ fn hardening_origin_glob_prompt_discovery_and_edit_delete() {
 }
 
 #[test]
+fn glob_rule_matches_single_level_wildcards() {
+    let rule = |glob: &str| {
+        RuleLoader::from_committed_head(
+            ".srx/rules/scope.md",
+            RuleApplyMode::GlobMatch {
+                globs: vec![glob.to_owned()],
+            },
+            "scoped",
+        )
+    };
+
+    let rust_src = rule("src/*.rs");
+    assert!(RuleLoader::matches_path(&rust_src, "src/lib.rs"));
+    assert!(RuleLoader::matches_path(&rust_src, "./src/lib.rs"));
+    assert!(!RuleLoader::matches_path(&rust_src, "src/a/b.rs"));
+    assert!(!RuleLoader::matches_path(&rust_src, "src/lib.rs.bak"));
+    assert!(!RuleLoader::matches_path(&rust_src, "lib.rs"));
+
+    let web = rule("apps/web/*.tsx");
+    assert!(RuleLoader::matches_path(&web, "apps/web/App.tsx"));
+    assert!(!RuleLoader::matches_path(&web, "apps/web-evil/App.tsx"));
+    assert!(!RuleLoader::matches_path(&web, "apps/web/pages/App.tsx"));
+
+    let tests = rule("**/test/*.rs");
+    assert!(RuleLoader::matches_path(&tests, "a/b/test/x.rs"));
+    assert!(RuleLoader::matches_path(&tests, "test/x.rs"));
+    assert!(!RuleLoader::matches_path(&tests, "a/test/sub/x.rs"));
+    assert!(!RuleLoader::matches_path(&tests, "a/testing/x.rs"));
+
+    let docs = rule("docs/*.md");
+    assert!(RuleLoader::matches_path(&docs, "docs/a.md"));
+    assert!(!RuleLoader::matches_path(&docs, "docs/a/b.md"));
+    assert!(!RuleLoader::matches_path(&docs, "a.md"));
+
+    let one_char = rule("src/mod?.rs");
+    assert!(RuleLoader::matches_path(&one_char, "src/mod1.rs"));
+    assert!(RuleLoader::matches_path(&one_char, "src/mod\u{e9}.rs"));
+    assert!(!RuleLoader::matches_path(&one_char, "src/mod.rs"));
+    assert!(!RuleLoader::matches_path(&one_char, "src/mod12.rs"));
+    assert!(!RuleLoader::matches_path(&one_char, "src/mod/.rs"));
+
+    let deep = rule("crates/**/src/**/*.rs");
+    assert!(RuleLoader::matches_path(&deep, "crates/a/src/lib.rs"));
+    assert!(RuleLoader::matches_path(&deep, "crates/a/b/src/x/y/z.rs"));
+    assert!(!RuleLoader::matches_path(&deep, "crates/a/lib.rs"));
+
+    // Existing negatives stay in force.
+    let fe = rule("apps/web/**");
+    assert!(RuleLoader::matches_path(&fe, "apps/web/app.ts"));
+    assert!(RuleLoader::matches_path(&fe, "apps/web/sub/app.ts"));
+    assert!(RuleLoader::matches_path(&fe, "apps/web"));
+    assert!(!RuleLoader::matches_path(&fe, "apps/web-evil/app.ts"));
+    assert!(!RuleLoader::matches_path(
+        &fe,
+        "crates/srx-agent/src/lib.rs"
+    ));
+
+    let anchored = rule("/Cargo.toml");
+    assert!(RuleLoader::matches_path(&anchored, "Cargo.toml"));
+    assert!(!RuleLoader::matches_path(&anchored, "vendor/x/Cargo.toml"));
+    assert!(!RuleLoader::matches_path(&fe, "/apps/web/x.ts"));
+
+    let any_md = rule("*.md");
+    assert!(RuleLoader::matches_path(&any_md, "README.md"));
+    assert!(RuleLoader::matches_path(&any_md, "docs/deep/a.md"));
+    assert!(!RuleLoader::matches_path(&any_md, "docs/a.md.bak"));
+}
+
+#[test]
 fn v_swm_02_hyperplan_blind_stage2_zero_canary_leak() {
     use srx_agent::{
         HyperplanRequest, HyperplanRuntime, ScoutArtifact, SwarmRoleId, SwarmRoleRegistry,
