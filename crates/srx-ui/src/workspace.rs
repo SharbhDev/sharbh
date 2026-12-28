@@ -3022,18 +3022,35 @@ impl WorkspaceWorkbenchState {
             let Ok(buffer) = RopeBuffer::from_bytes(&entry.delta_bytes) else {
                 continue;
             };
-            let expected_blake3 = *blake3::hash(&entry.delta_bytes).as_bytes();
-            let session = EditorSession::new(
+            // The manifest carries the hash of the bytes the user edited from. Keep it so a
+            // later save compares the disk file against that base and not against the dirty
+            // delta. Fall back to the delta hash only when the manifest field is malformed.
+            let expected_blake3 = blake3::Hash::from_hex(&entry.base_blake3_hex)
+                .map(|h| *h.as_bytes())
+                .unwrap_or_else(|_| *blake3::hash(&entry.delta_bytes).as_bytes());
+            // Load the revert target only when the disk file still matches the base hash.
+            // On a mismatch the empty target keeps the conflict visible to the save path.
+            let original_bytes = self
+                .root
+                .as_deref()
+                .and_then(|root| resolve_confined_path(root, &rel_path).ok())
+                .and_then(|target| {
+                    read_capped_regular_file(&target, MAX_EDITOR_FILE_BYTES, &rel_path).ok()
+                })
+                .filter(|bytes| *blake3::hash(bytes).as_bytes() == expected_blake3)
+                .unwrap_or_default();
+            let mut session = EditorSession::new(
                 buffer.clone(),
                 MAX_EDITOR_FILE_BYTES,
                 MAX_UNDO_BYTES,
                 MAX_MULTI_CURSOR_LIMIT,
                 20,
             );
+            session.expected_blake3 = expected_blake3;
             let doc = EditorDocument {
                 rel_path: rel_path.clone(),
                 buffer,
-                original_bytes: Vec::new(),
+                original_bytes,
                 dirty: true,
                 cursor_line: 0,
                 cursor_col: 0,
@@ -3222,6 +3239,102 @@ mod tests {
             git_doc
                 .save_confined_with_audit(&dir, false, true, 1_700_000_000_999)
                 .is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_exit_restore_keeps_base_hash_and_revert_target() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-ui-hotexit-base-{}-{nanos}",
+            std::process::id()
+        ));
+        let hot_dir = dir.join("hot-exit");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        std::fs::write(dir.join("notes.txt"), b"a\n")
+            .unwrap_or_else(|e| panic!("write notes.txt: {e}"));
+        let base_hash = *blake3::hash(b"a\n").as_bytes();
+
+        let mut ws = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        let mut doc = EditorDocument::open_confined(&dir, "notes.txt")
+            .unwrap_or_else(|e| panic!("open notes.txt: {e}"));
+        assert_eq!(doc.expected_blake3, base_hash);
+        doc.buffer = RopeBuffer::from_str("ab\n");
+        doc.dirty = true;
+        ws.open_docs.insert("notes.txt".to_owned(), doc);
+        let saved = ws
+            .save_hot_exit(&hot_dir, "/profile/default", 1_700_000_000_000)
+            .unwrap_or_else(|e| panic!("save_hot_exit: {e}"));
+        assert_eq!(saved, 1);
+
+        // Case 1: the file on disk still holds the base text. The restored document keeps
+        // the base hash, `revert` returns to the base text, and a save succeeds.
+        let mut restored = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        let count = restored
+            .restore_hot_exit(&hot_dir)
+            .unwrap_or_else(|e| panic!("restore_hot_exit: {e}"));
+        assert_eq!(count, 1);
+        let doc = restored
+            .open_docs
+            .get_mut("notes.txt")
+            .unwrap_or_else(|| panic!("notes.txt missing after restore"));
+        assert!(doc.dirty);
+        assert_eq!(doc.buffer.to_bytes(), b"ab\n");
+        assert_eq!(doc.expected_blake3, base_hash);
+        assert_eq!(doc.session.expected_blake3, base_hash);
+        assert_eq!(doc.original_bytes, b"a\n");
+
+        let mut reverted = doc.clone();
+        reverted
+            .revert(false)
+            .unwrap_or_else(|e| panic!("revert after restore: {e}"));
+        assert_eq!(reverted.buffer.to_bytes(), b"a\n");
+        assert!(!reverted.dirty);
+
+        let (written, audit) = doc
+            .save_confined_with_audit(&dir, false, false, 1_700_000_000_123)
+            .unwrap_or_else(|e| panic!("save after restore with unchanged disk: {e}"));
+        assert_eq!(written, 3);
+        assert!(audit.is_none());
+        assert!(!doc.dirty);
+        assert_eq!(
+            std::fs::read(dir.join("notes.txt")).ok(),
+            Some(b"ab\n".to_vec())
+        );
+
+        // Case 2: another writer changed the file after the hot-exit save. The restored
+        // document keeps the base hash, loads no revert target, and the save path reports
+        // a conflict instead of an overwrite.
+        std::fs::write(dir.join("notes.txt"), b"zz\n")
+            .unwrap_or_else(|e| panic!("external write notes.txt: {e}"));
+        let mut restored = WorkspaceWorkbenchState::new(Some(dir.clone()));
+        let count = restored
+            .restore_hot_exit(&hot_dir)
+            .unwrap_or_else(|e| panic!("second restore_hot_exit: {e}"));
+        assert_eq!(count, 1);
+        let doc = restored
+            .open_docs
+            .get_mut("notes.txt")
+            .unwrap_or_else(|| panic!("notes.txt missing after second restore"));
+        assert_eq!(doc.expected_blake3, base_hash);
+        assert!(doc.original_bytes.is_empty());
+        let err = match doc.save_confined_with_audit(&dir, false, false, 1_700_000_000_456) {
+            Ok(_) => panic!("save after external change must report a conflict"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, SurfaceError::Platform(ref msg) if msg.contains("save conflict")),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("notes.txt")).ok(),
+            Some(b"zz\n".to_vec())
         );
 
         let _ = std::fs::remove_dir_all(&dir);
