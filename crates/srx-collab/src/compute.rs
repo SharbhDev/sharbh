@@ -1211,17 +1211,6 @@ impl MeshFrameHandler for DaemonBridgeMeshFrameHandler {
                     let Some(ref sock) = self.spec_sock else {
                         return DefaultMeshFrameHandler.handle_frame(remote_peer, frame, leases);
                     };
-                    if let Some(ref ledger) = self.relay_ledger
-                        && ledger
-                            .check_and_record(
-                                frame.payload.len() as u64,
-                                &current_utc_day(),
-                                self.allow_relay_bulk,
-                            )
-                            .is_err()
-                    {
-                        return abort_hold("RelayCapExceeded");
-                    }
                     match forward_spec_uds(sock, &frame) {
                         Ok(resp) => {
                             if let Some(ref ledger) = self.relay_ledger
@@ -3050,6 +3039,91 @@ mod tests {
             })
             .is_err()
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_bridge_charges_spec_draft_verify_request_once_and_reply_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::net::UnixListener;
+
+        let base = std::env::temp_dir().join(format!("srx-sl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base)?;
+        let spec_sock = base.join("v.sock");
+        let ledger_path = base.join("mesh-relay-usage.json");
+
+        let reply_payload = serde_json::to_vec(&SpecVerifyBatchResp {
+            session_id: [1u8; 16],
+            round_seq: 1,
+            accepted_count: 2,
+            bonus_token: Some(7),
+            hold_reason: None,
+        })?;
+        let reply_len = reply_payload.len() as u64;
+        let reply_wire = encode_mesh_frame(&MeshFrame {
+            kind: MeshFrameKind::SpecDraftVerify,
+            flags: SPEC_FLAG_OK,
+            payload: reply_payload,
+        })?;
+
+        // Stub verifier: read one request frame, write one fixed reply frame.
+        let listener = UnixListener::bind(&spec_sock)?;
+        let server = std::thread::spawn(move || -> Result<usize, String> {
+            let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
+            let mut header = [0u8; MESH_HEADER_LEN];
+            stream.read_exact(&mut header).map_err(|e| e.to_string())?;
+            let len = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
+            let mut payload = vec![0u8; len];
+            stream.read_exact(&mut payload).map_err(|e| e.to_string())?;
+            stream.write_all(&reply_wire).map_err(|e| e.to_string())?;
+            stream.flush().map_err(|e| e.to_string())?;
+            Ok(len)
+        });
+
+        let request_payload = serde_json::to_vec(&SpecDraftBatchReq {
+            session_id: [1u8; 16],
+            round_seq: 1,
+            tokenizer_sha256: [2u8; 32],
+            prefix_len: 4,
+            draft_tokens: vec![10, 11],
+            draft_probs_bps: vec![9_500, 8_000],
+        })?;
+        let request_len = request_payload.len() as u64;
+
+        let ledger = RelayUsageLedger::with_caps(ledger_path.clone(), 1 << 20, 1 << 24);
+        let handler =
+            DaemonBridgeMeshFrameHandler::new(base.join("worker.sock"), Some(ledger), false)
+                .with_spec_sock(Some(spec_sock));
+        let leases = MeshLeaseTracker::new();
+        let resp = handler.handle_frame(
+            [0x44u8; 32],
+            MeshFrame {
+                kind: MeshFrameKind::SpecDraftVerify,
+                flags: SPEC_FLAG_VERIFY_BATCH,
+                payload: request_payload,
+            },
+            &leases,
+        );
+        assert_eq!(resp.kind, MeshFrameKind::SpecDraftVerify);
+        assert_eq!(resp.flags, SPEC_FLAG_OK);
+        assert_eq!(resp.payload.len() as u64, reply_len);
+
+        let seen_len = server
+            .join()
+            .map_err(|_| "stub verifier thread panicked")??;
+        assert_eq!(seen_len as u64, request_len);
+
+        let record =
+            RelayUsageLedger::with_caps(ledger_path, 1 << 20, 1 << 24).load(&current_utc_day())?;
+        assert_eq!(
+            record.bytes,
+            request_len + reply_len,
+            "ledger must book the request once and the reply once"
+        );
+
+        let _ = fs::remove_dir_all(&base);
         Ok(())
     }
 }

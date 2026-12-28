@@ -1,0 +1,2 @@
+section: Fixed
+* Charge the `SpecDraftVerify` request bytes once in the `srx-mesh` relay ledger when `--worker-sock` and `--spec-sock` run together under `--egress internet-relay`. `DaemonBridgeMeshFrameHandler` already books every inbound frame at entry, and the `SpecDraftVerify` arm booked the same request a second time before the UDS forward. A `64 KiB` request with a `1 KiB` reply now counts `65 KiB` toward the `256 MiB` UTC-day cap, not `129 KiB`.
