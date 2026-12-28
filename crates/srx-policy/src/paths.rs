@@ -372,6 +372,7 @@ pub fn is_allowlisted_transient_git_relpath(git_rel_path: &str) -> bool {
 ///
 /// Automated/agent actors remain blocked on every protected path. Explicit human actors may edit
 /// only exact allowlisted transient Git commit/rebase files under `.git/`.
+/// Padded names fail closed for every actor.
 pub fn is_protected_write_path(rel_path: &str, actor: ActorPrincipal) -> bool {
     if !is_protected_path(rel_path) {
         return false;
@@ -379,7 +380,15 @@ pub fn is_protected_write_path(rel_path: &str, actor: ActorPrincipal) -> bool {
     if actor == ActorPrincipal::AgentOrScan {
         return true;
     }
-    let mut normalized = rel_path.trim();
+    if rel_path.trim() != rel_path
+        || rel_path
+            .chars()
+            .any(|c| c.is_control() || crate::is_invisible_format(c))
+    {
+        // Fail closed on padded, control, or invisible characters before the human allowlist.
+        return true;
+    }
+    let mut normalized = rel_path;
     while let Some(rest) = normalized
         .strip_prefix("./")
         .or_else(|| normalized.strip_prefix('/'))
@@ -538,6 +547,21 @@ mod tests {
         assert!(is_sensitive_search_path(".env.production"));
         assert!(is_sensitive_search_path("keys/id_ed25519"));
         assert!(!is_sensitive_search_path("src/main.rs"));
+        for padded in [
+            ".git/COMMIT_EDITMSG\n",
+            " .git/COMMIT_EDITMSG",
+            ".git/COMMIT_EDITMSG\t",
+            ".git/COMMIT_EDITMSG\u{85}",
+        ] {
+            assert!(
+                is_protected_write_path(padded, ActorPrincipal::HumanExplicitCli),
+                "expected protected write path: {padded:?}"
+            );
+            assert!(
+                is_protected_write_path(padded, ActorPrincipal::HumanInteractiveUi),
+                "expected protected write path: {padded:?}"
+            );
+        }
     }
 
     #[test]
