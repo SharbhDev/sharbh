@@ -1,8 +1,8 @@
 use crate::lock::{FlowLock, now_epoch_secs, read_regular_utf8_capped};
 use crate::worktree::{
     GH_CMD_TIMEOUT, GIT_CMD_TIMEOUT, MAX_CMD_STDERR_BYTES, MAX_CMD_STDOUT_BYTES, PROBE_CMD_TIMEOUT,
-    common_git_dir, git_output, hardened_git_cmd, primary_worktree_path, read_meta_field,
-    run_command_bounded,
+    common_git_dir, git_output, git_output_user_scope, hardened_git_cmd, primary_worktree_path,
+    read_meta_field, run_command_bounded,
 };
 use std::collections::BTreeMap;
 use std::env;
@@ -439,8 +439,13 @@ fn founder_signing_key_matches(signers_path: &Path, signing_key: &str) -> bool {
     })
 }
 
+/// Report whether the effective `user.signingkey` is the founder key in `.srx/allowed_signers`.
+///
+/// The read keeps the user global config in scope, because the rules keep `user.signingkey` in
+/// `~/.gitconfig` and a plain `git commit` signs with that key. A repo-local read misses it.
 fn is_using_founder_signing_key(repo: &Path) -> bool {
-    let Ok(signing_key) = git_output(repo, &["config", "--get", "user.signingkey"]) else {
+    let Ok(signing_key) = git_output_user_scope(repo, &["config", "--get", "user.signingkey"])
+    else {
         return false;
     };
     founder_signing_key_matches(&repo.join(".srx/allowed_signers"), &signing_key)
@@ -1089,13 +1094,27 @@ pub fn run_doctor_checked(repo: &Path) -> (String, bool) {
         }
     }
 
-    for (label, args) in [
-        ("user.email", &["config", "--get", "user.email"][..]),
-        ("gpg.format", &["config", "--get", "gpg.format"][..]),
-        ("commit.gpgsign", &["config", "--get", "commit.gpgsign"][..]),
-        ("core.hooksPath", &["config", "--get", "core.hooksPath"][..]),
+    // Signing keys live in the user global config per the rules; read them with that scope.
+    for (label, args, user_scope) in [
+        ("user.email", &["config", "--get", "user.email"][..], false),
+        ("gpg.format", &["config", "--get", "gpg.format"][..], true),
+        (
+            "commit.gpgsign",
+            &["config", "--get", "commit.gpgsign"][..],
+            true,
+        ),
+        (
+            "core.hooksPath",
+            &["config", "--get", "core.hooksPath"][..],
+            false,
+        ),
     ] {
-        let val = git_output(repo, args).unwrap_or_else(|_| "<unset>".to_owned());
+        let read = if user_scope {
+            git_output_user_scope(repo, args)
+        } else {
+            git_output(repo, args)
+        };
+        let val = read.unwrap_or_else(|_| "<unset>".to_owned());
         lines.push(format!("  [git] {label}={}", val.trim()));
     }
 

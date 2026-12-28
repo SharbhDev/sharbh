@@ -234,7 +234,19 @@ pub(crate) fn is_valid_git_hex_oid(s: &str) -> bool {
     (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Build a hardened `git` command that reads only the repo-local config.
+///
+/// The command disables fsmonitor, hooks, `ext::` transports, and terminal prompts. It skips
+/// the system config and replaces the global config with the null device. Use it for every
+/// write and for every repo-scoped read.
 pub(crate) fn hardened_git_cmd(repo: &Path) -> Command {
+    hardened_git_cmd_inner(repo, true)
+}
+
+/// Build the hardened `git` command. When `null_global` is `false`, the command keeps the user
+/// global config (`~/.gitconfig` or `GIT_CONFIG_GLOBAL`). Read-only identity lookups then see
+/// the same signing settings as a plain `git commit`. The other hardening stays in place.
+fn hardened_git_cmd_inner(repo: &Path, null_global: bool) -> Command {
     #[cfg(windows)]
     const NULL_DEV: &str = "NUL";
     #[cfg(not(windows))]
@@ -252,8 +264,10 @@ pub(crate) fn hardened_git_cmd(repo: &Path) -> Command {
             "protocol.ext.allow=never",
         ])
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", NULL_DEV)
         .env("GIT_TERMINAL_PROMPT", "0");
+    if null_global {
+        cmd.env("GIT_CONFIG_GLOBAL", NULL_DEV);
+    }
     cmd
 }
 
@@ -681,7 +695,20 @@ pub fn is_worktree_dirty(wt: &Path) -> bool {
 }
 
 pub fn git_output(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let mut cmd = hardened_git_cmd(repo);
+    git_output_with(hardened_git_cmd(repo), args)
+}
+
+/// Run a read-only `git` call that keeps the user global config in scope.
+///
+/// Use it only for identity and signing lookups (`user.signingkey`, `gpg.format`,
+/// `commit.gpgsign`) that must match what a plain `git commit` reads. The system config, hooks,
+/// `ext::` transports, and prompts stay off. Repo-local keys such as `user.email` still go
+/// through [`git_output`].
+pub(crate) fn git_output_user_scope(repo: &Path, args: &[&str]) -> Result<String, String> {
+    git_output_with(hardened_git_cmd_inner(repo, false), args)
+}
+
+fn git_output_with(mut cmd: Command, args: &[&str]) -> Result<String, String> {
     cmd.args(args);
     let out = run_command_bounded(
         &mut cmd,

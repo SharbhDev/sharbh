@@ -1819,3 +1819,68 @@ fn doors_render_multi_repo_profile_rules() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn founder_key_guard_sees_global_signingkey() -> TestResult {
+    let fix = TempGitFixture::new("founder-global")?;
+    let srx_dir = fix.repo.join(".srx");
+    fs::create_dir_all(&srx_dir)?;
+    fs::write(
+        srx_dir.join("allowed_signers"),
+        "sarvex@sharbh ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITEST\n",
+    )?;
+    let founder_pub = fix.base.join("founder.pub");
+    fs::write(
+        &founder_pub,
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITEST sarvex\n",
+    )?;
+    fix.git(&["config", "user.email", "other@example.com"])?;
+
+    // The signing key lives only in the user global config, as the rules require.
+    let global_with_key = fix.base.join("gitconfig-with-key");
+    fs::write(
+        &global_with_key,
+        format!(
+            "[user]\n\tsigningkey = {}\n",
+            founder_pub.to_string_lossy().replace('\\', "/")
+        ),
+    )?;
+    let global_empty = fix.base.join("gitconfig-empty");
+    fs::write(&global_empty, "")?;
+
+    let bin = env!("CARGO_BIN_EXE_srx-flow");
+    let repo_s = fix.repo.to_string_lossy().into_owned();
+    let check_commit = |global: &Path| -> Result<std::process::Output, Box<dyn std::error::Error>> {
+        Ok(Command::new(bin)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", global)
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_AUTHOR_EMAIL")
+            .env_remove("GIT_COMMITTER_EMAIL")
+            .env_remove("EMAIL")
+            .args(["check-commit", "--repo", &repo_s])
+            .output()?)
+    };
+
+    let denied = check_commit(&global_with_key)?;
+    let denied_err = String::from_utf8_lossy(&denied.stderr).into_owned();
+    assert!(
+        !denied.status.success(),
+        "check-commit passed with the founder key in the global config: {denied_err}"
+    );
+    let expected = "user.email is 'other@example.com'; expected 'sarvex.jatasra@gmail.com' \
+                    for the founder signing key.";
+    assert!(
+        denied_err.contains(expected),
+        "unexpected check-commit error: {denied_err}"
+    );
+
+    let allowed = check_commit(&global_empty)?;
+    assert!(
+        allowed.status.success(),
+        "check-commit failed without a global signing key: {}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    Ok(())
+}
