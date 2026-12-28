@@ -1149,3 +1149,70 @@ fn concurrent_open_brand_new_db_handles_create_race() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn list_active_resource_grants_excludes_released_rows() {
+    let kernel = KernelStore::open_in_memory().unwrap_or_else(|e| panic!("open store: {e}"));
+    kernel.set_host_budget_bytes(16 * 1024 * 1024 * 1024);
+    let t0 = 1_000i64;
+    let long_ttl_ns = 600_000_000_000i64;
+    let short_ttl_ns = 5_000i64;
+
+    let mk_req = |holder_id, ttl_ns| ResourceRequest {
+        holder_id,
+        task_id: None,
+        priority: ResourcePriority::Foreground,
+        cpu_rss_bytes: 96 * 1024 * 1024,
+        gpu_vram_bytes: 0,
+        codec_slots: 0,
+        ttl_ns,
+        parent_grant_id: None,
+        enqueued_ns: t0,
+        pid: None,
+        single_gpu_cap: false,
+    };
+
+    let released = kernel
+        .request_slot(&mk_req(WorkerId(Uuid::now_v7()), long_ttl_ns), t0)
+        .unwrap_or_else(|e| panic!("request released grant: {e}"))
+        .unwrap_or_else(|| panic!("expected released grant"));
+    let held = kernel
+        .request_slot(&mk_req(WorkerId(Uuid::now_v7()), long_ttl_ns), t0)
+        .unwrap_or_else(|e| panic!("request held grant: {e}"))
+        .unwrap_or_else(|| panic!("expected held grant"));
+    let short = kernel
+        .request_slot(&mk_req(WorkerId(Uuid::now_v7()), short_ttl_ns), t0)
+        .unwrap_or_else(|e| panic!("request short grant: {e}"))
+        .unwrap_or_else(|| panic!("expected short grant"));
+    kernel
+        .release_slot(released.grant_id, t0)
+        .unwrap_or_else(|e| panic!("release_slot: {e}"));
+
+    // The released grant keeps a future `expires_ns` but must not appear as active.
+    let active = kernel
+        .list_active_resource_grants(t0 + 1)
+        .unwrap_or_else(|e| panic!("list active grants: {e}"));
+    let active_ids: Vec<Uuid> = active.iter().map(|g| g.grant_id).collect();
+    assert!(
+        !active_ids.contains(&released.grant_id),
+        "released grant listed as active"
+    );
+    assert!(active_ids.contains(&held.grant_id), "held grant missing");
+    assert!(
+        active_ids.contains(&short.grant_id),
+        "unexpired short grant missing"
+    );
+    assert_eq!(active.len(), 2);
+    assert!(active.iter().all(|g| g.expires_ns > t0 + 1));
+
+    // After the short TTL passes, only the long-lived held grant stays active.
+    let later = t0 + short_ttl_ns + 1;
+    let active_later = kernel
+        .list_active_resource_grants(later)
+        .unwrap_or_else(|e| panic!("list active grants later: {e}"));
+    assert_eq!(active_later.len(), 1);
+    assert_eq!(
+        active_later.first().map(|g| g.grant_id),
+        Some(held.grant_id)
+    );
+}

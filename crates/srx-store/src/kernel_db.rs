@@ -2843,7 +2843,8 @@ impl KernelStore {
         let mut stmt = conn
             .prepare(
                 "SELECT grant_id, holder_id, effective_priority, cpu_rss_bytes, gpu_vram_bytes, codec_slots, expires_ns
-                 FROM resource_grants WHERE expires_ns > ?1 ORDER BY effective_priority DESC, expires_ns ASC",
+                 FROM resource_grants WHERE state IN ('Active','Revoking') AND expires_ns > ?1
+                 ORDER BY effective_priority DESC, expires_ns ASC",
             )
             .map_err(|e| KernelError::Storage(format!("prepare resource_grants: {e}")))?;
         let rows = stmt
