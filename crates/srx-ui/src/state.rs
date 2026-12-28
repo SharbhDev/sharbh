@@ -1533,12 +1533,7 @@ pub fn save_quota_panel_file(path: &Path, state: &QuotaPanelStateV1) -> Result<(
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent).map_err(|e| {
-            SurfaceError::Platform(format!(
-                "failed creating quota-panel dir '{}': {e}",
-                parent.display()
-            ))
-        })?;
+        ensure_regular_parent_dir(parent, "quota-panel")?;
     }
     let tmp_path = temp_path_for(path);
     let mut file = {
@@ -1625,6 +1620,18 @@ mod quota_panel_tests {
             std::os::unix::fs::symlink(&path, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
             assert!(load_or_default_quota_panel_file(&link).is_err());
             assert!(save_quota_panel_file(&link, &want).is_err());
+
+            let link_dir = dir.join("link_dir");
+            std::os::unix::fs::symlink(&dir, &link_dir)
+                .unwrap_or_else(|e| panic!("symlink dir: {e}"));
+            assert!(save_quota_panel_file(&link_dir.join("q.json"), &want).is_err());
+            assert!(!dir.join("q.json").exists());
+
+            let fresh = dir.join("fresh").join("q.json");
+            save_quota_panel_file(&fresh, &want).unwrap_or_else(|e| panic!("save fresh: {e}"));
+            let fresh_got = load_or_default_quota_panel_file(&fresh)
+                .unwrap_or_else(|e| panic!("load fresh: {e}"));
+            assert_eq!(fresh_got, want);
         }
 
         let _ = fs::remove_dir_all(&dir);
@@ -1843,12 +1850,7 @@ pub fn save_session_headers_file(
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent).map_err(|e| {
-            SurfaceError::Platform(format!(
-                "failed creating session-headers dir '{}': {e}",
-                parent.display()
-            ))
-        })?;
+        ensure_regular_parent_dir(parent, "session-headers")?;
     }
     let tmp_path = temp_path_for(path);
     let mut file = {
@@ -1952,6 +1954,18 @@ mod session_headers_tests {
             std::os::unix::fs::symlink(&path, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
             assert!(load_or_default_session_headers_file(&link).is_err());
             assert!(save_session_headers_file(&link, &raw).is_err());
+
+            let link_dir = dir.join("link_dir");
+            std::os::unix::fs::symlink(&dir, &link_dir)
+                .unwrap_or_else(|e| panic!("symlink dir: {e}"));
+            assert!(save_session_headers_file(&link_dir.join("h.json"), &raw).is_err());
+            assert!(!dir.join("h.json").exists());
+
+            let fresh = dir.join("fresh").join("h.json");
+            save_session_headers_file(&fresh, &raw).unwrap_or_else(|e| panic!("save fresh: {e}"));
+            let fresh_got = load_or_default_session_headers_file(&fresh)
+                .unwrap_or_else(|e| panic!("load fresh: {e}"));
+            assert_eq!(fresh_got.headers.len(), 1);
         }
 
         // Oversized (> 64 KiB) file defaults safely on load.
