@@ -646,15 +646,21 @@ fn build_webseed_file_plan(
     None
 }
 
-use srx_proto::unicode::is_invisible_or_control as is_invisible_format;
 #[cfg(unix)]
 use srx_sys::{UNIX_O_NOFOLLOW, UNIX_O_NONBLOCK};
 
+fn is_invisible_format(c: char) -> bool {
+    srx_proto::unicode::is_invisible_or_control(c)
+        || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}')
+}
+
 fn validate_clean_path(path: &Path, label: &str) -> Result<(), BlobError> {
-    if path.as_os_str().is_empty() {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| BlobError::InvalidPath(format!("{label} must be valid UTF-8")))?;
+    if raw.is_empty() {
         return Err(BlobError::InvalidPath(format!("{label} must not be empty")));
     }
-    let raw = path.to_string_lossy();
     if raw.chars().any(is_invisible_format) {
         return Err(BlobError::InvalidPath(format!(
             "{label} contains control or invisible characters"
@@ -942,7 +948,8 @@ fn recv_worker_frame<R: Read>(
         .map_err(|e| format!("decode_worker_frame_header: {e}"))?;
     let total_len = FRAME_HEADER_LEN
         .checked_add(hdr.payload_len as usize)
-        .ok_or("WorkerPipe frame length overflow")?;
+        .filter(|&n| n <= srx_proto::MAX_FRAME_BYTES)
+        .ok_or("WorkerPipe frame length exceeds MAX_FRAME_BYTES")?;
     let mut frame_buf = vec![0u8; total_len];
     frame_buf[..FRAME_HEADER_LEN].copy_from_slice(&hdr_buf);
     if hdr.payload_len > 0 {
@@ -992,7 +999,10 @@ impl ActiveSeeder {
             );
             drop(stdin);
         }
-        let deadline = Instant::now() + Duration::from_millis(deadline_ms.max(100));
+        let bounded_ms = deadline_ms.clamp(100, 60_000);
+        let deadline = Instant::now()
+            .checked_add(Duration::from_millis(bounded_ms))
+            .unwrap_or_else(Instant::now);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = self.handle.try_wait() {
                 clean = true;
@@ -4577,5 +4587,11 @@ mod tests {
         assert!(!has_control_or_bidi_blob(
             "https://tracker.example/announce"
         ));
+    }
+
+    #[test]
+    fn path_hardening_rejects_unicode_tags_and_variation_selectors() {
+        assert!(validate_clean_path(Path::new("/tmp/a\u{E0001}b"), "test").is_err());
+        assert!(validate_clean_path(Path::new("/tmp/a\u{FE0F}b"), "test").is_err());
     }
 }
