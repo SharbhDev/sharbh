@@ -243,3 +243,53 @@ fn zed_delta_workbench_loads_configs_gates_tasks_and_tracks_provenance() -> Resu
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+fn zed_delta_workbench_snapshot_keys_worktrees_by_scrubbed_id() -> Result<(), SurfaceError> {
+    // The daemon id carries a trailing space and a zero-width space. The snapshot must
+    // resolve the active worktree to the scrubbed id, not to the first map key.
+    let raw_id = "wt-1 \u{200B}";
+    let make = |id: &str, name: &str| srx_proto::DeltaWorktreeDto {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        base_op_id: 0,
+        head_op_id: 0,
+        parent_worktree_id: None,
+        thread_id: format!("thread-{name}"),
+        active_files: Vec::new(),
+        materialized_git_branch: None,
+    };
+    let mut wb = ZedDeltaWorkbench::default();
+    wb.apply_daemon_snapshot(&srx_proto::DeltaSnapshotResp {
+        active_worktree_id: raw_id.to_owned(),
+        worktrees: vec![make("aaa-first", "first"), make(raw_id, "padded")],
+        ops: Vec::new(),
+        comments: Vec::new(),
+    });
+
+    assert_eq!(
+        wb.active_worktree_id, "wt-1",
+        "active id fell back to the first key"
+    );
+    let keys: Vec<&str> = wb.worktrees().keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        ["aaa-first", "wt-1"],
+        "map keys must hold the scrubbed id only"
+    );
+    assert!(!wb.worktrees().contains_key(raw_id));
+    let padded = wb
+        .worktrees()
+        .get("wt-1")
+        .ok_or_else(|| SurfaceError::Platform("scrubbed worktree key missing".to_owned()))?;
+    assert_eq!(padded.id, "wt-1");
+    assert_eq!(padded.name, "padded");
+    assert_eq!(padded.thread_id, "thread-padded");
+
+    // The clean id also drives explicit worktree switches.
+    wb.switch_virtual_worktree("aaa-first", false)?;
+    wb.switch_virtual_worktree("wt-1", false)?;
+    assert_eq!(wb.active_worktree_id, "wt-1");
+    assert_eq!(wb.active_thread_id, "thread-padded");
+    Ok(())
+}

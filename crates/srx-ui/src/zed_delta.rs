@@ -842,10 +842,11 @@ impl ZedDeltaWorkbench {
         self.active_worktree_id = scrub_text(&snap.active_worktree_id, 128);
         self.worktrees.clear();
         for wt in snap.worktrees.iter().take(MAX_UI_VIRTUAL_WORKTREES) {
+            let clean_id = scrub_text(&wt.id, 128);
             self.worktrees.insert(
-                wt.id.clone(),
+                clean_id.clone(),
                 UiVirtualWorktree {
-                    id: scrub_text(&wt.id, 128),
+                    id: clean_id,
                     name: scrub_text(&wt.name, 64),
                     base_op_id: wt.base_op_id,
                     head_op_id: wt.head_op_id,
