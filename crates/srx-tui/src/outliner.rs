@@ -524,6 +524,18 @@ impl TuiOutlinerState {
         self.collapsed = srx_editor::outliner::initial_collapsed_indices(&self.block_tree);
     }
 
+    /// Drafts a vault file that does not exist on disk yet.
+    ///
+    /// The CAS baseline stays the absent file (`blake3("")`, length `0`), so the first
+    /// `save_to_daemon` matches the `srxd` view of the file. `starter` is an unsaved
+    /// in-memory edit on top of that baseline and is not undoable.
+    pub fn draft_new_document(&mut self, rel_path: &str, starter: &str) {
+        self.load_document_from_disk(rel_path, "");
+        self.parse_into_buffer(rel_path.to_owned(), starter.to_owned());
+        self.collapsed = srx_editor::outliner::initial_collapsed_indices(&self.block_tree);
+        self.dirty = self.source_blake3 != self.persisted_blake3;
+    }
+
     /// Loads a Markdown buffer into the dual-grammar `BlockTree`.
     pub fn load_document(&mut self, rel_path: impl Into<String>, text: impl Into<String>) {
         let rel = rel_path.into();

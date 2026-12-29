@@ -1763,7 +1763,7 @@ pub fn dispatch_submitted_line(
                                 "- Today\n"
                             };
                             app.outliner.vault_root = Some(root.to_path_buf());
-                            app.outliner.load_document_from_disk(&target_rel, starter);
+                            app.outliner.draft_new_document(&target_rel, starter);
                         }
                         Err(err) => {
                             app.push_chat_line(&format!("[outliner] {err}"));
@@ -1776,7 +1776,7 @@ pub fn dispatch_submitted_line(
                     } else {
                         "- Today\n"
                     };
-                    app.outliner.load_document_from_disk(&target_rel, starter);
+                    app.outliner.draft_new_document(&target_rel, starter);
                 }
                 refresh_tui_outliner_context(app, workspace_root, bridge);
                 app.push_chat_line(&format!(
@@ -1985,8 +1985,7 @@ pub fn dispatch_submitted_line(
                         } else {
                             format!("title:: {raw_title}\n- \n")
                         };
-                        app.outliner.load_document(&rel_path, initial);
-                        app.outliner.dirty = true;
+                        app.outliner.draft_new_document(&rel_path, &initial);
                         app.outliner.active = true;
                         app.outliner.enter_edit_mode();
                         app.push_chat_line(&format!(
@@ -10457,5 +10456,56 @@ mod sublime_runtime_tests {
         assert_eq!(split_optional_pipe_json(r#"{"a":1}"#), (r#"{"a":1}"#, None));
         assert!(validate_tui_json_doc("not-json", "node").is_err());
         assert!(validate_tui_json_doc(r#"{"k":1}"#, "node").is_ok());
+    }
+
+    #[test]
+    fn new_page_and_missing_journal_use_empty_cas_baseline() {
+        let root = std::env::temp_dir().join(format!("srx-tui-newpage-cas-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("mkdir vault: {e}"));
+        let empty_hash = srx_editor::compute_streamed_blake3(&srx_editor::RopeBuffer::from_str(""));
+        let mut app = TuiApp::new();
+        let ctx = PathRedactionContext::default();
+
+        // `/new-page` with no file on disk drafts the page in memory.
+        let page_rel = app
+            .outliner
+            .create_page_rel_path("Foo")
+            .unwrap_or_else(|e| panic!("page rel path: {e}"));
+        assert!(!root.join(&page_rel).exists());
+        let _ = dispatch_submitted_line(&mut app, "/new-page Foo", &ctx, Some(&root), None);
+        assert_eq!(app.outliner.active_rel_path, page_rel);
+        assert_eq!(app.outliner.source_text, "title:: Foo\n- \n");
+        assert!(app.outliner.dirty);
+        assert!(app.outliner.active);
+        assert!(app.outliner.editing_mode);
+        assert!(app.outliner.undo_stack.is_empty());
+        assert_eq!(
+            app.outliner.persisted_text_len, 0,
+            "new page CAS baseline must be the absent file"
+        );
+        assert_eq!(app.outliner.persisted_blake3, empty_hash);
+
+        // `/journal <date>` on a missing journal inside the vault drafts the starter.
+        let _ = dispatch_submitted_line(&mut app, "/journal 2030-01-01", &ctx, Some(&root), None);
+        assert_eq!(app.outliner.active_rel_path, "journals/2030_01_01.md");
+        assert_eq!(app.outliner.source_text, "- Today\n");
+        assert!(app.outliner.dirty);
+        assert!(!app.outliner.editing_mode);
+        assert!(app.outliner.undo_stack.is_empty());
+        assert_eq!(
+            app.outliner.persisted_text_len, 0,
+            "missing journal CAS baseline must be the absent file"
+        );
+        assert_eq!(app.outliner.persisted_blake3, empty_hash);
+
+        // `/journal <date>` without a workspace root drafts the same baseline.
+        let _ = dispatch_submitted_line(&mut app, "/journal 2031-02-03", &ctx, None, None);
+        assert_eq!(app.outliner.active_rel_path, "journals/2031_02_03.md");
+        assert_eq!(app.outliner.source_text, "- Today\n");
+        assert!(app.outliner.dirty);
+        assert_eq!(app.outliner.persisted_text_len, 0);
+        assert_eq!(app.outliner.persisted_blake3, empty_hash);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
