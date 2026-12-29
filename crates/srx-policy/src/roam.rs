@@ -577,8 +577,17 @@ mod roam_policy_tests {
             &["roam.example.com".to_owned()]
         ));
 
-        let (scrubbed, redacted) = scrub_roam_text("token sk-1234567890abcdefghijklmnop1234");
-        assert!(redacted || !scrubbed.is_empty());
+        let token = "sk-1234567890abcdefghijklmnop1234";
+        let (scrubbed, redacted) = scrub_roam_text(&format!("token {token}"));
+        assert!(redacted, "scrub_roam_text must flag the sk- token");
+        assert!(
+            !scrubbed.contains(token),
+            "token survived scrub: {scrubbed}"
+        );
+        assert!(
+            scrubbed.contains("[REDACTED:SRX]"),
+            "marker missing: {scrubbed}"
+        );
         assert!(sanitize_roam_handoff(&"a".repeat(MAX_ROAM_HANDOFF_BYTES + 1)).is_err());
     }
 
@@ -728,9 +737,10 @@ mod roam_policy_tests {
     fn validate_plugin_manifest_rejects_self_dependency() {
         let raw = r#"{"name":"acme.polls","version":"1.0.0","title":"Polls","description":"Run polls","default":"on","requires":["acme.polls"]}"#;
         let policy = RoamPluginDevicePolicyDto::default();
-        let err = validate_roam_plugin_manifest(raw.as_bytes(), false, &policy).unwrap_err();
-        match err {
-            RoamPolicyError::InvalidInput(msg) => assert!(msg.contains("itself"), "got: {msg}"),
+        match validate_roam_plugin_manifest(raw.as_bytes(), false, &policy) {
+            Err(RoamPolicyError::InvalidInput(msg)) => {
+                assert!(msg.contains("itself"), "got: {msg}");
+            }
             other => panic!("expected InvalidInput, got: {other:?}"),
         }
     }
