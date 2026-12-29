@@ -270,6 +270,48 @@ fn vim_engine_executes_motions_operators_text_objects_marks_macros_and_ex() {
 }
 
 #[test]
+#[allow(non_snake_case)]
+fn vim_dj_dk_dG_from_column_zero_delete_both_lines() {
+    fn run(text: &str, caret: u64, seq: &str) -> (Option<String>, Option<(String, bool)>) {
+        let mut buf = RopeBuffer::from_str(text);
+        let mut cursors = MultiCursorState::new(CursorSelection::caret(CharOffset(caret)));
+        let mut history = UndoTree::new();
+        let mut eng = DefaultModalEngine::new();
+        eng.set_mode(KeymapMode::Vim);
+        eng.feed_keys(&keys(seq), &mut buf, &mut cursors, &mut history);
+        let after = buf.slice_utf8(ByteOffset(0)..buf.len_bytes()).ok();
+        let reg = eng.register('"').map(|r| (r.text.clone(), r.linewise));
+        (after, reg)
+    }
+
+    // `dj` at column 0 of line 0 deletes the cursor line and the target line.
+    let (after, reg) = run("alpha\nbeta\ngamma\n", 0, "dj");
+    assert_eq!(after.as_deref(), Some("gamma\n"));
+    assert_eq!(reg, Some(("alpha\nbeta\n".to_owned(), true)));
+
+    // `dk` at column 0 of line 1 deletes the same two lines.
+    let (after, _) = run("alpha\nbeta\ngamma\n", 6, "dk");
+    assert_eq!(after.as_deref(), Some("gamma\n"));
+
+    // `dj` onto an empty line deletes the cursor line and the empty line.
+    let (after, _) = run("alpha\n\ngamma\n", 3, "dj");
+    assert_eq!(after.as_deref(), Some("gamma\n"));
+
+    // `dG` from line 0 deletes every line when the buffer has no trailing newline.
+    let (after, _) = run("alpha\nbeta\ngamma", 0, "dG");
+    assert_eq!(after.as_deref(), Some(""));
+
+    // `yj` at column 0 yanks both lines into a linewise register and keeps the text.
+    let (after, reg) = run("alpha\nbeta\ngamma\n", 0, "yj");
+    assert_eq!(after.as_deref(), Some("alpha\nbeta\ngamma\n"));
+    assert_eq!(reg, Some(("alpha\nbeta\n".to_owned(), true)));
+
+    // Control: `dj` from column 1 deletes both lines with or without the fix.
+    let (after, _) = run("alpha\nbeta\ngamma\n", 1, "dj");
+    assert_eq!(after.as_deref(), Some("gamma\n"));
+}
+
+#[test]
 fn helix_engine_selection_first_delete_and_match_bracket() {
     let mut buf = RopeBuffer::from_str("fn f(abc) {}\nline two\n");
     let mut cursors = MultiCursorState::new(CursorSelection::caret(CharOffset(6)));

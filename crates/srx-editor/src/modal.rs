@@ -1063,7 +1063,15 @@ impl DefaultModalEngine {
                     let linewise = matches!(key.key.as_str(), "j" | "k" | "G" | "{" | "}");
                     if linewise {
                         let sl = char_to_line(&text, a);
-                        let el = char_to_line(&text, b.saturating_sub(1).max(a));
+                        // `j`, `k`, and `G` land inside the end line, so `b` names that
+                        // line even at column `0`. `{` and `}` stay exclusive: a target
+                        // at column `0` ends the span on the line before it.
+                        let end_pos = if matches!(key.key.as_str(), "{" | "}") {
+                            b.saturating_sub(1).max(a)
+                        } else {
+                            b
+                        };
+                        let el = char_to_line(&text, end_pos);
                         let (ls, le) = line_span_bytes(&text, sl, el.saturating_sub(sl) + 1);
                         return self.apply_operator_range(op, ls, le, true, buf, cursors, history);
                     }
