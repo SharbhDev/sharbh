@@ -6,11 +6,18 @@
 #[cfg(unix)]
 mod unix_tui_opencode_tests {
     use srx_kernel::PathRedactionContext;
-    use srx_proto::{InboxDeliveryMode, PinSyncAction, PinSyncReq, RevertPhaseDto};
+    use srx_proto::{
+        CMD_CHAT_PROMPT, CMD_CHAT_SESSION_LIST, ChatPromptReq, ChatPromptResp, ChatSessionRecord,
+        FrameFlags, InboxDeliveryMode, KIND_CLIENT_HELLO, KIND_SERVER_HELLO, PinSyncAction,
+        PinSyncReq, ProtoVersion, RevertPhaseDto, RpcEnvelope, SocketPlane, StreamSeqTracker,
+        read_wire_frame, write_wire_frame,
+    };
     use srx_tui::{DaemonBridge, TuiApp, dispatch_submitted_line};
     use std::fs;
-    use std::path::PathBuf;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
     use std::process::{Child, Command};
+    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -71,12 +78,12 @@ mod unix_tui_opencode_tests {
 
         let bridge = DaemonBridge::new(state_dir.clone());
         let p1 = bridge
-            .send_chat_prompt("first live prompt", InboxDeliveryMode::Steer, false)
+            .send_chat_prompt(None, "first live prompt", InboxDeliveryMode::Steer, false)
             .unwrap_or_else(|e| panic!("send_chat_prompt: {e}"));
         assert!(!p1.btw);
 
         let btw = bridge
-            .send_chat_prompt("quick side note", InboxDeliveryMode::Steer, true)
+            .send_chat_prompt(None, "quick side note", InboxDeliveryMode::Steer, true)
             .unwrap_or_else(|e| panic!("send btw: {e}"));
         assert!(btw.btw);
 
@@ -261,7 +268,7 @@ mod unix_tui_opencode_tests {
             Some(&bridge),
         );
         let queued = bridge
-            .send_chat_prompt("queued turn", InboxDeliveryMode::Queue, false)
+            .send_chat_prompt(None, "queued turn", InboxDeliveryMode::Queue, false)
             .unwrap_or_else(|e| panic!("send queued prompt: {e}"));
         let cancel_id = queued.inbox_id.unwrap_or(1);
         let _ = dispatch_submitted_line(
@@ -785,5 +792,190 @@ mod unix_tui_opencode_tests {
 
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_dir_all(&work_dir);
+    }
+
+    const FIRST_SESSION: &str = "sess-a-first";
+    const SECOND_SESSION: &str = "sess-b-second";
+
+    fn fake_chat_session(session_id: &str, title: &str, created_ns: i64) -> ChatSessionRecord {
+        ChatSessionRecord {
+            session_id: session_id.to_owned(),
+            parent_session_id: None,
+            repo_id: "repo-1".to_owned(),
+            title: title.to_owned(),
+            agent_mode: "Build".to_owned(),
+            autonomy_mode: "manual".to_owned(),
+            sandbox_tier: "workspace".to_owned(),
+            egress_tier: "none".to_owned(),
+            tainted: false,
+            archived: false,
+            created_ns,
+            updated_ns: created_ns,
+            worktree_id: None,
+            terminal_session_id: None,
+            browser_profile_id: None,
+        }
+    }
+
+    /// Serves two durable sessions on `client.sock` and records each `CMD_CHAT_PROMPT` target.
+    fn spawn_fake_chat_srxd(state_dir: &Path, prompted: Arc<Mutex<Vec<String>>>) {
+        let sock_path = state_dir.join("client.sock");
+        let _ = fs::remove_file(&sock_path);
+        let listener =
+            UnixListener::bind(&sock_path).unwrap_or_else(|e| panic!("bind fake srxd: {e}"));
+        thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let prompted = Arc::clone(&prompted);
+                thread::spawn(move || serve_fake_chat_conn(conn, &prompted));
+            }
+        });
+    }
+
+    fn serve_fake_chat_conn(mut stream: UnixStream, prompted: &Mutex<Vec<String>>) {
+        let mut rx = StreamSeqTracker::new();
+        let Ok((_h, hello)) = read_wire_frame(&mut stream, true, &mut rx) else {
+            return;
+        };
+        if hello.kind != KIND_CLIENT_HELLO {
+            return;
+        }
+        // Canonical postcard bytes for ServerHello { negotiated: 1.0, daemon_nonce: [9; 32],
+        // requires_reconnect_mac: false, session_caps: 0 }.
+        let mut sh_bytes = Vec::with_capacity(36);
+        sh_bytes.extend_from_slice(&[1u8, 0u8]);
+        sh_bytes.extend_from_slice(&[9u8; 32]);
+        sh_bytes.extend_from_slice(&[0u8, 0u8]);
+        let sh = RpcEnvelope {
+            proto_version: ProtoVersion::CURRENT,
+            kind: KIND_SERVER_HELLO,
+            body_bytes: sh_bytes,
+            ext_bytes: Vec::new(),
+        };
+        if write_wire_frame(
+            &mut stream,
+            SocketPlane::Client,
+            FrameFlags::empty(),
+            0,
+            &sh,
+            true,
+        )
+        .is_err()
+        {
+            return;
+        }
+        if read_wire_frame(&mut stream, true, &mut rx).is_err() {
+            return;
+        }
+        let mut tx_seq = 1u64;
+        while let Ok((_hdr, env)) = read_wire_frame(&mut stream, false, &mut rx) {
+            let body_bytes = match env.kind {
+                CMD_CHAT_SESSION_LIST => serde_json::to_vec(&[
+                    fake_chat_session(FIRST_SESSION, "First", 1),
+                    fake_chat_session(SECOND_SESSION, "Second", 2),
+                ])
+                .unwrap_or_default(),
+                CMD_CHAT_PROMPT => {
+                    let Ok(req) = serde_json::from_slice::<ChatPromptReq>(&env.body_bytes) else {
+                        break;
+                    };
+                    prompted
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(req.session_id.clone());
+                    serde_json::to_vec(&ChatPromptResp {
+                        session_id: req.session_id,
+                        inbox_id: None,
+                        delivery: "steer".to_owned(),
+                        btw: req.btw,
+                        assistant_text: "ok".to_owned(),
+                        turn_index: Some(1),
+                        model_id: "fake".to_owned(),
+                        tainted: false,
+                    })
+                    .unwrap_or_default()
+                }
+                _ => b"{}".to_vec(),
+            };
+            let resp = RpcEnvelope {
+                proto_version: ProtoVersion::CURRENT,
+                kind: env.kind,
+                body_bytes,
+                ext_bytes: Vec::new(),
+            };
+            if write_wire_frame(
+                &mut stream,
+                SocketPlane::Client,
+                FrameFlags::RESPONSE,
+                tx_seq,
+                &resp,
+                false,
+            )
+            .is_err()
+            {
+                break;
+            }
+            tx_seq = tx_seq.saturating_add(1);
+        }
+    }
+
+    /// Returns the session id of the `index`-th recorded prompt, or panics after `10` s.
+    fn wait_for_prompt(prompted: &Mutex<Vec<String>>, index: usize) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(sid) = prompted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(index)
+            {
+                return sid.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "prompt #{index} never reached the fake srxd"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn resume_routes_following_prompt_to_selected_session() {
+        let state_dir = temp_dir("oc-rs");
+        let prompted = Arc::new(Mutex::new(Vec::new()));
+        spawn_fake_chat_srxd(&state_dir, Arc::clone(&prompted));
+        let bridge = DaemonBridge::new(state_dir.clone());
+        let ctx = PathRedactionContext::default();
+
+        // Control: without `/resume`, the first prompt still goes to the first session.
+        let mut control = TuiApp::default();
+        let _ = dispatch_submitted_line(&mut control, "control prompt", &ctx, None, Some(&bridge));
+        assert_eq!(wait_for_prompt(&prompted, 0), FIRST_SESSION);
+        assert_eq!(
+            control.active_chat_session_id.as_deref(),
+            Some(FIRST_SESSION)
+        );
+
+        let mut app = TuiApp::default();
+        let _ = dispatch_submitted_line(&mut app, "/resume sess-b", &ctx, None, Some(&bridge));
+        assert_eq!(app.active_chat_session_id.as_deref(), Some(SECOND_SESSION));
+        let _ = dispatch_submitted_line(&mut app, "hello", &ctx, None, Some(&bridge));
+        assert_eq!(
+            wait_for_prompt(&prompted, 1),
+            SECOND_SESSION,
+            "prompt after /resume must target the selected session"
+        );
+        assert_eq!(app.active_chat_session_id.as_deref(), Some(SECOND_SESSION));
+        assert_eq!(
+            app.live_chat.as_ref().map(|live| live.session_id.as_str()),
+            Some(SECOND_SESSION)
+        );
+
+        // A follow-up prompt during the live turn and a `/btw` side question keep the selection.
+        let _ = dispatch_submitted_line(&mut app, "follow-up", &ctx, None, Some(&bridge));
+        assert_eq!(wait_for_prompt(&prompted, 2), SECOND_SESSION);
+        let _ = dispatch_submitted_line(&mut app, "/btw side question", &ctx, None, Some(&bridge));
+        assert_eq!(wait_for_prompt(&prompted, 3), SECOND_SESSION);
+        assert_eq!(app.active_chat_session_id.as_deref(), Some(SECOND_SESSION));
+
+        let _ = fs::remove_dir_all(&state_dir);
     }
 }

@@ -411,32 +411,40 @@ impl DaemonBridge {
     }
 
     /// Sends a live chat prompt (or read-only `/btw` side question) to `srxd` (`CMD_CHAT_PROMPT`).
+    ///
+    /// Targets `session_id` when given. Otherwise targets the first durable session, or creates one.
     #[cfg(unix)]
     pub fn send_chat_prompt(
         &self,
+        session_id: Option<&str>,
         prompt: &str,
         delivery: srx_proto::InboxDeliveryMode,
         btw: bool,
     ) -> Result<srx_proto::ChatPromptResp, String> {
         self.with_client(|client| {
-            let sessions_raw = client
-                .call_raw(srx_proto::CMD_CHAT_SESSION_LIST, Vec::new())
-                .map_err(|e| e.to_string())?;
-            let sessions: Vec<srx_proto::ChatSessionRecord> =
-                serde_json::from_slice(&sessions_raw).map_err(|e| e.to_string())?;
-            let session_id = if let Some(first) = sessions.first() {
-                first.session_id.clone()
-            } else {
-                let create_raw = client
-                    .call_raw(
-                        srx_proto::CMD_CHAT_SESSION_CREATE,
-                        serde_json::to_vec(&srx_proto::ChatSessionCreateReq::default())
-                            .map_err(|e| e.to_string())?,
-                    )
-                    .map_err(|e| e.to_string())?;
-                let created: srx_proto::ChatSessionRecord =
-                    serde_json::from_slice(&create_raw).map_err(|e| e.to_string())?;
-                created.session_id
+            let session_id = match session_id {
+                Some(selected) => selected.to_owned(),
+                None => {
+                    let sessions_raw = client
+                        .call_raw(srx_proto::CMD_CHAT_SESSION_LIST, Vec::new())
+                        .map_err(|e| e.to_string())?;
+                    let sessions: Vec<srx_proto::ChatSessionRecord> =
+                        serde_json::from_slice(&sessions_raw).map_err(|e| e.to_string())?;
+                    if let Some(first) = sessions.first() {
+                        first.session_id.clone()
+                    } else {
+                        let create_raw = client
+                            .call_raw(
+                                srx_proto::CMD_CHAT_SESSION_CREATE,
+                                serde_json::to_vec(&srx_proto::ChatSessionCreateReq::default())
+                                    .map_err(|e| e.to_string())?,
+                            )
+                            .map_err(|e| e.to_string())?;
+                        let created: srx_proto::ChatSessionRecord =
+                            serde_json::from_slice(&create_raw).map_err(|e| e.to_string())?;
+                        created.session_id
+                    }
+                }
             };
             let req = srx_proto::ChatPromptReq {
                 session_id,
@@ -460,6 +468,7 @@ impl DaemonBridge {
     #[cfg(not(unix))]
     pub fn send_chat_prompt(
         &self,
+        _session_id: Option<&str>,
         _prompt: &str,
         _delivery: srx_proto::InboxDeliveryMode,
         _btw: bool,

@@ -44,12 +44,15 @@ fn session_action_bucket(state_dir: &Path, rec: &srx_proto::ChatSessionRecord) -
 }
 
 fn start_live_chat(app: &mut TuiApp, bridge: &DaemonBridge, prompt: &str) {
-    let session_id = match bridge.list_chat_sessions() {
-        Ok(rows) => rows
-            .first()
-            .map(|row| row.session_id.clone())
-            .unwrap_or_default(),
-        Err(_) => String::new(),
+    let session_id = match app.active_chat_session_id.clone() {
+        Some(selected) => selected,
+        None => match bridge.list_chat_sessions() {
+            Ok(rows) => rows
+                .first()
+                .map(|row| row.session_id.clone())
+                .unwrap_or_default(),
+            Err(_) => String::new(),
+        },
     };
     if !session_id.is_empty() {
         app.active_chat_session_id = Some(session_id.clone());
@@ -57,10 +60,15 @@ fn start_live_chat(app: &mut TuiApp, bridge: &DaemonBridge, prompt: &str) {
     let (tx, rx) = std::sync::mpsc::channel();
     let state_dir = bridge.state_dir().to_path_buf();
     let prompt = prompt.to_owned();
+    let target = app.active_chat_session_id.clone();
     std::thread::spawn(move || {
         let worker = DaemonBridge::new(state_dir);
-        let _ =
-            tx.send(worker.send_chat_prompt(&prompt, srx_proto::InboxDeliveryMode::Steer, false));
+        let _ = tx.send(worker.send_chat_prompt(
+            target.as_deref(),
+            &prompt,
+            srx_proto::InboxDeliveryMode::Steer,
+            false,
+        ));
     });
     app.live_chat = Some(crate::app::LiveChatWait {
         session_id,
@@ -1226,7 +1234,12 @@ pub fn handle_key_event(
                     return dispatch_submitted_line(app, &text, ctx, workspace_root, bridge);
                 }
                 if let Some(b) = bridge {
-                    match b.send_chat_prompt(&text, srx_proto::InboxDeliveryMode::Steer, false) {
+                    match b.send_chat_prompt(
+                        app.active_chat_session_id.as_deref(),
+                        &text,
+                        srx_proto::InboxDeliveryMode::Steer,
+                        false,
+                    ) {
                         Ok(resp) => {
                             if resp.assistant_text == "Steered immediately" {
                                 app.push_chat_line("Steered immediately");
@@ -1719,7 +1732,12 @@ pub fn dispatch_submitted_line(
         app.push_chat_line(&format!("> {trimmed}"));
         if let Some(b) = bridge {
             if app.live_chat.is_some() {
-                match b.send_chat_prompt(trimmed, srx_proto::InboxDeliveryMode::Steer, false) {
+                match b.send_chat_prompt(
+                    app.active_chat_session_id.as_deref(),
+                    trimmed,
+                    srx_proto::InboxDeliveryMode::Steer,
+                    false,
+                ) {
                     Ok(resp) => app.push_chat_line(&resp.assistant_text),
                     Err(err) => app.push_chat_line(&format!("[chat error] {err}")),
                 }
@@ -4556,7 +4574,12 @@ pub fn dispatch_submitted_line(
             }
             SlashCommandResult::SideQuestion(q) => {
                 if let Some(b) = bridge {
-                    match b.send_chat_prompt(&q, srx_proto::InboxDeliveryMode::Steer, true) {
+                    match b.send_chat_prompt(
+                        app.active_chat_session_id.as_deref(),
+                        &q,
+                        srx_proto::InboxDeliveryMode::Steer,
+                        true,
+                    ) {
                         Ok(resp) => app.btw_lines.push(resp.assistant_text),
                         Err(err) => app.btw_lines.push(format!("[btw error] {err}")),
                     }
