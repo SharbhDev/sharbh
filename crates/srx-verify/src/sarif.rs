@@ -1515,6 +1515,10 @@ mod sarif_hardening_tests {
         assert!(parse_location(Some(&reg), false, "src/lib.rs").is_err());
 
         let (dir, root) = test_confined_root("fields");
+        let tree_oid = Oid {
+            algo: srx_proto::RepoHashAlgo::Sha256,
+            bytes: [0x22; 32],
+        };
         let untrimmed_rule = br#"{
             "version": "2.1.0",
             "runs": [{
@@ -1525,7 +1529,7 @@ mod sarif_hardening_tests {
                 }]
             }]
         }"#;
-        assert!(ingest_sarif_bytes(untrimmed_rule, &root, false).is_err());
+        assert!(ingest_sarif_bytes(untrimmed_rule, &root, &tree_oid, 0, None).is_err());
 
         let empty_fp_key = br#"{
             "version": "2.1.0",
@@ -1538,10 +1542,10 @@ mod sarif_hardening_tests {
                 }]
             }]
         }"#;
-        assert!(ingest_sarif_bytes(empty_fp_key, &root, false).is_err());
+        assert!(ingest_sarif_bytes(empty_fp_key, &root, &tree_oid, 0, None).is_err());
 
         let tag_in_msg = br#"{"version":"2.1.0","runs":[{"results":[{"ruleId":"SRX001","message":{"text":"token ghp\u00AD_secret"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/lib.rs"}}}]}]}]}"#;
-        assert!(ingest_sarif_bytes(tag_in_msg, &root, false).is_err());
+        assert!(ingest_sarif_bytes(tag_in_msg, &root, &tree_oid, 0, None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
