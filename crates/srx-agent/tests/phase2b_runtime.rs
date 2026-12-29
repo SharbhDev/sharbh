@@ -6,7 +6,7 @@ use srx_agent::{
     AccountHandle, AgentLoopConfig, AgentLoopRunner, BuiltinWorkspaceTools, CacheRetention,
     CancelToken, DecisionAction, DecisionContext, FinishReason, GrammarConstraint, LlmError,
     LlmRequest, LlmTransport, LlmUsage, LoopbackProxyTransport, MAX_ACTIVE_SUBAGENTS, ModelIntent,
-    StreamChunk, StreamEvent, sha256_blob,
+    StreamChunk, StreamEvent, WireProtocol, sha256_blob,
 };
 use srx_proto::{IdempotencyKey, SessionId};
 use std::path::PathBuf;
@@ -321,5 +321,98 @@ async fn loopback_stream_events_streams_incrementally_and_cancels() -> TestResul
         .await?
         .ok_or("missing cancel event")?;
     assert!(matches!(aborted, Err(LlmError::StreamCancelled)));
+    Ok(())
+}
+
+type SseServer = tokio::task::JoinHandle<Result<(), &'static str>>;
+
+/// Serves one SSE body over a fresh loopback listener and closes the socket.
+async fn serve_sse_once(body: &'static [u8]) -> TestResult<(u16, SseServer)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(async move {
+        let Ok((mut sock, _)) = listener.accept().await else {
+            return Err("accept failed");
+        };
+        let mut req_buf = [0u8; 4096];
+        let _ = sock.read(&mut req_buf).await;
+        sock.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .map_err(|_| "write head")?;
+        sock.write_all(body).await.map_err(|_| "write body")?;
+        Ok::<(), &'static str>(())
+    });
+    Ok((port, server))
+}
+
+/// Drains `stream_events` and returns the text deltas in arrival order.
+async fn collect_event_deltas(
+    transport: &LoopbackProxyTransport,
+    account: &str,
+) -> TestResult<Vec<String>> {
+    let mut handle = transport
+        .stream_events(
+            &AccountHandle(account.to_owned()),
+            sample_request(),
+            CancelToken::new(),
+        )
+        .await?;
+    let mut deltas = Vec::new();
+    while let Some(ev) = handle.recv().await {
+        match ev? {
+            StreamEvent::Delta(chunk) => deltas.push(chunk.text_delta),
+            StreamEvent::Usage(..) => {}
+            StreamEvent::Done(reason) => {
+                assert_eq!(reason, FinishReason::Stop);
+                break;
+            }
+        }
+    }
+    Ok(deltas)
+}
+
+#[tokio::test]
+async fn loopback_stream_events_handles_responses_delta() -> TestResult {
+    const RESPONSES_BODY: &[u8] =
+        b"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n\
+          data: {\"type\":\"response.output_text.delta\",\"delta\":\"He\"}\n\n\
+          data: {\"type\":\"response.output_text.delta\",\"delta\":\"llo\"}\n\n\
+          data: [DONE]\n\n";
+
+    // `stream_events` must yield the Responses deltas.
+    let (events_port, events_server) = serve_sse_once(RESPONSES_BODY).await?;
+    let events_transport = LoopbackProxyTransport::new("127.0.0.1", events_port)?
+        .with_protocol(WireProtocol::OpenAiResponses);
+    let deltas = collect_event_deltas(&events_transport, "acct-responses-events").await?;
+    events_server.await??;
+    assert_eq!(deltas, vec!["He".to_owned(), "llo".to_owned()]);
+
+    // Joined `stream_events` deltas must equal the `stream()` text for the same body.
+    let (batch_port, batch_server) = serve_sse_once(RESPONSES_BODY).await?;
+    let batch_transport = LoopbackProxyTransport::new("127.0.0.1", batch_port)?
+        .with_protocol(WireProtocol::OpenAiResponses);
+    let (chunks, _usage) = batch_transport
+        .stream(
+            &AccountHandle("acct-responses-batch".to_owned()),
+            sample_request(),
+            CancelToken::new(),
+        )
+        .await?;
+    batch_server.await??;
+    let batch_text: String = chunks.iter().map(|c| c.text_delta.as_str()).collect();
+    assert_eq!(batch_text, "Hello");
+    assert_eq!(deltas.concat(), batch_text);
+
+    // The chat dialect keeps its shape.
+    const CHAT_BODY: &[u8] = b"data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n\
+          data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n\
+          data: [DONE]\n\n";
+    let (chat_port, chat_server) = serve_sse_once(CHAT_BODY).await?;
+    let chat_transport = LoopbackProxyTransport::new("127.0.0.1", chat_port)?;
+    let chat_deltas = collect_event_deltas(&chat_transport, "acct-chat").await?;
+    chat_server.await??;
+    assert_eq!(chat_deltas, vec!["Hel".to_owned(), "lo".to_owned()]);
     Ok(())
 }

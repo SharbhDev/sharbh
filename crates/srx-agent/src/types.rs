@@ -1100,6 +1100,19 @@ fn merge_loopback_usage(acc: &mut LlmUsage, val: &serde_json::Value) {
     }
 }
 
+/// Extracts one SSE text delta from an OpenAI chat, OpenAI Responses, or Anthropic frame.
+fn sse_text_delta(val: &serde_json::Value) -> Option<&str> {
+    val.pointer("/choices/0/delta/content")
+        .or_else(|| val.pointer("/delta/text"))
+        .or_else(|| {
+            (val.get("type").and_then(serde_json::Value::as_str)
+                == Some("response.output_text.delta"))
+            .then(|| val.get("delta"))
+            .flatten()
+        })
+        .and_then(serde_json::Value::as_str)
+}
+
 impl LoopbackProxyTransport {
     /// Creates a strictly loopback HTTP/1.1 transport.
     pub fn new(host: &str, port: u16) -> Result<Self, LlmError> {
@@ -1469,17 +1482,7 @@ impl LlmTransport for LoopbackProxyTransport {
                         });
                     }
                     merge_loopback_usage(&mut usage, &val);
-                    let delta = val
-                        .pointer("/choices/0/delta/content")
-                        .or_else(|| val.pointer("/delta/text"))
-                        .or_else(|| {
-                            (val.get("type").and_then(serde_json::Value::as_str)
-                                == Some("response.output_text.delta"))
-                            .then(|| val.get("delta"))
-                            .flatten()
-                        })
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
+                    let delta = sse_text_delta(&val).unwrap_or("");
                     if !delta.is_empty() {
                         chunks.push(StreamChunk {
                             seq,
@@ -1713,11 +1716,7 @@ impl LlmTransport for LoopbackProxyTransport {
                 if usage != before {
                     saw_usage = true;
                 }
-                let delta = val
-                    .pointer("/choices/0/delta/content")
-                    .or_else(|| val.pointer("/delta/text"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let delta = sse_text_delta(&val).unwrap_or("");
                 if !delta.is_empty() {
                     let chunk = StreamChunk {
                         seq,
