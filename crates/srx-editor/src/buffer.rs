@@ -463,6 +463,8 @@ impl MultiCursorState {
         self.build_delete_direction_edits(buf, true)
     }
 
+    /// A caret removes one UAX #29 grapheme cluster, so `\r\n` goes as one unit.
+    /// A Delete caret inside a range that an earlier caret deletes makes no edit.
     fn build_delete_direction_edits(
         &self,
         buf: &RopeBuffer,
@@ -480,13 +482,13 @@ impl MultiCursorState {
             let (mut del_s, del_e) = if sc < ec {
                 (sc, ec)
             } else if forward {
-                if ec.0 < len_chars.0 {
-                    (ec, CharOffset(ec.0 + 1))
+                if ec.0 < len_chars.0 && ec.0 >= prev_del_end.0 {
+                    (ec, buf.next_grapheme(ec)?)
                 } else {
                     (ec, ec)
                 }
             } else if sc.0 > 0 {
-                (CharOffset(sc.0 - 1), sc)
+                (buf.prev_grapheme(sc)?, sc)
             } else {
                 (sc, sc)
             };
@@ -511,7 +513,7 @@ impl MultiCursorState {
                 prev_del_end = del_e;
                 pos
             } else {
-                (sc.0 as i128 + delta).max(0) as u64
+                (del_s.0 as i128 + delta).max(0) as u64
             };
             after_sels.push(CursorSelection::caret(CharOffset(new_pos)));
         }

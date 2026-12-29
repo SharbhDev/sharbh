@@ -734,6 +734,110 @@ fn buffer_coordinates_line_endings_bom_and_multi_cursor() {
     assert_eq!(stepped.selections[0], CursorSelection::caret(CharOffset(0)));
 }
 
+/// Applies `edits` at the current revision and returns the whole buffer text.
+fn apply_and_read(buf: &mut RopeBuffer, edits: &[TextEdit]) -> String {
+    let rev = buf.rev();
+    if let Err(e) = buf.apply_batch(rev, edits) {
+        panic!("apply: {e}");
+    }
+    buf.slice_utf8(ByteOffset(0)..buf.len_bytes())
+        .unwrap_or_else(|e| panic!("slice: {e}"))
+        .to_string()
+}
+
+#[test]
+fn backspace_and_delete_remove_whole_crlf_sequence() {
+    use srx_editor::MultiCursorState;
+
+    // Backspace at the start of `def` removes both `\r` and `\n`, not only `\n`.
+    let mut crlf = RopeBuffer::from_str("abc\r\ndef");
+    assert_eq!(crlf.encoding().line_ending, LineEnding::Crlf);
+    let (edits, after) = MultiCursorState::new(CursorSelection::caret(CharOffset(5)))
+        .build_backspace_edits(&crlf)
+        .unwrap_or_else(|e| panic!("backspace: {e}"));
+    assert_eq!(apply_and_read(&mut crlf, &edits), "abcdef");
+    assert_eq!(after.selections[0], CursorSelection::caret(CharOffset(3)));
+    assert!(!crlf.to_bytes().contains(&b'\r'));
+
+    // Forward Delete at the end of `abc` removes both `\r` and `\n`, not only `\r`.
+    let mut crlf = RopeBuffer::from_str("abc\r\ndef");
+    let (edits, after) = MultiCursorState::new(CursorSelection::caret(CharOffset(3)))
+        .build_delete_edits(&crlf)
+        .unwrap_or_else(|e| panic!("delete: {e}"));
+    assert_eq!(apply_and_read(&mut crlf, &edits), "abcdef");
+    assert_eq!(after.selections[0], CursorSelection::caret(CharOffset(3)));
+    assert!(!crlf.to_bytes().contains(&b'\r'));
+
+    // Control: a plain scalar still deletes one char, and the buffer edges stay no-ops.
+    let mut plain = RopeBuffer::from_str("ab");
+    let (edits, after) = MultiCursorState::new(CursorSelection::caret(CharOffset(2)))
+        .build_backspace_edits(&plain)
+        .unwrap_or_else(|e| panic!("plain backspace: {e}"));
+    assert_eq!(apply_and_read(&mut plain, &edits), "a");
+    assert_eq!(after.selections[0], CursorSelection::caret(CharOffset(1)));
+    let (edits, after) = MultiCursorState::new(CursorSelection::caret(CharOffset(0)))
+        .build_backspace_edits(&plain)
+        .unwrap_or_else(|e| panic!("edge backspace: {e}"));
+    assert!(edits.is_empty());
+    assert_eq!(after.selections[0], CursorSelection::caret(CharOffset(0)));
+    let (edits, after) = MultiCursorState::new(CursorSelection::caret(CharOffset(1)))
+        .build_delete_edits(&plain)
+        .unwrap_or_else(|e| panic!("edge delete: {e}"));
+    assert!(edits.is_empty());
+    assert_eq!(after.selections[0], CursorSelection::caret(CharOffset(1)));
+
+    // A caret deletes one UAX #29 cluster: a ZWJ family emoji or `e` + U+0301 goes as one unit.
+    let mut zwj = RopeBuffer::from_str("a👨‍👩‍👧‍👦b");
+    assert_eq!(zwj.len_chars(), CharOffset(9));
+    let (edits, after) = MultiCursorState::new(CursorSelection::caret(CharOffset(8)))
+        .build_backspace_edits(&zwj)
+        .unwrap_or_else(|e| panic!("zwj backspace: {e}"));
+    assert_eq!(apply_and_read(&mut zwj, &edits), "ab");
+    assert_eq!(after.selections[0], CursorSelection::caret(CharOffset(1)));
+    let mut combining = RopeBuffer::from_str("xe\u{301}y");
+    let (edits, after) = MultiCursorState::new(CursorSelection::caret(CharOffset(1)))
+        .build_delete_edits(&combining)
+        .unwrap_or_else(|e| panic!("combining delete: {e}"));
+    assert_eq!(apply_and_read(&mut combining, &edits), "xy");
+    assert_eq!(after.selections[0], CursorSelection::caret(CharOffset(1)));
+}
+
+#[test]
+fn multi_caret_delete_inside_one_cluster_merges_carets() {
+    use srx_editor::MultiCursorState;
+
+    // Each case: text, two carets, forward, expected text, expected caret set.
+    type Case = (&'static str, u64, u64, bool, &'static str, &'static [u64]);
+    let flags = "\u{1F1FA}\u{1F1F8}\u{1F1EB}\u{1F1F7}";
+    let cases: [Case; 5] = [
+        ("xe\u{301}y", 1, 2, true, "xy", &[1]),
+        ("abc\r\ndef", 3, 4, true, "abcdef", &[3]),
+        ("xe\u{301}y", 2, 3, false, "xy", &[1]),
+        ("abc\r\ndef", 4, 5, false, "abcdef", &[3]),
+        (flags, 0, 1, true, "\u{1F1EB}\u{1F1F7}", &[0]),
+    ];
+    for (text, first, second, forward, want_text, want_carets) in cases {
+        let mut buf = RopeBuffer::from_str(text);
+        let mut cursors = MultiCursorState::new(CursorSelection::caret(CharOffset(first)));
+        cursors.add_cursor(CursorSelection::caret(CharOffset(second)));
+        assert_eq!(cursors.selections.len(), 2, "{text:?}: setup");
+        let built = if forward {
+            cursors.build_delete_edits(&buf)
+        } else {
+            cursors.build_backspace_edits(&buf)
+        };
+        let (edits, after) = built.unwrap_or_else(|e| panic!("{text:?}: build: {e}"));
+        let got_text = apply_and_read(&mut buf, &edits);
+        let got_carets: Vec<u64> = after.selections.iter().map(|s| s.head.0).collect();
+        assert_eq!(
+            (got_text.as_str(), got_carets.as_slice()),
+            (want_text, want_carets),
+            "{text:?} carets {first} and {second}, forward {forward}"
+        );
+        assert!(!buf.to_bytes().contains(&b'\r'));
+    }
+}
+
 #[test]
 fn word_diff_moved_block_dedup_and_streaming_reanchor() {
     use srx_editor::{compute_word_diff, compute_word_diff_bounded};
