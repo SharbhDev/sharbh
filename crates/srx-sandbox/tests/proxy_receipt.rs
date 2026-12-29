@@ -1727,6 +1727,157 @@ async fn srx_proxy_allows_bodyless_gateway_get_models_and_blocks_smuggled_get_bo
 }
 
 #[tokio::test]
+async fn proxy_zero_max_body_bytes_uses_default_cap_for_responses() {
+    use ed25519_dalek::SigningKey;
+    use srx_proto::{EgressTier, SessionId};
+    use srx_sandbox::proxy_server::{
+        AggregatorGuardPolicy, ProxyRunConfig, run_proxy_with_options,
+    };
+    use srx_sandbox::{PinnedAllowRule, ProxyConfig, ProxyMode};
+    use std::net::SocketAddr;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::oneshot;
+    use tokio::task::JoinHandle;
+
+    const UPSTREAM_BODY: &str = r#"{"ok":true,"n":1}"#;
+    const MODELS_SCOPE: &str = "https://api.sharbh.dev/v1/models";
+    assert_eq!(UPSTREAM_BODY.len(), 17);
+
+    fn make_run_cfg(up_addr: SocketAddr, max_body_bytes: u64) -> ProxyRunConfig {
+        ProxyRunConfig {
+            proxy: ProxyConfig {
+                session_id: SessionId([10u8; 16]),
+                mode: ProxyMode::ScopedReverseProxy,
+                egress_tier: EgressTier::InternetRelay,
+                allowlist: vec![PinnedAllowRule {
+                    scheme: "https".to_owned(),
+                    host: "api.sharbh.dev".to_owned(),
+                    path_prefix: "/v1/".to_owned(),
+                    credential_slot: String::new(),
+                    account_handle_header: None,
+                    require_cedar_permit: false,
+                    max_redirects: 0,
+                }],
+                deny_private_ranges: true,
+                max_body_bytes,
+            },
+            upstream_base_url: format!("http://{up_addr}"),
+            aggregator_policy: AggregatorGuardPolicy::default(),
+            allow_lan_rfc1918: false,
+            pqc_strict_tls: false,
+            byok_inference_only: false,
+        }
+    }
+
+    async fn spawn_proxy(
+        run_cfg: ProxyRunConfig,
+        pubkey: [u8; 32],
+    ) -> (SocketAddr, JoinHandle<()>) {
+        let (addr_tx, addr_rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _ = run_proxy_with_options(run_cfg, pubkey, None, None, None, move |addr| {
+                let _ = addr_tx.send(addr);
+            })
+            .await;
+        });
+        let addr = addr_rx
+            .await
+            .unwrap_or_else(|e| panic!("proxy bind addr: {e}"));
+        (addr, task)
+    }
+
+    async fn get_models(proxy_addr: SocketAddr, rcpt: &str) -> String {
+        let mut sock = TcpStream::connect(proxy_addr)
+            .await
+            .unwrap_or_else(|e| panic!("connect proxy: {e}"));
+        let req = format!(
+            "GET /v1/models HTTP/1.1\r\nHost: api.sharbh.dev\r\nX-Srx-Declassification-Receipt: {rcpt}\r\nConnection: close\r\n\r\n"
+        );
+        let _ = sock.write_all(req.as_bytes()).await;
+        let mut resp = String::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), sock.read_to_string(&mut resp))
+            .await
+            .unwrap_or_else(|e| panic!("read proxy response: {e}"));
+        resp
+    }
+
+    let up = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind upstream: {e}"));
+    let up_addr = up
+        .local_addr()
+        .unwrap_or_else(|e| panic!("upstream local_addr: {e}"));
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let up_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                res = up.accept() => {
+                    let Ok((mut sock, _)) = res else {
+                        break;
+                    };
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{UPSTREAM_BODY}",
+                        UPSTREAM_BODY.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            }
+        }
+    });
+
+    let sk = SigningKey::from_bytes(&[35u8; 32]);
+    let pubkey = sk.verifying_key().to_bytes();
+    let now_ns = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos(),
+    )
+    .unwrap_or(i64::MAX);
+    let expires_ns = now_ns + 60_000_000_000;
+
+    // `max_body_bytes: 0` selects `DEFAULT_MAX_BODY_BYTES` for upstream responses too.
+    let (zero_addr, zero_task) = spawn_proxy(make_run_cfg(up_addr, 0), pubkey).await;
+    let zero_rcpt = sign_receipt(&sk, [36u8; 16], b"", MODELS_SCOPE, expires_ns);
+    let zero_resp = get_models(zero_addr, &zero_rcpt).await;
+    zero_task.abort();
+    assert!(
+        zero_resp.starts_with("HTTP/1.1 200 "),
+        "zero cap response: {zero_resp}"
+    );
+    assert!(
+        zero_resp.ends_with(UPSTREAM_BODY),
+        "zero cap body: {zero_resp}"
+    );
+
+    // Control: an explicit `8` byte cap still rejects the `17` byte upstream body.
+    let (small_addr, small_task) = spawn_proxy(make_run_cfg(up_addr, 8), pubkey).await;
+    let small_rcpt = sign_receipt(&sk, [37u8; 16], b"", MODELS_SCOPE, expires_ns);
+    let small_resp = get_models(small_addr, &small_rcpt).await;
+    small_task.abort();
+    assert!(
+        small_resp.starts_with("HTTP/1.1 502 "),
+        "small cap response: {small_resp}"
+    );
+    assert!(
+        small_resp.contains("upstream response read failed"),
+        "small cap body: {small_resp}"
+    );
+    assert!(
+        !small_resp.contains(UPSTREAM_BODY),
+        "small cap leaked body: {small_resp}"
+    );
+
+    let _ = stop_tx.send(());
+    let _ = up_task.await;
+}
+
+#[tokio::test]
 async fn srx_proxy_rejects_weak_receipt_key_lan_flag_mismatch_and_excess_request_headers() {
     use ed25519_dalek::SigningKey;
     use srx_proto::{EgressTier, SessionId};

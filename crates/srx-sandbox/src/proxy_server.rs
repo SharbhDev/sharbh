@@ -54,6 +54,17 @@ const MAX_CORRELATION_HEADER_BYTES: usize = 128;
 const ANTHROPIC_VERSION_DEFAULT: &str = "2023-06-01";
 const CREDENTIAL_SLOT_HEADER: &str = "x-srx-credential-slot";
 
+/// Returns the body cap that applies to proxy requests and upstream responses alike.
+///
+/// A configured `max_body_bytes` of `0` selects [`DEFAULT_MAX_BODY_BYTES`] (`16 MiB`).
+fn effective_max_body_bytes(cfg: &ProxyConfig) -> u64 {
+    if cfg.max_body_bytes == 0 {
+        DEFAULT_MAX_BODY_BYTES
+    } else {
+        cfg.max_body_bytes
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SseExitReason {
     Eof,
@@ -1054,11 +1065,7 @@ async fn handle_proxy_request(
         format!("{scheme}://{host}{clean_path}")
     };
 
-    let max_body = if state.cfg.max_body_bytes == 0 {
-        DEFAULT_MAX_BODY_BYTES
-    } else {
-        state.cfg.max_body_bytes
-    };
+    let max_body = effective_max_body_bytes(&state.cfg);
     let max_usize = usize::try_from(max_body).unwrap_or(usize::MAX);
 
     let (parts, body) = req.into_parts();
@@ -1465,7 +1472,8 @@ async fn handle_proxy_request(
     match tokio::time::timeout(UPSTREAM_IO_TIMEOUT, sender.send_request(out_req)).await {
         Ok(Ok(resp)) => {
             let (resp_parts, mut resp_body) = resp.into_parts();
-            let max_bytes = usize::try_from(state.cfg.max_body_bytes.max(1)).unwrap_or(usize::MAX);
+            let max_bytes =
+                usize::try_from(effective_max_body_bytes(&state.cfg)).unwrap_or(usize::MAX);
             let is_sse = resp_parts.status.is_success()
                 && resp_parts
                     .headers
@@ -1851,11 +1859,7 @@ pub fn validate_proxy_request(
             "egress blocked in AirgapLocal".to_owned(),
         ));
     }
-    let max_body = if cfg.max_body_bytes == 0 {
-        DEFAULT_MAX_BODY_BYTES
-    } else {
-        cfg.max_body_bytes
-    };
+    let max_body = effective_max_body_bytes(cfg);
     if body_len > max_body {
         return Err(SandboxError::BodyTooLarge {
             actual: body_len,
