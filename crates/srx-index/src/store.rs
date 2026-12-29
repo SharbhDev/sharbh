@@ -1214,11 +1214,15 @@ impl SqliteSearchIndex {
         Ok(out)
     }
 
-    /// Returns stored chunk and vector counts for diagnostics.
+    /// Returns active chunk and vector counts for diagnostics. Retired chunks do not count.
     pub fn counts(&self) -> Result<(u64, u64), IndexError> {
         let conn = self.conn.lock().map_err(|_| lock_err())?;
         let chunks: i64 = conn
-            .query_row("SELECT COUNT(*) FROM doc_chunks", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM doc_chunks WHERE retired = 0",
+                [],
+                |r| r.get(0),
+            )
             .map_err(storage_err)?;
         let vecs: i64 = conn
             .query_row("SELECT COUNT(*) FROM doc_vec_store", [], |r| r.get(0))

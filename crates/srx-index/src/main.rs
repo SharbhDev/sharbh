@@ -399,6 +399,9 @@ fn run_map(args: &[String]) -> Result<(), String> {
                     secret_files.insert(rel_path.clone());
                     continue;
                 }
+                // Retire the active chunk for this key before the new insert. A rerun
+                // then never leaves a superseded body searchable (`V-IDX-01`, `V-IDX-08`).
+                let _ = idx.retire_key(rel_path);
                 let _ = idx
                     .index_blob(rel_path, &content, TrustRank::RepoUnverified, ts)
                     .await;

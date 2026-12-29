@@ -438,3 +438,92 @@ fn cli_map_indexes_offline_workspace_and_reports_symbol_line() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn cli_map_reruns_do_not_duplicate_or_leak_stale_chunks() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!("srx-idx-map-rerun-{nanos}"));
+    let ws = root.join("ws");
+    let src = ws.join("src");
+    std::fs::create_dir_all(&src).unwrap_or_else(|e| panic!("mkdir src: {e}"));
+    std::fs::write(
+        src.join("a.rs"),
+        "// old body with oldtok_zq marker\npub fn alpha() {}\n",
+    )
+    .unwrap_or_else(|e| panic!("write a.rs: {e}"));
+    std::fs::write(
+        src.join("b.rs"),
+        "// stable body with stabletok_rb marker\npub fn beta() {}\n",
+    )
+    .unwrap_or_else(|e| panic!("write b.rs: {e}"));
+    let db = root.join("state/srx-index.db");
+
+    let run_map = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_srx-index"))
+            .args([
+                "map",
+                "--workspace",
+                &ws.to_string_lossy(),
+                "--db",
+                &db.to_string_lossy(),
+                "--json",
+            ])
+            .output()
+            .unwrap_or_else(|e| panic!("run srx-index map: {e}"))
+    };
+    let first = run_map();
+    assert!(
+        first.status.success(),
+        "first run stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+
+    // Edit `src/a.rs` between runs: the new body drops `oldtok_zq` and gains one line.
+    std::fs::write(
+        src.join("a.rs"),
+        "// new body with newtok_qv marker\n\npub fn alpha() {}\n",
+    )
+    .unwrap_or_else(|e| panic!("rewrite a.rs: {e}"));
+    let second = run_map();
+    assert!(
+        second.status.success(),
+        "second run stderr: {}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+
+    let idx = SqliteSearchIndex::open(&db, Arc::new(OfflineEmbedder::unavailable()))
+        .unwrap_or_else(|e| panic!("open db: {e}"));
+    let stale = idx
+        .search_rrf("oldtok_zq", 5, 0.0)
+        .await
+        .unwrap_or_else(|e| panic!("search stale: {e}"));
+    assert!(
+        stale.is_empty(),
+        "superseded body of src/a.rs still searchable after rerun: {stale:?}"
+    );
+    let (chunks, _vecs) = idx.counts().unwrap_or_else(|e| panic!("counts: {e}"));
+    assert_eq!(
+        chunks, 2,
+        "two indexed files must hold exactly two active chunks after two runs"
+    );
+    let fresh = idx
+        .search_rrf("newtok_qv", 5, 0.0)
+        .await
+        .unwrap_or_else(|e| panic!("search fresh: {e}"));
+    assert_eq!(fresh.len(), 1, "fresh hits: {fresh:?}");
+    assert_eq!(fresh[0].file_id, "src/a.rs");
+    assert_eq!(fresh[0].line_start, 1);
+    assert_eq!(fresh[0].line_end, 3);
+    let stable = idx
+        .search_rrf("stabletok_rb", 5, 0.0)
+        .await
+        .unwrap_or_else(|e| panic!("search stable: {e}"));
+    assert_eq!(stable.len(), 1, "stable hits: {stable:?}");
+    assert_eq!(stable[0].file_id, "src/b.rs");
+
+    drop(idx);
+    let _ = std::fs::remove_dir_all(&root);
+}
