@@ -82,9 +82,14 @@ fn vault_doc_prefix(vault_id: &[u8; 32]) -> String {
     out
 }
 
+/// Default vault page directory when `.srx/logseq.toml` sets no `pages_directory`.
+const DEFAULT_PAGES_DIR: &str = "pages";
+/// Default vault journal directory when `.srx/logseq.toml` sets no `journals_directory`.
+const DEFAULT_JOURNALS_DIR: &str = "journals";
+
 fn read_configured_vault_dirs(vault_root: &Path) -> (String, String) {
-    let mut pages_dir = String::from("pages");
-    let mut journals_dir = String::from("journals");
+    let mut pages_dir = String::from(DEFAULT_PAGES_DIR);
+    let mut journals_dir = String::from(DEFAULT_JOURNALS_DIR);
     let overlay_path = vault_root.join(".srx").join("logseq.toml");
     if let Ok(bytes) =
         srx_sys::read_regular_file_capped(&overlay_path, 64 * 1024, "outliner config")
@@ -116,15 +121,26 @@ fn read_configured_vault_dirs(vault_root: &Path) -> (String, String) {
     (pages_dir, journals_dir)
 }
 
-fn page_slug_from_rel_path(rel_path: &str) -> Result<(String, String, Option<String>), IndexError> {
+/// Derives `(slug, title, namespace)` for a vault file from its vault-relative path.
+///
+/// Strips the configured `pages_dir` or `journals_dir` prefix before slug normalization, so a
+/// vault with custom directories in `.srx/logseq.toml` gets the same bare slugs as a default
+/// vault (`design/outliner.md` §3, `UNIQUE (vault_id, slug)`).
+fn page_slug_from_rel_path(
+    rel_path: &str,
+    pages_dir: &str,
+    journals_dir: &str,
+) -> Result<(String, String, Option<String>), IndexError> {
     let normalized = rel_path.replace('\\', "/");
     let stripped = normalized
         .strip_prefix("./")
         .or_else(|| normalized.strip_prefix('/'))
         .unwrap_or(&normalized);
+    let pages_prefix = format!("{pages_dir}/");
+    let journals_prefix = format!("{journals_dir}/");
     let stripped_root = stripped
-        .strip_prefix("pages/")
-        .or_else(|| stripped.strip_prefix("journals/"))
+        .strip_prefix(pages_prefix.as_str())
+        .or_else(|| stripped.strip_prefix(journals_prefix.as_str()))
         .unwrap_or(stripped);
     let no_ext = stripped_root
         .strip_suffix(".md")
@@ -272,12 +288,34 @@ pub fn remove_vault_file(
 }
 
 /// Indexes one vault Markdown file using `srx_editor::outliner::parse_outliner`.
+///
+/// Reads the page and journal directories from `.srx/logseq.toml` to derive the page slug.
 pub fn index_vault_file(
     idx: &SqliteSearchIndex,
     vault_root: &Path,
     vault_id: &[u8; 32],
     rel_path: &str,
     trust_rank: TrustRank,
+) -> Result<GraphReindexPathResp, IndexError> {
+    let (pages_dir, journals_dir) = read_configured_vault_dirs(vault_root);
+    index_vault_file_in_dirs(
+        idx,
+        vault_root,
+        vault_id,
+        rel_path,
+        trust_rank,
+        (&pages_dir, &journals_dir),
+    )
+}
+
+/// Indexes one vault Markdown file with the `(pages_dir, journals_dir)` pair already read.
+fn index_vault_file_in_dirs(
+    idx: &SqliteSearchIndex,
+    vault_root: &Path,
+    vault_id: &[u8; 32],
+    rel_path: &str,
+    trust_rank: TrustRank,
+    vault_dirs: (&str, &str),
 ) -> Result<GraphReindexPathResp, IndexError> {
     let in_marked = is_marked_vault(vault_root);
     let Some((text, mtime_ns)) = safe_read_vault_file(vault_root, rel_path)? else {
@@ -292,12 +330,15 @@ pub fn index_vault_file(
         });
     };
     let digest = *blake3::hash(text.as_bytes()).as_bytes();
-    index_vault_text(
-        idx, vault_id, rel_path, in_marked, &text, mtime_ns, digest, trust_rank,
+    index_vault_text_in_dirs(
+        idx, vault_id, rel_path, in_marked, &text, mtime_ns, digest, trust_rank, vault_dirs,
     )
 }
 
 /// Indexes pre-read vault Markdown content (used by both disk scans and unit tests).
+///
+/// Derives the page slug with the default `pages` and `journals` directories. Disk scans pass
+/// the directories from `.srx/logseq.toml` through `index_vault_file` instead.
 #[allow(clippy::too_many_arguments)]
 pub fn index_vault_text(
     idx: &SqliteSearchIndex,
@@ -309,12 +350,39 @@ pub fn index_vault_text(
     digest: [u8; 32],
     trust_rank: TrustRank,
 ) -> Result<GraphReindexPathResp, IndexError> {
+    index_vault_text_in_dirs(
+        idx,
+        vault_id,
+        rel_path,
+        in_marked_vault,
+        text,
+        mtime_ns,
+        digest,
+        trust_rank,
+        (DEFAULT_PAGES_DIR, DEFAULT_JOURNALS_DIR),
+    )
+}
+
+/// Indexes pre-read vault Markdown content with an explicit `(pages_dir, journals_dir)` pair.
+#[allow(clippy::too_many_arguments)]
+fn index_vault_text_in_dirs(
+    idx: &SqliteSearchIndex,
+    vault_id: &[u8; 32],
+    rel_path: &str,
+    in_marked_vault: bool,
+    text: &str,
+    mtime_ns: i64,
+    digest: [u8; 32],
+    trust_rank: TrustRank,
+    vault_dirs: (&str, &str),
+) -> Result<GraphReindexPathResp, IndexError> {
     if !srx_policy::is_safe_vault_rel_path(rel_path) {
         return Err(IndexError::InvalidInput(format!(
             "unsafe vault relative path: {rel_path}"
         )));
     }
-    let (slug, raw_title, namespace) = page_slug_from_rel_path(rel_path)?;
+    let (slug, raw_title, namespace) =
+        page_slug_from_rel_path(rel_path, vault_dirs.0, vault_dirs.1)?;
     let tree = parse_outliner(rel_path, in_marked_vault, text);
     let title = tree
         .page_properties
@@ -711,7 +779,14 @@ pub fn scan_vault(
             continue;
         }
         present.insert(rel_path.clone());
-        match index_vault_file(idx, vault_root, &vault_id, &rel_path, trust_rank) {
+        match index_vault_file_in_dirs(
+            idx,
+            vault_root,
+            &vault_id,
+            &rel_path,
+            trust_rank,
+            (&pages_dir, &journals_dir),
+        ) {
             Ok(_) => summary.files_indexed += 1,
             Err(_) => summary.files_skipped += 1,
         }
@@ -791,7 +866,14 @@ pub fn reconcile_vault_if_stale(
         if indexed_mtimes.get(&rel_path).copied() == Some(disk_mtime) && disk_mtime != 0 {
             continue;
         }
-        match index_vault_file(idx, vault_root, &vault_id, &rel_path, trust_rank) {
+        match index_vault_file_in_dirs(
+            idx,
+            vault_root,
+            &vault_id,
+            &rel_path,
+            trust_rank,
+            (&pages_dir, &journals_dir),
+        ) {
             Ok(_) => summary.files_indexed += 1,
             Err(_) => summary.files_skipped += 1,
         }
@@ -1794,6 +1876,79 @@ mod tests {
         let bl_after = graph_backlinks(&idx, &summary.vault_id, "project/design", false, 50)
             .unwrap_or_else(|e| panic!("backlinks after delete: {e}"));
         assert!(bl_after.hits.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn custom_pages_directory_yields_bare_slugs_and_resolves_links() {
+        let root = std::env::temp_dir().join(format!(
+            "srx-index-custom-dirs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".srx")).unwrap_or_else(|e| panic!("mkdir .srx: {e}"));
+        std::fs::create_dir_all(root.join("notes")).unwrap_or_else(|e| panic!("mkdir notes: {e}"));
+        std::fs::create_dir_all(root.join("daily")).unwrap_or_else(|e| panic!("mkdir daily: {e}"));
+        std::fs::write(root.join(".srx/vault.toml"), "version = 1\n")
+            .unwrap_or_else(|e| panic!("write marker: {e}"));
+        std::fs::write(
+            root.join(".srx/logseq.toml"),
+            "[outliner]\npages_directory = \"notes\"\njournals_directory = \"daily\"\n",
+        )
+        .unwrap_or_else(|e| panic!("write cfg: {e}"));
+        std::fs::write(root.join("notes/Foo.md"), "- hello\n")
+            .unwrap_or_else(|e| panic!("write foo: {e}"));
+        std::fs::write(root.join("notes/Bar.md"), "- see [[Foo]]\n")
+            .unwrap_or_else(|e| panic!("write bar: {e}"));
+        std::fs::write(root.join("daily/2026_12_26.md"), "- daily note\n")
+            .unwrap_or_else(|e| panic!("write journal: {e}"));
+
+        let idx = test_idx();
+        let summary = reconcile_vault_if_stale(&idx, &root, TrustRank::RepoUnverified, 100)
+            .unwrap_or_else(|e| panic!("reconcile: {e}"));
+        assert_eq!(summary.files_indexed, 3);
+        let v = summary.vault_id;
+
+        let resolved =
+            graph_resolve_ref(&idx, &v, "[[Foo]]", 4).unwrap_or_else(|e| panic!("resolve: {e}"));
+        let target = resolved
+            .target
+            .unwrap_or_else(|| panic!("resolve [[Foo]]: {:?}", resolved.diagnostic));
+        assert_eq!(target.slug, "foo");
+        assert_eq!(target.rel_path, "notes/Foo.md");
+
+        let bl = graph_backlinks(&idx, &v, "foo", false, 50)
+            .unwrap_or_else(|e| panic!("backlinks: {e}"));
+        assert_eq!(bl.hits.len(), 1, "hits={:?}", bl.hits);
+        assert_eq!(bl.hits[0].src_slug, "bar");
+
+        let neighbors =
+            graph_neighbors(&idx, &v, "bar", 1, 50).unwrap_or_else(|e| panic!("neighbors: {e}"));
+        let foo_node = neighbors
+            .nodes
+            .iter()
+            .find(|n| n.slug == "foo")
+            .unwrap_or_else(|| panic!("foo node missing: {:?}", neighbors.nodes));
+        assert_ne!(foo_node.trust_rank, TrustRank::UntrustedExternal);
+
+        let journal = graph_resolve_ref(&idx, &v, "[[2026_12_26]]", 4)
+            .unwrap_or_else(|e| panic!("resolve journal: {e}"));
+        let journal_slug = journal.target.as_ref().map(|t| t.slug.as_str());
+        assert_eq!(journal_slug, Some("2026_12_26"), "{:?}", journal.diagnostic);
+
+        let pages =
+            graph_page_list(&idx, &v, None, None, 50).unwrap_or_else(|e| panic!("page list: {e}"));
+        assert_eq!(pages.pages.len(), 3);
+        assert!(
+            pages.pages.iter().all(|p| p.namespace.is_none()),
+            "pages={:?}",
+            pages.pages
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
