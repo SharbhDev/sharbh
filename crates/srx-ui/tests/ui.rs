@@ -674,11 +674,13 @@ fn inv_gui_11_srxcap_disk_flush_mode_0600_and_dir_cap_pruning() {
         false,
         ThemeId::SharbhDark,
     );
+    // `DesktopShell::new` already fills the single pinned startup slot, and `SrxCapRing`
+    // drops a second pinned event. Record the token as a ring event so the flush must scrub it.
     shell.telemetry.record(UiTelemetryEvent {
         timestamp_sec: 1,
         category: "boot".to_owned(),
         detail: "token=ghp_1234567890abcdef".to_owned(),
-        pinned_startup: true,
+        pinned_startup: false,
     });
 
     // Reject unsafe or non-.srxcap filenames.
@@ -691,6 +693,18 @@ fn inv_gui_11_srxcap_disk_flush_mode_0600_and_dir_cap_pruning() {
     let content = fs::read_to_string(&first.path).unwrap_or_else(|e| panic!("read cap: {e}"));
     assert!(content.contains("[REDACTED:SRX]"));
     assert!(!content.contains("ghp_1234567890abcdef"));
+    assert!(
+        content
+            .lines()
+            .any(|l| l.starts_with("[startup] boot backend=headless-desktop ")),
+        "shell boot record must hold the pinned startup slot: {content}"
+    );
+    assert!(
+        content
+            .lines()
+            .any(|l| l.starts_with("[1] boot ") && l.contains("[REDACTED:SRX]")),
+        "token event must reach the ring and be scrubbed: {content}"
+    );
 
     #[cfg(unix)]
     {
