@@ -177,7 +177,8 @@ impl CobKind {
             "Plan" => Ok(Self::Plan),
             "Review" => Ok(Self::Review),
             other => Err(CollabError::Transport(format!(
-                "invalid cob kind '{other}'"
+                "invalid cob kind '{}'",
+                sanitize_error_token(other)
             ))),
         }
     }
@@ -299,3 +300,45 @@ pub trait AvRoomTransport: Send + Sync {
 }
 
 pub(crate) use srx_proto::is_invisible_format;
+
+const MAX_ERROR_TOKEN_CHARS: usize = 64;
+
+fn sanitize_error_token(raw: &str) -> String {
+    let mut out = String::new();
+    for (idx, ch) in raw.chars().enumerate() {
+        if idx >= MAX_ERROR_TOKEN_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() || is_invisible_format(ch) {
+            out.push('?');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CobKind, is_invisible_format};
+
+    #[test]
+    fn cob_kind_error_sanitizes_control_and_invisible_tokens_and_bounds_length() {
+        let err = CobKind::from_str_exact("bad\x1b[31m\u{202E}\u{3164}kind")
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(!err.contains('\x1b'));
+        assert!(!err.contains('\u{202E}'));
+        assert!(!err.contains('\u{3164}'));
+
+        let long_err = CobKind::from_str_exact(&"a".repeat(200))
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(long_err.contains("..."));
+        assert!(long_err.len() < 120);
+        assert!(is_invisible_format('\u{3164}'));
+    }
+}
