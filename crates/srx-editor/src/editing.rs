@@ -1292,8 +1292,18 @@ fn expand_regex_replacement_bounded(
     Ok(out)
 }
 
-/// Finds non-overlapping regex matches inside `buf` using `64 KiB` overlap windows deduplicated
-/// by match start byte offset.
+/// Finds non-overlapping regex matches inside `buf` with `128 KiB` windows that advance by
+/// `64 KiB`.
+///
+/// Each window keeps one char of left context, so `\b` and multi-line `^` see the real previous
+/// char. A non-final window keeps only matches that start in its first `64 KiB` and that end
+/// before the window end. A match that touches the window end restarts the next window at the
+/// match start. A restarted window never restarts again, so the scan reads at most about
+/// `2 * len / 64 KiB` windows. Results agree with a full-buffer `find_iter` when no match is longer
+/// than about [`REGEX_WINDOW_OVERLAP_BYTES`] (char-boundary rounding can take up to `3` bytes off).
+/// A longer match can differ from the full-buffer result: it can come back shorter or clipped at
+/// a window end. An end assertion such as `$` or `\z` can also match at a window end, so the
+/// result can hold a range that a full-buffer `find_iter` never returns.
 pub fn find_regex_in_buffer(
     buf: &RopeBuffer,
     pattern: &str,
@@ -1309,38 +1319,64 @@ pub fn find_regex_in_buffer(
     let chunk_size = (REGEX_WINDOW_OVERLAP_BYTES * 2) as u64;
     let step = REGEX_WINDOW_OVERLAP_BYTES as u64;
 
-    let mut seen_starts: BTreeSet<u64> = BTreeSet::new();
     let mut out = Vec::new();
+    let mut last_end: Option<u64> = None;
     let mut pos = 0u64;
+    // A window that a restart opens never restarts again, so the window count stays bounded.
+    let mut restarted = false;
 
     while pos < total && out.len() < limit {
+        let ctx = buf.floor_char_boundary(pos.saturating_sub(1));
         let end = buf.ceil_char_boundary(pos.saturating_add(chunk_size).min(total));
+        let mid = buf.ceil_char_boundary(pos.saturating_add(step).min(total));
+        let final_window = end >= total;
         let text = buf
-            .slice_utf8(ByteOffset(pos)..ByteOffset(end))
+            .slice_utf8(ByteOffset(ctx)..ByteOffset(end))
             .map_err(|e| FindError::Io(e.to_string()))?;
-        for m in re.find_iter(&text) {
-            let abs_start = pos.saturating_add(m.start() as u64);
-            let abs_end = pos.saturating_add(m.end() as u64);
-            if seen_starts.insert(abs_start) {
-                let (line, col_chars) = line_and_char_col(buf, ByteOffset(abs_start));
-                out.push(BufferFindMatch {
-                    range: ByteOffset(abs_start)..ByteOffset(abs_end),
-                    line,
-                    col_chars,
-                });
-                if out.len() >= limit {
+        // `ctx` sits at most one char (4 bytes) before `pos`.
+        let mut at = (pos - ctx) as usize;
+        let mut next = mid;
+        let mut restart = false;
+        while let Some(m) = re.find_at(&text, at) {
+            let abs_start = ctx.saturating_add(m.start() as u64);
+            let abs_end = ctx.saturating_add(m.end() as u64);
+            if m.is_empty() && last_end == Some(abs_end) {
+                // Same rule as `find_iter`: no empty match directly after the previous match.
+                match text.get(m.end()..).and_then(|rest| rest.chars().next()) {
+                    Some(ch) => {
+                        at = m.end() + ch.len_utf8();
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            if !final_window {
+                if abs_start >= mid {
+                    break;
+                }
+                if abs_end >= end && abs_start > pos && !restarted {
+                    next = abs_start;
+                    restart = true;
                     break;
                 }
             }
+            let (line, col_chars) = line_and_char_col(buf, ByteOffset(abs_start));
+            out.push(BufferFindMatch {
+                range: ByteOffset(abs_start)..ByteOffset(abs_end),
+                line,
+                col_chars,
+            });
+            last_end = Some(abs_end);
+            if out.len() >= limit {
+                break;
+            }
+            at = m.end();
         }
-        if end >= total {
+        if final_window {
             break;
         }
-        let mut next = pos.saturating_add(step);
-        while next < total && buf.byte_to_char(ByteOffset(next)).is_err() {
-            next = next.saturating_add(1);
-        }
-        pos = next;
+        restarted = restart;
+        pos = next.max(last_end.unwrap_or(0));
     }
     Ok(out)
 }

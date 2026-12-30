@@ -565,3 +565,86 @@ fn tabular_formatter_and_test_explorer_batch_n_hardening() {
     assert_eq!(cases[0].name, "test1");
     assert_eq!(cases[0].file_path, "src/main.rs");
 }
+
+fn regex_spans(text: &str, pattern: &str) -> Vec<(u64, u64)> {
+    let buf = srx_editor::RopeBuffer::from_str(text);
+    srx_editor::find_regex_in_buffer(&buf, pattern, true, 100)
+        .unwrap_or_else(|e| panic!("find {pattern}: {e}"))
+        .iter()
+        .map(|m| (m.range.start.0, m.range.end.0))
+        .collect()
+}
+
+#[test]
+fn find_regex_in_buffer_keeps_full_match_that_crosses_window_end() {
+    let w = srx_editor::REGEX_WINDOW_OVERLAP_BYTES;
+    // The `a` run crosses the first window end at `2 * w`.
+    let (run_start, run_end) = (w + w / 2, 2 * w + w / 4);
+    let mut text = "b".repeat(4 * w);
+    text.replace_range(run_start..run_end, &"a".repeat(run_end - run_start));
+    assert_eq!(
+        regex_spans(&text, "a+"),
+        vec![(run_start as u64, run_end as u64)]
+    );
+}
+
+#[test]
+fn find_regex_in_buffer_returns_no_overlapping_match_at_window_start() {
+    let w = srx_editor::REGEX_WINDOW_OVERLAP_BYTES;
+    // The `a` run crosses the second window start at `w`.
+    let (run_start, run_end) = (w - 1000, w + 1000);
+    let mut text = "b".repeat(4 * w);
+    text.replace_range(run_start..run_end, &"a".repeat(run_end - run_start));
+    assert_eq!(
+        regex_spans(&text, "a+"),
+        vec![(run_start as u64, run_end as u64)]
+    );
+}
+
+#[test]
+fn find_regex_in_buffer_no_spurious_word_boundary_at_window_start() {
+    let w = srx_editor::REGEX_WINDOW_OVERLAP_BYTES;
+    // `foo` starts at the second window start `w`, directly after an `x`.
+    let mut text = "x".repeat(3 * w);
+    text.replace_range(w..w + 3, "foo");
+    assert_eq!(regex_spans(&text, r"\bfoo"), Vec::<(u64, u64)>::new());
+    assert_eq!(regex_spans(&text, r"(?m)^foo"), Vec::<(u64, u64)>::new());
+    assert_eq!(
+        regex_spans(&text, "xfoo"),
+        vec![(w as u64 - 1, w as u64 + 3)]
+    );
+}
+
+#[test]
+fn find_regex_in_buffer_restarts_window_at_long_match_start() {
+    let w = srx_editor::REGEX_WINDOW_OVERLAP_BYTES;
+    // The run starts in the first half of window 0 and crosses its end, so the scan restarts.
+    let (run_start, run_end) = (w / 2, 2 * w + w / 4);
+    let mut text = "b".repeat(4 * w);
+    text.replace_range(run_start..run_end, &"a".repeat(run_end - run_start));
+    assert_eq!(
+        regex_spans(&text, "a+"),
+        vec![(run_start as u64, run_end as u64)]
+    );
+}
+
+#[test]
+fn find_regex_in_buffer_end_anchor_restarts_stay_bounded() {
+    let w = srx_editor::REGEX_WINDOW_OVERLAP_BYTES;
+    // An odd-length end-anchored pattern can match from every other byte of the `a` run.
+    let text = "a".repeat(4 * w + 16 * 1024);
+    for pattern in ["a(?:aa)*$", r".(?:..)*\z"] {
+        let started = std::time::Instant::now();
+        let spans = regex_spans(&text, pattern);
+        let elapsed = started.elapsed();
+        assert_eq!(
+            spans.last().map(|s| s.1),
+            Some(text.len() as u64),
+            "{pattern}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "{pattern} took {elapsed:?}"
+        );
+    }
+}
