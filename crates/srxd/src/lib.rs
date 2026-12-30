@@ -2517,7 +2517,6 @@ impl DaemonRuntime {
             CMD_WORKTREE_CREATE => {
                 let req: WorktreeCreateReq = decode_json(&env.body_bytes)?;
                 let rec = self.orch.worktree_create(&req)?;
-                cuj1::acquire_lease_public(self, &rec.path);
                 cuj1::bind_worktree_isolation(self, &rec.id);
                 encode_json(&rec)
             }

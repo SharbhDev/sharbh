@@ -280,3 +280,95 @@ fn sup_validate_llama_binary_rejects_bad_paths_symlinks_and_writable_mode() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[cfg(unix)]
+#[test]
+fn restart_keeps_user_worktrees_and_reaps_leaked_turn_worktrees() {
+    use srx_proto::{CMD_WORKTREE_CREATE, RpcEnvelope, SocketPlane};
+    use srx_store::KernelStore;
+    use srxd::{DAEMON_PROTO_VERSION, DaemonConfig, DaemonRuntime};
+
+    let base = temp_dir("restart-wt");
+    let (workspace, state) = (base.join("ws"), base.join("state"));
+    fs::create_dir_all(&workspace).unwrap_or_else(|e| panic!("mkdir ws: {e}"));
+    let start = || {
+        DaemonRuntime::open(DaemonConfig::zero_config(state.clone(), workspace.clone()))
+            .unwrap_or_else(|e| panic!("open daemon: {e}"))
+    };
+    let leases = |store: &KernelStore| {
+        store
+            .list_active_worktree_leases()
+            .unwrap_or_else(|e| panic!("list leases: {e}"))
+    };
+    let open_kernel = || {
+        KernelStore::open(&state.join("srx-kernel.db"))
+            .unwrap_or_else(|e| panic!("open kernel db: {e}"))
+    };
+
+    // Given: two user worktrees and one leaked chat-turn worktree, each with an uncommitted file.
+    let daemon = start();
+    let paths = ["feature-x", "cuj1-parser", "cuj1-01a2c5ef6754"].map(|slug| {
+        let body_bytes = serde_json::to_vec(&WorktreeCreateReq {
+            slug: slug.to_owned(),
+            branch: None,
+            base_ref: None,
+            cow_seed: false,
+        })
+        .unwrap_or_else(|e| panic!("encode request: {e}"));
+        daemon
+            .handle_rpc(
+                SocketPlane::Client,
+                &RpcEnvelope {
+                    proto_version: DAEMON_PROTO_VERSION,
+                    kind: CMD_WORKTREE_CREATE,
+                    body_bytes,
+                    ext_bytes: Vec::new(),
+                },
+            )
+            .unwrap_or_else(|e| panic!("create worktree {slug}: {e}"));
+        let path = state.join("worktrees").join(slug);
+        fs::write(path.join("draft.txt"), "uncommitted")
+            .unwrap_or_else(|e| panic!("write draft in {slug}: {e}"));
+        path
+    });
+    drop(daemon);
+
+    // A worktree that the user creates must not hold a lease.
+    let store = open_kernel();
+    let active = leases(&store);
+    assert!(active.is_empty(), "unexpected leases: {active:?}");
+
+    // Earlier `srxd` versions also recorded leases for user worktrees. Their owner has exited.
+    let mut child = Command::new("git")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("spawn git: {e}"));
+    let dead_pid = child.id();
+    child.wait().unwrap_or_else(|e| panic!("wait git: {e}"));
+    for (id, path) in (1u8..).zip(&paths) {
+        store
+            .acquire_worktree_lease([id; 16], dead_pid, 1, &path.to_string_lossy(), 1)
+            .unwrap_or_else(|e| panic!("seed lease {id}: {e}"));
+    }
+    drop(store);
+
+    // When: `srxd` starts again.
+    drop(start());
+
+    // Then: the user worktrees keep their files, and only the chat-turn worktree is gone.
+    let [user, legacy, turn] = &paths;
+    for path in [user, legacy] {
+        assert_eq!(
+            fs::read_to_string(path.join("draft.txt")).unwrap_or_default(),
+            "uncommitted",
+            "lost {}",
+            path.display()
+        );
+    }
+    assert!(!turn.exists(), "leaked turn worktree must be removed");
+    let left = leases(&open_kernel());
+    assert!(left.is_empty(), "stale leases must be released: {left:?}");
+
+    let _ = fs::remove_dir_all(&base);
+}

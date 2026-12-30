@@ -654,7 +654,28 @@ fn git_output(root: &Path, args: &[&str]) -> Option<String> {
     String::from_utf8(out.stdout).ok()
 }
 
-/// Reaps dead worktree leases and unlinks orphan directories under the worktrees root.
+/// Slug prefix of the temporary worktree that isolates one chat turn.
+const TURN_WORKTREE_PREFIX: &str = "cuj1-";
+/// Number of hexadecimal nonce characters after [`TURN_WORKTREE_PREFIX`].
+const TURN_WORKTREE_NONCE_LEN: usize = 12;
+
+/// Returns `true` when `path` is a temporary chat-turn worktree directly under `worktrees_dir`.
+fn is_turn_worktree(worktrees_dir: &Path, path: &Path) -> bool {
+    path.parent() == Some(worktrees_dir)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|slug| slug.strip_prefix(TURN_WORKTREE_PREFIX))
+            .is_some_and(|nonce| {
+                nonce.len() == TURN_WORKTREE_NONCE_LEN
+                    && nonce.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+}
+
+/// Reaps dead worktree leases and unlinks leaked chat-turn worktrees.
+///
+/// Earlier versions also recorded leases for user worktrees. Those leases are released here, but
+/// their directories stay, because they can hold uncommitted work.
 pub fn reap_worktree_leases(runtime: &DaemonRuntime) {
     let now_ns = SystemClock.now_ns();
     let report = {
@@ -680,17 +701,15 @@ pub fn reap_worktree_leases(runtime: &DaemonRuntime) {
     };
     for path in report.reaped_paths {
         let p = PathBuf::from(&path);
-        if p.starts_with(&runtime.orch.worktrees_dir) && p.is_dir() {
+        if is_turn_worktree(&runtime.orch.worktrees_dir, &p) && p.is_dir() {
             let _ = fs::remove_dir_all(&p);
         }
     }
 }
 
-/// Acquires a kernel worktree lease for `worktree_path`.
-pub fn acquire_lease_public(runtime: &DaemonRuntime, worktree_path: &str) {
-    acquire_lease(runtime, worktree_path);
-}
-
+/// Records a lease for a temporary chat-turn worktree, so that a later start can reap it.
+///
+/// Do not call this for a user worktree. A lease marks a directory that `srxd` can delete.
 fn acquire_lease(runtime: &DaemonRuntime, worktree_path: &str) {
     let mut lease_id = [0u8; 16];
     lease_id.copy_from_slice(uuid::Uuid::now_v7().as_bytes());
@@ -844,7 +863,8 @@ impl DaemonRuntime {
         let mut isolated = false;
         if workspace.join(".git").exists() {
             let nonce = uuid::Uuid::now_v7().simple().to_string();
-            let slug = format!("cuj1-{}", &nonce[..12.min(nonce.len())]);
+            let nonce = &nonce[..TURN_WORKTREE_NONCE_LEN.min(nonce.len())];
+            let slug = format!("{TURN_WORKTREE_PREFIX}{nonce}");
             if self
                 .orch
                 .worktree_create(&WorktreeCreateReq {
