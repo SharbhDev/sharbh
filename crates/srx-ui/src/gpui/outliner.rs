@@ -706,6 +706,30 @@ impl DesktopOutlinerState {
         out
     }
 
+    /// Resolves a slug via `page_list`, an existing candidate file, or the first candidate.
+    pub(crate) fn resolve_slug_rel_path(&self, slug: &str) -> String {
+        let norm = normalize_page_slug(slug).unwrap_or_else(|_| slug.trim().to_ascii_lowercase());
+        if let Some(summary) = self
+            .page_list
+            .iter()
+            .find(|p| p.slug.eq_ignore_ascii_case(&norm))
+        {
+            return summary.rel_path.clone();
+        }
+        let candidates = Self::slug_to_candidate_rel_paths(&norm, self.vault_root.as_deref());
+        if let Some(root) = self.vault_root.as_deref()
+            && let Some(hit) = candidates.iter().find(|cand| {
+                std::fs::symlink_metadata(root.join(cand)).is_ok_and(|m| m.file_type().is_file())
+            })
+        {
+            return hit.clone();
+        }
+        candidates
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| format!("pages/{}.md", norm.replace('/', "___")))
+    }
+
     /// Scans the active buffer and configured `pages_dir` (`<= 128` files) for unique template names.
     pub fn refresh_available_templates(&mut self) {
         let mut names = Vec::new();
@@ -2138,12 +2162,49 @@ impl DesktopOutlinerState {
         verdict
     }
 
+    /// Resolves a note ref page: a path under a page or journal dir stays a path, else a slug.
+    fn resolve_note_rel_path(&self, root: &Path, page: &str) -> String {
+        let settings = read_configured_vault_settings(Some(root));
+        let dirs = [
+            "pages",
+            "journals",
+            settings.pages_dir.as_str(),
+            settings.journals_dir.as_str(),
+        ];
+        let is_path = dirs
+            .iter()
+            .any(|dir| page.strip_prefix(dir).is_some_and(|r| r.starts_with('/')));
+        if !is_path {
+            let slug = page
+                .strip_suffix(".md")
+                .or_else(|| page.strip_suffix(".org"))
+                .unwrap_or(page);
+            return self.resolve_slug_rel_path(slug);
+        }
+        if page.ends_with(".md") || page.ends_with(".org") {
+            return page.to_owned();
+        }
+        let exts = if settings.preferred_format == "org" {
+            ["org", "md"]
+        } else {
+            ["md", "org"]
+        };
+        exts.iter()
+            .map(|ext| format!("{page}.{ext}"))
+            .find(|rel| {
+                std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.file_type().is_file())
+            })
+            .unwrap_or_else(|| format!("{page}.{}", exts[0]))
+    }
+
     /// Activates the outliner from a validated `SrxRefUri::Note` jump target.
     pub fn open_note_ref(&mut self, uri: &srx_kit::SrxRefUri) -> Result<String, String> {
         let srx_kit::SrxRefUri::Note { page, block_id } = uri else {
             return Err("outliner accepts only srx-ref://note/ targets".to_owned());
         };
-        let rel_path = if page.starts_with("journals/") || page.starts_with("pages/") {
+        let rel_path = if let Some(root) = self.vault_root.as_deref() {
+            self.resolve_note_rel_path(root, page)
+        } else if page.starts_with("journals/") || page.starts_with("pages/") {
             if page.ends_with(".md") {
                 page.clone()
             } else {
@@ -2154,21 +2215,20 @@ impl DesktopOutlinerState {
         } else {
             format!("pages/{page}.md")
         };
-        self.active = true;
-        let loaded_from_disk = if let Some(root) = self.vault_root.as_deref() {
-            if let Ok(Some(text)) = Self::safe_read_vault_file(root, &rel_path) {
-                self.load_document_from_disk(rel_path.clone(), text, true);
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if !loaded_from_disk && self.active_rel_path != rel_path {
-            self.active_rel_path = rel_path.clone();
-            self.active_slug = page_slug_from_rel_path(&rel_path);
+        // Load the target page so a later save never writes this buffer to another path.
+        if self.active_rel_path != rel_path {
+            let text = match self.vault_root.as_deref() {
+                Some(root) => Self::safe_read_vault_file(root, &rel_path)?,
+                None => None,
+            };
+            let exists_on_disk = text.is_some();
+            self.load_document_from_disk(
+                rel_path.clone(),
+                text.unwrap_or_default(),
+                exists_on_disk,
+            );
         }
+        self.active = true;
         self.embed_focus_target = block_id.clone();
         if let Some(target_id) = block_id.as_deref()
             && let Some(idx) = self
@@ -3996,6 +4056,85 @@ mod tests {
             tool: srx_kit::ToolId::Review,
         };
         assert!(st.open_note_ref(&tool_ref).is_err());
+    }
+
+    #[test]
+    fn open_note_ref_never_keeps_previous_buffer_under_target_path() {
+        let dir = std::env::temp_dir().join(format!("srx-ui-note-ref-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // `pages/c.md` is a directory, so `safe_read_vault_file` rejects it.
+        std::fs::create_dir_all(dir.join("pages/c.md")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        std::fs::write(dir.join("pages/d.md"), "- D\n").unwrap_or_else(|e| panic!("write: {e}"));
+        std::fs::write(dir.join("pages/a___b.md"), "- AB\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let note = |page: &str| srx_kit::SrxRefUri::Note {
+            page: page.to_owned(),
+            block_id: None,
+        };
+        let page_a = |vault_root: Option<PathBuf>| {
+            let mut st = DesktopOutlinerState {
+                vault_root,
+                ..Default::default()
+            };
+            st.load_document_from_disk("pages/a.md", "- A\n", true);
+            st.insert_text_in_focused_block("x")
+                .unwrap_or_else(|e| panic!("edit page a: {e}"));
+            assert!(st.dirty);
+            st
+        };
+
+        // A missing page (with or without a vault) opens as an empty page with an empty baseline.
+        for vault_root in [Some(dir.clone()), None] {
+            let mut st = page_a(vault_root);
+            let rel = st
+                .open_note_ref(&note("b"))
+                .unwrap_or_else(|e| panic!("open missing page b: {e}"));
+            assert_eq!(rel, "pages/b.md");
+            assert_eq!(st.active_rel_path, "pages/b.md");
+            assert_eq!(st.source_text, "", "page a text must not move to page b");
+            assert!(!st.dirty);
+            assert_eq!(st.persisted_text_len, 0);
+            assert_eq!(st.persisted_blake3, *blake3::hash(b"").as_bytes());
+            assert!(st.undo_stack.is_empty());
+        }
+
+        // A read failure keeps page a and its path, and returns the error.
+        let mut st = page_a(Some(dir.clone()));
+        assert!(st.open_note_ref(&note("c")).is_err());
+        assert_eq!(st.active_rel_path, "pages/a.md");
+        assert_eq!(st.source_text, "- Ax\n");
+        assert!(st.dirty);
+
+        // A jump inside the active page keeps its unsaved edits.
+        let mut st = DesktopOutlinerState {
+            vault_root: Some(dir.clone()),
+            ..Default::default()
+        };
+        st.load_document_from_disk("pages/d.md", "- D\n", true);
+        st.insert_text_in_focused_block("x")
+            .unwrap_or_else(|e| panic!("edit page d: {e}"));
+        st.open_note_ref(&note("d"))
+            .unwrap_or_else(|e| panic!("open active page d: {e}"));
+        assert_eq!(st.source_text, "- Dx\n");
+        assert!(st.dirty);
+
+        // A namespace page resolves to its `___` file, as the normal slug open path does.
+        let mut st = page_a(Some(dir.clone()));
+        let rel = st
+            .open_note_ref(&note("a/b"))
+            .unwrap_or_else(|e| panic!("open namespace page a/b: {e}"));
+        assert_eq!(rel, "pages/a___b.md");
+        assert_eq!(st.active_rel_path, "pages/a___b.md");
+        assert_eq!(st.source_text, "- AB\n");
+        assert!(!st.dirty);
+        st.insert_text_in_focused_block("x")
+            .unwrap_or_else(|e| panic!("edit page a/b: {e}"));
+        st.open_note_ref(&note("a/b"))
+            .unwrap_or_else(|e| panic!("open active namespace page a/b: {e}"));
+        assert_eq!(st.source_text, "- ABx\n");
+        assert!(st.dirty);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

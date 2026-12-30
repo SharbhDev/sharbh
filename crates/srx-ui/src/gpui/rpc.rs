@@ -1520,36 +1520,8 @@ impl SharbhDesktopView {
 
     /// Resolves a Logseq page slug (or namespace) against `page_list` and disk candidates, then opens it.
     pub fn open_outliner_slug(&mut self, slug: &str, block_uuid: Option<String>) {
-        let norm = srx_editor::outliner::normalize_page_slug(slug)
-            .unwrap_or_else(|_| slug.trim().to_ascii_lowercase());
-        if let Some(summary) = self
-            .outliner
-            .page_list
-            .iter()
-            .find(|p| p.slug.eq_ignore_ascii_case(&norm))
-        {
-            let rel = summary.rel_path.clone();
-            self.open_outliner_page_by_rel_path(rel, block_uuid);
-            return;
-        }
-        let candidates = crate::gpui::outliner::DesktopOutlinerState::slug_to_candidate_rel_paths(
-            &norm,
-            self.outliner.vault_root.as_deref(),
-        );
-        if let Some(root) = self.outliner.vault_root.as_deref() {
-            for cand in &candidates {
-                if std::fs::symlink_metadata(root.join(cand)).is_ok_and(|m| m.file_type().is_file())
-                {
-                    self.open_outliner_page_by_rel_path(cand.clone(), block_uuid);
-                    return;
-                }
-            }
-        }
-        let fallback = candidates
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| format!("pages/{}.md", norm.replace('/', "___")));
-        self.open_outliner_page_by_rel_path(fallback, block_uuid);
+        let rel = self.outliner.resolve_slug_rel_path(slug);
+        self.open_outliner_page_by_rel_path(rel, block_uuid);
     }
 
     /// Reloads the active outliner document from disk, clearing conflict banners.
