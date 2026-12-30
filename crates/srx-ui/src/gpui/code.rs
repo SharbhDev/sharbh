@@ -198,7 +198,7 @@ pub fn render_code_pane(
         let rel_open = rel.clone();
         let rel_close = rel.clone();
         let rel_dbg = rel.clone();
-        let is_dirty = is_active && view.workspace.active_doc.as_ref().is_some_and(|d| d.dirty);
+        let is_dirty = view.workspace.has_unsaved_edits(rel);
         tab_strip = tab_strip.child(
             div()
                 .id(SharedString::from(format!("code-tab-{rel}")))

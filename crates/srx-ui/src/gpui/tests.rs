@@ -8240,6 +8240,61 @@ fn zed_phase26_multifile_workspace_edits_and_workspace_symbols() {
 }
 
 #[test]
+fn tab_switches_keep_unsaved_edits_in_the_desktop_view() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-gpui-unsaved-tabs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("a.rs"), "fn a() {}\n")?;
+    std::fs::write(dir.join("b.rs"), "fn b() {}\n")?;
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    let draft = |view: &SharbhDesktopView| {
+        view.workspace.active_doc.as_ref().is_some_and(|d| {
+            d.rel_path == "a.rs"
+                && d.dirty
+                && d.buffer
+                    .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                    .is_ok_and(|text| text == "// draft\nfn a() {}\n")
+        })
+    };
+    view.open_workspace_file("a.rs")?;
+    view.open_workspace_file("b.rs")?;
+    view.open_workspace_file("a.rs")?;
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.insert_text_at_cursor("// draft\n", false)?;
+    }
+    assert!(draft(&view));
+
+    // Tab shortcuts, next and previous tab, and a click on the active tab all keep the edits.
+    view.select_tab_by_index(1)?;
+    assert!(view.workspace.has_unsaved_edits("a.rs"));
+    assert!(!view.workspace.has_unsaved_edits("b.rs"));
+    view.select_tab_by_index(0)?;
+    assert!(draft(&view));
+    for action in ["editor: next tab", "editor: prev tab"] {
+        view.execute_palette_action(action)?;
+        assert!(!draft(&view));
+        view.execute_palette_action(action)?;
+        assert!(draft(&view), "edits lost after {action}");
+    }
+    view.open_workspace_file("a.rs")?;
+    assert!(draft(&view));
+
+    // When a tab closes, the view opens its neighbor. The neighbor keeps its edits.
+    view.select_tab_by_index(1)?;
+    view.close_editor_tab("b.rs");
+    assert!(draft(&view));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
 fn gpui_sublime_wave5m_tab_history_folds_and_project_macro_imports()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("srx-gpui-wave5m-{}", std::process::id()));
@@ -9934,7 +9989,7 @@ fn gpui_sublime_wave5p_delete_word_slurp_find_bookmarks_and_column_select()
     ));
 
     // 4. Select All Bookmarks (Alt+F2) turns bookmarks into multi-cursor carets.
-    view.open_workspace_file("src/p.rs")?;
+    assert!(view.execute_palette_action("file: revert").is_ok());
     if let Some(doc) = view.workspace.active_doc.as_mut() {
         doc.cursor_line = 2;
         doc.cursor_col = 0;
@@ -12512,7 +12567,7 @@ fn gpui_sublime_wave5w_rot13_hex_reverse_dups_quotes_whitespace_and_bookmarks()
             .is_ok()
     );
     assert_eq!(active_text(&view), "Foo\nbar\nbaz\n");
-    view.open_workspace_file("src/lines.txt")?;
+    assert!(view.execute_palette_action("file: revert").is_ok());
     assert!(
         view.execute_palette_action("editor: keep duplicate lines")
             .is_ok()

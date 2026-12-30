@@ -4206,17 +4206,45 @@ impl WorkspaceWorkbenchState {
         WorkspaceExplorer::quick_open(&self.files, &self.quick_open_query, limit)
     }
 
+    /// Returns `true` when `rel_path` is open with unsaved edits, in the active tab or another tab.
+    pub fn has_unsaved_edits(&self, rel_path: &str) -> bool {
+        self.active_doc
+            .as_ref()
+            .filter(|doc| doc.rel_path == rel_path)
+            .or_else(|| self.open_docs.get(rel_path))
+            .is_some_and(|doc| doc.dirty)
+    }
+
+    /// Returns the document to show for `rel_path`.
+    ///
+    /// An open document with unsaved edits comes back as it is, with its cursor and undo history.
+    /// In every other case the file is read from disk, so a clean tab shows external changes.
+    fn resume_or_read_doc(
+        &mut self,
+        root: &Path,
+        rel_path: &str,
+    ) -> Result<EditorDocument, SurfaceError> {
+        self.sync_active_doc_into_map();
+        match self.open_docs.get(rel_path) {
+            Some(doc) if doc.dirty => Ok(doc.clone()),
+            _ => EditorDocument::open_confined(root, rel_path),
+        }
+    }
+
     /// Opens a confined file into `active_doc` and/or `active_preview` based on its kind.
+    ///
+    /// This function never discards unsaved edits. Use [`EditorDocument::revert`] for that.
     pub fn open_file(&mut self, rel_path: &str) -> Result<FilePreviewKind, SurfaceError> {
-        let Some(ref root) = self.root else {
+        let Some(root) = self.root.clone() else {
             return Err(SurfaceError::Platform(
                 "no workspace directory configured".to_owned(),
             ));
         };
+        let root = root.as_path();
         let kind = classify_extension(rel_path);
         match kind {
             FilePreviewKind::Code => {
-                let doc = EditorDocument::open_confined(root, rel_path)?;
+                let doc = self.resume_or_read_doc(root, rel_path)?;
                 let title = Path::new(rel_path)
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -4229,7 +4257,7 @@ impl WorkspaceWorkbenchState {
                 Ok(FilePreviewKind::Code)
             }
             FilePreviewKind::Markdown => {
-                let doc = EditorDocument::open_confined(root, rel_path)?;
+                let doc = self.resume_or_read_doc(root, rel_path)?;
                 let preview = preview_confined(root, rel_path)?;
                 let title = Path::new(rel_path)
                     .file_name()
