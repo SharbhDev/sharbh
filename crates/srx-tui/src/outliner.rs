@@ -568,6 +568,17 @@ impl TuiOutlinerState {
 
     /// Resolves a Logseq page slug via `page_list` and safe candidate paths, then opens it.
     pub fn open_slug(&mut self, vault_root: &Path, slug: &str) -> Result<String, String> {
+        let (rel, text) = self.resolve_slug(vault_root, slug)?;
+        self.open_resolved_page(vault_root, &rel, text);
+        Ok(rel)
+    }
+
+    /// Resolves a page slug to a vault-relative path and its disk text (`None` if absent).
+    fn resolve_slug(
+        &self,
+        vault_root: &Path,
+        slug: &str,
+    ) -> Result<(String, Option<String>), String> {
         let norm = normalize_page_slug(slug).unwrap_or_else(|_| slug.trim().to_ascii_lowercase());
         if let Some(hit) = self
             .page_list
@@ -575,26 +586,30 @@ impl TuiOutlinerState {
             .find(|p| p.slug.eq_ignore_ascii_case(&norm))
             .map(|p| p.rel_path.clone())
         {
-            self.open_page_by_rel_path(vault_root, &hit)?;
-            return Ok(hit);
+            let text = Self::safe_read_vault_file(vault_root, &hit)?;
+            return Ok((hit, text));
         }
         let candidates = Self::slug_to_candidate_rel_paths(&norm, Some(vault_root));
         for rel in &candidates {
             if let Some(text) = Self::safe_read_vault_file(vault_root, rel)? {
-                self.vault_root = Some(vault_root.to_path_buf());
-                self.active = true;
-                self.view_mode = TuiOutlinerViewMode::Outliner;
-                self.load_document_from_disk(rel.clone(), text);
-                self.status_banner = Some(format!("Opened {rel}"));
-                return Ok(rel.clone());
+                return Ok((rel.clone(), Some(text)));
             }
         }
         let fallback = candidates
             .into_iter()
             .next()
             .unwrap_or_else(|| format!("pages/{norm}.md"));
-        self.open_page_by_rel_path(vault_root, &fallback)?;
-        Ok(fallback)
+        let text = Self::safe_read_vault_file(vault_root, &fallback)?;
+        Ok((fallback, text))
+    }
+
+    /// Opens a resolved page as a clean CAS baseline (an absent file gives an empty buffer).
+    fn open_resolved_page(&mut self, vault_root: &Path, rel: &str, text: Option<String>) {
+        self.vault_root = Some(vault_root.to_path_buf());
+        self.active = true;
+        self.view_mode = TuiOutlinerViewMode::Outliner;
+        self.load_document_from_disk(rel, text.unwrap_or_default());
+        self.status_banner = Some(format!("Opened {rel}"));
     }
 
     /// Saves the current buffer to `srxd` via CAS `CMD_OUTLINER_PATCH_FILE`.
@@ -2068,31 +2083,79 @@ impl TuiOutlinerState {
         }
     }
 
+    /// Resolves a note ref page: a `pages/` or `journals/` path stays a path, else `resolve_slug`.
+    fn resolve_note_page(
+        &self,
+        vault_root: &Path,
+        page: &str,
+    ) -> Result<(String, Option<String>), String> {
+        let settings = read_configured_vault_settings(Some(vault_root));
+        let dirs = [
+            "pages",
+            "journals",
+            settings.pages_dir.as_str(),
+            settings.journals_dir.as_str(),
+        ];
+        let is_path = dirs
+            .iter()
+            .any(|dir| page.strip_prefix(dir).is_some_and(|r| r.starts_with('/')));
+        if !is_path {
+            let slug = page
+                .strip_suffix(".md")
+                .or_else(|| page.strip_suffix(".org"))
+                .unwrap_or(page);
+            return self.resolve_slug(vault_root, slug);
+        }
+        if page.ends_with(".md") || page.ends_with(".org") {
+            let text = Self::safe_read_vault_file(vault_root, page)?;
+            return Ok((page.to_owned(), text));
+        }
+        let exts = if settings.preferred_format == "org" {
+            ["org", "md"]
+        } else {
+            ["md", "org"]
+        };
+        for ext in exts {
+            let rel = format!("{page}.{ext}");
+            if let Some(text) = Self::safe_read_vault_file(vault_root, &rel)? {
+                return Ok((rel, Some(text)));
+            }
+        }
+        Ok((format!("{page}.{}", exts[0]), None))
+    }
+
     /// Activates the TUI outliner from a validated `SrxRefUri::Note` jump target.
     pub fn open_note_ref(&mut self, uri: &srx_kit::SrxRefUri) -> Result<String, String> {
         let srx_kit::SrxRefUri::Note { page, block_id } = uri else {
             return Err("tui outliner accepts only srx-ref://note/ targets".to_owned());
         };
-        let rel_path = if page.starts_with("journals/") || page.starts_with("pages/") {
-            if page.ends_with(".md") {
-                page.clone()
-            } else {
-                format!("{page}.md")
+        // Load the target page so a later save never writes this buffer to another path.
+        let rel_path = if let Some(root) = self.vault_root.clone() {
+            let (rel, text) = self.resolve_note_page(&root, page)?;
+            if rel != self.active_rel_path {
+                self.open_resolved_page(&root, &rel, text);
             }
-        } else if page.ends_with(".md") {
-            format!("pages/{page}")
+            rel
         } else {
-            format!("pages/{page}.md")
+            let rel = if page.starts_with("journals/") || page.starts_with("pages/") {
+                if page.ends_with(".md") {
+                    page.clone()
+                } else {
+                    format!("{page}.md")
+                }
+            } else if page.ends_with(".md") {
+                format!("pages/{page}")
+            } else {
+                format!("pages/{page}.md")
+            };
+            if rel != self.active_rel_path {
+                self.load_document_from_disk(rel.clone(), "");
+            }
+            rel
         };
         self.active = true;
         self.active_rel_path = rel_path.clone();
-        self.active_slug = rel_path
-            .rsplit('/')
-            .next()
-            .unwrap_or(&rel_path)
-            .strip_suffix(".md")
-            .unwrap_or(&rel_path)
-            .to_ascii_lowercase();
+        self.active_slug = page_slug_from_rel_path(&rel_path);
         if let Some(target_id) = block_id.as_deref()
             && let Some(idx) = self
                 .block_tree
@@ -2687,6 +2750,103 @@ mod tests {
             session_id: "pty-1".to_owned(),
         };
         assert!(st.open_note_ref(&pty).is_err());
+    }
+
+    #[test]
+    fn open_note_ref_reloads_target_instead_of_keeping_previous_buffer() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-tui-note-ref-reload-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("pages")).unwrap_or_else(|e| panic!("mkdir pages: {e}"));
+        std::fs::write(dir.join("pages/b.md"), "- B\n")
+            .unwrap_or_else(|e| panic!("write pages/b.md: {e}"));
+        let note_b = srx_kit::SrxRefUri::Note {
+            page: "b".to_owned(),
+            block_id: None,
+        };
+
+        // Vault root set: the target page loads from disk as a clean CAS baseline.
+        let mut st = TuiOutlinerState::default();
+        st.load_document_from_disk("pages/a.md", "- A\n");
+        st.vault_root = Some(dir.clone());
+        let rel = st
+            .open_note_ref(&note_b)
+            .unwrap_or_else(|e| panic!("open note b: {e}"));
+        assert_eq!(rel, "pages/b.md");
+        assert_eq!(st.active_rel_path, "pages/b.md");
+        assert_eq!(st.source_text, "- B\n");
+        assert!(!st.dirty);
+        assert_eq!(st.persisted_text_len, 4);
+        assert_eq!(st.persisted_blake3, hash_text_blake3("- B\n"));
+
+        // Unsaved edits in the previous note are discarded, like `open_slug` and `/journal`.
+        let mut st = TuiOutlinerState::default();
+        st.load_document_from_disk("pages/a.md", "- A\n");
+        st.vault_root = Some(dir.clone());
+        st.enter_edit_mode();
+        assert!(st.insert_char_in_focused_block('x'));
+        assert!(st.dirty);
+        st.open_note_ref(&note_b)
+            .unwrap_or_else(|e| panic!("open note b from dirty buffer: {e}"));
+        assert_eq!(st.source_text, "- B\n");
+        assert!(!st.dirty);
+        assert!(!st.editing_mode);
+        assert_eq!(st.persisted_blake3, hash_text_blake3("- B\n"));
+
+        // No vault root: the target opens as an empty buffer on an empty CAS baseline.
+        let mut st = TuiOutlinerState::default();
+        st.load_document_from_disk("pages/a.md", "- A\n");
+        st.open_note_ref(&note_b)
+            .unwrap_or_else(|e| panic!("open note b without vault: {e}"));
+        assert_eq!(st.active_rel_path, "pages/b.md");
+        assert!(st.source_text.is_empty());
+        assert!(!st.dirty);
+        assert_eq!(st.persisted_text_len, 0);
+        assert_eq!(st.persisted_blake3, hash_text_blake3(""));
+
+        // Same path: focus only, so the buffer and its unsaved edits stay.
+        let mut st = TuiOutlinerState::default();
+        st.load_document_from_disk("pages/b.md", "- B\n");
+        st.vault_root = Some(dir.clone());
+        st.enter_edit_mode();
+        assert!(st.insert_char_in_focused_block('y'));
+        let edited = st.source_text.clone();
+        st.open_note_ref(&note_b)
+            .unwrap_or_else(|e| panic!("open same note: {e}"));
+        assert_eq!(st.source_text, edited);
+        assert!(st.dirty);
+
+        // Namespace slug: `a/b` resolves to `pages/a___b.md` and the block focus applies.
+        let ns_text = "- One\n- Two\n  id:: blk-2\n";
+        std::fs::write(dir.join("pages/a___b.md"), ns_text)
+            .unwrap_or_else(|e| panic!("write pages/a___b.md: {e}"));
+        let mut st = TuiOutlinerState::default();
+        st.load_document_from_disk("pages/a.md", "- A\n");
+        st.vault_root = Some(dir.clone());
+        let note_ns = srx_kit::SrxRefUri::Note {
+            page: "a/b".to_owned(),
+            block_id: Some("blk-2".to_owned()),
+        };
+        let rel = st
+            .open_note_ref(&note_ns)
+            .unwrap_or_else(|e| panic!("open namespaced note: {e}"));
+        assert_eq!(rel, "pages/a___b.md");
+        assert_eq!(st.active_rel_path, "pages/a___b.md");
+        assert_eq!(st.source_text, ns_text);
+        assert!(!st.dirty);
+        assert_eq!(st.persisted_blake3, hash_text_blake3(ns_text));
+        assert_eq!(st.focused_block, 1);
+        assert_eq!(
+            st.status_banner.as_deref(),
+            Some("Opened pages/a___b.md#blk-2")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
