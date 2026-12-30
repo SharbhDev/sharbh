@@ -1240,13 +1240,28 @@ pub fn graph_backlinks_paged(
         let prefix = vault_doc_prefix(vault_id);
         let safe_phrase = format!("\"{}\"", norm.replace('"', ""));
         let unlinked_cap = usize::try_from(DEFAULT_MAX_UNLINKED_HITS).unwrap_or(100);
+        // `index_vault_text` deletes the file rows and then writes one `doc_chunks` row per block,
+        // in block order, in one transaction. The rank of a chunk among the rows of its file is
+        // the `graph_blocks.ord` of its block, so linked and unlinked hits use one ordinal.
         let mut fts_stmt = conn
             .prepare(
-                "SELECT c.file_id, c.symbol_id, c.line_start, c.body, c.trust_rank
-                 FROM doc_fts
-                 JOIN doc_chunks c ON c.chunk_id = doc_fts.rowid
-                 WHERE doc_fts MATCH ?1 AND c.file_id LIKE ?2 || '%'
-                 LIMIT ?3",
+                "WITH hits AS MATERIALIZED (
+                     SELECT c.chunk_id, c.file_id, c.symbol_id, c.body, c.trust_rank
+                     FROM doc_fts
+                     JOIN doc_chunks c ON c.chunk_id = doc_fts.rowid
+                     WHERE doc_fts MATCH ?1 AND c.file_id LIKE ?2 || '%'
+                     LIMIT ?3
+                 ),
+                 ords AS (
+                     SELECT chunk_id,
+                            ROW_NUMBER() OVER (PARTITION BY file_id ORDER BY chunk_id) - 1 AS ord
+                     FROM doc_chunks
+                     WHERE file_id IN (SELECT file_id FROM hits)
+                 )
+                 SELECT h.file_id, h.symbol_id, o.ord, h.body, h.trust_rank
+                 FROM hits h
+                 JOIN ords o ON o.chunk_id = h.chunk_id
+                 ORDER BY h.chunk_id",
             )
             .map_err(storage_err)?;
         let fts_rows = fts_stmt
@@ -1273,7 +1288,7 @@ pub fn graph_backlinks_paged(
                 has_more = true;
                 break;
             }
-            let (file_id, sym, line_start, body, rank) = row.map_err(storage_err)?;
+            let (file_id, sym, block_ord, body, rank) = row.map_err(storage_err)?;
             let src_slug = sym.unwrap_or_default();
             if src_slug == norm || linked_bodies.contains(&(src_slug.clone(), body.clone())) {
                 continue;
@@ -1282,7 +1297,7 @@ pub fn graph_backlinks_paged(
             hits.push(GraphBacklinkHit {
                 src_slug,
                 src_rel_path: rel,
-                ord: u32::try_from(line_start.saturating_sub(1)).unwrap_or(0),
+                ord: u32::try_from(block_ord).unwrap_or(0),
                 explicit_uuid: None,
                 snippet_redacted: body,
                 linked: false,
@@ -2008,6 +2023,61 @@ mod tests {
             "alias declaration must not self-backlink on alias query: {:?}",
             bl_mvp.hits
         );
+    }
+
+    #[test]
+    fn unlinked_mention_ord_is_block_ordinal_not_line_index() {
+        let idx = test_idx();
+        let v = compute_vault_id(Path::new("/tmp/unlinked-ord-test"));
+        // Page property line: line index `3`, block ordinal `2`.
+        let notes = "type:: Note\n- alpha\n- beta\n- mentions Arch here\n";
+        // Continuation line and nested child: line index `4`, block ordinal `2`.
+        let multi = "- alpha\n  continued line\n- beta\n  more beta\n  - child mentions Arch\n";
+        let arch = "- Architecture page\n";
+        for (i, (rel, text)) in [
+            ("pages/notes.md", notes),
+            ("pages/multi.md", multi),
+            ("pages/arch.md", arch),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            index_vault_text(
+                &idx,
+                &v,
+                rel,
+                true,
+                text,
+                i64::try_from(i).unwrap_or(0),
+                *blake3::hash(text.as_bytes()).as_bytes(),
+                TrustRank::RepoUnverified,
+            )
+            .unwrap_or_else(|e| panic!("index {rel}: {e}"));
+        }
+
+        let bl = graph_backlinks(&idx, &v, "arch", true, 50)
+            .unwrap_or_else(|e| panic!("backlinks arch: {e}"));
+        for (slug, text) in [("notes", notes), ("multi", multi)] {
+            let hit = bl
+                .hits
+                .iter()
+                .find(|h| !h.linked && h.src_slug == slug)
+                .unwrap_or_else(|| panic!("no unlinked hit from {slug}: {:?}", bl.hits));
+            assert_eq!(hit.ord, 2, "{slug}: ord must be a block ordinal: {hit:?}");
+            // The ordinal must select the block with the mention in the editor block tree.
+            let tree = parse_outliner(&hit.src_rel_path, true, text);
+            let block = tree
+                .blocks
+                .get(hit.ord as usize)
+                .unwrap_or_else(|| panic!("{slug}: block {} missing", hit.ord));
+            let start = block.content_range.start.0 as usize;
+            let end = (block.content_range.end.0 as usize).min(text.len());
+            assert!(
+                text.get(start..end).unwrap_or("").contains("mentions Arch"),
+                "{slug}: block {} does not hold the mention",
+                hit.ord
+            );
+        }
     }
 
     #[cfg(unix)]

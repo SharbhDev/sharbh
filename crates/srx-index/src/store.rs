@@ -165,6 +165,9 @@ CREATE TABLE IF NOT EXISTS doc_chunks (
     body          TEXT NOT NULL
 ) STRICT;
 
+CREATE INDEX IF NOT EXISTS idx_doc_chunks_file
+    ON doc_chunks (file_id, chunk_id);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(
     file_id,
     symbol_id,
