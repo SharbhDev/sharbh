@@ -16,9 +16,10 @@ use std::sync::Mutex;
 const MAX_SCALAR_HEADER_BYTES: usize = 128;
 const MAX_ROUTE_ATTESTATION_HEADER_BYTES: usize = 8 * 1024;
 const MAX_GATEWAY_HEADERS: usize = 256;
+const MAX_CANARY_OUTPUT_BYTES: usize = 256 * 1024;
 
 fn is_unsafe_header_value(raw: &str, max_bytes: usize) -> bool {
-    raw.is_empty()
+    raw.trim().is_empty()
         || raw.len() > max_bytes
         || raw
             .chars()
@@ -361,6 +362,17 @@ pub fn evaluate_canary_response(
     raw_output: &str,
     checked_utc_secs: i64,
 ) -> CanaryProbeRecord {
+    if raw_output.len() > MAX_CANARY_OUTPUT_BYTES {
+        return CanaryProbeRecord {
+            upstream_provider: spec.upstream_provider.clone(),
+            model_id: spec.model_id.clone(),
+            probe_id: spec.probe_id.clone(),
+            verdict: CanaryProbeVerdict::FormatCorrupted,
+            expected_sha256: spec.expected_canonical_sha256.clone(),
+            actual_sha256: String::new(),
+            checked_utc_secs,
+        };
+    }
     let trimmed = raw_output.trim();
     let actual_sha256: String = Sha256::digest(trimmed.as_bytes())
         .iter()
@@ -490,5 +502,22 @@ mod tests {
             QuotaBackpressureState::Green
         );
         assert_eq!(full_red.state_of("red-0"), QuotaBackpressureState::Red);
+    }
+
+    #[test]
+    fn rejects_whitespace_only_header_and_oversized_canary_payload() {
+        assert!(is_unsafe_header_value("   ", MAX_SCALAR_HEADER_BYTES));
+
+        let spec = CanaryProbeSpec {
+            upstream_provider: "openai".to_owned(),
+            model_id: "gpt-5".to_owned(),
+            probe_id: "probe-1".to_owned(),
+            required_json_keys: vec!["ok".to_owned()],
+            expected_canonical_sha256: "0".repeat(64),
+        };
+        let huge = format!("{{\"ok\":\"{}\"}}", "x".repeat(MAX_CANARY_OUTPUT_BYTES));
+        let rec = evaluate_canary_response(&spec, &huge, 1_700_000_000);
+        assert_eq!(rec.verdict, CanaryProbeVerdict::FormatCorrupted);
+        assert!(rec.actual_sha256.is_empty());
     }
 }
