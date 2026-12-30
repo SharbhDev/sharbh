@@ -5465,23 +5465,32 @@ impl SharbhDesktopView {
                         args: args.iter().map(|s| (*s).to_owned()).collect(),
                         workspace_root: root_str,
                     };
-                    let open_req = srx_proto::LspDidOpenReq {
-                        language_id: lang_id.to_owned(),
+                    self.status_message = format!("Starting LSP server '{cmd}' ({lang_id})...");
+                    let open_sync = LspSync {
+                        language: lang_id.to_owned(),
+                        rel: rel_path.clone(),
                         uri,
-                        version: 1,
+                        version: self.lsp_next_version(),
                         text: doc_text,
                     };
-                    self.status_message = format!("Starting LSP server '{cmd}' ({lang_id})...");
-                    let opened_rel_path = rel_path.clone();
+                    let open = std::sync::Arc::clone(&self.lsp_open_docs);
+                    let clear_lang = lang_id.to_owned();
                     let _ = self.dispatch_bg_ipc(move || {
                         let client = DesktopDaemonClient::new(dir);
-                        let res = client
-                            .lsp_start(&start_req)
-                            .and_then(|st| client.lsp_did_open(&open_req).map(|_| st));
-                        Box::new(move |view| match res {
+                        let res = client.lsp_start(&start_req);
+                        if res.is_ok() {
+                            // srx-index always spawns a fresh process for this language, so the new
+                            // server knows nothing. Drop this language's open documents, then open
+                            // the active one; both run here, in FIFO order with later syncs. A
+                            // failed open leaves the file out of the set, so the next edit retries.
+                            lsp_clear_language(&open, &clear_lang);
+                            let _ =
+                                lsp_send_syncs(&client, &open, std::slice::from_ref(&open_sync));
+                        }
+                        Box::new(move |view: &mut SharbhDesktopView| match res {
                             Ok(st) => {
                                 view.active_lsp_languages.insert(st.language_id.clone());
-                                view.lsp_doc_versions.insert(opened_rel_path, 1);
+                                view.lsp_code_actions_guard = None;
                                 view.status_message = format!(
                                     "LSP '{}' ready (hover={}, def={}, comp={}, diag={}).",
                                     st.language_id,
@@ -5776,7 +5785,7 @@ impl SharbhDesktopView {
                     ));
                 };
                 if let Some(dir) = self.shell.daemon_state_dir()
-                    && let Some(root) = self.workspace.root.as_ref()
+                    && let Some(root) = self.workspace.root.clone()
                 {
                     let (lang_id, _, _) = lsp_lang_and_command(&rel_path);
                     let pos = srx_proto::LspPosDto {
@@ -5791,10 +5800,24 @@ impl SharbhDesktopView {
                             end: pos,
                         },
                     };
+                    let syncs = self.lsp_build_syncs(lang_id, false);
+                    let open = std::sync::Arc::clone(&self.lsp_open_docs);
                     self.status_message = "Querying LSP code actions...".to_owned();
-                    let _ = self.dispatch_bg_ipc(move || {
-                        let res = DesktopDaemonClient::new(dir).lsp_code_actions(&req);
-                        Box::new(move |view| match res {
+                    let dispatched = self.dispatch_bg_ipc(move || {
+                        let client = DesktopDaemonClient::new(dir);
+                        // Send the full current text of every open document first, in FIFO order.
+                        let snapshot = match lsp_run_syncs(&client, &open, syncs) {
+                            Ok(snap) => snap,
+                            Err(reason) => {
+                                return Box::new(move |view: &mut SharbhDesktopView| {
+                                    view.lsp_code_actions_guard = None;
+                                    view.status_message =
+                                        format!("LSP code actions skipped: {reason}");
+                                });
+                            }
+                        };
+                        let res = client.lsp_code_actions(&req);
+                        Box::new(move |view: &mut SharbhDesktopView| match res {
                             Ok(resp) => {
                                 let count = resp.actions.len();
                                 view.shell.ide_mut().lsp_overlay.code_actions = resp
@@ -5807,13 +5830,19 @@ impl SharbhDesktopView {
                                         edits: a.edits,
                                     })
                                     .collect();
+                                view.lsp_code_actions_guard = snapshot;
                                 view.status_message = format!("Loaded {count} code action(s).");
                             }
                             Err(err) => {
+                                view.lsp_code_actions_guard = None;
                                 view.status_message = format!("LSP code actions failed: {err}");
                             }
                         })
                     });
+                    if !dispatched {
+                        self.status_message =
+                            "LSP code actions not started: background queue is busy.".to_owned();
+                    }
                 } else {
                     let mut actions = Vec::new();
                     if let Some(doc) = self.workspace.active_doc.as_ref() {
@@ -5853,6 +5882,7 @@ impl SharbhDesktopView {
                     }
                     let count = actions.len();
                     self.shell.ide_mut().lsp_overlay.code_actions = actions;
+                    self.lsp_code_actions_guard = None;
                     self.status_message = format!("Loaded {count} local code action(s).");
                 }
             }
@@ -6076,11 +6106,35 @@ impl SharbhDesktopView {
                             .max(1),
                         insert_spaces: true,
                     };
+                    let syncs = self.lsp_build_syncs(lang_id, true);
+                    let open = std::sync::Arc::clone(&self.lsp_open_docs);
                     self.status_message = "Formatting document via LSP...".to_owned();
                     let _ = self.dispatch_bg_ipc(move || {
-                        let res = DesktopDaemonClient::new(dir).lsp_format(&req);
-                        Box::new(move |view| match res {
+                        let client = DesktopDaemonClient::new(dir);
+                        // Send the current buffer text first, in FIFO order, so the server formats
+                        // what the user sees (paste and newline edits emit no didChange of their own).
+                        let snapshot = match lsp_run_syncs(&client, &open, syncs) {
+                            Ok(snap) => snap,
+                            Err(reason) => {
+                                return Box::new(move |view: &mut SharbhDesktopView| {
+                                    view.status_message =
+                                        format!("Skipped LSP formatting: {reason}");
+                                });
+                            }
+                        };
+                        let res = client.lsp_format(&req);
+                        Box::new(move |view: &mut SharbhDesktopView| match res {
                             Ok(resp) => {
+                                // Drop a reply whose positions no longer match the live buffer.
+                                if snapshot
+                                    .as_ref()
+                                    .is_some_and(|s| !view.lsp_active_doc_matches(s))
+                                {
+                                    view.status_message =
+                                        "Skipped LSP formatting: document changed since the request."
+                                            .to_owned();
+                                    return;
+                                }
                                 let applied = view
                                     .workspace
                                     .active_doc
@@ -6088,7 +6142,7 @@ impl SharbhDesktopView {
                                     .map_or(0, |doc| apply_lsp_text_edits(doc, &resp.edits));
                                 if applied > 0 {
                                     view.workspace.sync_active_doc_into_map();
-                                    view.notify_lsp_did_change_if_active();
+                                    view.lsp_sync_active_doc();
                                     view.status_message =
                                         format!("Applied {applied} LSP formatting edit(s).");
                                 } else {
@@ -6228,7 +6282,7 @@ impl SharbhDesktopView {
                     format!("{ident}_renamed")
                 };
                 if let Some(dir) = self.shell.daemon_state_dir()
-                    && let Some(root) = self.workspace.root.as_ref()
+                    && let Some(root) = self.workspace.root.clone()
                 {
                     let (lang_id, _, _) = lsp_lang_and_command(&rel_path);
                     let req = srx_proto::LspRenameReq {
@@ -6242,48 +6296,69 @@ impl SharbhDesktopView {
                     };
                     let ws_root_cb = root.clone();
                     let old_ident = ident;
+                    let syncs = self.lsp_build_syncs(lang_id, false);
+                    let open = std::sync::Arc::clone(&self.lsp_open_docs);
                     self.status_message = format!("Renaming '{old_ident}' -> '{new_name}'...");
-                    let _ = self.dispatch_bg_ipc(move || {
-                        let res = DesktopDaemonClient::new(dir).lsp_rename(&req);
-                        Box::new(move |view| match res {
-                            Ok(resp) => {
-                                let mut preview = Vec::new();
-                                for file in &resp.files {
-                                    let Some(rel) =
-                                        rel_path_from_workspace_file_uri(&ws_root_cb, &file.uri)
-                                    else {
-                                        continue;
-                                    };
-                                    for edit in &file.edits {
-                                        if preview.len() < crate::ide::MAX_LSP_OVERLAY_ITEMS {
-                                            preview.push(crate::ide::LspRenamePreviewEntry {
-                                                path: rel.clone(),
-                                                line: edit.range.start.line,
-                                                old_text: old_ident.clone(),
-                                                new_text: edit.new_text.clone(),
-                                            });
+                    let dispatched = self.dispatch_bg_ipc(move || {
+                        let client = DesktopDaemonClient::new(dir);
+                        // Send the full current text of every open document first, in FIFO order.
+                        let snapshot = match lsp_run_syncs(&client, &open, syncs) {
+                            Ok(snap) => snap,
+                            Err(reason) => {
+                                return Box::new(move |view: &mut SharbhDesktopView| {
+                                    view.status_message = format!("LSP rename skipped: {reason}");
+                                });
+                            }
+                        };
+                        let res = client.lsp_rename(&req);
+                        Box::new(move |view: &mut SharbhDesktopView| {
+                            match res {
+                                Ok(resp) => {
+                                    let mut preview = Vec::new();
+                                    for file in &resp.files {
+                                        let Some(rel) =
+                                            rel_path_from_workspace_file_uri(&ws_root_cb, &file.uri)
+                                        else {
+                                            continue;
+                                        };
+                                        for edit in &file.edits {
+                                            if preview.len() < crate::ide::MAX_LSP_OVERLAY_ITEMS {
+                                                preview.push(crate::ide::LspRenamePreviewEntry {
+                                                    path: rel.clone(),
+                                                    line: edit.range.start.line,
+                                                    old_text: old_ident.clone(),
+                                                    new_text: edit.new_text.clone(),
+                                                });
+                                            }
+                                        }
+                                    }
+                                    let count = preview.len();
+                                    view.shell.ide_mut().lsp_overlay.rename_preview = preview;
+                                    match view.apply_lsp_workspace_edits_guarded(
+                                        resp.files,
+                                        snapshot.as_ref(),
+                                    ) {
+                                        Ok((applied, files_touched)) => {
+                                            view.status_message = format!(
+                                                "Prepared {count} rename edit(s) (applied {applied} across {files_touched} file(s))."
+                                            );
+                                        }
+                                        Err(err) => {
+                                            view.status_message =
+                                                format!("LSP rename blocked: {err}");
                                         }
                                     }
                                 }
-                                let count = preview.len();
-                                view.shell.ide_mut().lsp_overlay.rename_preview = preview;
-                                match view.apply_lsp_workspace_edits(resp.files) {
-                                    Ok((applied, files_touched)) => {
-                                        view.status_message = format!(
-                                            "Prepared {count} rename edit(s) (applied {applied} across {files_touched} file(s))."
-                                        );
-                                    }
-                                    Err(err) => {
-                                        view.status_message =
-                                            format!("LSP rename blocked: {err}");
-                                    }
+                                Err(err) => {
+                                    view.status_message = format!("LSP rename failed: {err}");
                                 }
-                            }
-                            Err(err) => {
-                                view.status_message = format!("LSP rename failed: {err}");
                             }
                         })
                     });
+                    if !dispatched {
+                        self.status_message =
+                            "LSP rename not started: background queue is busy.".to_owned();
+                    }
                 } else {
                     let preview =
                         collect_local_rename_preview(&rel_path, &full_text, &ident, &new_name);
@@ -6470,7 +6545,7 @@ impl SharbhDesktopView {
                         }
                     }
                     self.workspace.sync_active_doc_into_map();
-                    self.notify_lsp_did_change_if_active();
+                    self.lsp_sync_active_doc();
                 }
                 self.status_message = format!("Accepted completion '{label}'.");
             }
@@ -8496,8 +8571,26 @@ impl SharbhDesktopView {
         &mut self,
         files: Vec<srx_proto::LspFileEditsDto>,
     ) -> Result<(usize, usize), SurfaceError> {
+        self.apply_lsp_workspace_edits_guarded(files, None)
+    }
+
+    /// As [`Self::apply_lsp_workspace_edits`], but refuses to apply anything when `snapshot` is
+    /// present and any file the reply touches changed since the request. A rename in half of the
+    /// files is worse than none.
+    pub(crate) fn apply_lsp_workspace_edits_guarded(
+        &mut self,
+        files: Vec<srx_proto::LspFileEditsDto>,
+        snapshot: Option<&std::collections::BTreeMap<String, [u8; 32]>>,
+    ) -> Result<(usize, usize), SurfaceError> {
         if self.shell.is_kiosk_tv() {
             return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if let Some(snapshot) = snapshot
+            && !self.lsp_workspace_edits_match_guard(snapshot, &files)
+        {
+            return Err(SurfaceError::Platform(
+                "a document changed since the request; applied nothing".to_owned(),
+            ));
         }
         let active_rel = self
             .workspace
@@ -8567,7 +8660,7 @@ impl SharbhDesktopView {
         }
         if active_touched {
             self.workspace.sync_active_doc_into_map();
-            self.notify_lsp_did_change_if_active();
+            self.lsp_sync_active_doc();
         }
         Ok((total_edits, touched_files.len()))
     }
@@ -9264,8 +9357,19 @@ impl SharbhDesktopView {
         else {
             return Err(SurfaceError::Platform("code action not found".to_owned()));
         };
+        // Refuse, and apply nothing, when the buffer or active file changed since the actions
+        // loaded. Other errors (protected path, outside workspace root) still propagate.
+        if let Some(snapshot) = self.lsp_code_actions_guard.clone()
+            && !self.lsp_workspace_edits_match_guard(&snapshot, &files)
+        {
+            self.status_message = format!(
+                "Code action '{title}' not applied: a document changed since the actions were loaded."
+            );
+            return Ok(0);
+        }
         let (applied, file_count) = self.apply_lsp_workspace_edits(files)?;
         self.shell.ide_mut().lsp_overlay.code_actions.clear();
+        self.lsp_code_actions_guard = None;
         if applied > 0 {
             self.status_message = format!(
                 "Applied code action '{title}' ({applied} edit(s) across {file_count} file(s))."
@@ -9368,49 +9472,6 @@ impl SharbhDesktopView {
         Ok((applied, file_count))
     }
 
-    /// Forwards `textDocument/didOpen` over background IPC when a live LSP server is active.
-    pub(crate) fn notify_lsp_did_open_if_active(&mut self, rel_path: &str) {
-        if self.shell.is_kiosk_tv() || self.lsp_doc_versions.contains_key(rel_path) {
-            return;
-        }
-        let Some(dir) = self.shell.daemon_state_dir() else {
-            return;
-        };
-        let Some(root) = self.workspace.root.as_ref() else {
-            return;
-        };
-        let (lang_id, _, _) = lsp_lang_and_command(rel_path);
-        if !self.active_lsp_languages.contains(lang_id) {
-            return;
-        }
-        let Some(text) = self
-            .workspace
-            .active_doc
-            .as_ref()
-            .filter(|d| d.rel_path == rel_path)
-            .or_else(|| self.workspace.open_docs.get(rel_path))
-            .map(|d| {
-                d.buffer
-                    .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
-                    .unwrap_or_default()
-            })
-        else {
-            return;
-        };
-        self.lsp_doc_versions.insert(rel_path.to_owned(), 1);
-        let req = srx_proto::LspDidOpenReq {
-            language_id: lang_id.to_owned(),
-            uri: format!("file://{}/{rel_path}", root.display()),
-            version: 1,
-            text,
-        };
-        let _ = self.dispatch_bg_ipc(move || {
-            let _ = DesktopDaemonClient::new(dir).lsp_did_open(&req);
-            Box::new(|_| {})
-        });
-    }
-
-    /// Forwards full `textDocument/didChange` over background IPC when a live LSP server is active.
     /// Follows a specific peer, syncs `CMD_COLLAB_FOLLOW` when live, and jumps to its cursor.
     pub(crate) fn follow_and_jump_to_peer(&mut self, peer_id: &str) -> Result<(), SurfaceError> {
         if !self.zed_collab.peers().contains_key(peer_id) {
@@ -9445,45 +9506,241 @@ impl SharbhDesktopView {
         Ok(())
     }
 
-    pub(crate) fn notify_lsp_did_change_if_active(&mut self) {
-        if self.shell.is_kiosk_tv() {
-            return;
-        }
+    /// Syncs the active document to the live language server. The send path chooses `didOpen` the
+    /// first time a document is seen and a full `didChange` after that; the full text goes every
+    /// time, because these follow explicit user edits. This is the one sync path; typing, open,
+    /// completion, replace, and the format, rename and code action commands all build on it.
+    pub(crate) fn lsp_sync_active_doc(&mut self) {
         let Some(dir) = self.shell.daemon_state_dir() else {
             return;
         };
-        let Some(root) = self.workspace.root.as_ref() else {
-            return;
-        };
-        let Some((rel_path, text)) = self.workspace.active_doc.as_ref().map(|d| {
-            let full = d
-                .buffer
-                .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
-                .unwrap_or_default();
-            (d.rel_path.clone(), full)
-        }) else {
+        let Some(rel_path) = self
+            .workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.clone())
+        else {
             return;
         };
         let (lang_id, _, _) = lsp_lang_and_command(&rel_path);
-        if !self.active_lsp_languages.contains(lang_id) {
+        let Some((syncs, _snapshot)) = self.lsp_build_syncs(lang_id, true) else {
             return;
-        }
-        let version = {
-            let entry = self.lsp_doc_versions.entry(rel_path.clone()).or_insert(1);
-            *entry = entry.saturating_add(1);
-            *entry
         };
-        let req = srx_proto::LspDidChangeReq {
-            language_id: lang_id.to_owned(),
-            uri: format!("file://{}/{rel_path}", root.display()),
-            version,
-            text,
-        };
+        let open = std::sync::Arc::clone(&self.lsp_open_docs);
         let _ = self.dispatch_bg_ipc(move || {
-            let _ = DesktopDaemonClient::new(dir).lsp_did_change(&req);
-            Box::new(|_| {})
+            let client = DesktopDaemonClient::new(dir);
+            let _ = lsp_send_syncs(&client, &open, &syncs);
+            Box::new(|_view: &mut SharbhDesktopView| {})
         });
     }
+
+    /// Builds a full-text sync for the active document and, unless `active_only`, every other open
+    /// document of `language_id`, active first. Each sync takes the next monotonic version now, so
+    /// versions only increase even when two edits are built before a reply. The didOpen-or-didChange
+    /// choice is made at send time. Returns the ordered syncs and a text-hash snapshot, or `None`.
+    fn lsp_build_syncs(&mut self, language_id: &str, active_only: bool) -> Option<LspSyncBatch> {
+        if self.shell.is_kiosk_tv() || !self.active_lsp_languages.contains(language_id) {
+            return None;
+        }
+        let root = self.workspace.root.clone()?;
+        // The active buffer first, then the other open tabs in path order. The active document
+        // also lives in `open_docs`; the active entry wins so its live buffer is synced.
+        let mut ordered: Vec<(String, String)> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        if let Some(d) = self.workspace.active_doc.as_ref() {
+            let (lang, _, _) = lsp_lang_and_command(&d.rel_path);
+            if lang == language_id {
+                seen.insert(d.rel_path.clone());
+                ordered.push((d.rel_path.clone(), lsp_doc_full_text(d)));
+            }
+        }
+        if !active_only {
+            for (rel, doc) in &self.workspace.open_docs {
+                if seen.contains(rel) {
+                    continue;
+                }
+                let (lang, _, _) = lsp_lang_and_command(rel);
+                if lang == language_id {
+                    ordered.push((rel.clone(), lsp_doc_full_text(doc)));
+                }
+            }
+        }
+        if ordered.is_empty() {
+            return None;
+        }
+        let mut snapshot = std::collections::BTreeMap::new();
+        let mut syncs = Vec::new();
+        for (rel, text) in ordered {
+            snapshot.insert(rel.clone(), lsp_text_hash(&text));
+            let version = self.lsp_next_version();
+            let uri = format!("file://{}/{rel}", root.display());
+            syncs.push(LspSync {
+                language: language_id.to_owned(),
+                rel,
+                uri,
+                version,
+                text,
+            });
+        }
+        Some((syncs, snapshot))
+    }
+
+    /// Returns the next monotonic LSP document version. Only increases; gaps are allowed.
+    fn lsp_next_version(&mut self) -> i32 {
+        self.lsp_version = self.lsp_version.saturating_add(1);
+        self.lsp_version
+    }
+
+    /// Returns `true` when the active document still matches `snapshot`: same file, same text hash.
+    fn lsp_active_doc_matches(
+        &self,
+        snapshot: &std::collections::BTreeMap<String, [u8; 32]>,
+    ) -> bool {
+        self.workspace.active_doc.as_ref().is_some_and(|d| {
+            snapshot.get(&d.rel_path).copied() == Some(lsp_text_hash(&lsp_doc_full_text(d)))
+        })
+    }
+
+    /// Returns `true` when file `rel` still matches `snapshot` by text hash. A file open now must
+    /// hash to the snapshot value; a file that is not open is read from disk by the server, so it
+    /// needs no check and must be absent from both.
+    fn lsp_doc_hash_matches(
+        &self,
+        snapshot: &std::collections::BTreeMap<String, [u8; 32]>,
+        rel: &str,
+    ) -> bool {
+        let current = self
+            .workspace
+            .active_doc
+            .as_ref()
+            .filter(|d| d.rel_path == rel)
+            .or_else(|| self.workspace.open_docs.get(rel))
+            .map(|d| lsp_text_hash(&lsp_doc_full_text(d)));
+        snapshot.get(rel).copied() == current
+    }
+
+    /// Returns `true` when every file a workspace-edit reply touches still matches the text hash
+    /// captured when the request was sent.
+    fn lsp_workspace_edits_match_guard(
+        &self,
+        snapshot: &std::collections::BTreeMap<String, [u8; 32]>,
+        files: &[srx_proto::LspFileEditsDto],
+    ) -> bool {
+        let ws_root = self.workspace.root.as_ref();
+        for file in files {
+            let Some(rel) = ws_root
+                .and_then(|root| rel_path_from_workspace_file_uri(root, &file.uri))
+                .or_else(|| {
+                    self.workspace
+                        .active_doc
+                        .as_ref()
+                        .map(|d| d.rel_path.clone())
+                        .filter(|rel| file.uri == format!("file://{rel}"))
+                })
+            else {
+                // A URI we cannot resolve to a workspace file is rejected later in validation.
+                continue;
+            };
+            if !self.lsp_doc_hash_matches(snapshot, &rel) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Full UTF-8 text of an editor document buffer.
+fn lsp_doc_full_text(doc: &crate::workspace::EditorDocument) -> String {
+    doc.buffer
+        .slice_utf8(srx_editor::ByteOffset(0)..doc.buffer.len_bytes())
+        .unwrap_or_default()
+}
+
+/// BLAKE3 hash of document text; the identity a reply guard is checked against.
+fn lsp_text_hash(text: &str) -> [u8; 32] {
+    *blake3::hash(text.as_bytes()).as_bytes()
+}
+
+/// Set of documents a server has open, keyed by language id and workspace path.
+type LspOpenDocs = std::sync::Mutex<std::collections::BTreeSet<(String, String)>>;
+
+/// Sends the syncs built for a command first, then returns the snapshot to guard the reply, or the
+/// reason the sync failed. One "send, or give the reason" path for format, rename and code actions.
+/// The snapshot is `None` when LSP is off for the language.
+fn lsp_run_syncs(
+    client: &DesktopDaemonClient,
+    open: &LspOpenDocs,
+    syncs: Option<LspSyncBatch>,
+) -> Result<Option<std::collections::BTreeMap<String, [u8; 32]>>, String> {
+    match syncs {
+        Some((msgs, snapshot)) => {
+            lsp_send_syncs(client, open, &msgs)?;
+            Ok(Some(snapshot))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Sends each sync in FIFO order, choosing `didOpen` when `open` does not list the document and a
+/// full `didChange` otherwise, and inserting into `open` only after a successful `didOpen` so a
+/// failed send is retried as a `didOpen`. Returns the reason at the first failure. Worker only.
+fn lsp_send_syncs(
+    client: &DesktopDaemonClient,
+    open: &LspOpenDocs,
+    syncs: &[LspSync],
+) -> Result<(), String> {
+    for sync in syncs {
+        let key = (sync.language.clone(), sync.rel.clone());
+        let already_open = open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&key);
+        let sent = if already_open {
+            client.lsp_did_change(&srx_proto::LspDidChangeReq {
+                language_id: sync.language.clone(),
+                uri: sync.uri.clone(),
+                version: sync.version,
+                text: sync.text.clone(),
+            })
+        } else {
+            client.lsp_did_open(&srx_proto::LspDidOpenReq {
+                language_id: sync.language.clone(),
+                uri: sync.uri.clone(),
+                version: sync.version,
+                text: sync.text.clone(),
+            })
+        };
+        if let Err(err) = sent {
+            return Err(format!("could not sync document text to the server: {err}"));
+        }
+        if !already_open {
+            open.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key);
+        }
+    }
+    Ok(())
+}
+
+/// Drops every document of `language` from `open`, so a restarted server receives a fresh
+/// `didOpen` for each. srx-index always spawns a new process on start, so a start always clears.
+fn lsp_clear_language(open: &LspOpenDocs, language: &str) {
+    open.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(lang, _)| lang != language);
+}
+
+/// A batch of document syncs with the text-hash snapshot captured for the all-or-nothing guard.
+type LspSyncBatch = (Vec<LspSync>, std::collections::BTreeMap<String, [u8; 32]>);
+
+/// One document sync sent before a request: the full text with a monotonic version. The didOpen
+/// or didChange choice is made at send time from the shared open set.
+pub(crate) struct LspSync {
+    language: String,
+    rel: String,
+    uri: String,
+    version: i32,
+    text: String,
 }
 
 fn lsp_pos_to_byte_offset(

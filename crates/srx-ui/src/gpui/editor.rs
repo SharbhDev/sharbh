@@ -3162,7 +3162,7 @@ impl SharbhDesktopView {
         self.mark_region_dirty(PartRegion::TopBar);
         self.refresh_active_code_lenses();
         if matches!(kind, FilePreviewKind::Code | FilePreviewKind::Markdown) || tabular_editable {
-            self.notify_lsp_did_open_if_active(rel_path);
+            self.lsp_sync_active_doc();
         }
         if !self.nav_jumping {
             self.record_nav_position();
@@ -3472,7 +3472,7 @@ impl SharbhDesktopView {
         if report.replacements > 0 {
             let _ = self.zed_collab.on_local_edit();
             self.refresh_active_code_lenses();
-            self.notify_lsp_did_change_if_active();
+            self.lsp_sync_active_doc();
             self.mark_region_dirty(PartRegion::MainStage);
         }
         self.status_message = format!(

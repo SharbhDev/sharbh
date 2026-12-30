@@ -228,7 +228,14 @@ pub struct SharbhDesktopView {
     pub zed_extensions: ExtensionWorkbenchModel,
     pub zed_collab: CollabWorkbenchModel,
     pub(crate) active_lsp_languages: std::collections::BTreeSet<String>,
-    pub(crate) lsp_doc_versions: std::collections::BTreeMap<String, i32>,
+    /// Open documents per live server, keyed by (language, path); only the IPC worker writes it.
+    pub(crate) lsp_open_docs:
+        std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<(String, String)>>>,
+    pub(crate) lsp_version: i32,
+    /// Text hashes captured when the current code actions were requested. A stored action is
+    /// applied only if every file it touches still hashes to its captured value. A hash is a text
+    /// identity; a buffer revision is not, because close and reopen can reuse a number.
+    pub(crate) lsp_code_actions_guard: Option<std::collections::BTreeMap<String, [u8; 32]>>,
     pub pending_thread_join: Option<PendingThreadJoin>,
     pub(crate) deep_link_guard: crate::security::DeepLinkGuard,
     pub zed_delta: ZedDeltaWorkbench,
@@ -750,7 +757,9 @@ impl SharbhDesktopView {
             zed_extensions: ExtensionWorkbenchModel::default(),
             zed_collab: CollabWorkbenchModel::new("local-peer"),
             active_lsp_languages: std::collections::BTreeSet::new(),
-            lsp_doc_versions: std::collections::BTreeMap::new(),
+            lsp_open_docs: std::sync::Arc::default(),
+            lsp_version: 0,
+            lsp_code_actions_guard: None,
             pending_thread_join: None,
             last_orca_mailbox: Vec::new(),
             last_orca_dispatches: Vec::new(),

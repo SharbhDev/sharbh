@@ -1787,7 +1787,7 @@ impl SharbhDesktopView {
                         self.workspace.sync_active_doc_into_map();
                         if res.is_ok() {
                             self.trigger_typing_edit_prediction();
-                            self.notify_lsp_did_change_if_active();
+                            self.lsp_sync_active_doc();
                         }
                         self.refresh_active_code_lenses();
                         self.apply_action_status(res);

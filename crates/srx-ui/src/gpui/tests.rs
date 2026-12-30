@@ -13523,3 +13523,1036 @@ fn gpui_sublime_wave5z_quote_join_split_codecs_selections_brackets_and_cut_bookm
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// FIX 3 (task/fix-lsp-stale-text): LSP position-dependent requests must send
+// the current buffer text first, in order, and must not apply a reply after
+// the text or active file changed. A content-sensitive mock daemon records the
+// text it last received and computes its format edit (a marker at end-of-doc)
+// from THAT text, so a stale server view lands the edit in the wrong place.
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+fn eod_edit(text: &str, tag: &str) -> srx_proto::LspTextEditDto {
+    // End-of-document position computed from the text the mock server holds, so a stale view
+    // places the edit in the wrong spot of the live buffer.
+    let last_line = text.split('\n').count().saturating_sub(1);
+    let last_col: usize = text
+        .split('\n')
+        .next_back()
+        .unwrap_or("")
+        .chars()
+        .map(char::len_utf16)
+        .sum();
+    let pos = srx_proto::LspPosDto {
+        line: u32::try_from(last_line).unwrap_or(u32::MAX),
+        character: u32::try_from(last_col).unwrap_or(u32::MAX),
+    };
+    srx_proto::LspTextEditDto {
+        range: srx_proto::LspRangeDto {
+            start: pos,
+            end: pos,
+        },
+        new_text: format!("/*{tag} len={}*/", text.len()),
+    }
+}
+
+#[cfg(unix)]
+struct MockDaemon {
+    docs: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    /// While > 0, the next didOpen/didChange is rejected and not stored, to model a failed sync.
+    fail_syncs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Every didOpen and didChange the server received, in order, with its version. Lets a test
+    /// check that a document is opened once and that its versions strictly increase.
+    log: std::sync::Arc<std::sync::Mutex<Vec<MockSyncMsg>>>,
+}
+
+#[cfg(unix)]
+#[derive(Clone)]
+struct MockSyncMsg {
+    kind: &'static str, // "open" or "change"
+    uri: String,
+    version: i32,
+}
+
+/// Returns `true` and decrements when the counter is above zero, to consume one forced failure.
+#[cfg(unix)]
+fn take_forced_failure(counter: &std::sync::atomic::AtomicUsize) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut n = counter.load(SeqCst);
+    while n > 0 {
+        match counter.compare_exchange_weak(n, n - 1, SeqCst, SeqCst) {
+            Ok(_) => return true,
+            Err(cur) => n = cur,
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
+fn spawn_fmt_mock_daemon(state_dir: std::path::PathBuf) -> MockDaemon {
+    use srx_proto::{
+        CMD_LSP_CODE_ACTIONS, CMD_LSP_DID_CHANGE, CMD_LSP_DID_OPEN, CMD_LSP_FORMAT, CMD_LSP_RENAME,
+        CMD_LSP_START, FrameFlags, KIND_CLIENT_HELLO, KIND_SERVER_HELLO, ProtoVersion, RpcEnvelope,
+        ServerHello, SocketPlane, StreamSeqTracker, read_wire_frame, write_wire_frame,
+    };
+    let docs: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let fail_syncs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let log: std::sync::Arc<std::sync::Mutex<Vec<MockSyncMsg>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    // Last version the server accepted per open document, to enforce strictly increasing versions.
+    let versions: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, i32>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let sock_path = state_dir.join("client.sock");
+    let _ = std::fs::remove_file(&sock_path);
+    let listener = std::os::unix::net::UnixListener::bind(&sock_path)
+        .unwrap_or_else(|e| panic!("bind mock daemon socket: {e}"));
+    let docs_ret = std::sync::Arc::clone(&docs);
+    let fail_ret = std::sync::Arc::clone(&fail_syncs);
+    let log_ret = std::sync::Arc::clone(&log);
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let docs = std::sync::Arc::clone(&docs);
+            let fail_syncs = std::sync::Arc::clone(&fail_syncs);
+            let log = std::sync::Arc::clone(&log);
+            let versions = std::sync::Arc::clone(&versions);
+            std::thread::spawn(move || {
+                let mut stream = conn;
+                let mut recv_seq = StreamSeqTracker::new();
+                let Ok((_h, hello)) = read_wire_frame(&mut stream, true, &mut recv_seq) else {
+                    return;
+                };
+                if hello.kind != KIND_CLIENT_HELLO {
+                    return;
+                }
+                let sh = ServerHello {
+                    negotiated: ProtoVersion::CURRENT,
+                    daemon_nonce: [3u8; 32],
+                    requires_reconnect_mac: false,
+                    session_caps: 0,
+                };
+                let sh_bytes = postcard::to_allocvec(&sh).unwrap_or_default();
+                let sh_env = RpcEnvelope {
+                    proto_version: ProtoVersion::CURRENT,
+                    kind: KIND_SERVER_HELLO,
+                    body_bytes: sh_bytes,
+                    ext_bytes: Vec::new(),
+                };
+                if write_wire_frame(
+                    &mut stream,
+                    SocketPlane::Client,
+                    FrameFlags::empty(),
+                    0,
+                    &sh_env,
+                    true,
+                )
+                .is_err()
+                {
+                    return;
+                }
+                if read_wire_frame(&mut stream, true, &mut recv_seq).is_err() {
+                    return;
+                }
+                let mut send_seq = 1u64;
+                while let Ok((_hdr, env)) = read_wire_frame(&mut stream, false, &mut recv_seq) {
+                    let body: Vec<u8> = match env.kind {
+                        CMD_LSP_START => {
+                            let language_id =
+                                serde_json::from_slice::<srx_proto::LspStartReq>(&env.body_bytes)
+                                    .map(|r| r.language_id)
+                                    .unwrap_or_else(|_| "rust".to_owned());
+                            let resp = srx_proto::LspStartResp {
+                                language_id,
+                                hover: true,
+                                definition: true,
+                                completion: true,
+                                formatting: true,
+                                pull_diagnostics: false,
+                            };
+                            serde_json::to_vec(&resp).unwrap_or_default()
+                        }
+                        CMD_LSP_DID_OPEN => {
+                            let ack = serde_json::to_vec(&srx_proto::LspAckResp { ok: true })
+                                .unwrap_or_default();
+                            if take_forced_failure(&fail_syncs) {
+                                b"null".to_vec() // invalid LspAckResp -> client sees Err
+                            } else if let Ok(req) =
+                                serde_json::from_slice::<srx_proto::LspDidOpenReq>(&env.body_bytes)
+                            {
+                                log.lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .push(MockSyncMsg {
+                                        kind: "open",
+                                        uri: req.uri.clone(),
+                                        version: req.version,
+                                    });
+                                let already_open = docs
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .contains_key(&req.uri);
+                                if already_open {
+                                    // The LSP spec forbids a second didOpen for an open document
+                                    // (rust-analyzer errors). Refuse it.
+                                    b"null".to_vec()
+                                } else {
+                                    docs.lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .insert(req.uri.clone(), req.text);
+                                    versions
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .insert(req.uri, req.version);
+                                    ack
+                                }
+                            } else {
+                                ack
+                            }
+                        }
+                        CMD_LSP_DID_CHANGE => {
+                            let ack = serde_json::to_vec(&srx_proto::LspAckResp { ok: true })
+                                .unwrap_or_default();
+                            if take_forced_failure(&fail_syncs) {
+                                b"null".to_vec() // invalid LspAckResp -> client sees Err
+                            } else if let Ok(req) = serde_json::from_slice::<
+                                srx_proto::LspDidChangeReq,
+                            >(&env.body_bytes)
+                            {
+                                log.lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .push(MockSyncMsg {
+                                        kind: "change",
+                                        uri: req.uri.clone(),
+                                        version: req.version,
+                                    });
+                                let is_open = docs
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .contains_key(&req.uri);
+                                if !is_open {
+                                    // A restarted server no longer holds the file; srx-index
+                                    // forwards the didChange without reopening, so the text lands
+                                    // nowhere until a fresh didOpen arrives. Ack, store nothing.
+                                    ack
+                                } else {
+                                    let last = versions
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .get(&req.uri)
+                                        .copied()
+                                        .unwrap_or(0);
+                                    if req.version <= last {
+                                        // didChange versions must strictly increase. Refuse a
+                                        // stale or repeated version.
+                                        b"null".to_vec()
+                                    } else {
+                                        docs.lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                            .insert(req.uri.clone(), req.text);
+                                        versions
+                                            .lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                            .insert(req.uri, req.version);
+                                        ack
+                                    }
+                                }
+                            } else {
+                                ack
+                            }
+                        }
+                        CMD_LSP_FORMAT => {
+                            let uri =
+                                serde_json::from_slice::<srx_proto::LspFormatReq>(&env.body_bytes)
+                                    .map(|r| r.uri)
+                                    .unwrap_or_default();
+                            let text = docs
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .get(&uri)
+                                .cloned()
+                                .unwrap_or_default();
+                            let resp = srx_proto::LspFormatResp {
+                                edits: vec![eod_edit(&text, "FMT_END")],
+                            };
+                            serde_json::to_vec(&resp).unwrap_or_default()
+                        }
+                        CMD_LSP_RENAME => {
+                            let new_name =
+                                serde_json::from_slice::<srx_proto::LspRenameReq>(&env.body_bytes)
+                                    .map(|r| r.new_name)
+                                    .unwrap_or_default();
+                            // The control case ("NOOP") returns no edits, like a server with
+                            // nothing to rename. Otherwise rename every document the server holds,
+                            // each from ITS stored text, so a stale view misplaces the edit.
+                            let files: Vec<srx_proto::LspFileEditsDto> =
+                                if new_name.contains("NOOP") {
+                                    Vec::new()
+                                } else {
+                                    let snap: Vec<(String, String)> = docs
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .iter()
+                                        .map(|(k, v)| (k.clone(), v.clone()))
+                                        .collect();
+                                    snap.into_iter()
+                                        .map(|(uri, text)| srx_proto::LspFileEditsDto {
+                                            uri,
+                                            edits: vec![eod_edit(&text, "RENAME")],
+                                        })
+                                        .collect()
+                                };
+                            let resp = srx_proto::LspRenameResp { files };
+                            serde_json::to_vec(&resp).unwrap_or_default()
+                        }
+                        CMD_LSP_CODE_ACTIONS => {
+                            let uri = serde_json::from_slice::<srx_proto::LspCodeActionsReq>(
+                                &env.body_bytes,
+                            )
+                            .map(|r| r.uri)
+                            .unwrap_or_default();
+                            let text = docs
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .get(&uri)
+                                .cloned()
+                                .unwrap_or_default();
+                            let resp = srx_proto::LspCodeActionsResp {
+                                actions: vec![srx_proto::LspCodeActionDto {
+                                    title: "Insert end marker".to_owned(),
+                                    kind: Some("refactor".to_owned()),
+                                    is_preferred: true,
+                                    edits: vec![srx_proto::LspFileEditsDto {
+                                        uri,
+                                        edits: vec![eod_edit(&text, "CA")],
+                                    }],
+                                }],
+                            };
+                            serde_json::to_vec(&resp).unwrap_or_default()
+                        }
+                        _ => b"{}".to_vec(),
+                    };
+                    let reply = RpcEnvelope {
+                        proto_version: ProtoVersion::CURRENT,
+                        kind: env.kind,
+                        body_bytes: body,
+                        ext_bytes: Vec::new(),
+                    };
+                    if write_wire_frame(
+                        &mut stream,
+                        SocketPlane::Client,
+                        FrameFlags::RESPONSE,
+                        send_seq,
+                        &reply,
+                        false,
+                    )
+                    .is_err()
+                    {
+                        break;
+                    }
+                    send_seq = send_seq.saturating_add(1);
+                }
+            });
+        }
+    });
+    MockDaemon {
+        docs: docs_ret,
+        fail_syncs: fail_ret,
+        log: log_ret,
+    }
+}
+
+#[cfg(unix)]
+fn lsp_active_full_text(view: &SharbhDesktopView) -> String {
+    view.workspace
+        .active_doc
+        .as_ref()
+        .map(|d| {
+            d.buffer
+                .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn lsp_start_mock_server(view: &mut SharbhDesktopView) {
+    view.execute_palette_action("lsp: start server")
+        .unwrap_or_else(|e| panic!("lsp start: {e}"));
+    for _ in 0..400 {
+        view.drain_daemon_worker_responses();
+        if view.active_lsp_languages.contains("rust") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("mock LSP server did not start: {}", view.status_message);
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_format_after_paste_desyncs_server_text_and_misplaces_edit() {
+    let dir = std::env::temp_dir().join(format!("srx-lsp-stale-paste-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ws = dir.join("ws");
+    let state = dir.join("state");
+    std::fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("mkdir ws: {e}"));
+    std::fs::create_dir_all(&state).unwrap_or_else(|e| panic!("mkdir state: {e}"));
+    std::fs::write(ws.join("lib.rs"), "LINE0\nLINE1\n").unwrap_or_else(|e| panic!("write: {e}"));
+    let _mock = spawn_fmt_mock_daemon(state.clone());
+
+    let mut view = SharbhDesktopView::with_workspace_deferred(
+        Some(state.clone()),
+        Some(ws.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open: {e}"));
+    lsp_start_mock_server(&mut view); // server now holds T0 = "LINE0\nLINE1\n" (len 12)
+
+    // Paste "ZZZZ\n" at the start -> T1 = "ZZZZ\nLINE0\nLINE1\n" (len 17). Paste sends NO didChange.
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.cursor_line = 0;
+        doc.cursor_col = 0;
+        doc.sync_cursor_state_from_line_col();
+    }
+    view.paste_editor_clipboard(Some("ZZZZ\n"))
+        .unwrap_or_else(|e| panic!("paste: {e}"));
+    assert_eq!(lsp_active_full_text(&view), "ZZZZ\nLINE0\nLINE1\n");
+
+    view.execute_palette_action("lsp: format document")
+        .unwrap_or_else(|e| panic!("format: {e}"));
+    let mut applied = false;
+    for _ in 0..400 {
+        view.drain_daemon_worker_responses();
+        if lsp_active_full_text(&view).contains("FMT_END") {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let result = lsp_active_full_text(&view);
+    assert!(
+        applied,
+        "format edit never applied: {}",
+        view.status_message
+    );
+    // CORRECT (post-fix) behaviour: the server was told the current text (len 17) before the
+    // request, so the end-of-document marker lands at the true end of the current buffer.
+    assert!(
+        result.contains("len=17"),
+        "LSP server formatted STALE text; expected current length 17, got: {result:?}"
+    );
+    assert!(
+        result.trim_end().ends_with("/*FMT_END len=17*/"),
+        "format marker landed in the WRONG place (stale positions), got: {result:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_format_after_newline_desyncs_server_text_and_misplaces_edit() {
+    let dir = std::env::temp_dir().join(format!("srx-lsp-stale-nl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ws = dir.join("ws");
+    let state = dir.join("state");
+    std::fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("mkdir ws: {e}"));
+    std::fs::create_dir_all(&state).unwrap_or_else(|e| panic!("mkdir state: {e}"));
+    std::fs::write(ws.join("lib.rs"), "LINE0\nLINE1\n").unwrap_or_else(|e| panic!("write: {e}"));
+    let _mock = spawn_fmt_mock_daemon(state.clone());
+
+    let mut view = SharbhDesktopView::with_workspace_deferred(
+        Some(state.clone()),
+        Some(ws.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open: {e}"));
+    lsp_start_mock_server(&mut view); // server holds T0 (len 12)
+
+    // Insert a line at the start (newline edit) -> no didChange sent.
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.cursor_line = 0;
+        doc.cursor_col = 0;
+        doc.sync_cursor_state_from_line_col();
+    }
+    view.insert_line(true)
+        .unwrap_or_else(|e| panic!("insert_line: {e}"));
+    let t1_len = lsp_active_full_text(&view).len();
+
+    view.execute_palette_action("lsp: format document")
+        .unwrap_or_else(|e| panic!("format: {e}"));
+    let mut applied = false;
+    for _ in 0..400 {
+        view.drain_daemon_worker_responses();
+        if lsp_active_full_text(&view).contains("FMT_END") {
+            applied = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let result = lsp_active_full_text(&view);
+    assert!(
+        applied,
+        "format edit never applied: {}",
+        view.status_message
+    );
+    assert!(
+        result.contains(&format!("len={t1_len}")),
+        "LSP server formatted STALE text; expected current length {t1_len}, got: {result:?}"
+    );
+    assert!(
+        result.trim_end().ends_with("*/"),
+        "format marker landed in the WRONG place (stale positions), got: {result:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_format_reply_dropped_when_buffer_changed_since_request() {
+    let dir = std::env::temp_dir().join(format!("srx-lsp-guard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ws = dir.join("ws");
+    let state = dir.join("state");
+    std::fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("mkdir ws: {e}"));
+    std::fs::create_dir_all(&state).unwrap_or_else(|e| panic!("mkdir state: {e}"));
+    std::fs::write(ws.join("lib.rs"), "LINE0\nLINE1\n").unwrap_or_else(|e| panic!("write: {e}"));
+    let _mock = spawn_fmt_mock_daemon(state.clone());
+
+    let mut view = SharbhDesktopView::with_workspace_deferred(
+        Some(state.clone()),
+        Some(ws.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open: {e}"));
+    lsp_start_mock_server(&mut view);
+
+    // Dispatch format, then change the buffer BEFORE the reply is applied.
+    view.execute_palette_action("lsp: format document")
+        .unwrap_or_else(|e| panic!("format: {e}"));
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.cursor_line = 0;
+        doc.cursor_col = 0;
+        doc.sync_cursor_state_from_line_col();
+    }
+    view.paste_editor_clipboard(Some("LATE\n"))
+        .unwrap_or_else(|e| panic!("paste: {e}"));
+
+    for _ in 0..200 {
+        view.drain_daemon_worker_responses();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let result = lsp_active_full_text(&view);
+    assert!(
+        !result.contains("FMT_END"),
+        "stale format reply was applied after the buffer changed since the request: {result:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// FIX 3 (extension): rename and code actions also write the buffer through
+// server-computed positions. They must sync the current text of every open
+// document first, in order, and must not apply a reply after any touched
+// document changed. The content-sensitive mock places its edit at the end of
+// the text it holds, so a stale view misplaces the edit.
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+fn lsp_doc_text(view: &SharbhDesktopView, rel: &str) -> String {
+    if let Some(d) = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .filter(|d| d.rel_path == rel)
+    {
+        return d
+            .buffer
+            .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+            .unwrap_or_default();
+    }
+    view.workspace
+        .open_docs
+        .get(rel)
+        .map(|d| {
+            d.buffer
+                .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn lsp_set_cursor(view: &mut SharbhDesktopView, line: usize, col: usize) {
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.cursor_line = line;
+        doc.cursor_col = col;
+        doc.sync_cursor_state_from_line_col();
+    }
+}
+
+#[cfg(unix)]
+fn drain_until<F: Fn(&SharbhDesktopView) -> bool>(view: &mut SharbhDesktopView, done: F) {
+    for _ in 0..400 {
+        view.drain_daemon_worker_responses();
+        if done(view) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[cfg(unix)]
+fn rename_settled(view: &SharbhDesktopView) -> bool {
+    let s = &view.status_message;
+    s.starts_with("Prepared")
+        || s.contains("rename blocked")
+        || s.contains("rename failed")
+        || s.contains("rename skipped")
+        || s.contains("rename not started")
+}
+
+#[cfg(unix)]
+fn lsp_fix3_view(tag: &str) -> (SharbhDesktopView, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("srx-lsp-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ws = dir.join("ws");
+    let state = dir.join("state");
+    std::fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("mkdir ws: {e}"));
+    std::fs::create_dir_all(&state).unwrap_or_else(|e| panic!("mkdir state: {e}"));
+    std::fs::write(ws.join("lib.rs"), "LINE0\nLINE1\n").unwrap_or_else(|e| panic!("write: {e}"));
+    std::fs::write(ws.join("mod.rs"), "M0\nM1\n").unwrap_or_else(|e| panic!("write: {e}"));
+    let view = SharbhDesktopView::with_workspace_deferred(
+        Some(state),
+        Some(ws),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    (view, dir)
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_rename_after_paste_desyncs_server_text_and_misplaces_edit() {
+    let (mut view, dir) = lsp_fix3_view("rename-paste");
+    let _mock = spawn_fmt_mock_daemon(dir.join("state"));
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open: {e}"));
+    lsp_start_mock_server(&mut view); // server holds lib.rs T0 (len 12)
+
+    lsp_set_cursor(&mut view, 0, 0);
+    view.paste_editor_clipboard(Some("ZZZZ\n"))
+        .unwrap_or_else(|e| panic!("paste: {e}")); // lib.rs -> len 17, no didChange
+    view.workspace.sync_active_doc_into_map();
+    lsp_set_cursor(&mut view, 1, 0); // on LINE0
+
+    view.execute_palette_action("lsp: rename")
+        .unwrap_or_else(|e| panic!("rename: {e}"));
+    drain_until(&mut view, rename_settled);
+    let result = lsp_doc_text(&view, "lib.rs");
+    // CORRECT (post-fix): the server was told the current text (len 17) first, so the marker
+    // lands at the true end of the current buffer.
+    assert!(
+        result.contains("len=17"),
+        "rename used STALE server text; expected current length 17, got: {result:?} (status {})",
+        view.status_message
+    );
+    assert!(
+        result.trim_end().ends_with("/*RENAME len=17*/"),
+        "rename edit landed in the WRONG place (stale positions), got: {result:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_rename_syncs_other_open_unsaved_file_before_request() {
+    let (mut view, dir) = lsp_fix3_view("rename-2files");
+    let _mock = spawn_fmt_mock_daemon(dir.join("state"));
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open lib: {e}"));
+    lsp_start_mock_server(&mut view);
+    view.open_workspace_file("mod.rs")
+        .unwrap_or_else(|e| panic!("open mod: {e}")); // active = mod.rs, server holds M T0 (len 6)
+
+    lsp_set_cursor(&mut view, 0, 0);
+    view.paste_editor_clipboard(Some("ZZZZ\n"))
+        .unwrap_or_else(|e| panic!("paste: {e}")); // mod.rs -> "ZZZZ\nM0\nM1\n" (len 11), no didChange
+    view.workspace.sync_active_doc_into_map();
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("reopen lib: {e}")); // active = lib.rs, mod.rs (edited) now open
+    lsp_set_cursor(&mut view, 0, 0);
+
+    view.execute_palette_action("lsp: rename")
+        .unwrap_or_else(|e| panic!("rename: {e}"));
+    drain_until(&mut view, rename_settled);
+    // The second, non-active, unsaved file must be synced before the request, so its rename edit
+    // lands at the true end of its CURRENT text (len 11), not the stale didOpen text (len 6).
+    let md = lsp_doc_text(&view, "mod.rs");
+    assert!(
+        md.contains("len=11"),
+        "the other open file was NOT synced; server used stale text, got: {md:?} (status {})",
+        view.status_message
+    );
+    assert!(
+        md.trim_end().ends_with("/*RENAME len=11*/"),
+        "rename edit for the other open file landed in the WRONG place, got: {md:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_rename_applies_nothing_when_a_touched_file_changed_since_request() {
+    let (mut view, dir) = lsp_fix3_view("rename-guard");
+    let _mock = spawn_fmt_mock_daemon(dir.join("state"));
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open lib: {e}"));
+    lsp_start_mock_server(&mut view);
+    view.open_workspace_file("mod.rs")
+        .unwrap_or_else(|e| panic!("open mod: {e}"));
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("reopen lib: {e}")); // both files open and in sync
+    lsp_set_cursor(&mut view, 0, 0);
+
+    view.execute_palette_action("lsp: rename")
+        .unwrap_or_else(|e| panic!("rename: {e}"));
+    // Change a touched document AFTER the request was sent, BEFORE the reply is applied.
+    lsp_set_cursor(&mut view, 0, 0);
+    view.paste_editor_clipboard(Some("LATE\n"))
+        .unwrap_or_else(|e| panic!("paste: {e}"));
+    view.workspace.sync_active_doc_into_map();
+    drain_until(&mut view, rename_settled);
+
+    // All or nothing: a rename in half of the files is worse than none.
+    let lib = lsp_doc_text(&view, "lib.rs");
+    let md = lsp_doc_text(&view, "mod.rs");
+    assert!(
+        !lib.contains("RENAME") && !md.contains("RENAME"),
+        "stale rename reply was applied after a touched file changed (lib {lib:?}, mod {md:?}); status {}",
+        view.status_message
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_code_action_refused_when_buffer_changed_since_load() {
+    let (mut view, dir) = lsp_fix3_view("codeaction-guard");
+    let _mock = spawn_fmt_mock_daemon(dir.join("state"));
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open: {e}"));
+    lsp_start_mock_server(&mut view);
+    lsp_set_cursor(&mut view, 0, 0);
+
+    view.execute_palette_action("lsp: code actions")
+        .unwrap_or_else(|e| panic!("code actions: {e}"));
+    drain_until(&mut view, |v| !v.status_message.starts_with("Querying"));
+    assert!(
+        view.status_message.starts_with("Loaded"),
+        "code actions did not load: {}",
+        view.status_message
+    );
+
+    // Edit the buffer after the actions loaded, then pick one.
+    lsp_set_cursor(&mut view, 0, 0);
+    view.paste_editor_clipboard(Some("LATE\n"))
+        .unwrap_or_else(|e| panic!("paste: {e}"));
+    view.workspace.sync_active_doc_into_map();
+    let _ = view.execute_palette_action("lsp: apply code action");
+
+    let result = lsp_doc_text(&view, "lib.rs");
+    assert!(
+        !result.contains("CA"),
+        "a stale code action was applied after the buffer changed: {result:?} (status {})",
+        view.status_message
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_rename_without_edits_applies_nothing_control() {
+    // Control: a request that yields no edits behaves the same before and after the fix.
+    let (mut view, dir) = lsp_fix3_view("rename-noop");
+    let _mock = spawn_fmt_mock_daemon(dir.join("state"));
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open: {e}"));
+    lsp_start_mock_server(&mut view);
+    lsp_set_cursor(&mut view, 0, 0);
+    view.editor_line_buf = "NOOP".to_owned(); // mock returns no rename edits for this name
+
+    view.execute_palette_action("lsp: rename")
+        .unwrap_or_else(|e| panic!("rename: {e}"));
+    drain_until(&mut view, rename_settled);
+
+    let result = lsp_doc_text(&view, "lib.rs");
+    assert_eq!(
+        result, "LINE0\nLINE1\n",
+        "a no-edit rename changed the buffer; status {}",
+        view.status_message
+    );
+    assert!(
+        !result.contains("RENAME"),
+        "a no-edit rename inserted a marker: {result:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_rename_resends_text_after_a_failed_sync() {
+    use std::sync::atomic::Ordering;
+    // A sync that fails (send error, full queue, silent didChange failure) must not count the
+    // document as synced. The next rename has to send the current text again.
+    let (mut view, dir) = lsp_fix3_view("rename-failsync");
+    let mock = spawn_fmt_mock_daemon(dir.join("state"));
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open: {e}"));
+    lsp_start_mock_server(&mut view); // server holds lib.rs T0 (len 12)
+
+    lsp_set_cursor(&mut view, 0, 0);
+    view.paste_editor_clipboard(Some("ZZZZ\n"))
+        .unwrap_or_else(|e| panic!("paste: {e}")); // lib.rs -> len 17, no didChange
+    view.workspace.sync_active_doc_into_map();
+
+    // First rename: force the sync to fail. Nothing renames, and lib.rs must stay "not yet synced".
+    mock.fail_syncs.store(1, Ordering::SeqCst);
+    view.execute_palette_action("lsp: rename")
+        .unwrap_or_else(|e| panic!("rename 1: {e}"));
+    drain_until(&mut view, rename_settled);
+    let after_fail = lsp_doc_text(&view, "lib.rs");
+    assert!(
+        !after_fail.contains("RENAME"),
+        "a rename was applied even though the sync failed: {after_fail:?} (status {})",
+        view.status_message
+    );
+
+    // Second rename: the sync works now. The current text (len 17) must reach the server again,
+    // not be skipped because the failed send pretended the server already held it.
+    view.execute_palette_action("lsp: rename")
+        .unwrap_or_else(|e| panic!("rename 2: {e}"));
+    drain_until(&mut view, |v| v.status_message.starts_with("Prepared"));
+    let result = lsp_doc_text(&view, "lib.rs");
+    assert!(
+        result.contains("len=17"),
+        "the second rename used STALE server text; expected current length 17, got: {result:?} (status {})",
+        view.status_message
+    );
+    assert!(
+        result.trim_end().ends_with("/*RENAME len=17*/"),
+        "the re-sent rename edit landed in the WRONG place, got: {result:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_code_action_refused_after_close_reopen_with_other_text_at_same_revision() {
+    // A buffer revision is not an identity of the text. A file closed and opened again starts its
+    // revision over, so a revision-based guard sees "unchanged" even when the text is different.
+    // The hash-based guard must still refuse the stale, server-computed edit.
+    let (mut view, dir) = lsp_fix3_view("codeaction-reopen");
+    let ws = dir.join("ws");
+    let _mock = spawn_fmt_mock_daemon(dir.join("state"));
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open: {e}"));
+    lsp_start_mock_server(&mut view);
+    lsp_set_cursor(&mut view, 0, 0);
+
+    // Load code actions against T0. The guard records the text of lib.rs as it is now.
+    view.execute_palette_action("lsp: code actions")
+        .unwrap_or_else(|e| panic!("code actions: {e}"));
+    drain_until(&mut view, |v| !v.status_message.starts_with("Querying"));
+    assert!(
+        view.status_message.starts_with("Loaded"),
+        "code actions did not load: {}",
+        view.status_message
+    );
+
+    // Close lib.rs and open it again from disk with DIFFERENT text of the same length. A fresh
+    // buffer restarts its revision, so the reopened text shares the revision the guard captured.
+    view.workspace.active_doc = None;
+    view.workspace.open_docs.remove("lib.rs");
+    std::fs::write(ws.join("lib.rs"), "OTHER\nTEXT!\n").unwrap_or_else(|e| panic!("rewrite: {e}"));
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("reopen: {e}"));
+    assert_eq!(
+        lsp_doc_text(&view, "lib.rs"),
+        "OTHER\nTEXT!\n",
+        "reopen did not load the new text"
+    );
+
+    // Pick the preferred action. The text differs from when the actions loaded, so the stale edit
+    // must be refused, not applied against the new text.
+    let _ = view.execute_palette_action("lsp: apply code action");
+    let result = lsp_doc_text(&view, "lib.rs");
+    assert!(
+        !result.contains("CA"),
+        "a stale code action was applied after close and reopen at the same revision: {result:?} (status {})",
+        view.status_message
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_rename_resends_open_files_after_server_restart() {
+    // A restarted server knows nothing. The known-document map must be cleared on start, so the
+    // next rename re-sends the full text of every open file, including non-active ones.
+    let (mut view, dir) = lsp_fix3_view("rename-restart");
+    let mock = spawn_fmt_mock_daemon(dir.join("state"));
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open lib: {e}"));
+    lsp_start_mock_server(&mut view);
+    view.open_workspace_file("mod.rs")
+        .unwrap_or_else(|e| panic!("open mod: {e}"));
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("reopen lib: {e}")); // both open and synced, active = lib.rs
+    // Wait until both opens actually reach the server (its own map holds them), so clearing it
+    // models a restart deterministically and does not race an in-flight didOpen.
+    drain_until(&mut view, |_v| {
+        let held = mock
+            .docs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.keys().any(|k| k.ends_with("/lib.rs")) && held.keys().any(|k| k.ends_with("/mod.rs"))
+    });
+
+    // Restart: a brand-new server holds nothing. Clear its text, then start it again.
+    mock.docs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+    view.execute_palette_action("lsp: start server")
+        .unwrap_or_else(|e| panic!("restart: {e}"));
+    // The start re-opens the active file only. mod.rs must leave the known map, so a rename
+    // re-sends it. Wait for the restart reply to clear stale known state.
+    drain_until(&mut view, |_| {
+        mock.docs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .any(|k| k.ends_with("/lib.rs"))
+    });
+
+    lsp_set_cursor(&mut view, 0, 0);
+    view.execute_palette_action("lsp: rename")
+        .unwrap_or_else(|e| panic!("rename: {e}"));
+    drain_until(&mut view, |v| v.status_message.starts_with("Prepared"));
+
+    // The non-active open file must be re-sent, so the restarted server renames it from its true
+    // current text (len 6), not from nothing.
+    let md = lsp_doc_text(&view, "mod.rs");
+    assert!(
+        md.contains("len=6"),
+        "the non-active open file was NOT re-sent after restart; got: {md:?} (status {})",
+        view.status_message
+    );
+    assert!(
+        md.trim_end().ends_with("/*RENAME len=6*/"),
+        "rename edit for the re-sent file landed in the WRONG place, got: {md:?}"
+    );
+}
+
+#[cfg(unix)]
+fn mock_sync_count(mock: &MockDaemon, suffix: &str, kind: Option<&str>) -> usize {
+    mock.log
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|m| m.uri.ends_with(suffix) && kind.is_none_or(|k| m.kind == k))
+        .count()
+}
+
+#[cfg(unix)]
+fn mock_versions(mock: &MockDaemon, suffix: &str) -> Vec<i32> {
+    mock.log
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|m| m.uri.ends_with(suffix))
+        .map(|m| m.version)
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_two_quick_edits_build_strictly_increasing_versions() {
+    // Two edits built before the first reply is drained must each take the next version. The
+    // version comes from a build-time counter, not from state updated only in the reply.
+    let (mut view, dir) = lsp_fix3_view("quick-edits");
+    let mock = spawn_fmt_mock_daemon(dir.join("state"));
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open: {e}"));
+    lsp_start_mock_server(&mut view); // didOpen lib.rs, drained
+
+    view.lsp_sync_active_doc();
+    view.lsp_sync_active_doc();
+    drain_until(&mut view, |_| mock_sync_count(&mock, "/lib.rs", None) >= 3);
+
+    let versions = mock_versions(&mock, "/lib.rs");
+    assert!(
+        versions.len() >= 3,
+        "expected didOpen and two didChange for lib.rs, got {versions:?}"
+    );
+    assert!(
+        versions.windows(2).all(|w| w[1] > w[0]),
+        "lib.rs sync versions must strictly increase, got {versions:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_open_then_type_before_drain_sends_one_did_open() {
+    // A file opened and typed in before any reply is drained must reach the server as one didOpen
+    // then a didChange, never two didOpen. The didOpen/didChange choice is made at send time.
+    let (mut view, dir) = lsp_fix3_view("open-then-type");
+    let mock = spawn_fmt_mock_daemon(dir.join("state"));
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open lib: {e}"));
+    lsp_start_mock_server(&mut view);
+
+    view.open_workspace_file("mod.rs")
+        .unwrap_or_else(|e| panic!("open mod: {e}")); // one sync (open)
+    view.lsp_sync_active_doc(); // a second sync (type) before draining either
+    drain_until(&mut view, |_| mock_sync_count(&mock, "/mod.rs", None) >= 2);
+
+    assert_eq!(
+        mock_sync_count(&mock, "/mod.rs", Some("open")),
+        1,
+        "mod.rs must be opened exactly once; a second didOpen is a protocol error"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lsp_start_second_language_does_not_reopen_first() {
+    // Starting a server for one language must not disturb the open documents of another. Only the
+    // started language is cleared, so the first language's files are not opened again.
+    let (mut view, dir) = lsp_fix3_view("two-languages");
+    let ws = dir.join("ws");
+    std::fs::write(ws.join("s.py"), "print(1)\n").unwrap_or_else(|e| panic!("write py: {e}"));
+    let mock = spawn_fmt_mock_daemon(dir.join("state"));
+
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("open lib: {e}"));
+    lsp_start_mock_server(&mut view); // rust server; didOpen lib.rs
+
+    view.open_workspace_file("s.py")
+        .unwrap_or_else(|e| panic!("open py: {e}"));
+    view.execute_palette_action("lsp: start server")
+        .unwrap_or_else(|e| panic!("start py: {e}"));
+    drain_until(&mut view, |v| v.active_lsp_languages.contains("python"));
+
+    // Switch back to the rust file and sync it. It is still open on the rust server.
+    view.open_workspace_file("lib.rs")
+        .unwrap_or_else(|e| panic!("reopen lib: {e}"));
+    view.lsp_sync_active_doc();
+    drain_until(&mut view, |_| mock_sync_count(&mock, "/lib.rs", None) >= 2);
+
+    assert_eq!(
+        mock_sync_count(&mock, "/lib.rs", Some("open")),
+        1,
+        "starting another language reopened the first language's document"
+    );
+}
