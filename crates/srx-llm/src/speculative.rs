@@ -196,7 +196,10 @@ pub fn check_speculative_admission(
             reason: SpeculativeRejectReason::AirgapForbidden,
         };
     }
-    if local_tokenizer_sha256 != remote_tokenizer_sha256 {
+    if local_tokenizer_sha256 == &[0u8; 32]
+        || remote_tokenizer_sha256 == &[0u8; 32]
+        || local_tokenizer_sha256 != remote_tokenizer_sha256
+    {
         return SpeculativeAdmission::Reject {
             reason: SpeculativeRejectReason::TokenizerMismatch,
         };
@@ -258,6 +261,9 @@ pub fn verify_draft_tokens_bps(
     uniform_draws_bps: &[u16],
 ) -> Result<(u16, Option<u32>), String> {
     let n = draft_tokens.len();
+    if n > usize::from(u16::MAX) {
+        return Err("draft_tokens length exceeds u16::MAX".to_owned());
+    }
     if draft_probs_bps.len() != n || target_probs_bps.len() != n || uniform_draws_bps.len() != n {
         return Err("speculative verifier slice lengths must match draft_tokens".to_owned());
     }
@@ -269,7 +275,10 @@ pub fn verify_draft_tokens_bps(
         if q > BPS_ONE || p > BPS_ONE || u > BPS_ONE {
             return Err("probability and uniform draw basis points must be <= 10000".to_owned());
         }
-        let accept = if p >= q {
+        // A token with zero target probability must never be accepted, even if q == 0 or u == 0.
+        let accept = if p == 0 {
+            false
+        } else if p >= q {
             true
         } else {
             u.saturating_mul(q) <= p.saturating_mul(BPS_ONE)
@@ -289,7 +298,11 @@ pub fn build_frontier_replay(
     replacement_tokenizer_sha256: &[u8; 32],
     max_context_tokens: usize,
 ) -> Result<Vec<u32>, HoldReason> {
-    if &snapshot.tokenizer_sha256 != replacement_tokenizer_sha256 {
+    if snapshot.session_id == [0u8; 16]
+        || snapshot.tokenizer_sha256 == [0u8; 32]
+        || replacement_tokenizer_sha256 == &[0u8; 32]
+        || &snapshot.tokenizer_sha256 != replacement_tokenizer_sha256
+    {
         return Err(HoldReason::PolicyDenied);
     }
     let total = snapshot
@@ -658,11 +671,12 @@ pub fn build_fleet_spec_plan(
 #[cfg(test)]
 mod tests {
     use super::{
-        FleetVerifierSpec, SpecPlanOptions, SpeculativeGateConfig, build_fleet_spec_plan,
-        parse_fleet_verifier_spec,
+        FleetVerifierSpec, SpecPlanOptions, SpeculativeAdmission, SpeculativeGateConfig,
+        SpeculativeRejectReason, build_fleet_spec_plan, build_frontier_replay,
+        check_speculative_admission, parse_fleet_verifier_spec, verify_draft_tokens_bps,
     };
     use crate::fit::{GgufHeaderSummary, KvQuantMode};
-    use srx_proto::EgressTier;
+    use srx_proto::{EgressTier, HoldReason, TokenFrontierSnapshot};
 
     fn sample_header() -> GgufHeaderSummary {
         GgufHeaderSummary {
@@ -761,5 +775,52 @@ mod tests {
             let err = parse_fleet_verifier_spec(&raw).err().unwrap_or_default();
             assert!(!err.contains(&raw));
         }
+    }
+
+    #[test]
+    fn rejects_zero_target_prob_tokens_and_zero_digests() -> Result<(), String> {
+        // Zero target probability must never be accepted, even when q == 0 or u == 0.
+        let (acc_zero_q, _) = verify_draft_tokens_bps(&[1], &[0], &[0], Some(9), &[0])?;
+        assert_eq!(acc_zero_q, 0);
+
+        let (acc_zero_u, _) = verify_draft_tokens_bps(&[1], &[5_000], &[0], Some(9), &[0])?;
+        assert_eq!(acc_zero_u, 0);
+
+        let zero = [0u8; 32];
+        assert_eq!(
+            check_speculative_admission(
+                EgressTier::LanVpnMesh,
+                &zero,
+                &zero,
+                2,
+                &SpeculativeGateConfig::default(),
+            ),
+            SpeculativeAdmission::Reject {
+                reason: SpeculativeRejectReason::TokenizerMismatch,
+            }
+        );
+
+        let zero_tok_snap = TokenFrontierSnapshot {
+            session_id: [1u8; 16],
+            tokenizer_sha256: zero,
+            prompt_tokens: vec![1],
+            emitted_tokens: vec![2],
+        };
+        assert_eq!(
+            build_frontier_replay(&zero_tok_snap, &zero, 16),
+            Err(HoldReason::PolicyDenied)
+        );
+
+        let zero_sess_snap = TokenFrontierSnapshot {
+            session_id: [0u8; 16],
+            tokenizer_sha256: [0xAB; 32],
+            prompt_tokens: vec![1],
+            emitted_tokens: vec![2],
+        };
+        assert_eq!(
+            build_frontier_replay(&zero_sess_snap, &[0xAB; 32], 16),
+            Err(HoldReason::PolicyDenied)
+        );
+        Ok(())
     }
 }
