@@ -157,35 +157,54 @@ impl EditorSession {
         )?;
         self.soft_undo.push(before);
         self.cursors = cursors_after;
+        self.sync_after_edits(&edits);
+        Ok(self.buffer.rev())
+    }
+
+    /// Undoes the active transaction, restores saved cursors, and shifts bookmarks back.
+    pub fn undo(&mut self) -> Result<bool, BufferError> {
+        let inverse = self
+            .undo
+            .current_id()
+            .and_then(|id| self.undo.get(id))
+            .map(|tx| tx.inverse.clone())
+            .unwrap_or_default();
+        let Some(restored) = self.undo.undo(&mut self.buffer)? else {
+            return Ok(false);
+        };
+        self.cursors = restored;
+        self.sync_after_edits(&inverse);
+        Ok(true)
+    }
+
+    /// Redoes the active branch transaction, restores saved cursors, and shifts bookmarks.
+    pub fn redo(&mut self) -> Result<bool, BufferError> {
+        let Some(restored) = self.undo.redo(&mut self.buffer)? else {
+            return Ok(false);
+        };
+        let forward = self
+            .undo
+            .current_id()
+            .and_then(|id| self.undo.get(id))
+            .map(|tx| tx.forward.clone())
+            .unwrap_or_default();
+        self.cursors = restored;
+        self.sync_after_edits(&forward);
+        Ok(true)
+    }
+
+    /// Clamps `marks`, shifts bookmarks, and resizes heights after `edits` reach the buffer.
+    ///
+    /// `edits` use the byte coordinates of the buffer before the batch, as `apply_batch` does.
+    fn sync_after_edits(&mut self, edits: &[TextEdit]) {
         let max_char = self.buffer.len_chars();
         for mark in &mut self.marks {
             if *mark > max_char {
                 *mark = max_char;
             }
         }
-        self.bookmarks.adjust_for_edits(&edits);
+        self.bookmarks.adjust_for_edits(edits);
         self.heights.resize(self.buffer.len_lines().max(1) as usize);
-        Ok(self.buffer.rev())
-    }
-
-    /// Undoes the active transaction and restores saved cursors.
-    pub fn undo(&mut self) -> Result<bool, BufferError> {
-        let Some(restored) = self.undo.undo(&mut self.buffer)? else {
-            return Ok(false);
-        };
-        self.cursors = restored;
-        self.heights.resize(self.buffer.len_lines().max(1) as usize);
-        Ok(true)
-    }
-
-    /// Redoes the active branch transaction and restores saved cursors.
-    pub fn redo(&mut self) -> Result<bool, BufferError> {
-        let Some(restored) = self.undo.redo(&mut self.buffer)? else {
-            return Ok(false);
-        };
-        self.cursors = restored;
-        self.heights.resize(self.buffer.len_lines().max(1) as usize);
-        Ok(true)
     }
 
     /// Steps back one cursor selection snapshot without changing `BufferRev`.
@@ -392,5 +411,84 @@ mod tests {
         let range = ByteOffset(1)..ByteOffset((text.len() - 1) as u64);
         assert_eq!(session.viewport_suspicious_chars(range.clone(), 8).len(), 1);
         assert_eq!(session.viewport_brackets(range).len(), 2);
+    }
+
+    fn text(session: &EditorSession) -> String {
+        let all = ByteOffset(0)..session.buffer.len_bytes();
+        session
+            .buffer
+            .slice_utf8(all)
+            .unwrap_or_else(|e| panic!("slice failed: {e}"))
+    }
+
+    fn bookmark_offsets(session: &EditorSession) -> Vec<u64> {
+        session
+            .bookmarks
+            .list()
+            .iter()
+            .map(|anchor| anchor.offset.0)
+            .collect()
+    }
+
+    fn step(result: Result<bool, BufferError>) -> bool {
+        result.unwrap_or_else(|e| panic!("undo or redo failed: {e}"))
+    }
+
+    fn edit(start: u64, end: u64, replacement: &str) -> TextEdit {
+        TextEdit {
+            range: ByteOffset(start)..ByteOffset(end),
+            replacement: replacement.to_owned(),
+        }
+    }
+
+    #[test]
+    fn undo_and_redo_shift_bookmarks_like_apply_edits() {
+        let buf = RopeBuffer::from_str("line one\nline two\n");
+        let mut session = EditorSession::new(buf, 1024, MAX_UNDO_BYTES, 64, 18);
+        let caret = MultiCursorState::new(CursorSelection::caret(CharOffset(0)));
+        assert!(session.bookmarks.toggle(ByteOffset(10)));
+
+        if let Err(err) =
+            session.apply_edits("insert", vec![edit(0, 0, "hello")], caret.clone(), 1, false)
+        {
+            panic!("insert failed: {err}");
+        }
+        assert_eq!(bookmark_offsets(&session), vec![15]);
+        session.marks = vec![session.buffer.len_chars()];
+
+        assert!(step(session.undo()));
+        assert_eq!(bookmark_offsets(&session), vec![10], "undo must shift back");
+        let len = session.buffer.len_chars();
+        assert!(
+            session.marks.iter().all(|mark| *mark <= len),
+            "marks past end"
+        );
+
+        assert!(step(session.redo()));
+        assert_eq!(
+            bookmark_offsets(&session),
+            vec![15],
+            "redo must shift again"
+        );
+
+        // Multi-edit transaction, given out of order: insert, delete, and grow.
+        let buf = RopeBuffer::from_str("0123456789abcdefghij");
+        let mut session = EditorSession::new(buf, 1024, MAX_UNDO_BYTES, 64, 18);
+        for offset in [5, 12, 18] {
+            assert!(session.bookmarks.toggle(ByteOffset(offset)));
+        }
+        let edits = vec![edit(14, 15, "YYYY"), edit(2, 2, "XX"), edit(8, 10, "")];
+        if let Err(err) = session.apply_edits("multi", edits, caret, 2, false) {
+            panic!("multi-edit failed: {err}");
+        }
+        assert_eq!(text(&session), "01XX234567abcdYYYYfghij");
+        assert_eq!(bookmark_offsets(&session), vec![7, 12, 21]);
+
+        assert!(step(session.undo()));
+        assert_eq!(text(&session), "0123456789abcdefghij");
+        assert_eq!(bookmark_offsets(&session), vec![5, 12, 18]);
+
+        assert!(step(session.redo()));
+        assert_eq!(bookmark_offsets(&session), vec![7, 12, 21]);
     }
 }
