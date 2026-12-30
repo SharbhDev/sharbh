@@ -1251,12 +1251,24 @@ impl DefaultModalEngine {
                     let c = if after { (cur + 1).min(total) } else { cur };
                     char_to_byte(&text, c)
                 };
-                let payload = if reg.linewise && !reg.text.ends_with('\n') {
-                    format!("{}\n", reg.text)
+                // Like `o`: below a last line with no final newline, open the line first.
+                let open_line =
+                    reg.linewise && after && insert_byte == text.len() && !text.ends_with('\n');
+                // The new line break reuses the register line ending (`\r\n` or `\n`).
+                let (payload, open_chars) = if open_line {
+                    match reg.text.strip_suffix("\r\n") {
+                        Some(body) => (format!("\r\n{body}"), 2),
+                        None => (
+                            format!("\n{}", reg.text.strip_suffix('\n').unwrap_or(&reg.text)),
+                            1,
+                        ),
+                    }
+                } else if reg.linewise && !reg.text.ends_with('\n') {
+                    (format!("{}\n", reg.text), 0)
                 } else {
-                    reg.text.clone()
+                    (reg.text.clone(), 0)
                 };
-                let insert_char = text[..insert_byte.min(text.len())].chars().count();
+                let insert_char = text[..insert_byte.min(text.len())].chars().count() + open_chars;
                 let dirty = self.apply_text_edit(
                     buf,
                     cursors,

@@ -1118,3 +1118,63 @@ fn wave2_regressions_blocker_clearing_reanchor_word_ranges_and_trailing_nl() {
     dup_mc.add_cursor(CursorSelection::caret(CharOffset(50)));
     assert_eq!(dup_mc.selections.len(), 2);
 }
+
+#[test]
+fn vim_linewise_put_below_last_line_without_newline_opens_new_line() {
+    type Run = (String, usize, usize, srx_editor::UndoTree, RopeBuffer);
+    fn run(initial: &str, seq: &str) -> Run {
+        let mut buf = RopeBuffer::from_str(initial);
+        let mut cursors = srx_editor::MultiCursorState::new(CursorSelection::caret(CharOffset(0)));
+        let mut history = srx_editor::UndoTree::new();
+        let mut eng = DefaultModalEngine::new();
+        eng.set_mode(KeymapMode::Vim);
+        let keys: Vec<srx_editor::ModalKey> = seq
+            .chars()
+            .map(|c| srx_editor::ModalKey::plain(c.to_string()))
+            .collect();
+        eng.feed_keys(&keys, &mut buf, &mut cursors, &mut history);
+        let text = buf
+            .slice_utf8(ByteOffset(0)..buf.len_bytes())
+            .unwrap_or_else(|e| panic!("slice buffer: {e:?}"));
+        let head = cursors.selections[cursors.primary].head.0 as usize;
+        let line = text.chars().take(head).filter(|&c| c == '\n').count();
+        (text, line, head, history, buf)
+    }
+
+    // `yy` on line 0, `j`, `p` on a last line with no final newline opens a new line.
+    let (text, line, _, mut history, mut buf) = run("a\nb", "yyjp");
+    assert_ne!(
+        text, "a\nba\n",
+        "linewise put must not glue text onto the last line"
+    );
+    assert_eq!(text, "a\nb\na");
+    assert_eq!(line, 2, "caret moves to the new line");
+
+    // Undo restores the exact original text.
+    assert!(history.undo(&mut buf).ok().flatten().is_some());
+    assert_eq!(
+        buf.slice_utf8(ByteOffset(0)..buf.len_bytes())
+            .ok()
+            .as_deref(),
+        Some("a\nb")
+    );
+
+    // Control: a last line with a trailing newline keeps the current result.
+    let (text, line, _, _, _) = run("a\nb\n", "yyjp");
+    assert_eq!(text, "a\nb\na\n");
+    assert_eq!(line, 2);
+
+    // Control: `P` on a last line with no final newline puts the line above.
+    let (text, line, _, _, _) = run("a\nb", "yyjP");
+    assert_eq!(text, "a\na\nb");
+    assert_eq!(line, 1);
+
+    // CRLF: the new line break reuses the register `\r\n` and leaves no bare `\r`.
+    let (text, line, head, _, _) = run("a\r\nb", "yyjp");
+    assert_eq!(text, "a\r\nb\r\na");
+    assert_eq!(line, 2);
+    assert_eq!(
+        head, 6,
+        "caret is on the new `a` (char index after `a\\r\\nb\\r\\n`)"
+    );
+}
