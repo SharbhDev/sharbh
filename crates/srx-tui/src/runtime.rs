@@ -1715,6 +1715,24 @@ fn refresh_tui_outliner_context(
     }
 }
 
+/// Returns `true` when the first `/schedule` argument has the outliner planning form.
+///
+/// The planning form is `clear` or a `YYYY-MM-DD` token, which `set_block_planning_edit`
+/// validates. Other arguments go to the scheduler (`list`, `create`, `toggle`, `run`, `delete`).
+fn is_outliner_planning_arg(rest: &str) -> bool {
+    let Some(first) = rest.split_whitespace().next() else {
+        return false;
+    };
+    if first.eq_ignore_ascii_case("clear") {
+        return true;
+    }
+    let mut parts = first.split('-');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(y), Some(m), Some(d), None) if y.len() == 4 && m.len() == 2 && d.len() == 2
+    )
+}
+
 pub fn dispatch_submitted_line(
     app: &mut TuiApp,
     text: &str,
@@ -2169,7 +2187,7 @@ pub fn dispatch_submitted_line(
             }
             return TuiLoopAction::Continue;
         }
-        "/schedule" | "/deadline" => {
+        "/schedule" | "/deadline" if cmd == "/deadline" || is_outliner_planning_arg(rest) => {
             if !app.outliner.active {
                 app.push_chat_line("[plan] open a note with /outliner first");
                 return TuiLoopAction::Continue;

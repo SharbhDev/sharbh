@@ -665,3 +665,49 @@ fn diff_pane_risk_sorting_and_boilerplate_fold_toggle() {
     );
     assert!(!app.diff_review.show_boilerplate_hunks);
 }
+
+#[cfg(unix)]
+#[test]
+fn schedule_slash_reaches_scheduler_not_outliner_planning() {
+    let mut app = TuiApp::new();
+    let ctx = PathRedactionContext::default();
+    let standalone = "[schedule] Standalone mode (no --state-dir configured).";
+
+    dispatch_submitted_line(&mut app, "/schedule list", &ctx, None, None);
+    assert_eq!(app.chat_lines.last().map(String::as_str), Some(standalone));
+    assert!(!app.chat_lines.iter().any(|l| l.starts_with("[plan]")));
+
+    app.outliner.load_document_from_disk("pages/a.md", "- a\n");
+    app.outliner.active = true;
+    for line in ["/schedule", "/schedule list", "/schedule run job-1"] {
+        dispatch_submitted_line(&mut app, line, &ctx, None, None);
+        assert_eq!(
+            app.chat_lines.last().map(String::as_str),
+            Some(standalone),
+            "{line}"
+        );
+    }
+    assert!(!app.outliner.source_text.contains("SCHEDULED:"));
+
+    dispatch_submitted_line(&mut app, "/schedule 2030-01-02", &ctx, None, None);
+    assert_eq!(
+        app.chat_lines.last().map(String::as_str),
+        Some("[schedule] updated")
+    );
+    assert!(app.outliner.source_text.contains("SCHEDULED: <2030-01-02"));
+
+    dispatch_submitted_line(&mut app, "/deadline 2030-01-03", &ctx, None, None);
+    assert_eq!(
+        app.chat_lines.last().map(String::as_str),
+        Some("[deadline] updated")
+    );
+    assert!(app.outliner.source_text.contains("DEADLINE: <2030-01-03"));
+
+    dispatch_submitted_line(&mut app, "/schedule clear", &ctx, None, None);
+    assert_eq!(
+        app.chat_lines.last().map(String::as_str),
+        Some("[schedule] cleared")
+    );
+    assert!(!app.outliner.source_text.contains("SCHEDULED:"));
+    assert!(app.outliner.source_text.contains("DEADLINE: <2030-01-03"));
+}
