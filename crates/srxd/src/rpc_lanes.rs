@@ -291,21 +291,25 @@ impl RpcLanes {
             (&self.ui_ingress, UI_INGRESS_LANE_PERMITS),
         ];
         let mut held = Vec::with_capacity(lanes.len());
+        let mut join_set = tokio::task::JoinSet::new();
+        for (lane, permits) in lanes {
+            let sem = Arc::clone(lane);
+            join_set.spawn(async move { sem.acquire_many_owned(u32::from(permits)).await.ok() });
+        }
         let _ = tokio::time::timeout(budget, async {
-            for (lane, permits) in lanes {
-                if let Ok(permit) = Arc::clone(lane)
-                    .acquire_many_owned(u32::from(permits))
-                    .await
-                {
+            while let Some(res) = join_set.join_next().await {
+                if let Ok(Some(permit)) = res {
                     held.push(permit);
                 }
             }
         })
         .await;
+        join_set.abort_all();
         for (lane, _) in lanes {
             lane.close();
         }
         self.control.close();
+        drop(held);
     }
 }
 
@@ -546,5 +550,40 @@ mod tests {
             .try_acquire()
             .unwrap_or_else(|e| panic!("safety blocked by serial: {e}"));
         drop(serial_permit);
+    }
+
+    #[tokio::test]
+    async fn drain_then_close_quiesces_other_lanes_while_serial_is_hung() {
+        let lanes = Arc::new(RpcLanes::new());
+        let _stuck_serial = Arc::clone(lanes.semaphore(Lane::Serial))
+            .acquire_owned()
+            .await
+            .unwrap_or_else(|e| panic!("acquire serial permit: {e}"));
+
+        let drain_lanes = Arc::clone(&lanes);
+        let drainer = tokio::spawn(async move {
+            drain_lanes
+                .drain_then_close(Duration::from_millis(120))
+                .await;
+        });
+
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        for lane in [
+            Lane::Relay,
+            Lane::Swarm,
+            Lane::Mcp,
+            Lane::Git,
+            Lane::Safety,
+            Lane::Chat,
+        ] {
+            assert!(
+                lanes.semaphore(lane).try_acquire().is_err(),
+                "expected {lane:?} to be quiesced while Serial is hung"
+            );
+        }
+        let _ = drainer.await;
+        assert!(lanes.semaphore(Lane::Serial).is_closed());
+        assert!(lanes.semaphore(Lane::Chat).is_closed());
+        assert!(lanes.semaphore(Lane::Control).is_closed());
     }
 }
