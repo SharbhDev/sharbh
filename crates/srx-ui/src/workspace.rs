@@ -3183,16 +3183,23 @@ impl EditorDocument {
         self.sync_cursor_state_from_line_col();
     }
 
-    /// Reverts the most recent transaction in [`UndoTree`].
+    /// Reverts the most recent transaction in [`UndoTree`] and shifts bookmarks back.
     pub fn undo(&mut self, kiosk_tv: bool) -> Result<bool, SurfaceError> {
         if kiosk_tv {
             return Err(SurfaceError::TvKioskReadOnly);
         }
+        let inverse = self
+            .undo_tree
+            .current_id()
+            .and_then(|id| self.undo_tree.get(id))
+            .map(|tx| tx.inverse.clone())
+            .unwrap_or_default();
         let restored = self
             .undo_tree
             .undo(&mut self.buffer)
             .map_err(|e| SurfaceError::Platform(e.to_string()))?;
         if let Some(cursors) = restored {
+            self.session.bookmarks.adjust_for_edits(&inverse);
             self.cursors = cursors;
             self.sync_cursor_line_col_from_state();
             self.dirty = !self.undo_tree.is_at_saved_checkpoint();
@@ -3202,7 +3209,7 @@ impl EditorDocument {
         Ok(false)
     }
 
-    /// Reapplies the next transaction in [`UndoTree`].
+    /// Reapplies the next transaction in [`UndoTree`] and shifts bookmarks again.
     pub fn redo(&mut self, kiosk_tv: bool) -> Result<bool, SurfaceError> {
         if kiosk_tv {
             return Err(SurfaceError::TvKioskReadOnly);
@@ -3212,6 +3219,13 @@ impl EditorDocument {
             .redo(&mut self.buffer)
             .map_err(|e| SurfaceError::Platform(e.to_string()))?;
         if let Some(cursors) = restored {
+            let forward = self
+                .undo_tree
+                .current_id()
+                .and_then(|id| self.undo_tree.get(id))
+                .map(|tx| tx.forward.clone())
+                .unwrap_or_default();
+            self.session.bookmarks.adjust_for_edits(&forward);
             self.cursors = cursors;
             self.sync_cursor_line_col_from_state();
             self.dirty = !self.undo_tree.is_at_saved_checkpoint();
