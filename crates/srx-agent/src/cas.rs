@@ -27,6 +27,7 @@ use srx_proto::is_invisible_format as is_bidi_or_invisible;
 fn is_valid_checkpoint_path(path: &str) -> bool {
     use std::path::{Component, Path};
     if path.trim().is_empty()
+        || path.trim() != path
         || path.len() > MAX_CHECKPOINT_PATH_BYTES
         || path.starts_with('/')
         || path.contains('\\')
@@ -144,6 +145,7 @@ impl CasStore for MemoryCasStore {
 
 /// Pre-image snapshot saved before a file edit turn (`/undo [turn_id]`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileTurnCheckpoint {
     pub turn_id: u64,
     pub path: String,
@@ -331,7 +333,7 @@ impl CheckpointLedger {
             if count >= MAX_CHECKPOINT_ENTRIES {
                 break;
             }
-            if !is_valid_checkpoint_path(&cp.path) {
+            if !is_valid_checkpoint_path(&cp.path) || cp.pre_image_digest.0.0 == [0u8; 32] {
                 continue;
             }
             self.entries.entry(cp.turn_id).or_default().push(cp);
@@ -346,4 +348,40 @@ pub fn sha256_blob(bytes: &[u8]) -> BlobDigest {
     let mut out = [0u8; 32];
     out.copy_from_slice(&digest);
     BlobDigest(ContentDigest(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_serde_and_restore_reject_unknown_fields_whitespace_and_zero_digest() {
+        let unknown = r#"{"turn_id":1,"path":"src/lib.rs","pre_image_digest":[1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"extra":true}"#;
+        assert!(serde_json::from_str::<FileTurnCheckpoint>(unknown).is_err());
+
+        assert!(!is_valid_checkpoint_path(" src/lib.rs"));
+        assert!(!is_valid_checkpoint_path("src/lib.rs "));
+
+        let mut ledger = CheckpointLedger::default();
+        ledger.restore_checkpoints(vec![
+            FileTurnCheckpoint {
+                turn_id: 1,
+                path: "src/zero.rs".to_owned(),
+                pre_image_digest: BlobDigest(ContentDigest([0u8; 32])),
+            },
+            FileTurnCheckpoint {
+                turn_id: 1,
+                path: " src/ws.rs".to_owned(),
+                pre_image_digest: sha256_blob(b"ok"),
+            },
+            FileTurnCheckpoint {
+                turn_id: 1,
+                path: "src/ok.rs".to_owned(),
+                pre_image_digest: sha256_blob(b"ok"),
+            },
+        ]);
+        let kept = ledger.all_checkpoints();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].path, "src/ok.rs");
+    }
 }
