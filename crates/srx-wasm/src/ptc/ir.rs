@@ -91,8 +91,6 @@ pub enum Op {
     GetIndex {
         optional: bool,
     },
-    SetProp(u32),
-    SetIndex,
     SetVarProp {
         var_id: u32,
         prop_id: u32,
@@ -104,6 +102,8 @@ pub enum Op {
         var_id: u32,
         argc: u32,
     },
+    /// Copies the sorted array on top of the stack back to the variable that `sort` read.
+    StoreSortedVar(u32),
     Jump(u32),
     JumpIfFalsePushTaint(u32),
     JumpIfTruePushTaint(u32),
@@ -349,22 +349,7 @@ impl Compiler {
                         }
                         self.emit(Op::SetVarProp { var_id, prop_id }, *span);
                     } else {
-                        self.compile_expr(obj)?;
-                        if *op == AssignOp::Assign {
-                            self.compile_expr(value)?;
-                        } else {
-                            self.emit(Op::Dup, *span);
-                            self.emit(
-                                Op::GetProp {
-                                    name_id: prop_id,
-                                    optional: false,
-                                },
-                                *span,
-                            );
-                            self.compile_expr(value)?;
-                            self.emit(Op::Binary(assign_to_binary(*op)), *span);
-                        }
-                        self.emit(Op::SetProp(prop_id), *span);
+                        return Err(nested_change_diagnostic("assignment", *span));
                     }
                 }
                 AssignTarget::Index { obj, idx, .. } => {
@@ -385,10 +370,7 @@ impl Compiler {
                         self.compile_expr(value)?;
                         self.emit(Op::SetVarIndex { var_id }, *span);
                     } else {
-                        self.compile_expr(obj)?;
-                        self.compile_expr(idx)?;
-                        self.compile_expr(value)?;
-                        self.emit(Op::SetIndex, *span);
+                        return Err(nested_change_diagnostic("assignment", *span));
                     }
                 }
             },
@@ -601,6 +583,9 @@ impl Compiler {
                 self.patch_jump(jend, after);
             }
             Stmt::ExprStmt { expr, span } => {
+                if is_nested_sort_call(expr) {
+                    return Err(nested_change_diagnostic("sort()", *span));
+                }
                 self.compile_expr(expr)?;
                 self.emit(Op::Pop, *span);
             }
@@ -831,10 +816,10 @@ impl Compiler {
                     optional,
                 } = &callee.kind
                 {
-                    if !*optional
-                        && prop == "push"
-                        && let ExprKind::Ident(var_name) = &obj.kind
-                    {
+                    if prop == "push" {
+                        let (ExprKind::Ident(var_name), false) = (&obj.kind, *optional) else {
+                            return Err(nested_change_diagnostic("push()", span));
+                        };
                         let var_id = self.intern_str(var_name);
                         let mut argc = 0u32;
                         for a in args {
@@ -881,6 +866,12 @@ impl Compiler {
                         },
                         span,
                     );
+                    if prop == "sort"
+                        && let ExprKind::Ident(var_name) = &obj.kind
+                    {
+                        let var_id = self.intern_str(var_name);
+                        self.emit(Op::StoreSortedVar(var_id), span);
+                    }
                     return Ok(());
                 }
                 self.compile_expr(callee)?;
@@ -1018,6 +1009,31 @@ impl Compiler {
         }
         Ok(())
     }
+}
+
+/// Reports a change to a nested value. A variable holds a copy of its value, so a change to a value
+/// inside another value has no effect. The script must fail before it runs a tool call.
+fn nested_change_diagnostic(what: &str, span: Span) -> PtcDiagnostic {
+    scrubbed_diagnostic(
+        PtcDiagCode::E001UnsupportedSyntax,
+        span.line,
+        span.col,
+        span.len.max(1),
+        format!("{what} on a nested value is not supported"),
+        "Copy the nested value to a variable, change the variable, and assign it back: const v = o.items; v.push(x); o.items = v;",
+        false,
+    )
+}
+
+/// Returns true for `o.items.sort(...)` or `a[0].sort(...)`, where only the return value is sorted.
+fn is_nested_sort_call(expr: &Expr) -> bool {
+    let ExprKind::Call { callee, .. } = &expr.kind else {
+        return false;
+    };
+    let ExprKind::Member { obj, prop, .. } = &callee.kind else {
+        return false;
+    };
+    prop == "sort" && matches!(obj.kind, ExprKind::Member { .. } | ExprKind::Index { .. })
 }
 
 fn assign_to_binary(op: AssignOp) -> BinaryOp {

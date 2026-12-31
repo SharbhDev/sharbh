@@ -1646,15 +1646,6 @@ impl<'a> Vm<'a> {
                 }
                 Ok(TaggedVal::tagged(VmVal::Array(items), orig, trust))
             }
-            "push" => {
-                // Value-semantic push returns new length; callers wanting in-place mutation use `arr = arr.concat(...)`
-                // or `arr.push(x)` on a local variable handled inside `Op::CallMethod` below.
-                Ok(TaggedVal::tagged(
-                    VmVal::Number((items.len().saturating_add(args.len())) as f64),
-                    orig,
-                    trust,
-                ))
-            }
             _ => Err(VmAbort::Diagnostic(self.diag_at(
                 PtcDiagCode::E001UnsupportedSyntax,
                 span,
@@ -2147,28 +2138,6 @@ impl<'a> Vm<'a> {
                 };
                 self.stack.push(self.apply_pc_taint(res));
             }
-            Op::SetProp(key_id) => {
-                let val = self
-                    .stack
-                    .pop()
-                    .unwrap_or_else(|| TaggedVal::clean(VmVal::Undefined));
-                let mut obj = self
-                    .stack
-                    .pop()
-                    .unwrap_or_else(|| TaggedVal::clean(VmVal::Object(BTreeMap::new())));
-                let key = self.interned_str(key_id).to_owned();
-                obj.origin = obj.origin.join(val.origin);
-                obj.trust = TaggedVal::join_trust(obj.trust, val.trust);
-                if let VmVal::Object(map) = &mut obj.val {
-                    map.insert(key, val);
-                }
-                let _ = obj;
-            }
-            Op::SetIndex => {
-                let _val = self.stack.pop();
-                let _idx = self.stack.pop();
-                let _obj = self.stack.pop();
-            }
             Op::SetVarProp { var_id, prop_id } => {
                 let raw_val = self
                     .stack
@@ -2332,6 +2301,22 @@ impl<'a> Vm<'a> {
                     updated_orig,
                     updated_trust,
                 ));
+            }
+            Op::StoreSortedVar(var_id) => {
+                let Some(sorted) = self.stack.last().cloned() else {
+                    return Ok(None);
+                };
+                // `x?.sort()` on a nullish `x` gives no array, so there is nothing to store.
+                if matches!(sorted.val, VmVal::Array(_)) {
+                    let scope_idx = self.find_container_scope(var_id, span)?;
+                    if let Some(entry) = self
+                        .scopes
+                        .get_mut(scope_idx)
+                        .and_then(|s| s.get_mut(&var_id))
+                    {
+                        entry.val = sorted;
+                    }
+                }
             }
             Op::Jump(target) => {
                 self.ip = target as usize;

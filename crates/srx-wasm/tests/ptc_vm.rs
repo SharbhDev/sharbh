@@ -112,6 +112,84 @@ fn temp_ws(tag: &str) -> std::path::PathBuf {
     dir
 }
 
+fn run_plain(src: &str) -> PtcScriptOutcome {
+    PtcVmRunner::run_script_0g(
+        1,
+        src,
+        false,
+        &PtcScriptLimits::default(),
+        None,
+        &mut NoopHost,
+        Arc::new(AtomicBool::new(false)),
+        None,
+    )
+    .outcome
+}
+
+#[test]
+fn sort_changes_the_variable_like_push() {
+    for (src, expected) in [
+        (
+            "const a = [3, 1, 2]; a.sort((x, y) => x - y); return a;",
+            json!([1, 2, 3]),
+        ),
+        (
+            "const a = ['b', 'a']; const s = a.sort(); return [a, s];",
+            json!([["a", "b"], ["a", "b"]]),
+        ),
+        (
+            "const r = [{n:'lo',s:1},{n:'hi',s:9},{n:'mid',s:5}]; r.sort((x, y) => y.s - x.s); return r.slice(0, 2).map(x => x.n);",
+            json!(["hi", "mid"]),
+        ),
+        // A sort of a copy does not change the source.
+        (
+            "const a = [2, 1]; const b = a.map(x => x).sort(); return [a, b];",
+            json!([[2, 1], [1, 2]]),
+        ),
+        ("const o = {l: [2, 1]}; return o.l.sort();", json!([1, 2])),
+        // The documented way to change a nested value.
+        (
+            "const g = {a: []}; const v = g['a']; v.push(1); g['a'] = v; return g;",
+            json!({"a": [1]}),
+        ),
+    ] {
+        match run_plain(src) {
+            PtcScriptOutcome::Completed { output_json } => {
+                let got: Value = serde_json::from_slice(&output_json)
+                    .unwrap_or_else(|e| panic!("output of `{src}`: {e}"));
+                assert_eq!(got, expected, "{src}");
+            }
+            other => panic!("`{src}` did not complete: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_change_to_a_nested_value_fails_before_the_script_runs() {
+    for src in [
+        "const o = {l: []}; o.l.push(1); return o;",
+        "const g = {}; g['k'] = []; g['k'].push(1); return g;",
+        "const o = {l: [2, 1]}; o.l.sort(); return o;",
+        "const o = {a: {b: 1}}; o.a.b = 2; return o;",
+        "const o = {a: {b: 1}}; o.a.b += 2; return o;",
+        "const a = [{n: 1}]; a[0].n = 2; return a;",
+        "const m = [[1]]; m[0][0] = 2; return m;",
+        "const a = []; a?.push(1); return a;",
+    ] {
+        match run_plain(src) {
+            PtcScriptOutcome::Failed { diagnostic } => {
+                assert_eq!(diagnostic.code, PtcDiagCode::E001UnsupportedSyntax, "{src}");
+                assert!(
+                    diagnostic.message.contains("nested value"),
+                    "{src}: {}",
+                    diagnostic.message
+                );
+            }
+            other => panic!("`{src}` must fail, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn adversarial_infinite_loop_string_bomb_deep_ast_and_max_bindings() {
     let cancel = Arc::new(AtomicBool::new(false));
