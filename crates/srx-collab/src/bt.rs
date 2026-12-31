@@ -12,9 +12,9 @@ pub use crate::bencode::{
     BEP52_BLOCK_BYTES, compute_bep52_merkle_root_from_pieces, compute_bep52_piece_hash,
 };
 use crate::bencode::{
-    BencodeValue, Bep52FileEntry, ParsedBep52Torrent, bep52_sha256_pair, decode_bencode,
-    decode_bencode_prefix, encode_bencode, parse_bep52_info_dict, validate_file_list_collisions,
-    validate_torrent_rel_path,
+    BencodeValue, Bep52FileEntry, ParsedBep52Torrent, bep52_piece_leaves, bep52_piece_pad,
+    bep52_sha256_pair, decode_bencode, decode_bencode_prefix, encode_bencode,
+    parse_bep52_info_dict, validate_file_list_collisions, validate_torrent_rel_path,
 };
 use crate::swarm::sanitize_url_for_audit;
 use sha2::{Digest, Sha256};
@@ -1496,6 +1496,7 @@ pub fn verify_bep52_piece_layer(
     pieces_root: [u8; 32],
     piece_hashes: &[[u8; 32]],
     expected_count: usize,
+    piece_length: u32,
 ) -> Result<(), CollabError> {
     if piece_hashes.len() != expected_count {
         return Err(CollabError::Transport(format!(
@@ -1511,7 +1512,8 @@ pub fn verify_bep52_piece_layer(
             "empty BEP 52 payload must carry zero pieces_root".to_owned(),
         ));
     }
-    let actual = compute_bep52_merkle_root_from_pieces(piece_hashes);
+    let actual =
+        compute_bep52_merkle_root_from_pieces(piece_hashes, &bep52_piece_pad(piece_length));
     if bool::from(actual.ct_eq(&pieces_root)) {
         Ok(())
     } else {
@@ -1560,10 +1562,12 @@ pub fn bep52_hash_request_proof_layers(
 /// Builds the `BEP 52` uncle hash list for a power-of-two chunk within `piece_hashes`. The list
 /// holds one uncle per layer from the chunk root up to `pieces_root`, which is
 /// `log2(tree_leaves) - log2(chunk_len)` hashes, as [`bep52_hash_request_proof_layers`] counts.
+/// [`bep52_piece_pad`] for `piece_length` fills the piece layer to `tree_leaves`.
 pub fn build_bep52_merkle_proof(
     piece_hashes: &[[u8; 32]],
     chunk_index: usize,
     chunk_len: usize,
+    piece_length: u32,
 ) -> Result<Vec<[u8; 32]>, CollabError> {
     if piece_hashes.is_empty() {
         return Err(CollabError::Transport(
@@ -1591,7 +1595,7 @@ pub fn build_bep52_merkle_proof(
     }
 
     let mut level = piece_hashes.to_vec();
-    level.resize(tree_leaves, [0u8; 32]);
+    level.resize(tree_leaves, bep52_piece_pad(piece_length));
     let target_len = tree_leaves / chunk_len;
     while level.len() > target_len {
         let mut next = Vec::with_capacity(level.len() / 2);
@@ -1618,7 +1622,8 @@ pub fn build_bep52_merkle_proof(
 
 /// Verifies one chunk of `BEP 52` piece-layer hashes and its uncle path against `pieces_root`
 /// in constant time. `proof_hashes` holds `log2(tree_leaves) - log2(chunk_len)` uncles, the
-/// `proof_layers` count minus the `log2(chunk_len) - 1` omitted layers.
+/// `proof_layers` count minus the `log2(chunk_len) - 1` omitted layers. Each chunk hash after
+/// the last piece must equal [`bep52_piece_pad`] for `piece_length`.
 pub fn verify_bep52_hash_chunk_proof(
     pieces_root: [u8; 32],
     piece_count: usize,
@@ -1626,6 +1631,7 @@ pub fn verify_bep52_hash_chunk_proof(
     chunk_len: usize,
     chunk_hashes: &[[u8; 32]],
     proof_hashes: &[[u8; 32]],
+    piece_length: u32,
 ) -> Result<(), CollabError> {
     if piece_count < 2 {
         return Err(CollabError::Transport(
@@ -1663,14 +1669,15 @@ pub fn verify_bep52_hash_chunk_proof(
             proof_hashes.len()
         )));
     }
+    let pad = bep52_piece_pad(piece_length);
     for (i, hash) in chunk_hashes.iter().enumerate() {
-        if chunk_index.saturating_add(i) >= piece_count && !bool::from(hash.ct_eq(&[0u8; 32])) {
+        if chunk_index.saturating_add(i) >= piece_count && !bool::from(hash.ct_eq(&pad)) {
             return Err(CollabError::Transport(
-                "BEP 52 trailing padding hash must be all zeros".to_owned(),
+                "BEP 52 trailing padding hash must be the zero-subtree root".to_owned(),
             ));
         }
     }
-    let mut cur = compute_bep52_merkle_root_from_pieces(chunk_hashes);
+    let mut cur = compute_bep52_merkle_root_from_pieces(chunk_hashes, &pad);
     let mut node_idx = chunk_index / chunk_len;
     for uncle in proof_hashes {
         cur = if node_idx.is_multiple_of(2) {
@@ -1848,6 +1855,7 @@ pub async fn fetch_bep52_piece_layer_chunked_from_peers(
                                 chunk_len,
                                 &hashes[..chunk_len],
                                 &hashes[chunk_len..],
+                                piece_length,
                             )
                             .is_ok()
                         {
@@ -1882,7 +1890,7 @@ pub async fn fetch_bep52_piece_layer_chunked_from_peers(
             remaining_chunks.len()
         )));
     }
-    verify_bep52_piece_layer(pieces_root, &assembled, piece_count)?;
+    verify_bep52_piece_layer(pieces_root, &assembled, piece_count, piece_length)?;
     Ok(PieceLayerFetchOutcome {
         piece_hashes: assembled,
         ssrf_blocks,
@@ -2844,8 +2852,14 @@ impl BtLeechClient {
             ));
         }
         if total_bytes > 0 {
-            verify_bep52_piece_layer(pieces_root, expected_piece_hashes, expected_pieces)?;
+            verify_bep52_piece_layer(
+                pieces_root,
+                expected_piece_hashes,
+                expected_pieces,
+                piece_length,
+            )?;
         }
+        let piece_leaves = bep52_piece_leaves(total_bytes, piece_length);
 
         let mut file = open_staging_slot_file(staging_slot, total_bytes)?;
 
@@ -2878,7 +2892,7 @@ impl BtLeechClient {
                 {
                     continue;
                 }
-                let actual = compute_bep52_piece_hash(&verify_buf);
+                let actual = compute_bep52_piece_hash(&verify_buf, piece_leaves);
                 if bool::from(actual.ct_eq(&expected_piece_hashes[idx as usize])) {
                     remaining.remove(&idx);
                     completed.insert(idx);
@@ -3092,7 +3106,7 @@ impl BtLeechClient {
                 }
 
                 // Critical ADR-0016 invariant: verify BEP 52 piece hash BEFORE writing or sending Have.
-                let actual_hash = compute_bep52_piece_hash(&piece_buf);
+                let actual_hash = compute_bep52_piece_hash(&piece_buf, piece_leaves);
                 if !bool::from(actual_hash.ct_eq(&expected_piece_hashes[local_idx as usize])) {
                     audit.byzantine_pieces_dropped =
                         audit.byzantine_pieces_dropped.saturating_add(1);
@@ -3352,6 +3366,7 @@ impl BtSeedFile {
             )));
         }
         let mut piece_hashes = Vec::with_capacity(expected_pieces_u64 as usize);
+        let piece_leaves = bep52_piece_leaves(byte_len, piece_length);
         let mut chunk = vec![0u8; piece_length as usize];
         let mut total_read = 0u64;
         loop {
@@ -3371,7 +3386,7 @@ impl BtSeedFile {
             };
             if filled > 0 {
                 total_read = total_read.saturating_add(filled as u64);
-                piece_hashes.push(compute_bep52_piece_hash(&chunk[..filled]));
+                piece_hashes.push(compute_bep52_piece_hash(&chunk[..filled], piece_leaves));
             }
             if hit_eof {
                 break;
@@ -3382,7 +3397,8 @@ impl BtSeedFile {
                 "seed source size changed while hashing".to_owned(),
             ));
         }
-        let root = compute_bep52_merkle_root_from_pieces(&piece_hashes);
+        let root =
+            compute_bep52_merkle_root_from_pieces(&piece_hashes, &bep52_piece_pad(piece_length));
         Ok(Self {
             rel_path: clean_rel,
             byte_len,
@@ -3969,7 +3985,7 @@ impl BtSeedServer {
             }
             let count_usize = usize::try_from(count_u64)
                 .map_err(|_| CollabError::Transport("seed piece count overflow".to_owned()))?;
-            verify_bep52_piece_layer(root, &f.piece_hashes, count_usize)?;
+            verify_bep52_piece_layer(root, &f.piece_hashes, count_usize, piece_length)?;
             let piece_count = count_u64 as u32;
             indexed.push(IndexedSeedFile {
                 start_piece: cursor,
@@ -4101,7 +4117,9 @@ impl BtSeedServer {
         if proof_layers != expected_proof {
             return reject();
         }
-        let Ok(proof) = build_bep52_merkle_proof(&file.piece_hashes, idx_usize, len_usize) else {
+        let Ok(proof) =
+            build_bep52_merkle_proof(&file.piece_hashes, idx_usize, len_usize, self.piece_length)
+        else {
             return reject();
         };
         if 49usize.saturating_add(len_usize.saturating_add(proof.len()).saturating_mul(32))
@@ -4109,13 +4127,14 @@ impl BtSeedServer {
         {
             return reject();
         }
+        let pad = bep52_piece_pad(self.piece_length);
         let mut hashes = Vec::with_capacity(len_usize.saturating_add(proof.len()));
         for i in 0..len_usize {
             let pos = idx_usize.saturating_add(i);
             hashes.push(if pos < piece_count {
                 file.piece_hashes[pos]
             } else {
-                [0u8; 32]
+                pad
             });
         }
         hashes.extend(proof);
@@ -4724,12 +4743,80 @@ mod tests {
                 hash
             })
             .collect();
-        let root = compute_bep52_merkle_root_from_pieces(&piece_hashes);
-        let proof = build_bep52_merkle_proof(&piece_hashes, 512, 512)
+        let piece_len = MIN_BLOB_PIECE_LENGTH;
+        let root =
+            compute_bep52_merkle_root_from_pieces(&piece_hashes, &bep52_piece_pad(piece_len));
+        let proof = build_bep52_merkle_proof(&piece_hashes, 512, 512, piece_len)
             .unwrap_or_else(|e| panic!("build_bep52_merkle_proof: {e}"));
         assert_eq!(proof.len(), 1);
-        verify_bep52_hash_chunk_proof(root, 1024, 512, 512, &piece_hashes[512..], &proof)
-            .unwrap_or_else(|e| panic!("verify_bep52_hash_chunk_proof: {e}"));
+        verify_bep52_hash_chunk_proof(
+            root,
+            1024,
+            512,
+            512,
+            &piece_hashes[512..],
+            &proof,
+            piece_len,
+        )
+        .unwrap_or_else(|e| panic!("verify_bep52_hash_chunk_proof: {e}"));
+    }
+
+    #[test]
+    fn bep52_chunk_proofs_round_trip_short_last_piece_with_zero_subtree_pad() {
+        // 32 KiB pieces and a 5-piece file with a one-block last piece: 8 tree leaves, 3 pads.
+        let piece_len = 2 * BEP52_BLOCK_BYTES as u32;
+        let file_len = 4 * piece_len as usize + BEP52_BLOCK_BYTES;
+        let bytes: Vec<u8> = (0..file_len).map(|i| ((i * 13 + 5) % 251) as u8).collect();
+        let (root, hashes) =
+            match crate::bencode::compute_bep52_file_piece_hashes(&bytes, piece_len) {
+                Ok((Some(root), hashes)) => (root, hashes),
+                other => panic!("compute_bep52_file_piece_hashes: {other:?}"),
+            };
+        assert_eq!(hashes.len(), 5);
+        // Spec reference: 9 block hashes and 7 zero leaves form a 16-leaf tree.
+        let mut level: Vec<[u8; 32]> = bytes
+            .chunks(BEP52_BLOCK_BYTES)
+            .map(|block| Sha256::digest(block).into())
+            .collect();
+        level.resize(16, [0u8; 32]);
+        while level.len() > 1 {
+            level = level
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| bep52_sha256_pair(&pair[0], &pair[1]))
+                .collect();
+        }
+        assert_eq!([root], level.as_slice());
+        let pad = bep52_piece_pad(piece_len);
+        assert_eq!(pad, bep52_sha256_pair(&[0u8; 32], &[0u8; 32]));
+        let mut padded = hashes.clone();
+        padded.resize(8, pad);
+        for chunk_len in [1usize, 2, 4, 8] {
+            for start in (0..hashes.len()).step_by(chunk_len) {
+                let proof = build_bep52_merkle_proof(&hashes, start, chunk_len, piece_len)
+                    .unwrap_or_else(|e| panic!("build proof ({start}, {chunk_len}): {e}"));
+                let chunk = &padded[start..start + chunk_len];
+                verify_bep52_hash_chunk_proof(root, 5, start, chunk_len, chunk, &proof, piece_len)
+                    .unwrap_or_else(|e| panic!("verify proof ({start}, {chunk_len}): {e}"));
+                if start + chunk_len > hashes.len() {
+                    // An all-zero pad, as the old code sent, must fail.
+                    let mut tampered = chunk.to_vec();
+                    if let Some(last) = tampered.last_mut() {
+                        *last = [0u8; 32];
+                    }
+                    assert!(
+                        verify_bep52_hash_chunk_proof(
+                            root, 5, start, chunk_len, &tampered, &proof, piece_len,
+                        )
+                        .is_err(),
+                        "zero pad accepted at ({start}, {chunk_len})"
+                    );
+                }
+            }
+        }
+        verify_bep52_piece_layer(root, &hashes, 5, piece_len)
+            .unwrap_or_else(|e| panic!("verify_bep52_piece_layer: {e}"));
     }
 
     #[test]

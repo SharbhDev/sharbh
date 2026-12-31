@@ -2,7 +2,7 @@
 
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use srx_kernel::collab::bencode::{bep52_piece_pad, compute_bep52_merkle_root_from_pieces};
 use srx_policy::hub::{HubVerifyOptions, authorize_user_pinned_weight, verify_static_hub_snapshot};
 use srx_proto::{
     CANONICAL_CHAT_TEMPLATE_OVERRIDE, HUB_DEFAULT_TAP_ID, HUB_MAX_DISPLAY_SHARD_ROWS,
@@ -1858,29 +1858,6 @@ fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     diff == 0
 }
 
-fn compute_bep52_merkle_root_from_pieces(piece_hashes: &[[u8; 32]]) -> [u8; 32] {
-    if piece_hashes.is_empty() {
-        return [0u8; 32];
-    }
-    if piece_hashes.len() == 1 {
-        return piece_hashes[0];
-    }
-    let mut level = piece_hashes.to_vec();
-    let target_len = level.len().next_power_of_two();
-    level.resize(target_len, [0u8; 32]);
-    while level.len() > 1 {
-        let mut next = Vec::with_capacity(level.len() / 2);
-        for pair in level.as_chunks::<2>().0 {
-            let mut hasher = Sha256::new();
-            hasher.update(pair[0]);
-            hasher.update(pair[1]);
-            next.push(hasher.finalize().into());
-        }
-        level = next;
-    }
-    level[0]
-}
-
 fn resolve_proxy_bin(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(path) = explicit {
         validate_hub_path(path, "proxy-bin")?;
@@ -2403,7 +2380,10 @@ where
         decoded_pieces.push(decode_sha256_lower(raw, &format!("piece hash {idx}"))?);
     }
     let expected_root = decode_sha256_lower(params.merkle_root, "--merkle-root")?;
-    let computed_root = compute_bep52_merkle_root_from_pieces(&decoded_pieces);
+    let computed_root = compute_bep52_merkle_root_from_pieces(
+        &decoded_pieces,
+        &bep52_piece_pad(params.piece_length),
+    );
     if !ct_eq_32(&computed_root, &expected_root) {
         return Err(
             "BEP 52 merkle root mismatch: piece hashes do not reduce to --merkle-root".to_owned(),
@@ -3548,6 +3528,7 @@ pub fn cmd_hub(action: HubAction) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     #[test]
     fn hub_cli_parses_classes_and_enforces_pin_check_guards() {
@@ -4793,7 +4774,10 @@ mod tests {
         let p2: [u8; 32] = Sha256::digest(b"piece-two").into();
 
         // 2-piece Merkle root happy path + serialized ProxyHubFetchSpec shape check.
-        let root2 = hex32(&compute_bep52_merkle_root_from_pieces(&[p0, p1]));
+        let root2 = hex32(&compute_bep52_merkle_root_from_pieces(
+            &[p0, p1],
+            &bep52_piece_pad(BEP52_BLOCK_BYTES),
+        ));
         let pieces2 = vec![hex32(&p0), hex32(&p1)];
         let redirects = vec!["cdn.sharbh.dev".to_owned()];
         let params2 = WebseedPullParams {
@@ -5014,6 +4998,57 @@ mod tests {
                 .is_some_and(|e| e.contains("too many --redirect-host"))
         );
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn hub_webseed_pull_accepts_bep52_root_with_zero_subtree_piece_pad() {
+        let hex32 = |d: &[u8; 32]| -> String { d.iter().map(|b| format!("{b:02x}")).collect() };
+        let pair = |l: &[u8; 32], r: &[u8; 32]| -> [u8; 32] {
+            let mut h = Sha256::new();
+            h.update(l);
+            h.update(r);
+            h.finalize().into()
+        };
+        let tmp = std::env::temp_dir().join(format!("srx-hub-webseed-pad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let dest = tmp.join("blob.bin");
+
+        // 3 full 32 KiB pieces: BEP 52 pads the piece layer with H(Z, Z), not Z.
+        let p0: [u8; 32] = Sha256::digest(b"piece-zero").into();
+        let p1: [u8; 32] = Sha256::digest(b"piece-one").into();
+        let p2: [u8; 32] = Sha256::digest(b"piece-two").into();
+        let zero = [0u8; 32];
+        let root = hex32(&pair(&pair(&p0, &p1), &pair(&p2, &pair(&zero, &zero))));
+        let pieces = vec![hex32(&p0), hex32(&p1), hex32(&p2)];
+        let params = WebseedPullParams {
+            url: "https://hub.sharbh.dev/webseed/blob.bin",
+            bytes: u64::from(BEP52_BLOCK_BYTES) * 6,
+            piece_length: BEP52_BLOCK_BYTES * 2,
+            piece_hashes: &pieces,
+            merkle_root: &root,
+            dest: &dest,
+            egress_tier: "internet_relay",
+            allow_lan_rfc1918: false,
+            pqc_strict_tls: false,
+            redirect_hosts: &[],
+            auth_bearer_env: None,
+        };
+        let summary = run_hub_webseed_pull_with(&params, |spec| {
+            Ok(ProxyFetchSummary {
+                mode: "webseed".to_owned(),
+                dest_path: spec.dest_path.clone(),
+                sha256: root.clone(),
+                bytes_written: params.bytes,
+                chunks_verified: 3,
+                chunks_resumed: 0,
+                redirects_followed: 0,
+                final_origin: "https://hub.sharbh.dev".to_owned(),
+            })
+        })
+        .unwrap_or_else(|e| panic!("webseed-pull 3 x 32 KiB failed: {e}"));
+        assert_eq!(summary.merkle_root, root);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

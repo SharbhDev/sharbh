@@ -8,10 +8,10 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 use srx_kernel::collab::bencode::{
     Bep52FileEntry, Bep52TorrentHints, MAX_BENCODE_METADATA_BYTES, MAX_TORRENT_PATH_DEPTH,
-    ParsedBep52Torrent, compute_bep52_file_piece_hashes, compute_bep52_merkle_root_from_pieces,
-    compute_bep52_piece_hash, encode_bep52_torrent_v2, extract_bep52_torrent_hints,
-    parse_bep52_info_dict, parse_bep52_torrent, validate_file_list_collisions,
-    validate_torrent_rel_path,
+    ParsedBep52Torrent, bep52_piece_leaves, bep52_piece_pad, compute_bep52_file_piece_hashes,
+    compute_bep52_merkle_root_from_pieces, compute_bep52_piece_hash, encode_bep52_torrent_v2,
+    extract_bep52_torrent_hints, parse_bep52_info_dict, parse_bep52_torrent,
+    validate_file_list_collisions, validate_torrent_rel_path,
 };
 use srx_kernel::collab::{
     blob_manifest_signing_jcs, compute_bep52_merkle_root, parse_blob_pointer_toml,
@@ -1627,6 +1627,7 @@ impl BlobRuntime {
             let _ = apply_nocache_hint(&f);
 
             let piece_len = report.manifest.piece_length as usize;
+            let piece_leaves = bep52_piece_leaves(sf.byte_len, report.manifest.piece_length);
             let mut file_b3 = blake3::Hasher::new();
             let mut buf = [0u8; VERIFY_BUF_BYTES];
             let mut file_bytes = 0u64;
@@ -1679,7 +1680,8 @@ impl BlobRuntime {
                             piece_acc.extend_from_slice(&cursor[..take]);
                             cursor = &cursor[take..];
                             if piece_acc.len() == piece_len {
-                                file_piece_hashes.push(compute_bep52_piece_hash(&piece_acc));
+                                file_piece_hashes
+                                    .push(compute_bep52_piece_hash(&piece_acc, piece_leaves));
                                 piece_acc.clear();
                             }
                         }
@@ -1690,7 +1692,7 @@ impl BlobRuntime {
                     }
                 }
                 if expected_entry.is_some() && !piece_acc.is_empty() {
-                    file_piece_hashes.push(compute_bep52_piece_hash(&piece_acc));
+                    file_piece_hashes.push(compute_bep52_piece_hash(&piece_acc, piece_leaves));
                     piece_acc.clear();
                 }
                 Ok(())
@@ -1719,7 +1721,10 @@ impl BlobRuntime {
                 let root_ok = if file_bytes == 0 {
                     exp.pieces_root.is_none() && file_piece_hashes.is_empty()
                 } else if let Some(exp_root) = exp.pieces_root {
-                    let actual_root = compute_bep52_merkle_root_from_pieces(&file_piece_hashes);
+                    let actual_root = compute_bep52_merkle_root_from_pieces(
+                        &file_piece_hashes,
+                        &bep52_piece_pad(report.manifest.piece_length),
+                    );
                     ct_eq_32(&actual_root, &exp_root)
                 } else {
                     false
@@ -3830,6 +3835,7 @@ impl BlobRuntime {
             let _ = apply_nocache_hint(&f);
 
             let hash_pieces = expected_entry.is_some() || single_file;
+            let piece_leaves = bep52_piece_leaves(sf.byte_len, report.manifest.piece_length);
             let mut file_b3 = blake3::Hasher::new();
             let mut buf = [0u8; VERIFY_BUF_BYTES];
             let mut file_bytes = 0u64;
@@ -3873,14 +3879,15 @@ impl BlobRuntime {
                             piece_acc.extend_from_slice(&cursor[..take]);
                             cursor = &cursor[take..];
                             if piece_acc.len() == piece_len {
-                                file_piece_hashes.push(compute_bep52_piece_hash(&piece_acc));
+                                file_piece_hashes
+                                    .push(compute_bep52_piece_hash(&piece_acc, piece_leaves));
                                 piece_acc.clear();
                             }
                         }
                     }
                 }
                 if hash_pieces && !piece_acc.is_empty() {
-                    file_piece_hashes.push(compute_bep52_piece_hash(&piece_acc));
+                    file_piece_hashes.push(compute_bep52_piece_hash(&piece_acc, piece_leaves));
                     piece_acc.clear();
                 }
                 Ok(())
@@ -3915,7 +3922,10 @@ impl BlobRuntime {
                 let root_ok = if file_bytes == 0 {
                     exp.pieces_root.is_none() && file_piece_hashes.is_empty()
                 } else if let Some(exp_root) = exp.pieces_root {
-                    let actual_root = compute_bep52_merkle_root_from_pieces(&file_piece_hashes);
+                    let actual_root = compute_bep52_merkle_root_from_pieces(
+                        &file_piece_hashes,
+                        &bep52_piece_pad(report.manifest.piece_length),
+                    );
                     ct_eq_32(&actual_root, &exp_root)
                 } else {
                     false
@@ -3926,7 +3936,10 @@ impl BlobRuntime {
                     return Err(BlobError::PointerEquivocation);
                 }
             } else if single_file {
-                let actual_root = compute_bep52_merkle_root_from_pieces(&file_piece_hashes);
+                let actual_root = compute_bep52_merkle_root_from_pieces(
+                    &file_piece_hashes,
+                    &bep52_piece_pad(report.manifest.piece_length),
+                );
                 if !ct_eq_32(&actual_root, &manifest_root_bytes) {
                     let _ = fs::remove_file(&slot_path);
                     cleanup_verified(&verified);

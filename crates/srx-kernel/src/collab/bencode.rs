@@ -31,8 +31,40 @@ pub fn bep52_sha256_pair(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
     h.finalize().into()
 }
 
+/// Returns the `16 KiB` leaf count under one `BEP 52` piece-layer node of a `file_len` file.
+///
+/// A file of one piece or less has no piece layer, so its node covers
+/// `next_power_of_two(blocks)` leaves. A larger file uses `piece_length / 16 KiB` leaves for
+/// each piece, and zero leaves fill the short last piece to that width.
+pub fn bep52_piece_leaves(file_len: u64, piece_length: u32) -> usize {
+    let blocks = file_len
+        .min(u64::from(piece_length))
+        .div_ceil(BEP52_BLOCK_BYTES as u64);
+    usize::try_from(blocks.max(1))
+        .unwrap_or(1)
+        .next_power_of_two()
+}
+
+/// Returns the `BEP 52` piece-layer padding hash for `piece_length`.
+///
+/// `BEP 52` sets the padding leaves to zero. So a padding node in the piece layer is the root
+/// of a zero-leaf subtree: `pad(0) = [0; 32]` and `pad(k + 1) = SHA-256(pad(k) || pad(k))`.
+/// The subtree width is [`bep52_piece_leaves`] for a full piece. That width is a power of two,
+/// so the pad and the piece hashes agree also when `piece_length` is not a power of two.
+pub fn bep52_piece_pad(piece_length: u32) -> [u8; 32] {
+    let width = bep52_piece_leaves(u64::from(piece_length), piece_length);
+    let mut pad = [0u8; 32];
+    for _ in 0..width.trailing_zeros() {
+        pad = bep52_sha256_pair(&pad, &pad);
+    }
+    pad
+}
+
 /// Computes the `BEP 52` piece-layer `SHA-256` Merkle hash over `16 KiB` blocks.
-pub fn compute_bep52_piece_hash(piece_bytes: &[u8]) -> [u8; 32] {
+///
+/// `piece_leaves` is the subtree width from [`bep52_piece_leaves`]. Zero leaves fill the
+/// blocks after the end of `piece_bytes`.
+pub fn compute_bep52_piece_hash(piece_bytes: &[u8], piece_leaves: usize) -> [u8; 32] {
     if piece_bytes.is_empty() {
         return [0u8; 32];
     }
@@ -40,10 +72,7 @@ pub fn compute_bep52_piece_hash(piece_bytes: &[u8]) -> [u8; 32] {
         .chunks(BEP52_BLOCK_BYTES)
         .map(|chunk| Sha256::digest(chunk).into())
         .collect();
-    if level.len() == 1 {
-        return level[0];
-    }
-    let target_len = level.len().next_power_of_two();
+    let target_len = level.len().max(piece_leaves).next_power_of_two();
     level.resize(target_len, [0u8; 32]);
     while level.len() > 1 {
         let mut next = Vec::with_capacity(level.len() / 2);
@@ -56,7 +85,12 @@ pub fn compute_bep52_piece_hash(piece_bytes: &[u8]) -> [u8; 32] {
 }
 
 /// Reduces piece-layer `SHA-256` hashes into the full-file `BEP 52` Merkle root.
-pub fn compute_bep52_merkle_root_from_pieces(piece_hashes: &[[u8; 32]]) -> [u8; 32] {
+///
+/// `piece_pad` from [`bep52_piece_pad`] fills the piece layer to a power of two.
+pub fn compute_bep52_merkle_root_from_pieces(
+    piece_hashes: &[[u8; 32]],
+    piece_pad: &[u8; 32],
+) -> [u8; 32] {
     if piece_hashes.is_empty() {
         return [0u8; 32];
     }
@@ -65,7 +99,7 @@ pub fn compute_bep52_merkle_root_from_pieces(piece_hashes: &[[u8; 32]]) -> [u8; 
     }
     let mut level = piece_hashes.to_vec();
     let target_len = level.len().next_power_of_two();
-    level.resize(target_len, [0u8; 32]);
+    level.resize(target_len, *piece_pad);
     while level.len() > 1 {
         let mut next = Vec::with_capacity(level.len() / 2);
         for pair in level.as_chunks::<2>().0 {
@@ -96,9 +130,10 @@ pub fn compute_bep52_file_piece_hashes(
     if file_bytes.is_empty() {
         return Ok((None, Vec::new()));
     }
+    let piece_leaves = bep52_piece_leaves(file_bytes.len() as u64, piece_length);
     let pieces: Vec<[u8; 32]> = file_bytes
         .chunks(piece_length as usize)
-        .map(compute_bep52_piece_hash)
+        .map(|piece| compute_bep52_piece_hash(piece, piece_leaves))
         .collect();
     if pieces.len() > MAX_BLOB_PIECE_COUNT as usize {
         return Err(CollabError::Transport(format!(
@@ -106,7 +141,7 @@ pub fn compute_bep52_file_piece_hashes(
             pieces.len()
         )));
     }
-    let root = compute_bep52_merkle_root_from_pieces(&pieces);
+    let root = compute_bep52_merkle_root_from_pieces(&pieces, &bep52_piece_pad(piece_length));
     Ok((Some(root), pieces))
 }
 
@@ -1000,4 +1035,103 @@ pub fn extract_bep52_torrent_hints(raw: &[u8]) -> Result<Bep52TorrentHints, Coll
         _ => {}
     }
     Ok(Bep52TorrentHints { trackers, webseeds })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KIB16: usize = BEP52_BLOCK_BYTES;
+    const Z: [u8; 32] = [0u8; 32];
+
+    fn payload(len: usize) -> Vec<u8> {
+        (0..len).map(|i| ((i * 7 + 3) % 251) as u8).collect()
+    }
+
+    fn leaf(bytes: &[u8], block: usize) -> [u8; 32] {
+        let start = block * KIB16;
+        let end = (start + KIB16).min(bytes.len());
+        Sha256::digest(&bytes[start..end]).into()
+    }
+
+    fn hashes(bytes: &[u8], piece_length: u32) -> ([u8; 32], Vec<[u8; 32]>) {
+        match compute_bep52_file_piece_hashes(bytes, piece_length) {
+            Ok((Some(root), pieces)) => (root, pieces),
+            Ok((None, _)) => panic!("non-empty file returned no pieces_root"),
+            Err(e) => panic!("compute_bep52_file_piece_hashes: {e}"),
+        }
+    }
+
+    #[test]
+    fn bep52_short_last_piece_pads_zero_leaves_to_piece_width() {
+        // 32 KiB pieces, 48 KiB file: the last piece holds one block and one zero leaf.
+        let bytes = payload(3 * KIB16);
+        let (l0, l1, l2) = (leaf(&bytes, 0), leaf(&bytes, 1), leaf(&bytes, 2));
+        let (root, pieces) = hashes(&bytes, 2 * KIB16 as u32);
+        let p0 = bep52_sha256_pair(&l0, &l1);
+        let p1 = bep52_sha256_pair(&l2, &Z);
+        assert_eq!(pieces, vec![p0, p1], "piece[1] must be H(L2, Z), not L2");
+        assert_eq!(root, bep52_sha256_pair(&p0, &p1));
+    }
+
+    #[test]
+    fn bep52_piece_layer_pads_with_zero_subtree_roots() {
+        // 3 full 32 KiB pieces: the 4th piece-layer node is H(Z, Z), not Z.
+        let bytes = payload(6 * KIB16);
+        let leaves: Vec<[u8; 32]> = (0..6).map(|b| leaf(&bytes, b)).collect();
+        let p: Vec<[u8; 32]> = leaves
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| bep52_sha256_pair(&pair[0], &pair[1]))
+            .collect();
+        let (root, pieces) = hashes(&bytes, 2 * KIB16 as u32);
+        assert_eq!(pieces, p);
+        let pad = bep52_sha256_pair(&Z, &Z);
+        let expected = bep52_sha256_pair(
+            &bep52_sha256_pair(&p[0], &p[1]),
+            &bep52_sha256_pair(&p[2], &pad),
+        );
+        assert_eq!(root, expected, "piece-layer pad must be H(Z, Z)");
+    }
+
+    #[test]
+    fn bep52_single_piece_and_16k_piece_roots_keep_spec_shape() {
+        // One block in a 32 KiB piece: no piece layer, the root is the block hash.
+        let one = payload(KIB16);
+        assert_eq!(
+            hashes(&one, 2 * KIB16 as u32),
+            (leaf(&one, 0), vec![leaf(&one, 0)])
+        );
+
+        // 48 KiB file in a 64 KiB piece: the root covers 4 leaves.
+        let three = payload(3 * KIB16);
+        let l: Vec<[u8; 32]> = (0..3).map(|b| leaf(&three, b)).collect();
+        let root = bep52_sha256_pair(
+            &bep52_sha256_pair(&l[0], &l[1]),
+            &bep52_sha256_pair(&l[2], &Z),
+        );
+        assert_eq!(hashes(&three, 4 * KIB16 as u32), (root, vec![root]));
+
+        // 16 KiB pieces: each piece is one leaf and the leaf pad is zero.
+        let (root16, pieces16) = hashes(&three, KIB16 as u32);
+        assert_eq!(pieces16, l);
+        assert_eq!(root16, root);
+    }
+
+    #[test]
+    fn bep52_piece_leaves_and_pad_follow_piece_width() {
+        let k = KIB16 as u64;
+        assert_eq!(bep52_piece_leaves(3 * k, 2 * KIB16 as u32), 2);
+        assert_eq!(bep52_piece_leaves(k, 2 * KIB16 as u32), 1);
+        assert_eq!(bep52_piece_leaves(3 * k, 4 * KIB16 as u32), 4);
+        assert_eq!(bep52_piece_leaves(9 * k, 4 * KIB16 as u32), 4);
+        let zz = bep52_sha256_pair(&Z, &Z);
+        assert_eq!(bep52_piece_pad(KIB16 as u32), Z);
+        assert_eq!(bep52_piece_pad(2 * KIB16 as u32), zz);
+        assert_eq!(
+            bep52_piece_pad(4 * KIB16 as u32),
+            bep52_sha256_pair(&zz, &zz)
+        );
+    }
 }

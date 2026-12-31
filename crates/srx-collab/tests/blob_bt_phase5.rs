@@ -4,8 +4,9 @@
 //! Integration & security tests for Phase 5 clean-room `BEP 52` BitTorrent v2 engine (`ADR-0016`).
 
 use srx_collab::bencode::{
-    BencodeValue, Bep52FileEntry, compute_bep52_file_piece_hashes, encode_bencode,
-    encode_bep52_torrent_v2, extract_bep52_torrent_hints, parse_bep52_torrent,
+    BencodeValue, Bep52FileEntry, bep52_piece_leaves, bep52_piece_pad,
+    compute_bep52_file_piece_hashes, encode_bencode, encode_bep52_torrent_v2,
+    extract_bep52_torrent_hints, parse_bep52_torrent,
 };
 use srx_collab::bt::{
     BEP52_BLOCK_BYTES, BT_HANDSHAKE_LEN, BtHandshake, BtLeechClient, BtMessage, BtSeedConfig,
@@ -47,11 +48,13 @@ fn build_test_payload(
     for i in 0..total {
         data.push(((i * 31 + 17) & 0xFF) as u8);
     }
+    let piece_leaves = bep52_piece_leaves(total as u64, piece_length as u32);
     let piece_hashes: Vec<[u8; 32]> = data
         .chunks(piece_length)
-        .map(compute_bep52_piece_hash)
+        .map(|piece| compute_bep52_piece_hash(piece, piece_leaves))
         .collect();
-    let root = compute_bep52_merkle_root_from_pieces(&piece_hashes);
+    let root =
+        compute_bep52_merkle_root_from_pieces(&piece_hashes, &bep52_piece_pad(piece_length as u32));
     (data, piece_hashes, root)
 }
 
@@ -1529,8 +1532,9 @@ async fn run_chunked_hash_request_case(
                     [0u8; 32]
                 });
             }
-            let proof = build_bep52_merkle_proof(hashes, start, chunk_len)
-                .unwrap_or_else(|e| panic!("build_bep52_merkle_proof({start}): {e}"));
+            let proof =
+                build_bep52_merkle_proof(hashes, start, chunk_len, BEP52_BLOCK_BYTES as u32)
+                    .unwrap_or_else(|e| panic!("build_bep52_merkle_proof({start}): {e}"));
             out.extend(proof.into_iter().take(uncles));
             out
         };
@@ -3632,11 +3636,13 @@ async fn bep52_multi_file_fast_resume_skips_completed_and_rejects_tampered_file(
     for (i, b) in beta_bytes.iter_mut().enumerate() {
         *b = ((i * 53 + 7) & 0xFF) as u8;
     }
+    let beta_leaves = bep52_piece_leaves(beta_bytes.len() as u64, piece_len as u32);
     let beta_hashes: Vec<[u8; 32]> = beta_bytes
         .chunks(piece_len)
-        .map(compute_bep52_piece_hash)
+        .map(|piece| compute_bep52_piece_hash(piece, beta_leaves))
         .collect();
-    let beta_root = compute_bep52_merkle_root_from_pieces(&beta_hashes);
+    let beta_root =
+        compute_bep52_merkle_root_from_pieces(&beta_hashes, &bep52_piece_pad(piece_len as u32));
 
     let alpha_path = seed_dir.join("alpha.bin");
     let beta_path = seed_dir.join("beta.bin");
@@ -3891,11 +3897,13 @@ async fn worker_bt_public_multi_file_soft_unload_and_resume_with_ut_metadata() {
     for (i, b) in beta_bytes.iter_mut().enumerate() {
         *b = ((i * 71 + 13) & 0xFF) as u8;
     }
+    let beta_leaves = bep52_piece_leaves(beta_bytes.len() as u64, piece_len as u32);
     let beta_hashes: Vec<[u8; 32]> = beta_bytes
         .chunks(piece_len)
-        .map(compute_bep52_piece_hash)
+        .map(|piece| compute_bep52_piece_hash(piece, beta_leaves))
         .collect();
-    let beta_root = compute_bep52_merkle_root_from_pieces(&beta_hashes);
+    let beta_root =
+        compute_bep52_merkle_root_from_pieces(&beta_hashes, &bep52_piece_pad(piece_len as u32));
 
     let alpha_path = seed_dir.join("a.bin");
     let beta_path = seed_dir.join("b.bin");
