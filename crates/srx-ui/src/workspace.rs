@@ -3598,6 +3598,9 @@ impl EditorDocument {
             &mut self.cursors,
             &mut self.undo_tree,
         );
+        for edits in self.modal.take_last_key_edits() {
+            self.session.bookmarks.adjust_for_edits(&edits);
+        }
         if out.handled {
             self.sync_cursor_line_col_from_state();
             if out.dirty {

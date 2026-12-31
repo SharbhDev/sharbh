@@ -281,3 +281,111 @@ fn editor_document_undo_redo_shift_bookmarks() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+fn press_modal_keys(doc: &mut EditorDocument, keys: &[ModalKey]) {
+    for key in keys {
+        if let Err(e) = doc.apply_modal_key(key, false) {
+            panic!("modal key {key:?} failed: {e}");
+        }
+    }
+}
+
+#[test]
+fn editor_document_modal_edits_shift_bookmarks() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("srx-ui-bm-modal-{nanos}"));
+    let _ = fs::create_dir_all(&tmp);
+    let _ = fs::write(tmp.join("lines.txt"), "a\nb\nc\nd\ne\nf\n");
+    let mut doc = EditorDocument::open_confined(&tmp, "lines.txt")
+        .unwrap_or_else(|e| panic!("open_confined failed: {e}"));
+    let text = |doc: &EditorDocument| {
+        doc.buffer
+            .slice_utf8(ByteOffset(0)..doc.buffer.len_bytes())
+            .unwrap_or_else(|e| panic!("slice failed: {e}"))
+    };
+    assert!(doc.toggle_bookmark_line(2));
+    doc.set_keymap_mode(KeymapMode::Vim);
+
+    // Vim `dd` on line `a` moves the bookmark on line `c` up one line.
+    press_modal_keys(&mut doc, &[ModalKey::plain("d"), ModalKey::plain("d")]);
+    assert_eq!(text(&doc), "b\nc\nd\ne\nf\n");
+    assert_eq!(doc.bookmarked_lines(), vec![1], "Vim dd must shift");
+
+    // Vim `u` and `Ctrl+R` shift the bookmark back and forth.
+    press_modal_keys(&mut doc, &[ModalKey::plain("u")]);
+    assert_eq!(text(&doc), "a\nb\nc\nd\ne\nf\n");
+    assert_eq!(doc.bookmarked_lines(), vec![2], "Vim u must shift back");
+    press_modal_keys(&mut doc, &[ModalKey::ctrl("r")]);
+    assert_eq!(text(&doc), "b\nc\nd\ne\nf\n");
+    assert_eq!(doc.bookmarked_lines(), vec![1], "Vim Ctrl+R must shift");
+
+    // Insert mode typing above the bookmark moves it down one line.
+    press_modal_keys(
+        &mut doc,
+        &[
+            ModalKey::plain("g"),
+            ModalKey::plain("g"),
+            ModalKey::plain("i"),
+            ModalKey::plain("x"),
+            ModalKey::plain("Enter"),
+            ModalKey::plain("Escape"),
+        ],
+    );
+    assert_eq!(text(&doc), "x\nb\nc\nd\ne\nf\n");
+    assert_eq!(doc.bookmarked_lines(), vec![2], "insert mode must shift");
+
+    // `delete_bookmarked_lines` must remove line `c`, not a neighbor.
+    let deleted = doc
+        .delete_bookmarked_lines(false)
+        .unwrap_or_else(|e| panic!("delete_bookmarked_lines failed: {e}"));
+    assert_eq!(deleted, 1);
+    assert_eq!(text(&doc), "x\nb\nd\ne\nf\n");
+
+    // `@a` replay of two `dd` edits shifts the bookmark on line `g` by two lines.
+    let _ = fs::write(tmp.join("macro.txt"), "a\nb\nc\nd\ne\nf\ng\nh\n");
+    let mut doc = EditorDocument::open_confined(&tmp, "macro.txt")
+        .unwrap_or_else(|e| panic!("open_confined failed: {e}"));
+    assert!(doc.toggle_bookmark_line(6));
+    doc.set_keymap_mode(KeymapMode::Vim);
+    let record: Vec<ModalKey> = ["q", "a", "d", "d", "d", "d", "q"]
+        .into_iter()
+        .map(ModalKey::plain)
+        .collect();
+    press_modal_keys(&mut doc, &record);
+    assert_eq!(text(&doc), "c\nd\ne\nf\ng\nh\n");
+    assert_eq!(doc.bookmarked_lines(), vec![4], "recorded dd must shift");
+    press_modal_keys(&mut doc, &[ModalKey::plain("@"), ModalKey::plain("a")]);
+    assert_eq!(text(&doc), "e\nf\ng\nh\n");
+    assert_eq!(doc.bookmarked_lines(), vec![2], "@a replay must shift");
+
+    // `:%s` replaces the whole buffer in one edit; bookmarks on other lines stay.
+    let _ = fs::write(tmp.join("subst.txt"), "a\nb\nM1\nb\nM2\nb\n");
+    let mut doc = EditorDocument::open_confined(&tmp, "subst.txt")
+        .unwrap_or_else(|e| panic!("open_confined failed: {e}"));
+    assert!(doc.toggle_bookmark_line(2));
+    assert!(doc.toggle_bookmark_line(4));
+    doc.set_keymap_mode(KeymapMode::Vim);
+    let mut ex: Vec<ModalKey> = ":%s/b/B/g".chars().map(ModalKey::plain).collect();
+    ex.push(ModalKey::plain("Enter"));
+    press_modal_keys(&mut doc, &ex);
+    assert_eq!(text(&doc), "a\nB\nM1\nB\nM2\nB\n");
+    assert_eq!(doc.bookmarked_lines(), vec![2, 4], ":%s must keep lines");
+    press_modal_keys(&mut doc, &[ModalKey::plain("u")]);
+    assert_eq!(text(&doc), "a\nb\nM1\nb\nM2\nb\n");
+    assert_eq!(doc.bookmarked_lines(), vec![2, 4], "u must keep lines");
+
+    // `>j` indents two lines in one edit; the bookmark on line `M` stays.
+    let _ = fs::write(tmp.join("indent.txt"), "a\nM\nc\n");
+    let mut doc = EditorDocument::open_confined(&tmp, "indent.txt")
+        .unwrap_or_else(|e| panic!("open_confined failed: {e}"));
+    assert!(doc.toggle_bookmark_line(1));
+    doc.set_keymap_mode(KeymapMode::Vim);
+    press_modal_keys(&mut doc, &[ModalKey::plain(">"), ModalKey::plain("j")]);
+    assert_eq!(text(&doc), "    a\n    M\nc\n");
+    assert_eq!(doc.bookmarked_lines(), vec![1], ">j must keep the line");
+
+    let _ = fs::remove_dir_all(&tmp);
+}

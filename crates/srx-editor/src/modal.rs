@@ -465,6 +465,7 @@ pub struct DefaultModalEngine {
     macro_steps_remaining: usize,
     timestamp_seq: u64,
     visual_anchor: Option<u64>,
+    last_key_edits: Vec<Vec<TextEdit>>,
 }
 
 impl DefaultModalEngine {
@@ -494,6 +495,7 @@ impl DefaultModalEngine {
             macro_steps_remaining: 0,
             timestamp_seq: 1,
             visual_anchor: None,
+            last_key_edits: Vec::new(),
         }
     }
 
@@ -542,6 +544,13 @@ impl DefaultModalEngine {
         self.marks.get(&name).copied()
     }
 
+    /// Takes the edit batches that the last [`Self::handle_key`] call applied, in buffer order.
+    ///
+    /// Each batch uses the byte coordinates of the buffer before that batch.
+    pub fn take_last_key_edits(&mut self) -> Vec<Vec<TextEdit>> {
+        std::mem::take(&mut self.last_key_edits)
+    }
+
     /// Returns `true` when recording a macro into a register.
     pub const fn is_recording_macro(&self) -> bool {
         self.recording_macro.is_some()
@@ -572,6 +581,10 @@ impl DefaultModalEngine {
         cursors: &mut MultiCursorState,
         history: &mut UndoTree,
     ) -> ModalOutcome {
+        // `@a` replay calls `handle_key` again; keep the log of the outer key.
+        if self.macro_depth == 0 {
+            self.last_key_edits.clear();
+        }
         if self.mode == KeymapMode::Cua {
             return ModalOutcome::default();
         }
@@ -719,24 +732,60 @@ impl DefaultModalEngine {
         let after =
             MultiCursorState::new(CursorSelection::caret(CharOffset(new_cursor_char as u64)));
         let ts = self.next_ts();
+        let edits = vec![TextEdit {
+            range: ByteOffset(byte_start as u64)..ByteOffset(byte_end as u64),
+            replacement: replacement.to_owned(),
+        }];
+        let logged = split_edits_by_line(buf, &edits);
         let ok = history
-            .apply_and_record(
-                buf,
-                label,
-                vec![TextEdit {
-                    range: ByteOffset(byte_start as u64)..ByteOffset(byte_end as u64),
-                    replacement: replacement.to_owned(),
-                }],
-                before,
-                after.clone(),
-                ts,
-                coalesce,
-            )
+            .apply_and_record(buf, label, edits, before, after.clone(), ts, coalesce)
             .is_ok();
         if ok {
             *cursors = after;
+            self.last_key_edits.push(logged);
         }
         ok
+    }
+
+    /// Undoes one transaction and logs its inverse edits in `last_key_edits`.
+    fn undo_and_log(
+        &mut self,
+        buf: &mut RopeBuffer,
+        cursors: &mut MultiCursorState,
+        history: &mut UndoTree,
+    ) -> bool {
+        let logged = history
+            .current_id()
+            .and_then(|id| history.get(id))
+            .map(|tx| split_edits_by_line(buf, &tx.inverse));
+        let Some(restored) = history.undo(buf).ok().flatten() else {
+            return false;
+        };
+        *cursors = restored;
+        if let Some(edits) = logged {
+            self.last_key_edits.push(edits);
+        }
+        true
+    }
+
+    /// Redoes one transaction and logs its forward edits in `last_key_edits`.
+    fn redo_and_log(
+        &mut self,
+        buf: &mut RopeBuffer,
+        cursors: &mut MultiCursorState,
+        history: &mut UndoTree,
+    ) -> bool {
+        // `RopeBuffer` clones share the rope; the copy keeps the text before the redo.
+        let prior = buf.clone();
+        let Some(restored) = history.redo(buf).ok().flatten() else {
+            return false;
+        };
+        *cursors = restored;
+        if let Some(tx) = history.current_id().and_then(|id| history.get(id)) {
+            self.last_key_edits
+                .push(split_edits_by_line(&prior, &tx.forward));
+        }
+        true
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -936,10 +985,7 @@ impl DefaultModalEngine {
         if key.ctrl {
             match key.key.as_str() {
                 "r" => {
-                    let dirty = history.redo(buf).ok().flatten().is_some_and(|c| {
-                        *cursors = c;
-                        true
-                    });
+                    let dirty = self.redo_and_log(buf, cursors, history);
                     self.clear_pending();
                     return ModalOutcome {
                         handled: true,
@@ -1314,10 +1360,7 @@ impl DefaultModalEngine {
             }
             "u" => {
                 self.clear_pending();
-                let dirty = history.undo(buf).ok().flatten().is_some_and(|c| {
-                    *cursors = c;
-                    true
-                });
+                let dirty = self.undo_and_log(buf, cursors, history);
                 ModalOutcome {
                     handled: true,
                     dirty,
@@ -2414,10 +2457,7 @@ impl DefaultModalEngine {
                 }
             }
             "u" => {
-                let dirty = history.undo(buf).ok().flatten().is_some_and(|c| {
-                    *cursors = c;
-                    true
-                });
+                let dirty = self.undo_and_log(buf, cursors, history);
                 ModalOutcome {
                     handled: true,
                     dirty,
@@ -2941,6 +2981,38 @@ fn truncate_utf8_bytes(s: &mut String, max_bytes: usize) {
         let end = utf8_prefix_len(s, max_bytes);
         s.truncate(end);
     }
+}
+
+/// Splits each edit into one edit for each changed line, for the bookmark log only.
+///
+/// `buf` holds the text before the edits. The split applies only when the old text and the
+/// replacement hold the same number of line breaks. Other edits stay whole.
+fn split_edits_by_line(buf: &RopeBuffer, edits: &[TextEdit]) -> Vec<TextEdit> {
+    let mut out = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let breaks = edit.replacement.matches('\n').count();
+        let old = if breaks == 0 {
+            None
+        } else {
+            buf.slice_utf8(edit.range.clone()).ok()
+        };
+        let Some(old) = old.filter(|o| o.matches('\n').count() == breaks) else {
+            out.push(edit.clone());
+            continue;
+        };
+        let mut start = edit.range.start.0;
+        for (old_line, new_line) in old.split('\n').zip(edit.replacement.split('\n')) {
+            let end = start.saturating_add(old_line.len() as u64);
+            if old_line != new_line {
+                out.push(TextEdit {
+                    range: ByteOffset(start)..ByteOffset(end),
+                    replacement: new_line.to_owned(),
+                });
+            }
+            start = end.saturating_add(1);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
