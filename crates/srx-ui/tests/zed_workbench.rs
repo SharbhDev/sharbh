@@ -281,3 +281,51 @@ fn editor_document_undo_redo_shift_bookmarks() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn undo_after_a_project_replace_restores_the_typed_text() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("srx-ui-replace-undo-{nanos}"));
+    let _ = fs::create_dir_all(&tmp);
+    let _ = fs::write(tmp.join("a.rs"), "let foo = 1;\nlet x = foo;\nend\n");
+    let mut ws = WorkspaceWorkbenchState::new(Some(tmp.clone()));
+    open(&mut ws, "a.rs");
+    type_at_start(&mut ws, "// foo draft\n");
+    let typed = "// foo draft\nlet foo = 1;\nlet x = foo;\nend\n";
+    assert_eq!(active_text(&ws), typed);
+    assert_eq!(ws.save_all_documents(false).unwrap_or_default(), (1, 0));
+
+    ws.workspace_search_query = "foo".to_owned();
+    assert!(ws.search_workspace().is_ok());
+    let report = ws
+        .replace_all_in_project("longer_name", false)
+        .unwrap_or_default();
+    assert_eq!(report.replacements, 3);
+    let replaced = "// longer_name draft\nlet longer_name = 1;\nlet x = longer_name;\nend\n";
+    assert_eq!(active_text(&ws), replaced);
+
+    // Each undo goes back one step, and each redo goes forward one step.
+    let step = |ws: &mut WorkspaceWorkbenchState, undo: bool| {
+        let doc = ws
+            .active_doc
+            .as_mut()
+            .unwrap_or_else(|| panic!("no document"));
+        let moved = if undo {
+            doc.undo(false)
+        } else {
+            doc.redo(false)
+        };
+        assert!(matches!(moved, Ok(true)), "{moved:?}");
+        active_text(ws)
+    };
+    assert_eq!(step(&mut ws, true), typed);
+    assert!(ws.active_doc.as_ref().is_some_and(|d| !d.dirty));
+    assert_eq!(step(&mut ws, true), "let foo = 1;\nlet x = foo;\nend\n");
+    assert_eq!(step(&mut ws, false), typed);
+    assert_eq!(step(&mut ws, false), replaced);
+    assert!(ws.active_doc.as_ref().is_some_and(|d| d.dirty));
+    let _ = fs::remove_dir_all(&tmp);
+}

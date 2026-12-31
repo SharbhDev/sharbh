@@ -2967,9 +2967,11 @@ impl SharbhDesktopView {
             self.ide_assist.ide_completion.dismiss();
             return;
         };
-        match self.ide_assist.ide_completion.accept_full(&mut doc.buffer) {
+        let completion = &mut self.ide_assist.ide_completion;
+        match doc.record_change("editor.accept_tab", |doc| {
+            completion.accept_full(&mut doc.buffer)
+        }) {
             Ok(srx_editor::TabAcceptOutcome::Edited { applied, .. }) => {
-                doc.dirty = true;
                 let applied_len = applied.len();
                 self.refresh_active_code_lenses();
                 self.status_message = format!("Tab accepted ({applied_len} B).");
@@ -2996,9 +2998,11 @@ impl SharbhDesktopView {
             self.ide_assist.ide_completion.dismiss();
             return;
         };
-        match self.ide_assist.ide_completion.accept_word(&mut doc.buffer) {
+        let completion = &mut self.ide_assist.ide_completion;
+        match doc.record_change("editor.accept_tab_word", |doc| {
+            completion.accept_word(&mut doc.buffer)
+        }) {
             Ok(word) => {
-                doc.dirty = true;
                 self.refresh_active_code_lenses();
                 self.status_message = format!("Accepted word: {word}");
             }
@@ -3020,10 +3024,11 @@ impl SharbhDesktopView {
         let Some(mut session) = self.ide_assist.inline_command.take() else {
             return;
         };
-        match session.accept(&mut doc.buffer) {
+        match doc.record_change("editor.inline_command", |doc| {
+            session.accept(&mut doc.buffer)
+        }) {
             Ok(rev) => {
                 self.ide_assist.last_inline_checkpoint = session.undo_checkpoint.take();
-                doc.dirty = true;
                 self.refresh_active_code_lenses();
                 self.status_message = format!("Cmd+I applied (rev {}).", rev.0);
             }
@@ -3046,9 +3051,10 @@ impl SharbhDesktopView {
             self.ide_assist.last_inline_checkpoint = Some(cp);
             return;
         };
-        match doc.buffer.restore_checkpoint(&cp) {
+        match doc.record_change("editor.inline_command_undo", |doc| {
+            doc.buffer.restore_checkpoint(&cp)
+        }) {
             Ok(rev) => {
-                doc.dirty = true;
                 self.refresh_active_code_lenses();
                 self.status_message = format!("Cmd+I undone (rev {}).", rev.0);
             }
@@ -3077,9 +3083,10 @@ impl SharbhDesktopView {
             range: srx_proto::ByteOffset(0)..doc.buffer.len_bytes(),
             replacement,
         };
-        match doc.buffer.apply_batch(rev, &[edit]) {
+        match doc.record_change("editor.inline_diff", |doc| {
+            doc.buffer.apply_batch(rev, &[edit])
+        }) {
             Ok(new_rev) => {
-                doc.dirty = true;
                 self.refresh_active_code_lenses();
                 self.status_message = format!("Applied inline diff hunks (rev {}).", new_rev.0);
             }

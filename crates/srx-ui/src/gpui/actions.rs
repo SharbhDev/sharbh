@@ -3955,11 +3955,11 @@ impl SharbhDesktopView {
                 }
                 if self.zed_prediction.active().is_some() {
                     let applied_meta = if let Some(doc) = self.workspace.active_doc.as_mut() {
-                        if let Some(applied) =
-                            self.zed_prediction.accept_full(&mut doc.buffer, kiosk)?
+                        if let Some(applied) = doc
+                            .record_change("editor.accept_prediction", |doc| {
+                                self.zed_prediction.accept_full(&mut doc.buffer, kiosk)
+                            })?
                         {
-                            doc.dirty = true;
-                            doc.refresh_derived();
                             let _ = self.zed_collab.on_local_edit();
                             Some((doc.rel_path.clone(), doc.cursor_line + 1, applied.len()))
                         } else {
@@ -5295,9 +5295,9 @@ impl SharbhDesktopView {
                         "no active editor document".to_owned(),
                     ));
                 };
-                self.zed_inline.accept(&mut doc.buffer, kiosk)?;
-                doc.dirty = true;
-                doc.refresh_derived();
+                doc.record_change("editor.inline_assistant", |doc| {
+                    self.zed_inline.accept(&mut doc.buffer, kiosk)
+                })?;
                 let rel = doc.rel_path.clone();
                 let ln = doc.cursor_line + 1;
                 let author = UiDeltaAuthor::Agent {
@@ -5339,12 +5339,9 @@ impl SharbhDesktopView {
                         "no active editor document".to_owned(),
                     ));
                 };
-                if let Some(chunk) = self
-                    .zed_prediction
-                    .accept_next_word(&mut doc.buffer, kiosk)?
-                {
-                    doc.dirty = true;
-                    doc.refresh_derived();
+                if let Some(chunk) = doc.record_change("editor.accept_prediction_word", |doc| {
+                    self.zed_prediction.accept_next_word(&mut doc.buffer, kiosk)
+                })? {
                     let rel = doc.rel_path.clone();
                     let ln = doc.cursor_line + 1;
                     let _ = self.zed_collab.on_local_edit();
@@ -5386,13 +5383,10 @@ impl SharbhDesktopView {
                         "no active editor document".to_owned(),
                     ));
                 };
-                if let Some(chunk) = self
-                    .zed_prediction
-                    .accept_next_line(&mut doc.buffer, kiosk)?
-                {
+                if let Some(chunk) = doc.record_change("editor.accept_prediction_line", |doc| {
+                    self.zed_prediction.accept_next_line(&mut doc.buffer, kiosk)
+                })? {
                     let line_delta = isize::try_from(chunk.matches('\n').count()).unwrap_or(0);
-                    doc.dirty = true;
-                    doc.refresh_derived();
                     let rel = doc.rel_path.clone();
                     let ln = doc.cursor_line + 1;
                     let _ = self.zed_collab.on_local_edit();
@@ -6463,14 +6457,13 @@ impl SharbhDesktopView {
                     let formatted = trim_trailing_whitespace(&full_text);
                     if formatted != full_text {
                         if let Some(doc) = self.workspace.active_doc.as_mut() {
-                            let rev = doc.buffer.rev();
                             let edit = srx_editor::TextEdit {
                                 range: srx_editor::ByteOffset(0)..doc.buffer.len_bytes(),
                                 replacement: formatted,
                             };
-                            if doc.buffer.apply_batch(rev, &[edit]).is_ok() {
-                                doc.dirty = true;
-                            }
+                            doc.record_change("editor.format", |doc| {
+                                let _ = doc.buffer.apply_batch(doc.buffer.rev(), &[edit]);
+                            });
                         }
                         self.status_message =
                             "Formatted document (trimmed trailing whitespace).".to_owned();
@@ -6838,16 +6831,16 @@ impl SharbhDesktopView {
                         let end_byte = srx_editor::ByteOffset(
                             line_range.start.0.saturating_add(end_rel as u64),
                         );
-                        let rev = doc.buffer.rev();
                         let edit = srx_editor::TextEdit {
                             range: start_byte..end_byte,
                             replacement: item.insert_text.clone(),
                         };
-                        if doc.buffer.apply_batch(rev, &[edit]).is_ok() {
-                            doc.cursor_col = start_char + item.insert_text.chars().count();
-                            doc.sync_cursor_state_from_line_col();
-                            doc.dirty = true;
-                        }
+                        doc.record_change("editor.accept_completion", |doc| {
+                            if doc.buffer.apply_batch(doc.buffer.rev(), &[edit]).is_ok() {
+                                doc.cursor_col = start_char + item.insert_text.chars().count();
+                                doc.sync_cursor_state_from_line_col();
+                            }
+                        });
                     }
                     self.workspace.sync_active_doc_into_map();
                     self.lsp_sync_active_doc();
@@ -9369,9 +9362,9 @@ impl SharbhDesktopView {
             )));
         };
         let ln = if let Some(doc) = self.workspace.active_doc.as_mut() {
-            doc.buffer = srx_editor::RopeBuffer::from_str(&restored);
-            doc.dirty = true;
-            doc.refresh_derived();
+            doc.record_change("editor.restore_snapshot", |doc| {
+                doc.buffer = srx_editor::RopeBuffer::from_str(&restored);
+            });
             doc.cursor_line = doc.cursor_line.min(doc.line_count().saturating_sub(1));
             doc.cursor_line.saturating_add(1)
         } else {
@@ -9673,14 +9666,15 @@ impl SharbhDesktopView {
             )));
         };
         if let Some(doc) = self.workspace.active_doc.as_mut() {
-            doc.buffer = srx_editor::RopeBuffer::from_str(&reverted);
+            doc.record_change("editor.revert_hunk", |doc| {
+                doc.buffer = srx_editor::RopeBuffer::from_str(&reverted);
+            });
             doc.dirty = self
                 .shell
                 .ide()
                 .buffers
                 .get(&rel_path)
                 .is_some_and(|b| b.base_snapshot() != reverted);
-            doc.refresh_derived();
             doc.cursor_line = doc.cursor_line.min(doc.line_count().saturating_sub(1));
         }
         let _ = self.zed_collab.on_local_edit();
@@ -10248,14 +10242,14 @@ pub(crate) fn apply_lsp_text_edits(
     if batch.is_empty() {
         return 0;
     }
-    let rev = doc.buffer.rev();
-    if doc.buffer.apply_batch(rev, &batch).is_ok() {
-        doc.dirty = true;
-        doc.sync_cursor_state_from_line_col();
-        batch.len()
-    } else {
-        0
-    }
+    doc.record_change("editor.language_server_edit", |doc| {
+        if doc.buffer.apply_batch(doc.buffer.rev(), &batch).is_ok() {
+            doc.sync_cursor_state_from_line_col();
+            batch.len()
+        } else {
+            0
+        }
+    })
 }
 
 /// Converts a `file://` URI into a workspace-relative path, rejecting traversal and BiDi controls.

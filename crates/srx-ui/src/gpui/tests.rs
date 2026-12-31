@@ -15771,3 +15771,90 @@ fn zed_phase39_agent_profile_mentions_transcript_and_inline_prompt_lifecycle()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// An undo after each kind of assisted edit restores the text that the user typed before it.
+#[test]
+fn undo_after_assisted_edits_restores_the_typed_text() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-gpui-assisted-undo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("a.rs"), "one  \ntwo\n")?;
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("a.rs")?;
+    let text = |view: &SharbhDesktopView| {
+        view.workspace
+            .active_doc
+            .as_ref()
+            .and_then(|d| {
+                d.buffer
+                    .slice_utf8(srx_editor::ByteOffset(0)..d.buffer.len_bytes())
+                    .ok()
+            })
+            .unwrap_or_default()
+    };
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.insert_text_at_cursor("pri", false)?;
+    }
+    let typed = "prione  \ntwo\n";
+    assert_eq!(text(&view), typed);
+
+    let undo = |view: &mut SharbhDesktopView| -> Result<bool, SurfaceError> {
+        view.workspace
+            .active_doc
+            .as_mut()
+            .map_or(Ok(false), |doc| doc.undo(false))
+    };
+
+    // 1. A completion replaces the word before the cursor.
+    view.shell
+        .ide_mut()
+        .lsp_overlay
+        .set_completions(vec![crate::ide::LspOverlayCompletion {
+            label: "println".to_owned(),
+            insert_text: "println!(\"\")".to_owned(),
+            detail: None,
+        }]);
+    view.execute_palette_action("lsp: accept completion")?;
+    assert_eq!(text(&view), "println!(\"\")one  \ntwo\n");
+    assert!(undo(&mut view)?);
+    assert_eq!(text(&view), typed);
+
+    // 2. The formatter removes the trailing spaces.
+    view.execute_palette_action("lsp: format document")?;
+    assert_eq!(text(&view), "prione\ntwo\n");
+    assert!(undo(&mut view)?);
+    assert_eq!(text(&view), typed);
+
+    // 3. A language server edit, as in a rename or a code action.
+    let edit = srx_proto::LspTextEditDto {
+        range: srx_proto::LspRangeDto {
+            start: srx_proto::LspPosDto {
+                line: 0,
+                character: 0,
+            },
+            end: srx_proto::LspPosDto {
+                line: 1,
+                character: 3,
+            },
+        },
+        new_text: "renamed".to_owned(),
+    };
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        assert_eq!(crate::gpui::actions::apply_lsp_text_edits(doc, &[edit]), 1);
+    }
+    assert_eq!(text(&view), "renamed\n");
+    assert!(undo(&mut view)?);
+    assert_eq!(text(&view), typed);
+
+    // The typed text itself is still one undo step away from the file on disk.
+    assert!(undo(&mut view)?);
+    assert_eq!(text(&view), "one  \ntwo\n");
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

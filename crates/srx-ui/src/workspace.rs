@@ -725,6 +725,46 @@ pub struct EditorDocument {
     replaying_macro: bool,
 }
 
+/// Returns the edits that change `old` into `new`. Texts with the same number of lines give one
+/// edit for each changed line, so bookmarks on the other lines stay in place.
+fn edits_between(old: &str, new: &str) -> Vec<TextEdit> {
+    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
+    if old_lines.len() != new_lines.len() {
+        return changed_span(old, new, 0).into_iter().collect();
+    }
+    let mut start = 0u64;
+    let mut edits = Vec::new();
+    for (old_line, new_line) in old_lines.iter().zip(&new_lines) {
+        edits.extend(changed_span(old_line, new_line, start));
+        start = start.saturating_add(old_line.len() as u64);
+    }
+    edits
+}
+
+/// Returns one edit without the text that `old` and `new` share at both ends. `start` is the byte
+/// offset of `old` in the buffer.
+fn changed_span(old: &str, new: &str, start: u64) -> Option<TextEdit> {
+    if old == new {
+        return None;
+    }
+    let shared = |pairs: &mut dyn Iterator<Item = (char, char)>| -> usize {
+        pairs
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum()
+    };
+    let prefix = shared(&mut old.chars().zip(new.chars()));
+    let (old_rest, new_rest) = (&old[prefix..], &new[prefix..]);
+    let suffix = shared(&mut old_rest.chars().rev().zip(new_rest.chars().rev()));
+    let from = start.saturating_add(prefix as u64);
+    let to = start.saturating_add((old.len() - suffix) as u64);
+    Some(TextEdit {
+        range: ByteOffset(from)..ByteOffset(to),
+        replacement: new_rest[..new_rest.len() - suffix].to_owned(),
+    })
+}
+
 impl EditorDocument {
     /// Opens a UTF-8 non-binary file confined inside `root`.
     pub fn open_confined(root: &Path, rel_path: &str) -> Result<Self, SurfaceError> {
@@ -1585,6 +1625,43 @@ impl EditorDocument {
         self.dirty = !self.undo_tree.is_at_saved_checkpoint();
         self.refresh_derived();
         Ok(())
+    }
+
+    /// Runs `change` and records the text that it changes as one undo step.
+    ///
+    /// Use it for each change that does not come from [`Self::apply_cursor_edit_batch`], for
+    /// example a completion, a formatter, or a project replace. The undo history stores byte
+    /// ranges, so an unrecorded change makes a later undo write to the wrong place.
+    pub fn record_change<R>(&mut self, label: &str, change: impl FnOnce(&mut Self) -> R) -> R {
+        let old_buffer = self.buffer.clone();
+        let cursors_before = self.cursors.clone();
+        let out = change(self);
+        let full_text = |buffer: &RopeBuffer| buffer.slice_utf8(ByteOffset(0)..buffer.len_bytes());
+        let (Ok(old_text), Ok(new_text)) = (full_text(&old_buffer), full_text(&self.buffer)) else {
+            return out;
+        };
+        let edits = edits_between(&old_text, &new_text);
+        if edits.is_empty() {
+            return out;
+        }
+        let Ok(inverse) = srx_editor::compute_inverse_edits(&old_buffer, &edits) else {
+            return out;
+        };
+        self.sync_cursor_state_from_line_col();
+        let ts = self.next_edit_ts();
+        self.session.bookmarks.adjust_for_edits(&edits);
+        self.undo_tree.record_edit(
+            label,
+            edits,
+            inverse,
+            cursors_before,
+            self.cursors.clone(),
+            ts,
+            false,
+        );
+        self.dirty = !self.undo_tree.is_at_saved_checkpoint();
+        self.refresh_derived();
+        out
     }
 
     /// Toggles line comments across all touched lines using the file's comment prefix.
@@ -4292,20 +4369,17 @@ impl WorkspaceWorkbenchState {
             if is_protected_write_path_for_human(&rel_path) {
                 continue;
             }
+            let replace = |doc: &mut EditorDocument| {
+                doc.record_change("editor.replace_in_project", |doc| doc.buffer = updated_buf);
+            };
             if let Some(doc) = self.active_doc.as_mut().filter(|d| d.rel_path == rel_path) {
-                doc.buffer = updated_buf;
-                doc.dirty = true;
-                doc.refresh_derived();
+                replace(doc);
                 self.sync_active_doc_into_map();
             } else if let Some(doc) = self.open_docs.get_mut(&rel_path) {
-                doc.buffer = updated_buf;
-                doc.dirty = true;
-                doc.refresh_derived();
+                replace(doc);
             } else if let Some(ref root) = self.root {
                 let mut doc = EditorDocument::open_confined(root, &rel_path)?;
-                doc.buffer = updated_buf;
-                doc.dirty = true;
-                doc.refresh_derived();
+                replace(&mut doc);
                 self.open_docs.insert(rel_path.clone(), doc);
             }
             self.splits.root.set_dirty_all(&rel_path, true);
