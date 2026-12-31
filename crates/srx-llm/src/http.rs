@@ -1510,6 +1510,9 @@ impl LlmTransport for HyperLocalClient {
     }
 }
 
+/// Maximum bytes of an Ollama error text that a stream error keeps.
+const MAX_STREAM_ERROR_BYTES: usize = 256;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StreamDialect {
     Ollama,
@@ -1566,6 +1569,20 @@ async fn process_stream_line(
         let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
             return true;
         };
+        // Ollama reports a failure after the 200 status as one line, for example when the
+        // model runner stops. No `done` line follows it.
+        if let Some(error) = val.get("error").filter(|v| !v.is_null()) {
+            let reason = crate::ipc::sanitize_error_field(
+                error.as_str().unwrap_or("unknown"),
+                MAX_STREAM_ERROR_BYTES,
+            );
+            let _ = tx
+                .send(Err(LlmError::TransportFailed {
+                    detail: format!("Ollama stream error: {reason}"),
+                }))
+                .await;
+            return false;
+        }
         let delta = val
             .pointer("/message/content")
             .and_then(|v| v.as_str())

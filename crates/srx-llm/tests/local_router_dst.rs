@@ -716,6 +716,65 @@ async fn http_hardening_proxy_headers_unload_timeout_line_cap_and_eof_ndjson() {
     eof_task.abort();
 }
 
+/// Ollama sends `{"error":"..."}` as a stream line when the model runner stops.
+#[tokio::test]
+async fn ollama_error_line_fails_the_stream() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind: {e}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("{e}"))
+        .port();
+    let server = tokio::spawn(async move {
+        if let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf).await;
+            let body = concat!(
+                r#"{"message":{"content":"The answer is"},"done":false}"#,
+                "\n",
+                r#"{"error":"model runner has unexpectedly stopped"}"#,
+                "\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes()).await;
+        }
+    });
+    let client = HyperLocalClient::new(
+        format!("http://127.0.0.1:{port}"),
+        EngineKind::Ollama,
+        None,
+        Some("qwen".to_owned()),
+        None,
+        0,
+    )
+    .unwrap_or_else(|e| panic!("client: {e}"));
+    let mut rx = client
+        .stream(
+            &AccountHandle("local".to_owned()),
+            sample_req("qwen", GrammarConstraint::None),
+            CancelToken::new(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("stream: {e}"));
+    let first = rx.recv().await;
+    assert!(
+        matches!(&first, Some(Ok(chunk)) if chunk.text_delta == "The answer is" && !chunk.done),
+        "{first:?}"
+    );
+    let second = rx.recv().await;
+    assert!(
+        matches!(&second, Some(Err(LlmError::TransportFailed { detail }))
+            if detail.contains("model runner has unexpectedly stopped")),
+        "{second:?}"
+    );
+    assert!(rx.recv().await.is_none(), "no chunk follows the error");
+    server.abort();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn worker_client_wakes_pending_calls_on_disconnect() {

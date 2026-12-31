@@ -124,7 +124,7 @@ pub fn validate_worker_model_path(model_path: &str) -> Result<(), LlmError> {
     Ok(())
 }
 
-fn sanitize_error_field(raw: &str, max_bytes: usize) -> String {
+pub(crate) fn sanitize_error_field(raw: &str, max_bytes: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(max_bytes));
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
