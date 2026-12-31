@@ -1726,3 +1726,36 @@ async fn wave2_security_regressions_chunk_secrets_idempotency_lanec_and_goal_gua
 
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn tool_calls_with_a_code_fence_in_the_arguments_are_kept() {
+    let write = |path: &str, content: &str| {
+        serde_json::json!({
+            "id": path,
+            "function": {
+                "name": "write_file",
+                "arguments": serde_json::json!({ "path": path, "content": content }).to_string(),
+            }
+        })
+    };
+    let readme = "# Demo\n\n```sh\ncargo build\n```\n";
+    let payload = serde_json::json!({
+        "tool_calls": [write("README.md", readme), write("notes.txt", "plain")]
+    });
+    let second = serde_json::json!({ "name": "read_file", "arguments": { "path": "a.rs" } });
+    let reply = format!(
+        "I will write it.\n```srx-tool\n{payload}\n```\nThen read.\n```srx-tool\n{second}\n```\n"
+    );
+
+    let calls = srx_agent::extract_tool_calls(&reply);
+    let names: Vec<&str> = calls.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["write_file", "write_file", "read_file"]);
+    assert_eq!(calls[0].arguments["content"], readme);
+
+    // Text that is not JSON still ends at the next fence, and the later call runs.
+    let malformed = format!("```srx-tool\nnot json\n```\n```srx-tool\n{second}\n```");
+    assert_eq!(srx_agent::extract_tool_calls(&malformed).len(), 1);
+    // A block without a closing fence is a cut reply. Its call must not run.
+    let cut = format!("```srx-tool\n{second}\n");
+    assert!(srx_agent::extract_tool_calls(&cut).is_empty());
+}

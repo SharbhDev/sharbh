@@ -2171,6 +2171,15 @@ pub struct ToolCallExtraction {
     pub total_parsed: usize,
 }
 
+/// Reads one JSON value from the start of `after` and returns it with the text behind the
+/// closing fence. Returns `None` when the JSON is malformed or no fence follows it.
+fn json_before_closing_fence(after: &str) -> Option<(serde_json::Value, &str)> {
+    let mut values = serde_json::Deserializer::from_str(after).into_iter::<serde_json::Value>();
+    let val = values.next()?.ok()?;
+    let tail = after[values.byte_offset()..].trim_start();
+    tail.strip_prefix("```").map(|rest| (val, rest))
+}
+
 /// Parses every tool call in `assistant_text` with no per-reply cap.
 fn extract_all_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
     let trimmed = assistant_text.trim();
@@ -2192,15 +2201,18 @@ fn extract_all_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
             rest = after;
             continue;
         }
+        // The JSON value sets where the block ends. The arguments can contain a Markdown
+        // code fence, so the first "```" is not always the closing fence.
+        if let Some((val, tail)) = json_before_closing_fence(after) {
+            if let Some(mut parsed) = parse_tool_call_value(&val) {
+                out.append(&mut parsed);
+            }
+            rest = tail;
+            continue;
+        }
         let Some(end) = after.find("```") else {
             break;
         };
-        let block = after[..end].trim();
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(block)
-            && let Some(mut parsed) = parse_tool_call_value(&val)
-        {
-            out.append(&mut parsed);
-        }
         rest = &after[end + 3..];
     }
     out
