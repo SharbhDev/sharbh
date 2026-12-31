@@ -1418,10 +1418,47 @@ pub fn is_cargo_cachedir_tag(dir: &Path) -> bool {
         .is_some_and(|line| line.trim() == CARGO_CACHEDIR_SIGNATURE)
 }
 
-/// Return `true` when `dir/.cargo-lock` is held or cannot be safely probed.
+/// Lock files that Cargo can hold during a build.
+const CARGO_LOCK_FILES: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+/// Levels below a target directory that can hold lock files: `<profile>/` and `<triple>/<profile>/`.
+const CARGO_LOCK_SCAN_DEPTH: usize = 2;
+
+/// Return `true` when a Cargo lock in the target directory `dir` is held or cannot be safely probed.
+///
+/// Cargo keeps its lock files in each profile directory (`target/debug/`), not in `target/`.
 pub fn is_cargo_target_locked(dir: &Path) -> bool {
-    let lock_path = dir.join(".cargo-lock");
-    let meta = match fs::symlink_metadata(&lock_path) {
+    has_held_cargo_lock(dir, CARGO_LOCK_SCAN_DEPTH)
+}
+
+fn has_held_cargo_lock(dir: &Path, depth: usize) -> bool {
+    if CARGO_LOCK_FILES
+        .iter()
+        .any(|name| is_lock_file_held(&dir.join(name)))
+    {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => return e.kind() != ErrorKind::NotFound,
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        if entry.file_type().is_ok_and(|t| t.is_dir())
+            && has_held_cargo_lock(&entry.path(), depth - 1)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_lock_file_held(lock_path: &Path) -> bool {
+    let meta = match fs::symlink_metadata(lock_path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return false,
         Err(_) => return true,
         Ok(m) => m,
@@ -1436,14 +1473,12 @@ pub fn is_cargo_target_locked(dir: &Path) -> bool {
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(crate::lock::unix_o_nofollow() | crate::lock::unix_o_nonblock());
     }
-    let Ok(file) = opts.open(&lock_path) else {
+    let Ok(file) = opts.open(lock_path) else {
         return true;
     };
-    match file.try_lock() {
-        Ok(()) => false,
-        Err(std::fs::TryLockError::WouldBlock) => true,
-        Err(_) => true,
-    }
+    // Unlock before the close. A child process that starts at this moment holds a copy of the
+    // file until its `exec`, and the copy would keep the lock of this probe.
+    file.try_lock().is_err() || file.unlock().is_err()
 }
 
 fn scan_orphans_in_dir(

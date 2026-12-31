@@ -502,3 +502,40 @@ fn group9_reaper_audit_mode_floor_breach_and_event_redaction() -> TestResult {
     assert!(events.contains("ghp_[REDACTED]"));
     Ok(())
 }
+
+#[test]
+fn orphan_cleanup_keeps_a_target_while_cargo_holds_a_lock() -> TestResult {
+    let tmp = TempDir::new("cargo-lock")?;
+    // Cargo creates its lock files in the profile directory, also below a target triple.
+    for (repo, lock) in [
+        ("host", "debug/.cargo-lock"),
+        ("build", "release/.cargo-build-lock"),
+        ("triple", "aarch64-apple-darwin/debug/.cargo-artifact-lock"),
+    ] {
+        let target = tmp.path().join(repo).join("target");
+        let lock_path = target.join(lock);
+        fs::create_dir_all(lock_path.parent().ok_or("lock path has no parent")?)?;
+        fs::write(
+            target.join("CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )?;
+        let held = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        held.lock()?;
+
+        let roots = [tmp.path().join(repo)];
+        let (removed, _) = clean_orphaned_targets(&roots, &[], &[], false)?;
+        assert!(removed.is_empty(), "{lock}: a build uses this target");
+        assert!(lock_path.is_file(), "{lock}");
+
+        held.unlock()?;
+        let (removed, _) = clean_orphaned_targets(&roots, &[], &[], false)?;
+        assert_eq!(removed.len(), 1, "{lock}: no build uses this target");
+        assert!(!target.exists(), "{lock}");
+    }
+    Ok(())
+}
