@@ -1,6 +1,7 @@
 //! `BEP 52` Merkle pointers, `BEP 27` private lock, and `EgressTier` discovery policy
 //! (`FF-105`, `COL-02`, `CLB-04`).
 
+use super::bencode::{BEP52_BLOCK_BYTES, bep52_sha256_pair};
 use super::{BlobPointer, BlobSwarm, CollabError, hex_encode};
 use sha2::{Digest, Sha256};
 use srx_proto::EgressTier;
@@ -133,34 +134,30 @@ impl DiscoveryPolicy {
     }
 }
 
-/// Computes a pure-Rust `BEP 52` SHA-256 binary Merkle tree root over `piece_length` chunks.
-pub fn compute_bep52_merkle_root(bytes: &[u8], piece_length: usize) -> [u8; 32] {
-    let chunk = piece_length.max(1);
-    let mut leaves: Vec<[u8; 32]> = if bytes.is_empty() {
+/// Computes the `BEP 52` `pieces root`: a SHA-256 binary Merkle tree over `16 KiB` blocks.
+///
+/// `BEP 52` sets the leaf hashes after the end of the file to zero, so the leaf layer grows to
+/// a power of two. The root does not depend on `piece_length`. An empty input returns
+/// `SHA-256` of the empty input.
+pub fn compute_bep52_merkle_root(bytes: &[u8], _piece_length: usize) -> [u8; 32] {
+    let mut level: Vec<[u8; 32]> = if bytes.is_empty() {
         vec![Sha256::digest([]).into()]
     } else {
         bytes
-            .chunks(chunk)
+            .chunks(BEP52_BLOCK_BYTES)
             .map(|c| Sha256::digest(c).into())
             .collect()
     };
-    while leaves.len() > 1 {
-        let mut next = Vec::with_capacity(leaves.len().div_ceil(2));
-        let mut i = 0usize;
-        while i < leaves.len() {
-            let mut hasher = Sha256::new();
-            hasher.update(leaves[i]);
-            if i + 1 < leaves.len() {
-                hasher.update(leaves[i + 1]);
-            } else {
-                hasher.update([0u8; 32]);
-            }
-            next.push(hasher.finalize().into());
-            i += 2;
-        }
-        leaves = next;
+    level.resize(level.len().next_power_of_two(), [0u8; 32]);
+    while level.len() > 1 {
+        level = level
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[left, right]| bep52_sha256_pair(left, right))
+            .collect();
     }
-    leaves[0]
+    level[0]
 }
 
 fn encode_bencode_pointer(
@@ -1019,5 +1016,38 @@ mod layer_shard_tests {
 
         let short = [stages[0]];
         assert!(build_layer_shard_map("qwen2.5-coder", &digests, &sizes, &short).is_err());
+    }
+}
+
+#[cfg(test)]
+mod bep52_root_tests {
+    use super::*;
+    use crate::collab::bencode::compute_bep52_file_piece_hashes;
+
+    /// Returns the root that `srx blob import` writes to `btmh_sha256`.
+    fn import_root(bytes: &[u8]) -> [u8; 32] {
+        match compute_bep52_file_piece_hashes(bytes, MIN_PIECE_LENGTH) {
+            Ok((Some(root), _)) => root,
+            // Import keeps `SHA-256` of the empty input for an empty file.
+            Ok((None, _)) => Sha256::digest([]).into(),
+            Err(e) => panic!("compute_bep52_file_piece_hashes({}): {e}", bytes.len()),
+        }
+    }
+
+    #[test]
+    fn swarm_root_matches_bep52_import_root_for_every_leaf_count() {
+        let lens = [
+            0usize, 1, 16_384, 65_536, 65_537, 81_920, 98_304, 131_073, 229_376,
+        ];
+        for piece_length in [DEFAULT_PIECE_LENGTH, 4 * DEFAULT_PIECE_LENGTH] {
+            for len in lens {
+                let d: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+                assert_eq!(
+                    compute_bep52_merkle_root(&d, piece_length),
+                    import_root(&d),
+                    "len {len}, piece_length {piece_length}"
+                );
+            }
+        }
     }
 }
