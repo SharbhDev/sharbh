@@ -43,6 +43,14 @@ const MAX_MANAGED_MACHINES: usize = 256;
 const MAX_REVERT_TRACKED_SESSIONS: usize = 128;
 /// Maximum undo frames retained per session for `RevertPhaseDto::Redo`.
 const MAX_REVERT_UNDO_FRAMES: usize = 16;
+
+/// One undone or committed revert that a redo can put back.
+pub(crate) struct RevertFrame {
+    /// Chat nodes that the revert removed.
+    rows: Vec<SessionNodeRow>,
+    /// Restore Points that the undo restored, newest first. Empty for a revert that kept files.
+    restore_points: Vec<String>,
+}
 /// Minimum voice confidence (`85.00%`) before preview warning is suppressed.
 const VOICE_CONFIDENCE_THRESHOLD_BPS: u16 = 8_500;
 /// Maximum number of nodes permitted in an imported chat snapshot.
@@ -1569,8 +1577,11 @@ impl DaemonRuntime {
                 // user changed after the agent turn. Block before any node change,
                 // so an undo stays atomic: it reverts the chat and the files
                 // together, or it changes nothing.
+                let mut restore_points = Vec::new();
                 if matches!(req.phase, RevertPhaseDto::Undo) {
-                    let changed = self.cuj1_undo_changed_files(&req.session_id)?;
+                    restore_points =
+                        self.undo_restore_points(&req.session_id, sid, explicit_nid)?;
+                    let changed = self.cuj1_undo_changed_files(&req.session_id, &restore_points)?;
                     if !changed.is_empty() {
                         return Err(DaemonError::BadRequest(format!(
                             "Undo refused. These files changed after the agent turn: {}. \
@@ -1580,7 +1591,7 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                     }
                     // Restore files before mutating chat nodes so keyring/decryption
                     // failures leave both the workspace and transcript untouched.
-                    self.cuj1_undo_restore_point(&req.session_id)?;
+                    self.cuj1_undo_restore_points(&req.session_id, &restore_points)?;
                 }
                 let staged_turn = {
                     let mut staged = self.opencode_revert_staged.lock().map_err(|_| {
@@ -1619,7 +1630,7 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                         (Vec::new(), 0)
                     }
                 };
-                if !removed_rows.is_empty() {
+                if !removed_rows.is_empty() || !restore_points.is_empty() {
                     let mut undo_map = self.opencode_revert_undo_stack.lock().map_err(|_| {
                         DaemonError::Store("opencode_revert_undo_stack lock poisoned".to_owned())
                     })?;
@@ -1633,7 +1644,10 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                     if stack.len() >= MAX_REVERT_UNDO_FRAMES {
                         stack.remove(0);
                     }
-                    stack.push(removed_rows);
+                    stack.push(RevertFrame {
+                        rows: removed_rows,
+                        restore_points,
+                    });
                 }
                 let st = if matches!(req.phase, RevertPhaseDto::Commit) {
                     "committed"
@@ -1653,7 +1667,12 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                     }
                     popped
                 };
-                if let Some(rows) = frame {
+                if let Some(RevertFrame {
+                    rows,
+                    restore_points,
+                }) = frame
+                {
+                    self.cuj1_redo_restore_points(&req.session_id, &restore_points)?;
                     let restored = u32::try_from(rows.len()).unwrap_or(u32::MAX);
                     let db = self
                         .kernel_db
@@ -1678,15 +1697,44 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                 }
             }
         };
-        if matches!(req.phase, RevertPhaseDto::Redo) {
-            self.cuj1_redo_restore_point(&req.session_id)?;
-        }
         Ok(ChatRevertResp {
             session_id: req.session_id.clone(),
             phase: req.phase.as_str().to_owned(),
             status: status.to_owned(),
             affected_turns,
         })
+    }
+
+    /// Lists the Restore Points of the chat nodes that an undo removes, newest first. A turn that
+    /// edited no files has none, so its undo changes only the chat.
+    fn undo_restore_points(
+        &self,
+        session_id: &str,
+        sid: [u8; 16],
+        target_nid: Option<[u8; 16]>,
+    ) -> Result<Vec<String>, DaemonError> {
+        let nodes = self
+            .kernel_db
+            .lock()
+            .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?
+            .list_session_nodes(sid)
+            .map_err(|e| DaemonError::Store(e.to_string()))?;
+        let Some(last) = nodes.last() else {
+            return Ok(self.cuj1_restore_points_since(session_id, None));
+        };
+        let min_turn = match target_nid {
+            Some(nid) => match nodes.iter().find(|n| n.node_id == nid) {
+                Some(node) => node.turn_index,
+                None => return Ok(Vec::new()),
+            },
+            None => last.turn_index,
+        };
+        let since_ns = nodes
+            .iter()
+            .filter(|n| n.turn_index >= min_turn)
+            .map(|n| n.created_ns)
+            .min();
+        Ok(self.cuj1_restore_points_since(session_id, since_ns))
     }
 
     /// Compacts older turns in a chat session (`CMD_CHAT_COMPACT`, `FF-026`).

@@ -196,3 +196,212 @@ fn chat_undo_with_locked_keyring_keeps_transcript_nodes() -> TestResult {
     let _ = fs::remove_dir_all(&state);
     Ok(())
 }
+
+fn prompt(runtime: &DaemonRuntime, session_id: &str, text: &str) -> TestResult {
+    runtime.handle_chat_prompt(&ChatPromptReq {
+        session_id: session_id.to_owned(),
+        prompt: text.to_owned(),
+        delivery: InboxDeliveryMode::Steer,
+        agent_mode: "Build".to_owned(),
+        model_id: None,
+        attachments: Vec::new(),
+        btw: false,
+    })?;
+    Ok(())
+}
+
+/// Runs one chat turn that changes `file` from `before` to `after`, as a live agent turn does.
+fn edit_turn(
+    runtime: &DaemonRuntime,
+    state: &Path,
+    workspace: &Path,
+    session_id: &str,
+    (file, before, after): (&str, &str, &str),
+) -> TestResult {
+    prompt(runtime, session_id, "edit a file")?;
+    let known = manifest_stems(state)?;
+    let diff = format!("--- a/{file}\n+++ b/{file}\n@@ -1 +1 @@\n-{before}\n+{after}\n");
+    runtime.cuj1_save_restore_point(session_id, workspace, &diff)?;
+    let stem = manifest_stems(state)?
+        .into_iter()
+        .find(|stem| !known.contains(stem))
+        .ok_or("the turn saved no restore point")?;
+    fs::write(workspace.join(file), format!("{after}\n"))?;
+    let post = serde_json::json!({ file: digest(&format!("{after}\n")) });
+    fs::write(
+        state.join("restore-points").join(format!("{stem}.post")),
+        post.to_string(),
+    )?;
+    Ok(())
+}
+
+fn manifest_stems(state: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let Ok(entries) = fs::read_dir(state.join("restore-points")) else {
+        return Ok(Vec::new());
+    };
+    let mut stems = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if let Some(stem) = name.strip_suffix(".json") {
+            stems.push(stem.to_owned());
+        }
+    }
+    Ok(stems)
+}
+
+/// Sends `phase` until it changes no more chat nodes. One turn is a user node and an answer node.
+fn revert_turn(runtime: &DaemonRuntime, session_id: &str, phase: RevertPhaseDto) -> TestResult {
+    for _ in 0..2 {
+        runtime.handle_chat_revert(&ChatRevertReq {
+            session_id: session_id.to_owned(),
+            phase,
+            target_node_id: None,
+            expected_worktree_digest: None,
+        })?;
+    }
+    Ok(())
+}
+
+fn open_chat(
+    workspace: &Path,
+    state: &Path,
+) -> Result<(DaemonRuntime, String), Box<dyn std::error::Error>> {
+    let keys: Arc<dyn CheckpointKeyStore> =
+        Arc::new(KeychainRestoreKeys::new(InMemoryKeychainStore::new()));
+    let runtime = DaemonRuntime::open(DaemonConfig::zero_config(
+        state.to_path_buf(),
+        workspace.to_path_buf(),
+    ))?
+    .with_restore_keys(keys);
+    let session = runtime.handle_chat_session_create(&ChatSessionCreateReq {
+        title: Some("undo-turns".to_owned()),
+        repo_id: None,
+        parent_session_id: None,
+        agent_mode: Some("Build".to_owned()),
+    })?;
+    Ok((runtime, session.session_id))
+}
+
+#[test]
+fn chat_undo_of_a_turn_without_edits_keeps_the_files_of_the_earlier_turn() -> TestResult {
+    let workspace = temp_dir("ws-question")?;
+    let state = temp_dir("state-question")?;
+    fs::write(workspace.join("a.txt"), "v1\n")?;
+    let (runtime, session) = open_chat(&workspace, &state)?;
+
+    edit_turn(
+        &runtime,
+        &state,
+        &workspace,
+        &session,
+        ("a.txt", "v1", "v2"),
+    )?;
+    prompt(&runtime, &session, "explain the change")?;
+
+    revert_turn(&runtime, &session, RevertPhaseDto::Undo)?;
+    assert_eq!(
+        fs::read_to_string(workspace.join("a.txt"))?,
+        "v2\n",
+        "the undone turn did not change a.txt"
+    );
+    revert_turn(&runtime, &session, RevertPhaseDto::Undo)?;
+    assert_eq!(fs::read_to_string(workspace.join("a.txt"))?, "v1\n");
+
+    let _ = fs::remove_dir_all(&workspace);
+    let _ = fs::remove_dir_all(&state);
+    Ok(())
+}
+
+#[test]
+fn chat_undo_and_redo_step_through_the_edits_of_each_turn() -> TestResult {
+    let workspace = temp_dir("ws-steps")?;
+    let state = temp_dir("state-steps")?;
+    fs::write(workspace.join("a.txt"), "a1\n")?;
+    fs::write(workspace.join("b.txt"), "b1\n")?;
+    let (runtime, session) = open_chat(&workspace, &state)?;
+    let files = || -> Result<(String, String), std::io::Error> {
+        Ok((
+            fs::read_to_string(workspace.join("a.txt"))?,
+            fs::read_to_string(workspace.join("b.txt"))?,
+        ))
+    };
+    let pair = |a: &str, b: &str| (format!("{a}\n"), format!("{b}\n"));
+
+    // The third turn changes the same file as the first one.
+    edit_turn(
+        &runtime,
+        &state,
+        &workspace,
+        &session,
+        ("a.txt", "a1", "a2"),
+    )?;
+    edit_turn(
+        &runtime,
+        &state,
+        &workspace,
+        &session,
+        ("b.txt", "b1", "b2"),
+    )?;
+    edit_turn(
+        &runtime,
+        &state,
+        &workspace,
+        &session,
+        ("a.txt", "a2", "a3"),
+    )?;
+
+    for expected in [pair("a2", "b2"), pair("a2", "b1"), pair("a1", "b1")] {
+        revert_turn(&runtime, &session, RevertPhaseDto::Undo)?;
+        assert_eq!(files()?, expected);
+    }
+    for expected in [pair("a2", "b1"), pair("a2", "b2"), pair("a3", "b2")] {
+        revert_turn(&runtime, &session, RevertPhaseDto::Redo)?;
+        assert_eq!(files()?, expected);
+    }
+
+    let _ = fs::remove_dir_all(&workspace);
+    let _ = fs::remove_dir_all(&state);
+    Ok(())
+}
+
+#[test]
+fn chat_undo_to_an_early_node_restores_every_later_turn() -> TestResult {
+    let workspace = temp_dir("ws-early")?;
+    let state = temp_dir("state-early")?;
+    fs::write(workspace.join("a.txt"), "a1\n")?;
+    let (runtime, session) = open_chat(&workspace, &state)?;
+    edit_turn(
+        &runtime,
+        &state,
+        &workspace,
+        &session,
+        ("a.txt", "a1", "a2"),
+    )?;
+    edit_turn(
+        &runtime,
+        &state,
+        &workspace,
+        &session,
+        ("a.txt", "a2", "a3"),
+    )?;
+    let first_node = runtime
+        .handle_chat_session_get(&ChatSessionIdReq {
+            session_id: session.clone(),
+        })?
+        .nodes
+        .first()
+        .map(|node| node.node_id.clone())
+        .ok_or("the session has no nodes")?;
+
+    runtime.handle_chat_revert(&ChatRevertReq {
+        session_id: session,
+        phase: RevertPhaseDto::Undo,
+        target_node_id: Some(first_node),
+        expected_worktree_digest: None,
+    })?;
+    assert_eq!(fs::read_to_string(workspace.join("a.txt"))?, "a1\n");
+
+    let _ = fs::remove_dir_all(&workspace);
+    let _ = fs::remove_dir_all(&state);
+    Ok(())
+}

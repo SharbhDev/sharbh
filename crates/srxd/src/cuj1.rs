@@ -1725,39 +1725,69 @@ impl DaemonRuntime {
         )
     }
 
-    /// Restores workspace files from the latest Restore Point for `session_id`.
-    pub fn cuj1_undo_restore_point(&self, session_id: &str) -> Result<bool, DaemonError> {
-        let workspace = self.resolve_session_workspace(session_id);
-        apply_restore_point(
-            &self.config.state_dir,
-            &workspace,
-            session_id,
-            true,
-            self.restore_keys.as_ref(),
-        )
+    /// Lists the Restore Points of `session_id` that an undo must restore, newest first.
+    ///
+    /// `since_ns` is the time of the first chat node that the undo removes. A turn saves its
+    /// Restore Point after that time, so a turn without edits selects nothing. `None` selects
+    /// the newest Restore Point, for a session without chat nodes.
+    pub(crate) fn cuj1_restore_points_since(
+        &self,
+        session_id: &str,
+        since_ns: Option<i64>,
+    ) -> Vec<String> {
+        let mut stems =
+            active_restore_stems(&self.config.state_dir.join("restore-points"), session_id);
+        match since_ns.map(|ns| u128::try_from(ns).unwrap_or(0)) {
+            Some(since) => stems.retain(|(created, _)| *created >= since),
+            None => stems.truncate(1),
+        }
+        stems.into_iter().map(|(_, stem)| stem).collect()
     }
 
-    /// Re-applies the latest Restore Point patch for `session_id`.
-    pub fn cuj1_redo_restore_point(&self, session_id: &str) -> Result<bool, DaemonError> {
+    /// Restores workspace files from the Restore Points in `stems`, newest first. Each restored
+    /// point is marked, so a later undo does not select it again.
+    pub(crate) fn cuj1_undo_restore_points(
+        &self,
+        session_id: &str,
+        stems: &[String],
+    ) -> Result<(), DaemonError> {
         let workspace = self.resolve_session_workspace(session_id);
-        apply_restore_point(
-            &self.config.state_dir,
-            &workspace,
-            session_id,
-            false,
-            self.restore_keys.as_ref(),
-        )
+        for stem in stems {
+            undo_restore_point(
+                &self.config.state_dir,
+                &workspace,
+                stem,
+                self.restore_keys.as_ref(),
+            )?;
+        }
+        Ok(())
     }
 
-    /// Lists the files an undo would overwrite or delete for the latest Restore
-    /// Point of `session_id`. An empty list means an undo keeps the workspace
-    /// byte-exact.
-    pub fn cuj1_undo_changed_files(&self, session_id: &str) -> Result<Vec<String>, DaemonError> {
+    /// Re-applies the patches that an undo of `stems` (newest first) reverted.
+    pub(crate) fn cuj1_redo_restore_points(
+        &self,
+        session_id: &str,
+        stems: &[String],
+    ) -> Result<(), DaemonError> {
+        let workspace = self.resolve_session_workspace(session_id);
+        for stem in stems.iter().rev() {
+            redo_restore_point(&self.config.state_dir, &workspace, stem)?;
+        }
+        Ok(())
+    }
+
+    /// Lists the files an undo of `stems` (newest first) would overwrite or delete. An empty
+    /// list means an undo keeps the workspace byte-exact.
+    pub(crate) fn cuj1_undo_changed_files(
+        &self,
+        session_id: &str,
+        stems: &[String],
+    ) -> Result<Vec<String>, DaemonError> {
         let workspace = self.resolve_session_workspace(session_id);
         undo_changed_files(
             &self.config.state_dir,
             &workspace,
-            session_id,
+            stems,
             self.restore_keys.as_ref(),
         )
     }
@@ -1823,10 +1853,16 @@ fn remove_created_restore_paths(workspace: &Path, manifest_path: &Path) -> Resul
     Ok(())
 }
 
-fn latest_restore_stem(dir: &Path, session_id: &str) -> Option<String> {
-    let entries = fs::read_dir(dir).ok()?;
+/// Suffix of the marker file for a Restore Point that an undo already restored.
+const UNDONE_SUFFIX: &str = ".undone";
+
+/// Lists the Restore Points of `session_id` that no undo has restored, newest first.
+fn active_restore_stems(dir: &Path, session_id: &str) -> Vec<(u128, String)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let prefix = format!("{session_id}-");
-    let mut best: Option<(u128, String)> = None;
+    let mut stems = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
@@ -1841,45 +1877,56 @@ fn latest_restore_stem(dir: &Path, session_id: &str) -> Option<String> {
         let Ok(created) = ns.parse::<u128>() else {
             continue;
         };
-        if best.as_ref().is_none_or(|(prev, _)| created > *prev) {
-            best = Some((created, format!("{session_id}-{ns}")));
+        let stem = format!("{session_id}-{ns}");
+        if fs::symlink_metadata(dir.join(format!("{stem}{UNDONE_SUFFIX}"))).is_err() {
+            stems.push((created, stem));
         }
     }
-    best.map(|(_, stem)| stem)
+    stems.sort_unstable_by(|a, b| b.cmp(a));
+    stems
 }
 
-fn apply_restore_point(
+fn latest_restore_stem(dir: &Path, session_id: &str) -> Option<String> {
+    active_restore_stems(dir, session_id)
+        .into_iter()
+        .next()
+        .map(|(_, stem)| stem)
+}
+
+fn undo_restore_point(
     state_dir: &Path,
     workspace: &Path,
-    session_id: &str,
-    undo: bool,
+    stem: &str,
     keys: &dyn srx_store::CheckpointKeyStore,
-) -> Result<bool, DaemonError> {
+) -> Result<(), DaemonError> {
     let dir = state_dir.join("restore-points");
-    let Some(stem) = latest_restore_stem(&dir, session_id) else {
-        return Ok(false);
-    };
-    if undo {
-        let manifest_path = dir.join(format!("{stem}.json"));
-        let raw = read_utf8_capped(&manifest_path, MAX_CUJ1_ARTIFACT_BYTES, "restore manifest")?;
-        let manifest: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
-            DaemonError::BadRequest(format!("Undo refused. Restore Point manifest invalid: {e}"))
-        })?;
-        if manifest.get("schema").and_then(serde_json::Value::as_str)
-            != Some(crate::restore::RESTORE_POINT_SCHEMA_V2)
-        {
-            return Err(DaemonError::BadRequest(
-                crate::restore::LEGACY_PLAINTEXT_HINT.to_owned(),
-            ));
-        }
-        crate::restore::restore_encrypted_pre_images(state_dir, workspace, &stem, &manifest, keys)?;
-        remove_created_restore_paths(workspace, &manifest_path)?;
-        return Ok(true);
+    let manifest_path = dir.join(format!("{stem}.json"));
+    let raw = read_utf8_capped(&manifest_path, MAX_CUJ1_ARTIFACT_BYTES, "restore manifest")?;
+    let manifest: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+        DaemonError::BadRequest(format!("Undo refused. Restore Point manifest invalid: {e}"))
+    })?;
+    if manifest.get("schema").and_then(serde_json::Value::as_str)
+        != Some(crate::restore::RESTORE_POINT_SCHEMA_V2)
+    {
+        return Err(DaemonError::BadRequest(
+            crate::restore::LEGACY_PLAINTEXT_HINT.to_owned(),
+        ));
     }
+    crate::restore::restore_encrypted_pre_images(state_dir, workspace, stem, &manifest, keys)?;
+    remove_created_restore_paths(workspace, &manifest_path)?;
+    write_flag(&dir.join(format!("{stem}{UNDONE_SUFFIX}")), "undone")
+}
+
+fn redo_restore_point(state_dir: &Path, workspace: &Path, stem: &str) -> Result<(), DaemonError> {
+    let dir = state_dir.join("restore-points");
     let diff_path = dir.join(format!("{stem}.diff"));
     let diff = read_utf8_capped(&diff_path, MAX_CUJ1_ARTIFACT_BYTES, "restore diff")?;
     apply_diff(workspace, &diff).map_err(DaemonError::Io)?;
-    Ok(true)
+    srx_sys::remove_regular_file_nofollow(
+        &dir.join(format!("{stem}{UNDONE_SUFFIX}")),
+        "restore undo marker",
+    )
+    .map_err(|e| DaemonError::Io(e.to_string()))
 }
 
 /// Describes a live workspace file for the undo safety check.
@@ -2016,20 +2063,46 @@ fn read_post_state(post_path: &Path) -> BTreeMap<String, String> {
 }
 
 /// Lists the restore targets whose live content no longer matches the agent turn
-/// output for the latest Restore Point of `session_id`. An empty list means an
+/// output for the Restore Points in `stems`, newest first. An empty list means an
 /// undo is safe: each target still holds the turn output, or it already holds the
 /// pre-turn image that an undo would write. A non-empty list means an undo would
 /// overwrite or delete a later user edit.
 fn undo_changed_files(
     state_dir: &Path,
     workspace: &Path,
-    session_id: &str,
+    stems: &[String],
     keys: &dyn srx_store::CheckpointKeyStore,
 ) -> Result<Vec<String>, DaemonError> {
     let dir = state_dir.join("restore-points");
-    let Some(stem) = latest_restore_stem(&dir, session_id) else {
-        return Ok(Vec::new());
-    };
+    // The state that the undo of a newer Restore Point leaves behind: the digest of the
+    // file, or `None` for an absent file. The next older point must see this state.
+    let mut restored: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut changed = Vec::new();
+    for stem in stems {
+        collect_changed_targets(
+            state_dir,
+            workspace,
+            &dir,
+            stem,
+            keys,
+            &mut restored,
+            &mut changed,
+        )?;
+    }
+    changed.sort();
+    changed.dedup();
+    Ok(changed)
+}
+
+fn collect_changed_targets(
+    state_dir: &Path,
+    workspace: &Path,
+    dir: &Path,
+    stem: &str,
+    keys: &dyn srx_store::CheckpointKeyStore,
+    restored: &mut BTreeMap<String, Option<String>>,
+    changed: &mut Vec<String>,
+) -> Result<(), DaemonError> {
     let manifest_path = dir.join(format!("{stem}.json"));
     let Ok(raw) = read_utf8_capped(&manifest_path, MAX_CUJ1_ARTIFACT_BYTES, "restore manifest")
     else {
@@ -2043,7 +2116,7 @@ fn undo_changed_files(
         ));
     };
     let (pre, created) =
-        crate::restore::load_encrypted_pre_digests(state_dir, &stem, &manifest, keys)?;
+        crate::restore::load_encrypted_pre_digests(state_dir, stem, &manifest, keys)?;
     let post = read_post_state(&dir.join(format!("{stem}.post")));
     // The undo targets are the files it writes: modified or deleted files from the
     // pre-image store, and agent-created files that an undo deletes.
@@ -2053,9 +2126,13 @@ fn undo_changed_files(
             targets.push(rel.clone());
         }
     }
-    let mut changed = Vec::new();
     for rel in &targets {
-        let live = file_state(&workspace.join(rel));
+        let live = match restored.get(rel) {
+            Some(Some(hex)) => FileState::Hash(hex.clone()),
+            Some(None) => FileState::Absent,
+            None => file_state(&workspace.join(rel)),
+        };
+        restored.insert(rel.clone(), pre.get(rel).cloned());
         // Safe when the live file matches the pre-turn image an undo would write.
         // A created target has no pre image, so an undo deletes it and an absent
         // live file matches.
@@ -2074,9 +2151,7 @@ fn undo_changed_files(
             changed.push(rel.clone());
         }
     }
-    changed.sort();
-    changed.dedup();
-    Ok(changed)
+    Ok(())
 }
 
 fn apply_diff(workspace: &Path, diff: &str) -> Result<(), String> {
@@ -2831,8 +2906,14 @@ mod tests {
         session: &str,
         keys: &dyn srx_store::CheckpointKeyStore,
     ) -> Vec<String> {
-        super::undo_changed_files(state, ws, session, keys)
+        super::undo_changed_files(state, ws, &newest_stem(state, session), keys)
             .unwrap_or_else(|e| panic!("undo_changed_files: {e}"))
+    }
+
+    fn newest_stem(state: &std::path::Path, session: &str) -> Vec<String> {
+        super::latest_restore_stem(&state.join("restore-points"), session)
+            .into_iter()
+            .collect()
     }
 
     #[test]
@@ -2842,9 +2923,13 @@ mod tests {
         let keys = test_restore_keys();
         seed_manifest(&state, &ws, "sess", &[("a.txt", b"old\n")], &[], &keys);
         let rp = state.join("restore-points");
-        assert!(super::undo_changed_files(&state, &ws, "sess", &keys).is_ok());
+        assert!(
+            super::undo_changed_files(&state, &ws, &newest_stem(&state, "sess"), &keys).is_ok()
+        );
         let _ = fs::write(rp.join("sess-100.json"), "{ damaged");
-        assert!(super::undo_changed_files(&state, &ws, "sess", &keys).is_err());
+        assert!(
+            super::undo_changed_files(&state, &ws, &newest_stem(&state, "sess"), &keys).is_err()
+        );
         clean(&[state, ws]);
     }
 
@@ -3148,9 +3233,10 @@ mod tests {
         let _ = fs::remove_file(ws.join("del.txt"));
         fs::write(ws.join("new.txt"), "created").ok();
 
-        let ok = super::apply_restore_point(&state, &ws, "sess-u", true, &keys)
+        let stem = super::latest_restore_stem(&state.join("restore-points"), "sess-u")
+            .unwrap_or_else(|| panic!("no restore point"));
+        super::undo_restore_point(&state, &ws, &stem, &keys)
             .unwrap_or_else(|e| panic!("undo failed: {e}"));
-        assert!(ok);
         assert_eq!(
             fs::read_to_string(ws.join("edit.txt")).unwrap_or_default(),
             "v1"
@@ -3415,10 +3501,10 @@ mod tests {
         rt.cuj1_save_restore_point(&sess.session_id, &ws_b_canon, diff)
             .unwrap_or_else(|e| panic!("save restore point: {e}"));
         fs::write(ws_b.join("file.txt"), "v2\n").ok();
-        let undone = rt
-            .cuj1_undo_restore_point(&sess.session_id)
+        let points = rt.cuj1_restore_points_since(&sess.session_id, None);
+        assert_eq!(points.len(), 1);
+        rt.cuj1_undo_restore_points(&sess.session_id, &points)
             .unwrap_or_else(|e| panic!("undo secondary: {e}"));
-        assert!(undone);
         assert_eq!(
             fs::read_to_string(ws_b.join("file.txt")).unwrap_or_default(),
             "v1\n"

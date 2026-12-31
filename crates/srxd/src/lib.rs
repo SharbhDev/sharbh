@@ -1222,7 +1222,7 @@ pub struct DaemonRuntime {
     pub(crate) rpc_lanes: rpc_lanes::RpcLanes,
     pub(crate) quota_revision: AtomicU64,
     opencode_revert_staged: Mutex<BTreeMap<[u8; 16], u32>>,
-    opencode_revert_undo_stack: Mutex<BTreeMap<[u8; 16], Vec<Vec<srx_store::SessionNodeRow>>>>,
+    opencode_revert_undo_stack: Mutex<BTreeMap<[u8; 16], Vec<opencode::RevertFrame>>>,
     index_worker: Mutex<index_worker::LazyIndexWorker>,
     inline_edit_sessions: Mutex<BTreeMap<String, InlineEditSessionState>>,
     pub(crate) viewport_sessions: Mutex<viewport::ViewportSessionRegistry>,
