@@ -8954,6 +8954,11 @@ fn dispatch(
                     &WebError::PairingTicketRejected("Malformed pairing slug.".to_owned()),
                 );
             }
+            // Pairing slugs and Roam invites share the `/r/` path. A pairing slug is known only
+            // to this server, so look for it before the daemon invite list.
+            if auth.lock().is_ok_and(|a| a.has_slug(slug, now_ns)) {
+                return HttpResponse::html(200, render_slug_page(cfg.egress, slug));
+            }
             let found = cfg.state_dir.as_deref().and_then(|sd| {
                 crate::daemon::call_daemon_roam_json::<(), srx_proto::RoamInviteListResp>(
                     sd,

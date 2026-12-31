@@ -1004,6 +1004,11 @@ impl WebAuthState {
         Ok(slug)
     }
 
+    /// Returns true when `slug` is a pairing slug that a client can still claim.
+    pub fn has_slug(&self, slug: &str, now_ns: i64) -> bool {
+        self.slugs.get(slug).is_some_and(|(_, exp)| *exp > now_ns)
+    }
+
     /// Consumes a `/r/<slug>` entry once and verifies the underlying ticket.
     pub fn claim_slug(
         &mut self,

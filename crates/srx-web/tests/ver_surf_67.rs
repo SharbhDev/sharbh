@@ -918,6 +918,16 @@ fn ver_surf_67_workspace_explorer_sticky_policy_invites_and_trinity_css() {
     let iv: Value = serde_json::from_str(&inv.body).unwrap_or_else(|e| panic!("{e}"));
     let handoff = iv["handoff_path"].as_str().unwrap_or("").to_owned();
 
+    // A browser opens the invite link with GET. The page must have the form that claims it, and
+    // a second visit must show the same page.
+    for _ in 0..2 {
+        let h = spawn_one_shot(std::sync::Arc::clone(&server));
+        let landing = send_http(addr, "GET", &handoff, &[], "");
+        let _ = h.join();
+        assert_eq!(landing.status, 200);
+        assert!(landing.body.contains(&format!("action=\"{handoff}\"")));
+    }
+
     let h = spawn_one_shot(std::sync::Arc::clone(&server));
     let claim_slug = send_http(addr, "POST", &handoff, &[], "");
     let _ = h.join();
@@ -929,6 +939,11 @@ fn ver_surf_67_workspace_explorer_sticky_policy_invites_and_trinity_css() {
     let _ = h.join();
     assert_eq!(replay.status, 401);
     assert!(replay.body.contains("SRX-WEB-E02"));
+
+    let h = spawn_one_shot(std::sync::Arc::clone(&server));
+    let used = send_http(addr, "GET", &handoff, &[], "");
+    let _ = h.join();
+    assert_eq!(used.status, 404, "a used invite link has no claim page");
 
     // 7. Revoke All clears every session.
     let rev_body = format!("session_token={}", url_encode(&tok));
