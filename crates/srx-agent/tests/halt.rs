@@ -10,6 +10,22 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Serves the same HTTP reply to each request and returns the port.
 fn serve(status: &'static str, body: String) -> std::io::Result<String> {
+    serve_raw(format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ))
+}
+
+/// Serves `body` as one HTTP chunk, with or without the zero-size chunk that ends the reply.
+fn serve_chunked(body: &str, complete: bool) -> std::io::Result<String> {
+    let end = if complete { "0\r\n\r\n" } else { "" };
+    serve_raw(format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n{end}",
+        body.len()
+    ))
+}
+
+fn serve_raw(response: String) -> std::io::Result<String> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port().to_string();
     std::thread::spawn(move || {
@@ -32,11 +48,7 @@ fn serve(status: &'static str, body: String) -> std::io::Result<String> {
                     break;
                 }
             }
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
+            let _ = stream.write_all(response.as_bytes());
         }
     });
     Ok(port)
@@ -130,5 +142,52 @@ fn a_completed_run_prints_the_answer_and_succeeds() -> TestResult {
     assert!(out.status.success(), "{stderr}");
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "all done");
     assert_eq!(stderr, "");
+    Ok(())
+}
+
+/// The server closed the connection in the middle of the answer.
+#[test]
+fn a_chunked_reply_without_its_end_fails() -> TestResult {
+    let delta = serde_json::json!({
+        "choices": [{ "delta": { "content": "Step 1. Back up the da" }, "finish_reason": null }]
+    });
+    let body = format!("data: {delta}\n\n");
+
+    let out = run("cut", &serve_chunked(&body, false)?, &[])?;
+    expect_halt(&out, "truncated");
+
+    // A complete chunked reply needs no `[DONE]` line.
+    let out = run("uncut", &serve_chunked(&body, true)?, &[])?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(())
+}
+
+/// The Responses API reports a failure with an event, after a `200 OK` status.
+#[test]
+fn a_responses_api_failure_event_fails_and_gives_the_code() -> TestResult {
+    let delta = serde_json::json!({ "type": "response.output_text.delta", "delta": "Hel" });
+    for (tag, event, code) in [
+        (
+            "failed",
+            serde_json::json!({
+                "type": "response.failed",
+                "response": { "error": { "code": "server_error", "message": "boom" } }
+            }),
+            "server_error",
+        ),
+        (
+            "error",
+            serde_json::json!({ "type": "error", "code": "rate_limit_exceeded", "message": "slow" }),
+            "rate_limit_exceeded",
+        ),
+    ] {
+        let port = serve("200 OK", format!("data: {delta}\n\ndata: {event}\n\n"))?;
+        let out = run(tag, &port, &["--protocol", "openai-responses"])?;
+        expect_halt(&out, code);
+    }
     Ok(())
 }

@@ -582,16 +582,11 @@ async fn read_sse_body_line<R: tokio::io::AsyncBufRead + Unpin>(
             return Ok(Some(line));
         }
         if *chunk_rem == 0 {
+            // Only the zero-size chunk ends a chunked body. A close before it cut the reply.
             let Some(size_line) = read_bounded_line(reader, 1024, silence).await? else {
-                if pending.is_empty() {
-                    return Ok(None);
-                }
-                let line_bytes = std::mem::take(pending);
-                let line =
-                    String::from_utf8(line_bytes).map_err(|_| LlmError::TransportFailed {
-                        detail: "non-UTF-8 chunked SSE line".to_owned(),
-                    })?;
-                return Ok(Some(line));
+                return Err(LlmError::TransportFailed {
+                    detail: "truncated chunked response: missing zero chunk".to_owned(),
+                });
             };
             let trimmed = size_line.trim_end_matches(['\r', '\n']);
             if trimmed.is_empty() {
@@ -834,6 +829,28 @@ fn parse_validated_json_schema(raw: &str) -> Result<serde_json::Value, LlmError>
         return Err(LlmError::GrammarRejected);
     }
     Ok(val)
+}
+
+/// Returns the provider error code when `event` reports a failed reply. The outer `Option` is
+/// `None` for a normal event, and the inner one is `None` when the event has no code.
+fn stream_error_code(event: &serde_json::Value) -> Option<Option<&str>> {
+    fn text<'a>(obj: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+        obj.get(key).and_then(serde_json::Value::as_str)
+    }
+    // OpenAI Chat and Anthropic send an `error` object.
+    if let Some(err) = event.get("error").filter(|v| !v.is_null()) {
+        return Some(text(err, "type").or_else(|| text(err, "code")));
+    }
+    // The OpenAI Responses API sends one of these events with no `error` object at the top.
+    match event.get("type").and_then(serde_json::Value::as_str) {
+        Some("error") => Some(text(event, "code")),
+        Some("response.failed") => Some(
+            event
+                .pointer("/response/error")
+                .and_then(|err| text(err, "code")),
+        ),
+        _ => None,
+    }
 }
 
 fn sanitize_stream_error_code(raw: Option<&str>) -> &str {
@@ -2035,13 +2052,8 @@ impl LlmTransport for LoopbackProxyTransport {
                     continue;
                 };
                 saw_data = true;
-                if let Some(err_obj) = val.get("error").filter(|v| !v.is_null()) {
-                    let code = sanitize_stream_error_code(
-                        err_obj
-                            .get("type")
-                            .or_else(|| err_obj.get("code"))
-                            .and_then(serde_json::Value::as_str),
-                    );
+                if let Some(raw_code) = stream_error_code(&val) {
+                    let code = sanitize_stream_error_code(raw_code);
                     let _ = tx
                         .send(Err(LlmError::TransportFailed {
                             detail: format!("loopback stream error: {code}"),
