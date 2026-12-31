@@ -6,7 +6,7 @@
 
 use regex::Regex;
 use srx_proto::ByteOffset;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::ops::Range;
 use thiserror::Error;
 
@@ -176,46 +176,90 @@ impl<R: PagedReader> PagedBuffer<R> {
         Ok((offset.saturating_add(lead as u64), text))
     }
 
-    /// Streams linear-time regex matches across the whole file using `64 KiB` overlap windows.
+    /// Streams linear-time regex matches across the whole file with `128 KiB` windows that
+    /// advance by `64 KiB` ([`PAGER_SEARCH_OVERLAP_BYTES`]).
     ///
-    /// Deduplicates overlapping hits by canonical match start byte offset.
+    /// Each window also reads up to `4` bytes before its start, so `\b` and multi-line `^` see
+    /// the real previous char. A non-final window keeps only matches that start in its first
+    /// `64 KiB` and that end before the window end. A match that touches the window end restarts
+    /// the next window at the match start. A restarted window never restarts again, so the scan
+    /// reads at most about `2 * size / 64 KiB` windows. Results agree with a whole-file
+    /// `find_iter` when no match is longer than the overlap. A longer match can come back shorter
+    /// or clipped at a window end. An end assertion such as `$` or `\z` can also match at a
+    /// window end. That range can be one that a whole-file `find_iter` never returns, and it can
+    /// clip the true match after it.
     pub fn search_regex_streaming(
         &mut self,
         re: &Regex,
         max_matches: usize,
     ) -> Result<Vec<PagedSearchMatch>, PagedError> {
         let max_matches = max_matches.min(MAX_PAGED_SEARCH_MATCHES);
-        if max_matches == 0 || self.fingerprint.size == 0 {
+        let size = self.fingerprint.size;
+        if max_matches == 0 || size == 0 {
             return Ok(Vec::new());
         }
         let chunk_size = self.page_bytes.saturating_mul(2);
         let overlap = PAGER_SEARCH_OVERLAP_BYTES.min(chunk_size / 2);
         let step = chunk_size.saturating_sub(overlap).max(1) as u64;
 
-        let mut seen_starts: BTreeSet<u64> = BTreeSet::new();
         let mut results = Vec::new();
+        let mut last_end: Option<u64> = None;
         let mut pos = 0u64;
+        // A window that a restart opens never restarts again, so the window count stays bounded.
+        let mut restarted = false;
 
-        while pos < self.fingerprint.size && results.len() < max_matches {
-            let (win_start, text) = self.read_utf8_window(pos, chunk_size)?;
-            if !text.is_empty() {
-                for m in re.find_iter(&text) {
-                    let abs_start = win_start.saturating_add(m.start() as u64);
-                    let abs_end = win_start.saturating_add(m.end() as u64);
-                    if seen_starts.insert(abs_start) {
-                        results.push(PagedSearchMatch {
-                            range: ByteOffset(abs_start)..ByteOffset(abs_end),
-                        });
-                        if results.len() >= max_matches {
-                            break;
+        while pos < size && results.len() < max_matches {
+            // `read_utf8_window` trims the context bytes to the first char start.
+            let ctx = pos.saturating_sub(4);
+            let read_len = chunk_size.saturating_add((pos - ctx) as usize);
+            let (win_start, text) = self.read_utf8_window(ctx, read_len)?;
+            let win_end = win_start.saturating_add(text.len() as u64);
+            let final_window = ctx.saturating_add(read_len as u64) >= size;
+            let mid = pos.saturating_add(step);
+            let mut at = usize::try_from(pos.saturating_sub(win_start))
+                .map_or(text.len(), |offset| offset.min(text.len()));
+            while !text.is_char_boundary(at) {
+                at += 1;
+            }
+            let mut next = mid;
+            let mut restart = false;
+            while let Some(m) = re.find_at(&text, at) {
+                let abs_start = win_start.saturating_add(m.start() as u64);
+                let abs_end = win_start.saturating_add(m.end() as u64);
+                if m.is_empty() && last_end == Some(abs_end) {
+                    // Same rule as `find_iter`: no empty match directly after the previous match.
+                    match text.get(m.end()..).and_then(|rest| rest.chars().next()) {
+                        Some(ch) => {
+                            at = m.end() + ch.len_utf8();
+                            continue;
                         }
+                        None => break,
                     }
                 }
+                if !final_window {
+                    if abs_start >= mid {
+                        break;
+                    }
+                    if abs_end >= win_end && abs_start > pos && !restarted {
+                        next = abs_start;
+                        restart = true;
+                        break;
+                    }
+                }
+                results.push(PagedSearchMatch {
+                    range: ByteOffset(abs_start)..ByteOffset(abs_end),
+                });
+                last_end = Some(abs_end);
+                if results.len() >= max_matches {
+                    break;
+                }
+                at = m.end();
             }
-            if pos.saturating_add(chunk_size as u64) >= self.fingerprint.size {
+            if final_window {
                 break;
             }
-            pos = pos.saturating_add(step);
+            restarted = restart;
+            pos = next.max(last_end.unwrap_or(0));
         }
 
         results.sort_by_key(|m| (m.range.start.0, m.range.end.0));
@@ -428,6 +472,117 @@ mod tests {
         };
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].range.start.0, pos as u64);
+    }
+
+    /// Searches `text` with a small page size, so windows are `2 * page_bytes` bytes long.
+    fn small_page_spans(text: &str, page_bytes: usize, pattern: &str) -> Vec<(u64, u64)> {
+        let reader = MemoryPagedReader::new(text.as_bytes().to_vec(), 1, 4, 60);
+        let mut pager = match PagedBuffer::open(reader, PAGER_PAGE_BYTES) {
+            Ok(p) => p,
+            Err(err) => panic!("open failed: {err}"),
+        };
+        pager.page_bytes = page_bytes;
+        pager.max_cache_bytes = page_bytes * 8;
+        let re = match Regex::new(pattern) {
+            Ok(r) => r,
+            Err(err) => panic!("regex {pattern} failed: {err}"),
+        };
+        match pager.search_regex_streaming(&re, MAX_PAGED_SEARCH_MATCHES) {
+            Ok(hits) => hits
+                .iter()
+                .map(|m| (m.range.start.0, m.range.end.0))
+                .collect(),
+            Err(err) => panic!("search {pattern} failed: {err}"),
+        }
+    }
+
+    fn whole_text_spans(text: &str, pattern: &str) -> Vec<(u64, u64)> {
+        match Regex::new(pattern) {
+            Ok(re) => re
+                .find_iter(text)
+                .map(|m| (m.start() as u64, m.end() as u64))
+                .collect(),
+            Err(err) => panic!("regex {pattern} failed: {err}"),
+        }
+    }
+
+    #[test]
+    fn paged_streaming_regex_keeps_full_match_that_crosses_window_end() {
+        // Page `16` gives windows `[0, 32)`, `[16, 48)`, and so on. The run crosses `32`.
+        let mut text = "b".repeat(128);
+        text.replace_range(24..40, &"a".repeat(16));
+        assert_eq!(small_page_spans(&text, 16, "a+"), vec![(24, 40)]);
+    }
+
+    #[test]
+    fn paged_streaming_regex_returns_no_overlapping_tail_at_window_start() {
+        // The run crosses the second window start at `16`.
+        let mut text = "b".repeat(128);
+        text.replace_range(10..22, &"a".repeat(12));
+        assert_eq!(small_page_spans(&text, 16, "a+"), vec![(10, 22)]);
+    }
+
+    #[test]
+    fn paged_streaming_regex_restarts_window_at_long_match_start() {
+        // The run starts in the first half of window `[0, 32)` and crosses its end.
+        let mut text = "b".repeat(128);
+        text.replace_range(8..36, &"a".repeat(28));
+        assert_eq!(small_page_spans(&text, 16, "a+"), vec![(8, 36)]);
+    }
+
+    #[test]
+    fn paged_streaming_regex_checks_word_boundary_at_window_start() {
+        // `foo` starts at the second window start `16`, directly after an `x`.
+        let mut text = "x".repeat(96);
+        text.replace_range(16..19, "foo");
+        assert_eq!(
+            small_page_spans(&text, 16, r"\bfoo"),
+            Vec::<(u64, u64)>::new()
+        );
+        assert_eq!(
+            small_page_spans(&text, 16, r"(?m)^foo"),
+            Vec::<(u64, u64)>::new()
+        );
+        assert_eq!(small_page_spans(&text, 16, r"^x"), vec![(0, 1)]);
+        assert_eq!(small_page_spans(&text, 16, "xfoo"), vec![(15, 19)]);
+        // A real word boundary at the window start still matches.
+        text.replace_range(15..16, " ");
+        assert_eq!(small_page_spans(&text, 16, r"\bfoo"), vec![(16, 19)]);
+    }
+
+    #[test]
+    fn paged_streaming_regex_matches_whole_text_search_on_short_matches() {
+        let mut text = String::new();
+        for i in 0..40 {
+            text.push_str(&format!("w{i} héllo 🦀{i}é\nfoo{i},"));
+        }
+        for pattern in [r"\w+", r"(?m)^\w+", r"\bfoo\d", "é+|🦀", r"\d*", ""] {
+            assert_eq!(
+                small_page_spans(&text, 16, pattern),
+                whole_text_spans(&text, pattern),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn paged_streaming_regex_end_anchor_restarts_stay_bounded() {
+        // An odd-length end-anchored pattern can match from every other byte of the run.
+        let text = "a".repeat(512 * 1024 + 77);
+        for pattern in ["a(?:aa)*$", r".(?:..)*\z"] {
+            let started = std::time::Instant::now();
+            let spans = small_page_spans(&text, 1024, pattern);
+            let elapsed = started.elapsed();
+            assert_eq!(
+                spans.last().map(|s| s.1),
+                Some(text.len() as u64),
+                "{pattern}"
+            );
+            assert!(
+                elapsed < std::time::Duration::from_secs(10),
+                "{pattern} took {elapsed:?}"
+            );
+        }
     }
 
     struct FaultyPagedReader {
