@@ -711,3 +711,35 @@ fn one_drain_does_not_dispatch_a_second_copy_after_a_dispatch_failure() {
         "a failed dispatch acks nothing, so a later drain retries"
     );
 }
+
+#[test]
+fn backlog_above_the_response_cap_drains_with_a_smaller_batch() {
+    // One padded envelope is about 128 KiB of hex, so 40 of them do not fit in one 4 MiB peek
+    // response. The drain must ask for fewer envelopes instead of failing on each run.
+    let secret = b"whsec_backlog_0040".to_vec();
+    let now_ns = NOW_SECS * 1_000_000_000;
+    let relay = FakeRelay::start("tok-backlog");
+    let text = "x".repeat(4 * 1024);
+    for i in 0..40u8 {
+        let payload = slack_payload(&secret, NOW_SECS, &format!("Ev{i}"), &text);
+        relay.deposit(
+            [i + 1; 16],
+            RECIPIENT,
+            SENDER,
+            now_ns,
+            &encode_payload(&payload),
+        );
+    }
+
+    let dir = TempDir::new("backlog");
+    let subkey = subkey_for(&secret, "ops-bot");
+    let handle = create_profile_space(dir.path(), "ops-bot").unwrap_or_else(|e| panic!("{e}"));
+    let mut drainer = open_drainer(&secret, &handle.db_path, None);
+    let mut cfg = relay.drain_cfg(RECIPIENT, None);
+    cfg.batch_limit = srx_bots::DEFAULT_DRAIN_BATCH_LIMIT;
+    let report = drain_relay_to_profile(&cfg, &handle, &subkey, &mut drainer, now_ns)
+        .unwrap_or_else(|e| panic!("drain: {e}"));
+    assert_eq!(report.verified_webhooks, 40);
+    assert_eq!(report.acked_envelopes, 40);
+    assert_eq!(relay.pending_count(), 0, "the mailbox drains");
+}

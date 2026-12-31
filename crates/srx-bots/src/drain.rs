@@ -474,7 +474,7 @@ pub fn drain_relay_to_profile(
     drainer: &mut RelayWebhookDrainer,
     now_ns: i64,
 ) -> Result<LiveDrainReport, BotError> {
-    let (addr, batch_limit, max_batches) = validate_drain_config(cfg)?;
+    let (addr, mut batch_limit, max_batches) = validate_drain_config(cfg)?;
     let recipient_hex = hex_encode(&cfg.recipient_node_id);
     let mut report = LiveDrainReport::default();
     let mut cursor = 0u64;
@@ -488,18 +488,25 @@ pub fn drain_relay_to_profile(
     let mut failed_keys: HashSet<[u8; 32]> = HashSet::new();
 
     for _ in 0..max_batches {
-        let peek_req = serde_json::json!({
-            "recipient_node_id_hex": recipient_hex,
-            "after_seq": cursor,
-            "limit": batch_limit,
-        });
-        let (status, peek_json) = http_post_json(
-            addr,
-            &cfg.relay_addr,
-            "/api/v1/identity/mailbox/peek",
-            &cfg.bearer_token,
-            &peek_req,
-        )?;
+        let (status, peek_json) = loop {
+            let peek_req = serde_json::json!({
+                "recipient_node_id_hex": recipient_hex,
+                "after_seq": cursor,
+                "limit": batch_limit,
+            });
+            match http_post_json(
+                addr,
+                &cfg.relay_addr,
+                "/api/v1/identity/mailbox/peek",
+                &cfg.bearer_token,
+                &peek_req,
+            ) {
+                // The relay limits a peek by count, not by bytes. Ask for half as many large
+                // envelopes, or each later drain fails at the same place and acks nothing.
+                Err(BotError::PayloadTooLarge { .. }) if batch_limit > 1 => batch_limit /= 2,
+                other => break other?,
+            }
+        };
         if status != 200 {
             return Err(BotError::Io(format!(
                 "srx-relay mailbox peek returned HTTP {status}: {peek_json}"
