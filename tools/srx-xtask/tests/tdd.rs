@@ -210,3 +210,33 @@ fn prepare_replay_dir_strips_git_and_copies_common_and_fixtures() {
             .is_file()
     );
 }
+
+#[test]
+fn prepare_replay_dir_keeps_the_staged_changes_of_the_caller() {
+    let repo = TempRepo::new("replay-index");
+    repo.write("crates/srx-proto/src/lib.rs", "pub fn val() -> i32 { 1 }\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "chore: base"]);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("crates/srx-proto/src/lib.rs", "pub fn val() -> i32 { 2 }\n");
+    repo.git(&["commit", "-am", "fix: bump val"]);
+    repo.write("staged.txt", "staged work\n");
+    repo.git(&["add", "staged.txt"]);
+    let before = repo.git(&["status", "--porcelain"]);
+    let tree = repo.git(&["write-tree"]);
+
+    let replay_dir = TempRepo::new("replay-index-out");
+    let out_dir = replay_dir.path().join("clean");
+    fs::create_dir_all(&out_dir).unwrap_or_else(|e| panic!("mkdir out: {e}"));
+    prepare_merge_base_replay_dir(repo.path(), &base, "srx-proto", &[], &out_dir)
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    assert_eq!(repo.git(&["status", "--porcelain"]), before);
+    assert_eq!(repo.git(&["write-tree"]), tree);
+    let names: Vec<_> = fs::read_dir(&out_dir)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(names, ["crates"], "the replay dir holds only the base tree");
+}

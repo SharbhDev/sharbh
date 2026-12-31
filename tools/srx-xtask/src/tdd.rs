@@ -438,14 +438,19 @@ pub fn prepare_merge_base_replay_dir(
     } else {
         repo_root.join(git_dir)
     };
+    // `git checkout <tree> -- .` also writes the index. A private index file keeps the staged
+    // changes of the caller, which are in the index of the real repository.
+    let index_file = tmp_dir.join(".git-replay-index");
     let mut co_cmd = Command::new("git");
     co_cmd
+        .env("GIT_INDEX_FILE", &index_file)
         .arg("--git-dir")
         .arg(&git_dir_path)
         .arg("--work-tree")
         .arg(tmp_dir)
         .args(["checkout", merge_base, "--", "."]);
     let co_out = run_command_bounded(&mut co_cmd, GIT_TIMEOUT, MAX_STDOUT_BYTES, MAX_STDERR_BYTES)?;
+    let _ = fs::remove_file(&index_file);
     if !co_out.status.success() {
         return Err(format!(
             "merge_base checkout failed: {}",
