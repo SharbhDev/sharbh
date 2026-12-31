@@ -366,16 +366,17 @@ fn open_part_file_rw_nofollow(part_path: &Path) -> Result<std::fs::File, Sandbox
 }
 
 /// Verifies whether `chunk_bytes` matches `expected_hex` using linear SHA-256 or BEP 52 Merkle hash.
+///
+/// `bep52_leaves` is `Some(leaves)` in `BEP 52` piece mode (see [`bep52_piece_leaves`]).
 fn verify_chunk_digest(
     chunk_bytes: &[u8],
     expected_hex: &str,
-    bep52_piece_mode: bool,
+    bep52_leaves: Option<usize>,
     context: &str,
 ) -> Result<(), SandboxError> {
-    let digest: [u8; 32] = if bep52_piece_mode {
-        compute_bep52_piece_hash(chunk_bytes)
-    } else {
-        Sha256::digest(chunk_bytes).into()
+    let digest: [u8; 32] = match bep52_leaves {
+        Some(leaves) => compute_bep52_piece_hash(chunk_bytes, leaves),
+        None => Sha256::digest(chunk_bytes).into(),
     };
     ct_verify_sha256(digest, expected_hex, context)
 }
@@ -390,8 +391,44 @@ fn sha256_pair(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
     h.finalize().into()
 }
 
+/// Returns the `16 KiB` leaf count under one `BEP 52` piece-layer hash.
+///
+/// A file larger than `piece_length` uses `piece_length / 16 KiB` leaves for each piece,
+/// also for a short last piece. A file of `piece_length` bytes or less has no piece layer.
+/// Its single piece hash is the `pieces root` over `next_power_of_two(blocks)` leaves.
+pub fn bep52_piece_leaves(file_len: u64, piece_length: u32) -> usize {
+    let block = BEP52_BLOCK_BYTES as u64;
+    let piece = u64::from(piece_length);
+    let leaves = if file_len <= piece {
+        file_len.div_ceil(block)
+    } else {
+        piece.div_ceil(block)
+    };
+    usize::try_from(leaves.max(1).next_power_of_two()).unwrap_or(1)
+}
+
+/// Returns the root of an all-zero `BEP 52` subtree with `piece_length / 16 KiB` leaves.
+///
+/// This value pads the piece layer above the last piece: `pad_0` is 32 zero bytes, and
+/// `pad_{k+1}` is `SHA-256(pad_k || pad_k)`.
+/// The leaf count rounds up to a power of two, as in [`bep52_piece_leaves`].
+pub fn bep52_piece_pad(piece_length: u32) -> [u8; 32] {
+    let mut pad = [0u8; 32];
+    let mut width = u64::from(piece_length)
+        .div_ceil(BEP52_BLOCK_BYTES as u64)
+        .next_power_of_two();
+    while width > 1 {
+        pad = sha256_pair(&pad, &pad);
+        width /= 2;
+    }
+    pad
+}
+
 /// Computes the `BEP 52` `16 KiB`-block `SHA-256` Merkle root for one piece.
-pub fn compute_bep52_piece_hash(piece_bytes: &[u8]) -> [u8; 32] {
+///
+/// `piece_leaves` comes from [`bep52_piece_leaves`]. Leaf hashes past the end of the
+/// data are 32 zero bytes.
+pub fn compute_bep52_piece_hash(piece_bytes: &[u8], piece_leaves: usize) -> [u8; 32] {
     if piece_bytes.is_empty() {
         return [0u8; 32];
     }
@@ -399,10 +436,7 @@ pub fn compute_bep52_piece_hash(piece_bytes: &[u8]) -> [u8; 32] {
         .chunks(BEP52_BLOCK_BYTES)
         .map(|chunk| Sha256::digest(chunk).into())
         .collect();
-    if level.len() == 1 {
-        return level[0];
-    }
-    let target_len = level.len().next_power_of_two();
+    let target_len = level.len().max(piece_leaves).next_power_of_two();
     level.resize(target_len, [0u8; 32]);
     while level.len() > 1 {
         let mut next = Vec::with_capacity(level.len() / 2);
@@ -415,7 +449,12 @@ pub fn compute_bep52_piece_hash(piece_bytes: &[u8]) -> [u8; 32] {
 }
 
 /// Reduces piece-layer `SHA-256` hashes into the full-file `BEP 52` Merkle root.
-pub fn compute_bep52_merkle_root_from_pieces(piece_hashes: &[[u8; 32]]) -> [u8; 32] {
+///
+/// `piece_pad` comes from [`bep52_piece_pad`] and fills the piece layer up to a power of two.
+pub fn compute_bep52_merkle_root_from_pieces(
+    piece_hashes: &[[u8; 32]],
+    piece_pad: &[u8; 32],
+) -> [u8; 32] {
     if piece_hashes.is_empty() {
         return [0u8; 32];
     }
@@ -424,7 +463,7 @@ pub fn compute_bep52_merkle_root_from_pieces(piece_hashes: &[[u8; 32]]) -> [u8; 
     }
     let mut level = piece_hashes.to_vec();
     let target_len = level.len().next_power_of_two();
-    level.resize(target_len, [0u8; 32]);
+    level.resize(target_len, *piece_pad);
     while level.len() > 1 {
         let mut next = Vec::with_capacity(level.len() / 2);
         for pair in level.as_chunks::<2>().0 {
@@ -448,7 +487,7 @@ pub struct WebSeedBep52Target {
 fn prepare_part_file(
     part_path: &Path,
     target: &HubDownloadTarget,
-    bep52_piece_mode: bool,
+    bep52_leaves: Option<usize>,
 ) -> Result<(std::fs::File, usize, u64, Sha256), SandboxError> {
     let chunk_size_u64 = u64::from(target.chunk_size);
     if let Ok(meta) = std::fs::symlink_metadata(part_path) {
@@ -489,7 +528,7 @@ fn prepare_part_file(
                     if verify_chunk_digest(
                         &buf,
                         expected_chunk,
-                        bep52_piece_mode,
+                        bep52_leaves,
                         "resume prefix chunk",
                     )
                     .is_err()
@@ -623,7 +662,8 @@ pub async fn download_verified_webseed(
     for h in &target.piece_hashes {
         decoded.push(decode_sha256_lower(h)?);
     }
-    let merkle_root = compute_bep52_merkle_root_from_pieces(&decoded);
+    let merkle_root =
+        compute_bep52_merkle_root_from_pieces(&decoded, &bep52_piece_pad(target.piece_length));
     ct_verify_sha256(
         merkle_root,
         &target.expected_merkle_root,
@@ -670,8 +710,10 @@ async fn download_verified_inner(
 
     let tls_cfg = resolve_hub_tls_config(policy)?;
     let max_redirects = policy.max_redirects.min(MAX_MIRROR_REDIRECTS);
+    let bep52_leaves =
+        bep52_piece_mode.then(|| bep52_piece_leaves(target.expected_bytes, target.chunk_size));
     let (mut part_file, start_chunk, mut bytes_written, mut full_hasher) =
-        prepare_part_file(&part_path, target, bep52_piece_mode)?;
+        prepare_part_file(&part_path, target, bep52_leaves)?;
 
     let mut cur_url = target.url.clone();
     let mut send_auth = policy.auth_bearer.is_some();
@@ -916,7 +958,7 @@ async fn download_verified_inner(
             verify_chunk_digest(
                 &chunk_bytes,
                 expected_chunk_hex,
-                bep52_piece_mode,
+                bep52_leaves,
                 &format!("chunk {chunk_idx}"),
             )?;
         }

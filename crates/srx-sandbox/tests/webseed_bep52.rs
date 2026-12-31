@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 use srx_sandbox::{
-    BEP52_BLOCK_BYTES, HubDownloadPolicy, WebSeedBep52Target,
+    BEP52_BLOCK_BYTES, HubDownloadPolicy, WebSeedBep52Target, bep52_piece_leaves, bep52_piece_pad,
     compute_bep52_merkle_root_from_pieces, compute_bep52_piece_hash, download_verified_webseed,
 };
 use std::path::Path;
@@ -31,18 +31,51 @@ fn bep52_piece_and_root_merkle_computation() {
     pair.update(h2);
     let expected_piece: [u8; 32] = pair.finalize().into();
 
-    assert_eq!(compute_bep52_piece_hash(&piece), expected_piece);
+    assert_eq!(compute_bep52_piece_hash(&piece, 2), expected_piece);
     assert_eq!(
-        compute_bep52_merkle_root_from_pieces(&[expected_piece]),
+        compute_bep52_merkle_root_from_pieces(&[expected_piece], &bep52_piece_pad(32 * 1024)),
         expected_piece
     );
-    assert_eq!(compute_bep52_piece_hash(&[]), [0u8; 32]);
+    assert_eq!(compute_bep52_piece_hash(&[], 1), [0u8; 32]);
+}
+
+#[test]
+fn bep52_spec_helpers_match_known_answers() {
+    let kib = 1024u32;
+    let zero = [0u8; 32];
+    let z1 = spec_pair(&zero, &zero);
+    assert_eq!(bep52_piece_pad(16 * kib), zero);
+    assert_eq!(bep52_piece_pad(32 * kib), z1);
+    assert_eq!(bep52_piece_pad(64 * kib), spec_pair(&z1, &z1));
+    assert_eq!(bep52_piece_pad(48 * kib), spec_pair(&z1, &z1));
+    assert_eq!(bep52_piece_leaves(96 * 1024, 48 * kib), 4);
+
+    // Multi-piece files use `piece_length / 16 KiB` leaves for every piece.
+    assert_eq!(bep52_piece_leaves(48 * 1024, 32 * kib), 2);
+    assert_eq!(bep52_piece_leaves(96 * 1024, 32 * kib), 2);
+    assert_eq!(bep52_piece_leaves(64 * 1024 + 1, 64 * kib), 4);
+    // Single-piece files use `next_power_of_two(blocks)` leaves.
+    assert_eq!(bep52_piece_leaves(16 * 1024, 32 * kib), 1);
+    assert_eq!(bep52_piece_leaves(40 * 1024, 64 * kib), 4);
+    assert_eq!(bep52_piece_leaves(32 * 1024, 64 * kib), 2);
+
+    // A one-block piece with two leaves is `H(L, Z)`, not `L`.
+    let block = vec![0x5au8; BEP52_BLOCK_BYTES];
+    let leaf: [u8; 32] = Sha256::digest(&block).into();
+    assert_eq!(compute_bep52_piece_hash(&block, 1), leaf);
+    assert_eq!(compute_bep52_piece_hash(&block, 2), spec_pair(&leaf, &zero));
+    // Three pieces: the fourth piece-layer slot is the pad, not `Z`.
+    let p = [[1u8; 32], [2u8; 32], [3u8; 32]];
+    assert_eq!(
+        compute_bep52_merkle_root_from_pieces(&p, &bep52_piece_pad(32 * kib)),
+        spec_pair(&spec_pair(&p[0], &p[1]), &spec_pair(&p[2], &z1))
+    );
 }
 
 #[tokio::test]
 async fn webseed_rejects_mismatched_merkle_root_before_dialing() {
     let piece = vec![0x42u8; BEP52_BLOCK_BYTES];
-    let ph = compute_bep52_piece_hash(&piece);
+    let ph = compute_bep52_piece_hash(&piece, 1);
     let target = WebSeedBep52Target {
         url: "https://example.com/weights.bin".to_owned(),
         expected_bytes: piece.len() as u64,
@@ -209,9 +242,12 @@ fn build_webseed_payload(num_pieces: usize) -> (Vec<u8>, Vec<String>, String) {
     }
     let piece_bytes: Vec<[u8; 32]> = payload
         .chunks(BEP52_BLOCK_BYTES)
-        .map(compute_bep52_piece_hash)
+        .map(|piece| compute_bep52_piece_hash(piece, 1))
         .collect();
-    let root = compute_bep52_merkle_root_from_pieces(&piece_bytes);
+    let root = compute_bep52_merkle_root_from_pieces(
+        &piece_bytes,
+        &bep52_piece_pad(BEP52_BLOCK_BYTES as u32),
+    );
     let piece_hashes = piece_bytes.iter().map(hex).collect();
     (payload, piece_hashes, hex(&root))
 }
@@ -492,4 +528,92 @@ async fn webseed_live_tls_strips_auth_on_cross_origin_redirect_and_blocks_airgap
             .is_err()
     );
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn spec_pair(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(left);
+    h.update(right);
+    h.finalize().into()
+}
+
+async fn download_webseed_kat(
+    label: &str,
+    payload: Vec<u8>,
+    piece_length: u32,
+    piece_hashes: &[[u8; 32]],
+    root: &[u8; 32],
+) {
+    use srx_proto::EgressTier;
+    use std::sync::{Arc, Mutex};
+
+    let tmp = webseed_temp_dir(label);
+    let (acceptor, client_cfg) = make_tls_pair(vec!["cdn.example".to_owned()]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (addr, srv) = spawn_webseed_tls_server(
+        acceptor,
+        payload.clone(),
+        piece_hashes.len(),
+        None,
+        Arc::clone(&seen),
+    )
+    .await;
+    let target = WebSeedBep52Target {
+        url: "https://cdn.example/models/weights.bin".to_owned(),
+        expected_bytes: payload.len() as u64,
+        piece_length,
+        piece_hashes: piece_hashes.iter().map(hex).collect(),
+        expected_merkle_root: hex(root),
+    };
+    let policy = HubDownloadPolicy {
+        egress_tier: EgressTier::InternetRelay,
+        allow_lan_rfc1918: false,
+        pqc_strict_tls: false,
+        allowlist: vec![make_rule("cdn.example", "/models/")],
+        redirect_host_allowlist: Vec::new(),
+        max_redirects: 5,
+        auth_bearer: None,
+        tls_config: Some(client_cfg),
+        tls_addr_override: Some(addr),
+    };
+    let dest = tmp.join("weights.bin");
+    let res = download_verified_webseed(&target, &dest, &policy).await;
+    srv.abort();
+    let res = res.unwrap_or_else(|e| panic!("{label}: spec BEP 52 hashes rejected: {e}"));
+    assert_eq!(res.chunks_verified, piece_hashes.len(), "{label}");
+    assert_eq!(res.sha256, hex(root), "{label}");
+    assert_eq!(std::fs::read(&dest).ok(), Some(payload), "{label}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn webseed_bep52_short_last_piece_matches_spec() {
+    // BEP 52: leaf hashes past the end of the file are 32 zero bytes, and each
+    // piece-layer hash covers exactly `piece_length / 16 KiB` leaves.
+    let piece_length = (BEP52_BLOCK_BYTES * 2) as u32;
+    let zero = [0u8; 32];
+    let block = |i: usize| -> Vec<u8> { vec![(0x30 + i) as u8; BEP52_BLOCK_BYTES] };
+    let leaf = |i: usize| -> [u8; 32] { Sha256::digest(block(i)).into() };
+
+    // 48 KiB file, 32 KiB pieces: piece 1 is `H(L2, Z)`, not `L2`.
+    let payload: Vec<u8> = (0..3).flat_map(block).collect();
+    let p0 = spec_pair(&leaf(0), &leaf(1));
+    let p1 = spec_pair(&leaf(2), &zero);
+    let root = spec_pair(&p0, &p1);
+    download_webseed_kat("kat-48k", payload, piece_length, &[p0, p1], &root).await;
+
+    // Three full 32 KiB pieces: the piece-layer pad is `H(Z, Z)`, not `Z`.
+    let payload: Vec<u8> = (0..6).flat_map(block).collect();
+    let p: Vec<[u8; 32]> = (0..3)
+        .map(|i| spec_pair(&leaf(2 * i), &leaf(2 * i + 1)))
+        .collect();
+    let pad = spec_pair(&zero, &zero);
+    let root = spec_pair(&spec_pair(&p[0], &p[1]), &spec_pair(&p[2], &pad));
+    download_webseed_kat("kat-3x32k", payload, piece_length, &p, &root).await;
+
+    // Single-piece file shorter than the piece: the root covers
+    // `next_power_of_two(blocks)` leaves, and the piece hash equals the root.
+    let payload: Vec<u8> = (0..2).flat_map(block).collect();
+    let root = spec_pair(&leaf(0), &leaf(1));
+    download_webseed_kat("kat-single", payload, piece_length * 2, &[root], &root).await;
 }

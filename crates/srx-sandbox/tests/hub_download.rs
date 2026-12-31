@@ -970,7 +970,7 @@ fn srx_proxy_webseed_cli_enforces_airgap_and_merkle_guards() {
     ));
     std::fs::create_dir_all(&tmp).unwrap_or_else(|e| panic!("mkdir tmp: {e}"));
 
-    let piece_hash_bytes = compute_bep52_piece_hash(b"bep52-demo-piece");
+    let piece_hash_bytes = compute_bep52_piece_hash(b"bep52-demo-piece", 1);
     let piece_hash: String = piece_hash_bytes
         .iter()
         .map(|b| format!("{b:02x}"))
