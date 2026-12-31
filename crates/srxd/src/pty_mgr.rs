@@ -27,7 +27,8 @@ static PTY_UTF8_CARRY_FLUSHES_TOTAL: AtomicU64 = AtomicU64::new(0);
 pub fn pty_utf8_carry_flushes_total() -> u64 {
     PTY_UTF8_CARRY_FLUSHES_TOTAL.load(Ordering::Relaxed)
 }
-/// Maximum live PTY sessions tracked concurrently by `srxd`.
+/// Maximum PTY sessions tracked concurrently by `srxd`. A new session replaces the oldest exited
+/// session at this limit, so only live sessions can block a spawn.
 pub const MAX_LIVE_SESSIONS: usize = 64;
 /// Maximum argument count accepted when spawning a PTY session.
 pub const MAX_PTY_ARGS: usize = 256;
@@ -240,6 +241,13 @@ struct ManagedPty {
     pgid: i32,
 }
 
+impl ManagedPty {
+    /// Returns false after the child exits. An unreadable state counts as live.
+    fn is_live(&self) -> bool {
+        self.buffer.lock().map_or(true, |buf| buf.alive)
+    }
+}
+
 /// Manages live interactive PTY child sessions across client disconnects.
 #[derive(Default)]
 pub struct LivePtyManager {
@@ -311,7 +319,7 @@ impl LivePtyManager {
         }
         {
             let guard = self.sessions.lock().map_err(|_| lock_err())?;
-            if guard.len() >= MAX_LIVE_SESSIONS {
+            if guard.values().filter(|s| s.is_live()).count() >= MAX_LIVE_SESSIONS {
                 return Err(DaemonError::BadRequest(
                     "live PTY session cap reached".to_owned(),
                 ));
@@ -401,11 +409,19 @@ impl LivePtyManager {
             };
             let mut guard = self.sessions.lock().map_err(|_| lock_err())?;
             if guard.len() >= MAX_LIVE_SESSIONS {
-                drop(guard);
-                let _ = srx_pty_sys::terminate_group(pgid, 100);
-                return Err(DaemonError::BadRequest(
-                    "live PTY session cap reached".to_owned(),
-                ));
+                // UUIDv7 keys sort by creation time, so the first match is the oldest one.
+                let oldest_exited = guard
+                    .iter()
+                    .find(|(_, s)| !s.is_live())
+                    .map(|(id, _)| id.clone());
+                let Some(id) = oldest_exited else {
+                    drop(guard);
+                    let _ = srx_pty_sys::terminate_group(pgid, 100);
+                    return Err(DaemonError::BadRequest(
+                        "live PTY session cap reached".to_owned(),
+                    ));
+                };
+                guard.remove(&id);
             }
             guard.insert(
                 session_id,

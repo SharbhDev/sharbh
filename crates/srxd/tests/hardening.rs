@@ -372,3 +372,59 @@ fn restart_keeps_user_worktrees_and_reaps_leaked_turn_worktrees() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[cfg(unix)]
+#[test]
+fn exited_sessions_do_not_block_new_sessions() {
+    use srx_proto::{SessionKillReq, SessionSpawnReq};
+    use srxd::pty_mgr::{LivePtyManager, MAX_LIVE_SESSIONS};
+    use std::time::{Duration, Instant};
+
+    let manager = LivePtyManager::new();
+    let spawn = |script: &str| {
+        manager.spawn(
+            &SessionSpawnReq {
+                worktree_id: None,
+                cwd: None,
+                program: Some("/bin/sh".to_owned()),
+                args: vec!["-c".to_owned(), script.to_owned()],
+                cols: None,
+                rows: None,
+            },
+            "/",
+        )
+    };
+    let first = spawn("exit 0").unwrap_or_else(|e| panic!("spawn first: {e}"));
+    let live = spawn("sleep 60").unwrap_or_else(|e| panic!("spawn live: {e}"));
+    for i in 2..MAX_LIVE_SESSIONS {
+        spawn("exit 0").unwrap_or_else(|e| panic!("spawn {i}: {e}"));
+    }
+    let ids = |only_live: bool| -> Vec<String> {
+        manager
+            .list()
+            .unwrap_or_else(|e| panic!("list: {e}"))
+            .into_iter()
+            .filter(|s| s.alive || !only_live)
+            .map(|s| s.session_id)
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while ids(true).len() > 1 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(ids(true), std::slice::from_ref(&live.session_id));
+
+    let next = spawn("exit 0").unwrap_or_else(|e| panic!("spawn after 64 sessions: {e}"));
+    let kept = ids(false);
+    assert_eq!(kept.len(), MAX_LIVE_SESSIONS);
+    assert!(
+        !kept.contains(&first.session_id),
+        "the oldest exited session goes"
+    );
+    assert!(kept.contains(&live.session_id), "a live session stays");
+    assert!(kept.contains(&next.session_id));
+
+    let _ = manager.kill(&SessionKillReq {
+        session_id: live.session_id,
+    });
+}
