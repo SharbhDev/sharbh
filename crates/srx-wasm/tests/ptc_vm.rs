@@ -165,6 +165,53 @@ fn sort_changes_the_variable_like_push() {
 }
 
 #[test]
+fn break_and_continue_still_work_after_an_inner_loop_breaks() {
+    for (src, expected) in [
+        // `break` of the outer loop, for each kind of inner loop.
+        (
+            "const t = []; for (const a of [1, 2, 3, 4]) { for (const b of [1, 2, 3]) { if (b === 2) { break; } } if (a === 3) { break; } t.push(a); } return t;",
+            json!([1, 2]),
+        ),
+        (
+            "const t = []; for (const a of [1, 2, 3, 4]) { let j = 0; while (true) { j += 1; if (j > 2) { break; } } if (a === 3) { break; } t.push(a); } return t;",
+            json!([1, 2]),
+        ),
+        (
+            "const t = []; for (const a of [1, 2, 3, 4]) { for (let j = 0; j < 9; j += 1) { if (j === 1) { break; } } if (a === 3) { break; } t.push(a); } return t;",
+            json!([1, 2]),
+        ),
+        // `continue` of the outer loop.
+        (
+            "const t = []; for (const a of [1, 2, 3, 4]) { for (const b of [1, 2, 3]) { if (b === 2) { break; } } if (a === 3) { continue; } t.push(a); } return t;",
+            json!([1, 2, 4]),
+        ),
+        // The other outer loops.
+        (
+            "let i = 0; while (i < 5) { i += 1; for (const b of [1, 2]) { break; } if (i === 2) { break; } } return i;",
+            json!(2),
+        ),
+        (
+            "let n = 0; for (let i = 0; i < 5; i += 1) { while (true) { break; } if (i === 2) { break; } n += 1; } return n;",
+            json!(2),
+        ),
+        // Control: the inner loop ends without a `break`.
+        (
+            "const t = []; for (const a of [1, 2, 3, 4]) { for (const b of [1, 2, 3]) { } if (a === 3) { break; } t.push(a); } return t;",
+            json!([1, 2]),
+        ),
+    ] {
+        match run_plain(src) {
+            PtcScriptOutcome::Completed { output_json } => {
+                let got: Value = serde_json::from_slice(&output_json)
+                    .unwrap_or_else(|e| panic!("output of `{src}`: {e}"));
+                assert_eq!(got, expected, "{src}");
+            }
+            other => panic!("`{src}` did not complete: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_change_to_a_nested_value_fails_before_the_script_runs() {
     for src in [
         "const o = {l: []}; o.l.push(1); return o;",

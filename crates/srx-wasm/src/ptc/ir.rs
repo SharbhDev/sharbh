@@ -441,15 +441,17 @@ impl Compiler {
                 self.emit(Op::Jump(u32::try_from(loop_top).unwrap_or(u32::MAX)), *span);
                 let after = self.code.len();
                 self.patch_jump(jdone, after);
+                self.emit(Op::ExitLoop, *span);
+                // `BreakLoop` drops the loop frame itself, so it lands after `ExitLoop`.
+                let break_ip = self.code.len();
                 if let Some(Op::EnterLoop {
                     break_target,
                     continue_target,
                 }) = self.code.get_mut(enter_idx)
                 {
-                    *break_target = u32::try_from(after).unwrap_or(u32::MAX);
+                    *break_target = u32::try_from(break_ip).unwrap_or(u32::MAX);
                     *continue_target = u32::try_from(loop_top).unwrap_or(u32::MAX);
                 }
-                self.emit(Op::ExitLoop, *span);
                 self.emit(Op::IterPop, *span);
             }
             Stmt::ForIdx {
@@ -492,17 +494,19 @@ impl Compiler {
                 if let Some(jc) = jcond {
                     self.patch_jump(jc, after);
                 }
+                self.emit(Op::ExitLoop, *span);
+                if jcond.is_some() {
+                    self.emit(Op::PopTaint, *span);
+                }
+                // `BreakLoop` drops the loop frame and the taint of the condition itself.
+                let break_ip = self.code.len();
                 if let Some(Op::EnterLoop {
                     break_target,
                     continue_target,
                 }) = self.code.get_mut(enter_idx)
                 {
-                    *break_target = u32::try_from(after).unwrap_or(u32::MAX);
+                    *break_target = u32::try_from(break_ip).unwrap_or(u32::MAX);
                     *continue_target = u32::try_from(cont_target).unwrap_or(u32::MAX);
-                }
-                self.emit(Op::ExitLoop, *span);
-                if jcond.is_some() {
-                    self.emit(Op::PopTaint, *span);
                 }
                 self.emit(Op::PopScope, *span);
             }
@@ -526,16 +530,18 @@ impl Compiler {
                 self.emit(Op::Jump(u32::try_from(loop_top).unwrap_or(u32::MAX)), *span);
                 let after = self.code.len();
                 self.patch_jump(jfalse, after);
+                self.emit(Op::ExitLoop, *span);
+                self.emit(Op::PopTaint, *span);
+                // `BreakLoop` drops the loop frame and the taint of the condition itself.
+                let break_ip = self.code.len();
                 if let Some(Op::EnterLoop {
                     break_target,
                     continue_target,
                 }) = self.code.get_mut(enter_idx)
                 {
-                    *break_target = u32::try_from(after).unwrap_or(u32::MAX);
+                    *break_target = u32::try_from(break_ip).unwrap_or(u32::MAX);
                     *continue_target = u32::try_from(loop_top).unwrap_or(u32::MAX);
                 }
-                self.emit(Op::ExitLoop, *span);
-                self.emit(Op::PopTaint, *span);
             }
             Stmt::Break(span) => {
                 self.emit(Op::BreakLoop, *span);
