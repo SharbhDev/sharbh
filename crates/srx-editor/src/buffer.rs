@@ -8814,7 +8814,8 @@ fn natural_line_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     ab.len().cmp(&bb.len()).then_with(|| a.cmp(b))
 }
 
-/// Builds a [`TextEdit`] that wraps paragraph text inside `range` to `width` characters.
+/// Builds a [`TextEdit`] that wraps each paragraph inside `range` to `width` characters while
+/// keeping blank lines.
 pub fn wrap_paragraph_edits(
     buf: &RopeBuffer,
     range: Range<ByteOffset>,
@@ -8822,25 +8823,46 @@ pub fn wrap_paragraph_edits(
 ) -> Result<Vec<TextEdit>, BufferError> {
     let max_width = width.max(1);
     let raw = buf.slice_utf8(range.clone())?;
+    let trailing_nl = raw.ends_with('\n');
+    let body = raw.strip_suffix('\n').unwrap_or(&raw);
+    let mut out_lines: Vec<String> = Vec::new();
     let mut wrapped = String::new();
     let mut col = 0usize;
-    for word in raw.split_whitespace() {
-        let wlen = word.chars().count();
-        if col > 0 {
-            if col + 1 + wlen > max_width {
-                wrapped.push('\n');
+    for line in body.split('\n') {
+        if line.trim().is_empty() {
+            if col > 0 {
+                out_lines.push(std::mem::take(&mut wrapped));
                 col = 0;
-            } else {
-                wrapped.push(' ');
-                col += 1;
             }
+            out_lines.push(String::new());
+            continue;
         }
-        wrapped.push_str(word);
-        col += wlen;
+        for word in line.split_whitespace() {
+            let wlen = word.chars().count();
+            if col > 0 {
+                if col + 1 + wlen > max_width {
+                    out_lines.push(std::mem::take(&mut wrapped));
+                    col = 0;
+                } else {
+                    wrapped.push(' ');
+                    col += 1;
+                }
+            }
+            wrapped.push_str(word);
+            col += wlen;
+        }
+    }
+    if col > 0 {
+        out_lines.push(wrapped);
+    }
+
+    let mut out = out_lines.join("\n");
+    if trailing_nl {
+        out.push('\n');
     }
     Ok(vec![TextEdit {
         range,
-        replacement: wrapped,
+        replacement: out,
     }])
 }
 
