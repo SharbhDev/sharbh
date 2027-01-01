@@ -269,7 +269,9 @@ fn replace_case_insensitive(
     let mut out = String::with_capacity(input.len().min(max_bytes));
     let mut i = 0usize;
     while i < input.len() {
-        if lower_in[i..].starts_with(&lower_needle) {
+        if lower_in[i..].starts_with(&lower_needle)
+            && is_word_span(input, i, i.saturating_add(lower_needle.len()))
+        {
             if out.len().saturating_add(replacement.len()) > max_bytes {
                 break;
             }
@@ -286,6 +288,17 @@ fn replace_case_insensitive(
         }
     }
     out
+}
+
+/// Reports whether `input[start..end]` has no alphanumeric neighbor, so aliases match whole words.
+fn is_word_span(input: &str, start: usize, end: usize) -> bool {
+    let before = input.get(..start).map(|s| s.chars().next_back());
+    let after = input.get(end..).map(|s| s.chars().next());
+    matches!(
+        (before, after),
+        (Some(b), Some(a))
+            if b.is_none_or(|c| !c.is_alphanumeric()) && a.is_none_or(|c| !c.is_alphanumeric())
+    )
 }
 
 fn phonetic_key(word: &str) -> String {

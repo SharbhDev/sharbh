@@ -10,7 +10,8 @@ use srx_voice::{
     OfflineParakeetPipeline, PcmPreRollRing, SileroCompatibleVad, SttPipeline, TtsPipeline,
     VAD_FRAME_SAMPLES, VoiceActionVerdict, VoiceError, VoiceModelArtifact, VoiceModelManifest,
     VoiceState, VoiceTranscriptDraft, VoiceVadController, ensure_offline_audio_boundary,
-    evaluate_voice_action_barrier, validate_weight_license, verify_voice_manifest,
+    evaluate_voice_action_barrier, rerank_transcript_with_vocab, validate_weight_license,
+    verify_voice_manifest,
 };
 use std::process::Command;
 
@@ -402,4 +403,33 @@ fn voice_hardening_rejects_zero_sigs_normalized_dups_bad_grants_and_ctrl_vocab()
         .transcribe_offline(&[1i16; 8], &vocab)
         .unwrap_or_else(|e| panic!("stt: {e}"));
     assert_eq!(text, "check sharp");
+}
+
+#[test]
+fn vocab_aliases_replace_whole_words_only() {
+    let vocab = VoiceVocab {
+        terms: Vec::new(),
+        aliases: vec![
+            ("sharp".to_owned(), "Sharbh".to_owned()),
+            ("srx proto".to_owned(), "srx-proto".to_owned()),
+        ],
+        max_terms: 64,
+    };
+    let cases = [
+        ("sharpen the knife", "sharpen the knife"),
+        ("check sharp", "check Sharbh"),
+        ("sharp, then", "Sharbh, then"),
+        ("Sharp", "Sharbh"),
+        ("check srx proto now", "check srx-proto now"),
+        ("ésharp", "ésharp"),
+        ("sharpé", "sharpé"),
+        ("unsharp", "unsharp"),
+    ];
+    for (raw, want) in cases {
+        assert_eq!(
+            rerank_transcript_with_vocab(raw, &vocab),
+            want,
+            "input {raw:?}"
+        );
+    }
 }
