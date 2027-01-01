@@ -1345,7 +1345,7 @@ mod unix {
                 ..DaemonSnapshot::default()
             };
         };
-        let mut client = match connect(dir) {
+        let mut client = match connect_with_ext_caps(dir, &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1]) {
             Ok(c) => c,
             Err(e) => {
                 return DaemonSnapshot {
@@ -1548,8 +1548,8 @@ mod unix {
                     sanitize_pool_status(&mut p);
                     p
                 });
-        let host_discovery =
-            state_dir.and_then(|sd| fetch_host_discovery(sd, false).ok().flatten());
+        // Reuse the snapshot connection: a second connection can block a serial peer.
+        let host_discovery = host_discovery_on(&mut client, false).ok().flatten();
         let schedules = call_json::<Vec<ScheduleRecord>>(&mut client, CMD_SCHEDULE_LIST, &[])
             .unwrap_or_default();
         let schedule_count = schedules.len();
@@ -3145,6 +3145,14 @@ mod unix {
         force_refresh: bool,
     ) -> Result<Option<srx_proto::HostDiscoveryStatusResp>, WebError> {
         let mut client = connect_with_ext_caps(state_dir, &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1])?;
+        host_discovery_on(&mut client, force_refresh)
+    }
+
+    /// Reads host discovery on an open client; returns `Ok(None)` without the cap.
+    fn host_discovery_on(
+        client: &mut LocalRpcClient,
+        force_refresh: bool,
+    ) -> Result<Option<srx_proto::HostDiscoveryStatusResp>, WebError> {
         if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_DISCOVERY_V1) {
             return Ok(None);
         }
@@ -3155,7 +3163,7 @@ mod unix {
         })
         .map_err(|e| WebError::BadRequest(format!("Invalid host discovery payload: {e}")))?;
         let mut resp: srx_proto::HostDiscoveryStatusResp =
-            call_json(&mut client, srx_proto::CMD_HOST_DISCOVERY_STATUS, &body)?;
+            call_json(client, srx_proto::CMD_HOST_DISCOVERY_STATUS, &body)?;
         sanitize_host_discovery(&mut resp);
         Ok(Some(resp))
     }

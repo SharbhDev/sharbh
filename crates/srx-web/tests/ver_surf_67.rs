@@ -3160,3 +3160,144 @@ fn ver_surf_67_workspace_exposes_7_views_settings_density_and_zero_js() {
         assert!(css.contains(rule), "app.css missing '{rule}'");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn daemon_snapshot_fetches_host_discovery_on_one_connection() {
+    use srx_proto::{
+        CMD_HOST_DISCOVERY_STATUS, CMD_PING, EXT_CAP_HOST_DISCOVERY_V1, EXT_TAG_CAP_EXT_V2,
+        ExtTlvEntry, FrameFlags, KIND_SERVER_HELLO, ProtoVersion, RpcEnvelope, ServerHello,
+        SocketPlane, StreamSeqTracker, decode_cap_ext_v2, decode_ext_tlv, encode_cap_ext_v2,
+        encode_ext_tlv, read_wire_frame, write_wire_frame,
+    };
+    use std::os::unix::net::UnixListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("srx-web-snap1-{nanos}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    let listener =
+        UnixListener::bind(dir.join("client.sock")).unwrap_or_else(|e| panic!("bind: {e}"));
+    listener
+        .set_nonblocking(true)
+        .unwrap_or_else(|e| panic!("nonblocking: {e}"));
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (accepted_c, stop_c) = (Arc::clone(&accepted), Arc::clone(&stop));
+    // One thread serves one connection at a time, like a single-threaded peer.
+    let handle = thread::spawn(move || {
+        while !stop_c.load(Ordering::Acquire) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            accepted_c.fetch_add(1, Ordering::AcqRel);
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut rx = StreamSeqTracker::new();
+            let Ok((_h, hello)) = read_wire_frame(&mut stream, true, &mut rx) else {
+                continue;
+            };
+            let asked = decode_ext_tlv(&hello.ext_bytes, &[EXT_TAG_CAP_EXT_V2])
+                .ok()
+                .and_then(|es| es.into_iter().find(|e| e.tag == EXT_TAG_CAP_EXT_V2))
+                .and_then(|e| decode_cap_ext_v2(&e.value).ok())
+                .is_some_and(|toks| toks.iter().any(|t| t == EXT_CAP_HOST_DISCOVERY_V1));
+            let ext_bytes = if asked {
+                encode_cap_ext_v2(&[EXT_CAP_HOST_DISCOVERY_V1])
+                    .and_then(|value| {
+                        encode_ext_tlv(&[ExtTlvEntry {
+                            tag: EXT_TAG_CAP_EXT_V2,
+                            flags: 0,
+                            value,
+                        }])
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let sh = ServerHello {
+                negotiated: ProtoVersion::CURRENT,
+                daemon_nonce: [9u8; 32],
+                requires_reconnect_mac: false,
+                session_caps: 0,
+            };
+            let sh_env = RpcEnvelope {
+                proto_version: ProtoVersion::CURRENT,
+                kind: KIND_SERVER_HELLO,
+                body_bytes: postcard::to_allocvec(&sh).unwrap_or_default(),
+                ext_bytes,
+            };
+            let plane = SocketPlane::Client;
+            if write_wire_frame(&mut stream, plane, FrameFlags::empty(), 0, &sh_env, true).is_err()
+                || read_wire_frame(&mut stream, true, &mut rx).is_err()
+            {
+                continue;
+            }
+            let mut tx_seq = 1u64;
+            while let Ok((_h, env)) = read_wire_frame(&mut stream, false, &mut rx) {
+                let body = match env.kind {
+                    CMD_PING => b"{\"ok\":true}".to_vec(),
+                    CMD_HOST_DISCOVERY_STATUS => {
+                        serde_json::to_vec(&srx_proto::HostDiscoveryStatusResp {
+                            discovery_epoch: 42,
+                            probe_stage: srx_proto::ProbeStage::default(),
+                            debounced: false,
+                            retry_after_ms: 0,
+                            defaults: srx_proto::HostDetectedDefaultsDto::default(),
+                            accounts: Vec::new(),
+                            diagnostics: srx_proto::HostDiscoveryDiagnostics::default(),
+                        })
+                        .unwrap_or_default()
+                    }
+                    _ => b"{}".to_vec(),
+                };
+                let resp = RpcEnvelope {
+                    proto_version: ProtoVersion::CURRENT,
+                    kind: env.kind,
+                    body_bytes: body,
+                    ext_bytes: Vec::new(),
+                };
+                if write_wire_frame(
+                    &mut stream,
+                    plane,
+                    FrameFlags::empty(),
+                    tx_seq,
+                    &resp,
+                    false,
+                )
+                .is_err()
+                {
+                    break;
+                }
+                tx_seq += 1;
+            }
+        }
+    });
+
+    let snap = srx_web::query_daemon_snapshot(Some(&dir));
+    stop.store(true, Ordering::Release);
+    let _ = handle.join();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        snap.connected,
+        "snapshot must connect: {}",
+        snap.status_message
+    );
+    assert_eq!(
+        accepted.load(Ordering::Acquire),
+        1,
+        "query_daemon_snapshot must use exactly one srxd connection"
+    );
+    assert_eq!(
+        snap.host_discovery.map(|h| h.discovery_epoch),
+        Some(42),
+        "host discovery must come from the snapshot connection"
+    );
+}
