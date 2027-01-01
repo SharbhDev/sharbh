@@ -801,7 +801,7 @@ pub fn search_workspace_files_scoped(
             if buf.contains(&0) {
                 continue;
             }
-            let Ok(text) = std::str::from_utf8(&buf) else {
+            let Some(text) = decode_capped_utf8(&buf, MAX_PREVIEW_BYTES) else {
                 continue;
             };
 
@@ -826,6 +826,20 @@ pub fn search_workspace_files_scoped(
     }
 
     Ok(hits)
+}
+
+/// Decodes a buffer read with `take(cap)` as UTF-8.
+///
+/// When the cap cuts a multi-byte character, this returns the valid prefix.
+/// Any other invalid UTF-8 returns `None`.
+fn decode_capped_utf8(buf: &[u8], cap: usize) -> Option<&str> {
+    match std::str::from_utf8(buf) {
+        Ok(text) => Some(text),
+        Err(e) if buf.len() >= cap && e.error_len().is_none() => {
+            std::str::from_utf8(&buf[..e.valid_up_to()]).ok()
+        }
+        Err(_) => None,
+    }
 }
 
 fn unquote_toml_str(raw: &str) -> String {
@@ -967,7 +981,7 @@ fn load_plan_dir(canon_root: &Path, subdir: &str, default_kind: &str) -> Vec<Pla
         {
             continue;
         }
-        let Ok(text) = std::str::from_utf8(&buf) else {
+        let Some(text) = decode_capped_utf8(&buf, MAX_PREVIEW_BYTES) else {
             continue;
         };
         if let Some(summary) = parse_plan_meta(&rel_path, text, default_kind) {
@@ -1270,6 +1284,56 @@ mod tests {
         assert_eq!(board.tasks[0].title, "Demo Task");
         assert_eq!(board.tasks[0].status, "done");
         assert_eq!(board.tasks[0].epic, "e-demo");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn padded_with_split_char(head: &str) -> Vec<u8> {
+        let mut body = head.as_bytes().to_vec();
+        body.resize(super::MAX_PREVIEW_BYTES - 1, b'a');
+        body.extend_from_slice("é tail\n".as_bytes());
+        body
+    }
+
+    #[test]
+    fn search_keeps_file_when_cap_splits_multibyte_char() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("srx-ws-utf8cap-{nanos}"));
+        let _ = fs::create_dir_all(&root);
+        let _ = fs::write(root.join("big.txt"), padded_with_split_char("needle\n"));
+        let mut bad = padded_with_split_char("needle\n");
+        bad[10] = 0xFF;
+        let _ = fs::write(root.join("bad.txt"), bad);
+
+        let hits = search_workspace_files(&root, "needle", EgressTier::AirgapLocal)
+            .unwrap_or_else(|e| panic!("search failed: {e}"));
+        assert_eq!(hits.len(), 1, "hits: {hits:?}");
+        assert_eq!(hits[0].rel_path, "big.txt");
+        assert_eq!(hits[0].line_number, 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plan_board_keeps_item_when_cap_splits_multibyte_char() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("srx-ws-plan-utf8cap-{nanos}"));
+        let _ = fs::create_dir_all(root.join("plan/epics"));
+        let epic_md =
+            "<!-- srx:plan:meta -->\n```toml\nkey = \"e-big\"\ntitle = \"Big Epic\"\n```\n";
+        let _ = fs::write(
+            root.join("plan/epics/e-big.md"),
+            padded_with_split_char(epic_md),
+        );
+
+        let board = load_plan_board(&root, EgressTier::AirgapLocal)
+            .unwrap_or_else(|e| panic!("load_plan_board failed: {e}"));
+        assert_eq!(board.epics.len(), 1, "epics: {:?}", board.epics);
+        assert_eq!(board.epics[0].key, "e-big");
         let _ = fs::remove_dir_all(&root);
     }
 
