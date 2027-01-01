@@ -535,3 +535,57 @@ async fn live_gateway_rolls_back_partial_multi_chunk_webhook_on_backpressure() -
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_gateway_replies_413_when_relayed_webhook_exceeds_chunk_limit() -> TestResult {
+    let tmp = TempDir::new("oversize")?;
+    let cap_token = "cap_oversize_secret_abcdef0123456789";
+    let recipient_hex = "45".repeat(32);
+    let cfg_path = tmp.0.join(EDGE_INGRESS_CONFIG_FILENAME);
+    let json = serde_json::json!({
+        "schema_ver": 1,
+        "endpoints": [
+            {
+                "endpoint_id": vec![0xDDu8; 16],
+                "provider": "github",
+                "route_slug": "repo-pr",
+                "cap_token_sha256_hex": sha256_hex(cap_token.as_bytes()),
+                "enabled": true,
+                "max_body_bytes": srx_relay::MAX_EDGE_WEBHOOK_BODY_BYTES,
+                "recipient_node_id_hex": recipient_hex,
+            }
+        ]
+    });
+    std::fs::write(&cfg_path, serde_json::to_vec(&json)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
+    let sd_srv = std::sync::Arc::clone(&shutdown);
+    let mut cfg = srx_relay::GatewayConfig::loopback(tmp.0.clone());
+    cfg.listen_addr = addr.to_string();
+    let srv = tokio::spawn(async move { srx_relay::serve_gateway(cfg, listener, sd_srv).await });
+
+    // A `300 KiB` body passes `max_body_bytes` but its relayed payload exceeds `16` chunks.
+    let big_body = vec![b'x'; 300 * 1024];
+    let ok_path = format!("/webhooks/github/repo-pr/{cap_token}");
+    let resp = send_post(addr, &ok_path, &big_body)
+        .await
+        .unwrap_or_else(|e| format!("<read error: {e}>"));
+    assert!(
+        resp.starts_with("HTTP/1.1 413 Payload Too Large"),
+        "expected 413 reply, got: {resp:?}"
+    );
+    let body_text = resp.split_once("\r\n\r\n").ok_or("missing HTTP body")?.1;
+    let parsed: serde_json::Value = serde_json::from_str(body_text)?;
+    assert!(parsed["error"].is_string(), "expected JSON error body");
+
+    shutdown.notify_waiters();
+    let _ = srv.await;
+    Ok(())
+}

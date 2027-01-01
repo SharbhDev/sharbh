@@ -1187,11 +1187,27 @@ async fn handle_client(
                     &payload_bytes,
                 )?]
             } else {
-                let (chunks, manifest) = crate::split_webhook_chunks(&payload_bytes)?;
-                let chunk_count =
-                    u8::try_from(chunks.len()).map_err(|_| RelayError::PushBoxTooLarge {
-                        bytes: payload_bytes.len(),
-                    })?;
+                // Reply `413` when the relayed payload does not fit the mailbox chunk limit.
+                let split = crate::split_webhook_chunks(&payload_bytes).ok().and_then(
+                    |(chunks, manifest)| {
+                        u8::try_from(chunks.len())
+                            .ok()
+                            .map(|count| (chunks, manifest, count))
+                    },
+                );
+                let Some((chunks, manifest, chunk_count)) = split else {
+                    let err = serde_json::json!({
+                        "error": "relayed webhook payload exceeds mailbox chunk limit"
+                    });
+                    return write_json(
+                        &mut stream,
+                        413,
+                        "Payload Too Large",
+                        &err,
+                        origin.as_deref(),
+                    )
+                    .await;
+                };
                 let mut out = Vec::with_capacity(chunks.len());
                 for (idx, chunk) in chunks.iter().enumerate() {
                     let idx_u8 = u8::try_from(idx).map_err(|_| RelayError::PushBoxTooLarge {
