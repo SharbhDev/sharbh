@@ -629,6 +629,37 @@ fn package_json_has_test_script(repo_root: &Path) -> bool {
     }
 }
 
+/// Returns true when the `Makefile` can have a `check` target. Without one,
+/// `make check` always fails, so it is not a usable check and counts as no
+/// check. A file that cannot be read keeps the check. A file that takes rules
+/// from an include, a variable, or a pattern also keeps the check, because this
+/// scan cannot see those target names.
+fn makefile_has_check_target(repo_root: &Path) -> bool {
+    let path = repo_root.join("Makefile");
+    let Ok(bytes) = srx_sys::read_regular_file_capped(&path, 4 * 1024 * 1024, "Makefile") else {
+        return true;
+    };
+    let text = String::from_utf8_lossy(&bytes)
+        .replace("\r\n", "\n")
+        .replace("\\\n", " ");
+    text.lines()
+        .filter(|line| !line.starts_with('\t') && !line.trim_start().starts_with('#'))
+        .any(|line| {
+            let first_word = line.split_whitespace().next().unwrap_or_default();
+            if matches!(first_word, "include" | "-include" | "sinclude") || line.contains("(eval ")
+            {
+                return true;
+            }
+            // `check := x` and `check ::= x` set a variable. They are not rules.
+            line.split_once(':').is_some_and(|(targets, rest)| {
+                !rest.trim_start_matches(':').starts_with('=')
+                    && targets
+                        .split_whitespace()
+                        .any(|target| target == "check" || target.contains(['$', '%']))
+            })
+        })
+}
+
 /// Auto-detects the fastest bounded repository check while pinning host `.cargo/config.toml`.
 pub fn detect_quick_check_plan(
     repo_root: &Path,
@@ -650,13 +681,14 @@ pub fn detect_quick_check_plan(
         vec!["pytest", "-q", "-x"]
     } else if repo_root.join("package.json").is_file() && package_json_has_test_script(repo_root) {
         vec!["npm", "test", "--", "--bail"]
-    } else if repo_root.join("Makefile").is_file() {
+    } else if repo_root.join("Makefile").is_file() && makefile_has_check_target(repo_root) {
         vec!["make", "check"]
     } else {
-        // No known check marker (Go, Java, C/C++, HTML, documents, or a
-        // package.json with no real test script). Signal "no check" with an
-        // empty command so the caller applies the edit without a check instead
-        // of running cargo check in a project that is not Rust.
+        // No known check marker (Go, Java, C/C++, HTML, documents, a
+        // package.json with no real test script, or a Makefile with no check
+        // target). Signal "no check" with an empty command so the caller
+        // applies the edit without a check instead of running cargo check in a
+        // project that is not Rust.
         Vec::new()
     };
 

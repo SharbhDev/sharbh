@@ -212,3 +212,44 @@ fn detect_quick_check_plan_reports_no_check_for_non_rust_projects() {
     let _ = fs::remove_dir_all(&npm_default_dir);
     let _ = fs::remove_dir_all(&npm_real_dir);
 }
+
+#[test]
+fn detect_quick_check_plan_needs_a_check_target_in_the_makefile() {
+    let dir = temp_dir("make");
+    let detect = |makefile: &str| {
+        fs::write(dir.join("Makefile"), makefile).unwrap_or_else(|e| panic!("write Makefile: {e}"));
+        detect_quick_check_plan(&dir, None).command
+    };
+
+    // `make check` cannot succeed here, so the project has no known check.
+    for makefile in [
+        "build:\n\tgo build ./...\n\ntest: build\n\tgo test ./...\n",
+        "# check: run the linter\nlint:\n\t@echo check: lint\n",
+        "check := yes\nbuild: check-tools\n\ttrue\n",
+        "",
+    ] {
+        assert!(
+            detect(makefile).is_empty(),
+            "no check target in: {makefile:?}"
+        );
+    }
+
+    // A check target, or rules that this scan cannot see, still run `make check`.
+    for makefile in [
+        "check:\n\ttrue\n",
+        ".PHONY: check\nlint check: build\n\ttrue\n",
+        "lint \\\n  check: build\n\ttrue\n",
+        "check::\r\n\ttrue\r\n",
+        "include rules.mk\n",
+        "$(TARGETS):\n\ttrue\n",
+        "%:\n\tcd sub && make $@\n",
+    ] {
+        assert_eq!(
+            detect(makefile),
+            vec!["make", "check"],
+            "check lost in: {makefile:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
