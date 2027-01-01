@@ -2,13 +2,13 @@
 
 use srx_kernel::KernelError;
 use srx_proto::{
-    ChatPromptReq, ChatRevertReq, ChatSessionCreateReq, ChatSessionIdReq, InboxDeliveryMode,
-    RevertPhaseDto,
+    ChatPromptReq, ChatRevertReq, ChatRevertResp, ChatSessionCreateReq, ChatSessionIdReq,
+    InboxDeliveryMode, RevertPhaseDto,
 };
 use srx_sandbox_sys::keychain::InMemoryKeychainStore;
 use srx_store::{CheckpointKey, CheckpointKeyStore};
 use srxd::restore::KeychainRestoreKeys;
-use srxd::{DaemonConfig, DaemonRuntime};
+use srxd::{DaemonConfig, DaemonError, DaemonRuntime};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -250,17 +250,26 @@ fn manifest_stems(state: &Path) -> Result<Vec<String>, Box<dyn std::error::Error
     Ok(stems)
 }
 
-/// Sends `phase` until it changes no more chat nodes. One turn is a user node and an answer node.
-fn revert_turn(runtime: &DaemonRuntime, session_id: &str, phase: RevertPhaseDto) -> TestResult {
-    for _ in 0..2 {
-        runtime.handle_chat_revert(&ChatRevertReq {
-            session_id: session_id.to_owned(),
-            phase,
-            target_node_id: None,
-            expected_worktree_digest: None,
-        })?;
-    }
-    Ok(())
+/// Sends `phase` once. An undo or a redo moves the chat and the files by one whole turn.
+fn revert_turn(
+    runtime: &DaemonRuntime,
+    session_id: &str,
+    phase: RevertPhaseDto,
+) -> Result<ChatRevertResp, DaemonError> {
+    runtime.handle_chat_revert(&ChatRevertReq {
+        session_id: session_id.to_owned(),
+        phase,
+        target_node_id: None,
+        expected_worktree_digest: None,
+    })
+}
+
+/// Lists the turn index of each chat node.
+fn node_turns(runtime: &DaemonRuntime, session_id: &str) -> Result<Vec<u32>, DaemonError> {
+    let detail = runtime.handle_chat_session_get(&ChatSessionIdReq {
+        session_id: session_id.to_owned(),
+    })?;
+    Ok(detail.nodes.iter().map(|node| node.turn_index).collect())
 }
 
 fn open_chat(
@@ -307,6 +316,63 @@ fn chat_undo_of_a_turn_without_edits_keeps_the_files_of_the_earlier_turn() -> Te
         "the undone turn did not change a.txt"
     );
     revert_turn(&runtime, &session, RevertPhaseDto::Undo)?;
+    assert_eq!(fs::read_to_string(workspace.join("a.txt"))?, "v1\n");
+
+    let _ = fs::remove_dir_all(&workspace);
+    let _ = fs::remove_dir_all(&state);
+    Ok(())
+}
+
+#[test]
+fn one_chat_undo_removes_the_prompt_the_answer_and_the_edits() -> TestResult {
+    let workspace = temp_dir("ws-whole")?;
+    let state = temp_dir("state-whole")?;
+    fs::write(workspace.join("a.txt"), "v1\n")?;
+    let (runtime, session) = open_chat(&workspace, &state)?;
+    prompt(&runtime, &session, "explain the file")?;
+    edit_turn(
+        &runtime,
+        &state,
+        &workspace,
+        &session,
+        ("a.txt", "v1", "v2"),
+    )?;
+    assert_eq!(node_turns(&runtime, &session)?, [0, 1, 2, 3]);
+
+    let undo = revert_turn(&runtime, &session, RevertPhaseDto::Undo)?;
+    assert_eq!((undo.status.as_str(), undo.affected_turns), ("undone", 1));
+    assert_eq!(node_turns(&runtime, &session)?, [0, 1]);
+    assert_eq!(fs::read_to_string(workspace.join("a.txt"))?, "v1\n");
+
+    let redo = revert_turn(&runtime, &session, RevertPhaseDto::Redo)?;
+    assert_eq!((redo.status.as_str(), redo.affected_turns), ("redone", 1));
+    assert_eq!(node_turns(&runtime, &session)?, [0, 1, 2, 3]);
+    assert_eq!(fs::read_to_string(workspace.join("a.txt"))?, "v2\n");
+
+    let _ = fs::remove_dir_all(&workspace);
+    let _ = fs::remove_dir_all(&state);
+    Ok(())
+}
+
+#[test]
+fn a_new_turn_after_an_undo_clears_the_redo_history() -> TestResult {
+    let workspace = temp_dir("ws-new-turn")?;
+    let state = temp_dir("state-new-turn")?;
+    fs::write(workspace.join("a.txt"), "v1\n")?;
+    let (runtime, session) = open_chat(&workspace, &state)?;
+    edit_turn(
+        &runtime,
+        &state,
+        &workspace,
+        &session,
+        ("a.txt", "v1", "v2"),
+    )?;
+
+    revert_turn(&runtime, &session, RevertPhaseDto::Undo)?;
+    prompt(&runtime, &session, "try another way")?;
+    let redo = revert_turn(&runtime, &session, RevertPhaseDto::Redo)?;
+    assert_eq!(redo.status, "redo_noop");
+    assert_eq!(node_turns(&runtime, &session)?, [0, 1]);
     assert_eq!(fs::read_to_string(workspace.join("a.txt"))?, "v1\n");
 
     let _ = fs::remove_dir_all(&workspace);

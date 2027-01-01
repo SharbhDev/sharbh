@@ -1417,6 +1417,12 @@ impl DaemonRuntime {
             });
         }
 
+        // A new turn replaces the turns that an undo removed, so a redo must not add them again.
+        self.opencode_revert_undo_stack
+            .lock()
+            .map_err(|_| DaemonError::Store("opencode_revert_undo_stack lock poisoned".to_owned()))?
+            .remove(&sid);
+
         let asst_turn = next_turn.saturating_add(1);
         let turn_id = format!("turn-{asst_turn}");
         let live = self.cuj1_run_live_turn(
@@ -1799,7 +1805,7 @@ impl DaemonRuntime {
                         .iter()
                         .find(|n| n.node_id == nid)
                         .map(|n| n.turn_index),
-                    None => nodes.last().map(|n| n.turn_index),
+                    None => self.last_prompt_turn(&nodes),
                 };
                 let count = if let Some(min_turn) = target_turn {
                     let mut staged = self.opencode_revert_staged.lock().map_err(|_| {
@@ -1812,8 +1818,7 @@ impl DaemonRuntime {
                         staged.remove(&oldest);
                     }
                     staged.insert(sid, min_turn);
-                    u32::try_from(nodes.iter().filter(|n| n.turn_index >= min_turn).count())
-                        .unwrap_or(u32::MAX)
+                    self.count_turns(nodes.iter().filter(|n| n.turn_index >= min_turn))
                 } else {
                     0
                 };
@@ -1894,9 +1899,9 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                             .find(|n| n.node_id == nid)
                             .map(|n| n.turn_index),
                         None if matches!(req.phase, RevertPhaseDto::Commit) => {
-                            staged_turn.or_else(|| nodes.last().map(|n| n.turn_index))
+                            staged_turn.or_else(|| self.last_prompt_turn(&nodes))
                         }
-                        None => nodes.last().map(|n| n.turn_index),
+                        None => self.last_prompt_turn(&nodes),
                     };
                     if let Some(min_turn) = target_turn {
                         let removed: Vec<SessionNodeRow> = nodes
@@ -1912,6 +1917,7 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                     }
                 };
                 let files_restored = !restore_points.is_empty();
+                let turns = self.count_turns(&removed_rows);
                 if !removed_rows.is_empty() || !restore_points.is_empty() {
                     let mut undo_map = self.opencode_revert_undo_stack.lock().map_err(|_| {
                         DaemonError::Store("opencode_revert_undo_stack lock poisoned".to_owned())
@@ -1932,14 +1938,14 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                     });
                 }
                 if matches!(req.phase, RevertPhaseDto::Commit) {
-                    ("committed", deleted)
+                    ("committed", turns)
                 } else if files_restored {
                     // A Restore Point put the files of the turn back.
-                    ("undone", deleted)
+                    ("undone", turns)
                 } else if deleted > 0 {
                     // The chat went back, but no Restore Point exists for these
                     // turns, so no file changed. Report that plainly.
-                    ("undo_chat_only", deleted)
+                    ("undo_chat_only", turns)
                 } else {
                     return Err(DaemonError::BadRequest(
                         "Nothing to undo: there is no earlier turn and no Restore Point."
@@ -1964,7 +1970,7 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                 }) = frame
                 {
                     self.cuj1_redo_restore_points(&req.session_id, &restore_points)?;
-                    let restored = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+                    let restored = self.count_turns(&rows);
                     let db = self
                         .kernel_db
                         .lock()
@@ -2002,6 +2008,31 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
         })
     }
 
+    /// Returns the turn index that a revert without an explicit node starts from. This is the last
+    /// user prompt, so the prompt, its answer, and its edits go back together. A chat without a
+    /// user prompt starts from its last node.
+    fn last_prompt_turn(&self, nodes: &[SessionNodeRow]) -> Option<u32> {
+        nodes
+            .iter()
+            .rev()
+            .find(|n| self.read_chat_cas(&n.payload_cas).role == "user")
+            .or_else(|| nodes.last())
+            .map(|n| n.turn_index)
+    }
+
+    /// Counts the turns in `rows`. One turn is a user prompt with the nodes that follow it, so
+    /// nodes without a user prompt count as one turn.
+    fn count_turns<'a>(&self, rows: impl IntoIterator<Item = &'a SessionNodeRow>) -> u32 {
+        let (mut nodes, mut prompts) = (0u32, 0u32);
+        for row in rows {
+            nodes = nodes.saturating_add(1);
+            if self.read_chat_cas(&row.payload_cas).role == "user" {
+                prompts = prompts.saturating_add(1);
+            }
+        }
+        prompts.max(nodes.min(1))
+    }
+
     /// Lists the Restore Points of the chat nodes that an undo removes, newest first. A turn that
     /// edited no files has none, so its undo changes only the chat.
     fn undo_restore_points(
@@ -2016,7 +2047,7 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
             .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?
             .list_session_nodes(sid)
             .map_err(|e| DaemonError::Store(e.to_string()))?;
-        let Some(last) = nodes.last() else {
+        let Some(last_prompt) = self.last_prompt_turn(&nodes) else {
             return Ok(self.cuj1_restore_points_since(session_id, None));
         };
         let min_turn = match target_nid {
@@ -2024,7 +2055,7 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                 Some(node) => node.turn_index,
                 None => return Ok(Vec::new()),
             },
-            None => last.turn_index,
+            None => last_prompt,
         };
         let since_ns = nodes
             .iter()
@@ -4042,7 +4073,7 @@ mod tests {
             expected_worktree_digest: None,
         })?;
         assert_eq!(staged.status, "staged");
-        assert_eq!(staged.affected_turns, 2);
+        assert_eq!(staged.affected_turns, 1);
         let committed = rt.handle_chat_revert(&ChatRevertReq {
             session_id: sess.session_id.clone(),
             phase: RevertPhaseDto::Commit,
@@ -4050,7 +4081,7 @@ mod tests {
             expected_worktree_digest: None,
         })?;
         assert_eq!(committed.status, "committed");
-        assert_eq!(committed.affected_turns, 2);
+        assert_eq!(committed.affected_turns, 1);
         assert!(
             rt.handle_chat_session_get(&ChatSessionIdReq {
                 session_id: sess.session_id.clone(),
@@ -4065,7 +4096,7 @@ mod tests {
             expected_worktree_digest: None,
         })?;
         assert_eq!(redone_all.status, "redo_chat_only");
-        assert_eq!(redone_all.affected_turns, 2);
+        assert_eq!(redone_all.affected_turns, 1);
         assert_eq!(
             rt.handle_chat_session_get(&ChatSessionIdReq {
                 session_id: sess.session_id.clone(),
