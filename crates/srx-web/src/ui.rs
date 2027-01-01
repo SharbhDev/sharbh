@@ -2905,6 +2905,24 @@ pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String
     if session_items.is_empty() {
         session_items.push_str("<div class=\"term-empty\">No durable chat sessions yet.</div>\n");
     }
+    // The composer sends its mode with each message, so start with the mode of the open chat.
+    let chat_mode = model
+        .chat_sessions
+        .iter()
+        .find(|rec| rec.session_id == model.active_session_id)
+        .map_or("Build", |rec| rec.agent_mode.as_str());
+    let mode_opts: String = [
+        ("Build", "Build"),
+        ("Plan", "Plan (/plan)"),
+        ("General", "General (/fast)"),
+        ("Explore", "Explore"),
+    ]
+    .iter()
+    .map(|(mode, label)| {
+        let sel = if *mode == chat_mode { " selected" } else { "" };
+        format!("<option value=\"{mode}\"{sel}>{label}</option>")
+    })
+    .collect();
 
     let mut transcript_html = String::new();
     let skip = model.nodes.len().saturating_sub(MAX_WORKBENCH_NODES);
@@ -2975,12 +2993,7 @@ pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String
 <div class=\"row\">\
 <div>\
 <label class=\"field-lbl\" for=\"wb-agent-mode\">Mode</label>\
-<select id=\"wb-agent-mode\" name=\"agent_mode\">\
-<option value=\"Build\">Build</option>\
-<option value=\"Plan\">Plan (/plan)</option>\
-<option value=\"General\">General (/fast)</option>\
-<option value=\"Explore\">Explore</option>\
-</select>\
+<select id=\"wb-agent-mode\" name=\"agent_mode\">{mode_opts}</select>\
 </div>\
 <div>\
 <label class=\"field-lbl\" for=\"wb-delivery\">Delivery</label>\
@@ -7095,6 +7108,15 @@ pub fn render_opencode_hub_live(
         .or_else(|| daemon.chat_sessions.first().map(|s| s.session_id.as_str()))
         .unwrap_or("");
     let default_sid_esc = html_escape(default_sid);
+    // The prompt form sends its mode with each message, so start with the mode of that chat.
+    let chat_mode = active_chat
+        .map(|d| d.session.agent_mode.as_str())
+        .or_else(|| daemon.chat_sessions.first().map(|s| s.agent_mode.as_str()))
+        .unwrap_or("Build");
+    let prompt_mode_opts: String = ["Build", "Plan", "General", "Explore"]
+        .iter()
+        .map(|mode| select_opt(mode, chat_mode))
+        .collect();
 
     let mut pins_html = String::new();
     for pin_id in &daemon.pinned_ids {
@@ -7322,7 +7344,7 @@ pub fn render_opencode_hub_live(
 <input id=\"oc_prompt\" type=\"text\" name=\"prompt\" placeholder=\"Prompt, /command, or @file\" required>\
 <div class=\"row\">\
 <select name=\"delivery\"><option value=\"steer\">Steer</option><option value=\"queue\">Queue</option></select>\
-<select name=\"agent_mode\"><option value=\"Build\">Build</option><option value=\"Plan\">Plan</option><option value=\"General\">General</option><option value=\"Explore\">Explore</option></select>\
+<select name=\"agent_mode\">{prompt_mode_opts}</select>\
 <input type=\"text\" name=\"model_id\" value=\"claude-sonnet-4\" placeholder=\"model\">\
 </div>\
 <div class=\"btn-row\"><button class=\"btn btn-primary\" type=\"submit\">Send Prompt</button></div>\
@@ -12289,6 +12311,35 @@ mod chat_text_wrap_tests {
         );
         // The shared one-line title class stays clipped for titles and labels.
         assert!(css.contains(".plan-title { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }"));
+    }
+
+    #[test]
+    fn prompt_form_starts_with_the_mode_of_the_open_chat() {
+        let prompt_form =
+            |daemon: &DaemonSnapshot, chat: Option<&srx_proto::ChatSessionDetailResp>| {
+                let hub = render_opencode_hub_live(daemon, chat, "", "tok", "", true);
+                let form = hub
+                    .split("action=\"/workspace/daemon/chat/prompt\"")
+                    .nth(1)
+                    .and_then(|rest| rest.split("</form>").next());
+                form.unwrap_or_else(|| panic!("no prompt form")).to_owned()
+            };
+        let mut d = detail(vec![node("user", "hi")]);
+        d.session.agent_mode = "Plan".to_owned();
+        let form = prompt_form(&DaemonSnapshot::default(), Some(&d));
+        assert!(form.contains("<option value=\"Plan\" selected>"), "{form}");
+        assert_eq!(form.matches(" selected").count(), 1, "{form}");
+
+        // Without an open chat, the form is for the newest chat.
+        let daemon = DaemonSnapshot {
+            chat_sessions: vec![d.session.clone()],
+            ..DaemonSnapshot::default()
+        };
+        assert!(prompt_form(&daemon, None).contains("<option value=\"Plan\" selected>"));
+        assert!(
+            prompt_form(&DaemonSnapshot::default(), None)
+                .contains("<option value=\"Build\" selected>")
+        );
     }
 
     #[test]

@@ -25310,17 +25310,18 @@ fn dispatch(
                 None => ("alert-warn", "No --state-dir configured.".to_owned()),
                 Some(sd) => match req.path.as_str() {
                     "/workspace/daemon/chat/create" => {
+                        // The Fork button sends no mode. `srxd` then keeps the mode of the parent.
                         let agent_mode = form
                             .get("agent_mode")
-                            .cloned()
-                            .unwrap_or_else(|| "Build".to_owned());
+                            .filter(|s| !s.trim().is_empty())
+                            .cloned();
                         let parent_session_id = form
                             .get("parent_session_id")
                             .map(|s| s.trim())
                             .filter(|s| !s.is_empty())
                             .map(ToOwned::to_owned);
                         let create_req = ChatSessionCreateReq {
-                            agent_mode: Some(agent_mode),
+                            agent_mode,
                             parent_session_id: parent_session_id.clone(),
                             ..ChatSessionCreateReq::default()
                         };

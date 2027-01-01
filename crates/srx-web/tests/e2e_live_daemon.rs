@@ -7086,4 +7086,99 @@ done\n",
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_dir_all(&work_dir);
     }
+
+    #[test]
+    fn live_web_fork_keeps_the_mode_of_a_plan_chat() {
+        let srxd_bin = find_srxd();
+        let state_dir = temp_dir("state-plan");
+        let work_dir = temp_dir("work-plan");
+        let _srxd = ChildGuard(
+            Command::new(&srxd_bin)
+                .args([
+                    "--state-dir",
+                    &state_dir.to_string_lossy(),
+                    "--workspace",
+                    &work_dir.to_string_lossy(),
+                ])
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn srxd: {e}")),
+        );
+        let sock_path = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sock_path.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(sock_path.exists(), "srxd client.sock did not appear");
+        let server = Arc::new(
+            WebServer::bind(WebSecurityConfig {
+                bind: "127.0.0.1:0".to_owned(),
+                root_dir: None,
+                workspace_dir: Some(work_dir.clone()),
+                state_dir: Some(state_dir.clone()),
+                relay_urls: Vec::new(),
+                egress: EgressTier::AirgapLocal,
+                allow_remote: false,
+                surface_config_path: None,
+            })
+            .unwrap_or_else(|e| panic!("bind web server: {e}")),
+        );
+        let addr = server.local_addr();
+        let parent = create_daemon_chat_session(
+            &state_dir,
+            &ChatSessionCreateReq {
+                agent_mode: Some("Plan".to_owned()),
+                ..ChatSessionCreateReq::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("create parent: {e}"));
+        let h = spawn_one_shot(Arc::clone(&server));
+        let home = send_http(addr, "POST", "/pair/local", &[], "");
+        let _ = h.join();
+        assert_eq!(home.status, 200);
+        let token = extract_form_token(&home.body);
+        // The Fork button sends these fields only.
+        let h = spawn_one_shot(Arc::clone(&server));
+        let forked = send_http(
+            addr,
+            "POST",
+            "/workspace/daemon/chat/create",
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &format!(
+                "session_token={token}&dir=&parent_session_id={}",
+                parent.session_id
+            ),
+        );
+        let _ = h.join();
+        assert!(
+            forked.body.contains("Forked chat session"),
+            "{}",
+            forked.body
+        );
+        let sessions = srx_web::daemon::list_daemon_chat_sessions(&state_dir)
+            .unwrap_or_else(|e| panic!("list: {e}"));
+        let fork = sessions
+            .iter()
+            .find(|s| s.parent_session_id.as_deref() == Some(parent.session_id.as_str()))
+            .unwrap_or_else(|| panic!("no fork in {sessions:?}"));
+        assert_eq!(fork.agent_mode, "Plan");
+
+        // The composer of the open chat must not change the mode with the next message.
+        let h = spawn_one_shot(Arc::clone(&server));
+        let page = send_http(
+            addr,
+            "GET",
+            &format!("/workspace?session_id={}", fork.session_id),
+            &[("Authorization", &format!("Bearer {token}"))],
+            "",
+        );
+        let _ = h.join();
+        assert!(
+            page.body.contains("<option value=\"Plan\" selected>"),
+            "{}",
+            page.body
+        );
+
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_dir_all(&work_dir);
+    }
 }
