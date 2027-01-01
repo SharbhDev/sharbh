@@ -38,6 +38,10 @@ pub const MAX_GREP_QUERY_BYTES: usize = 1_024;
 /// Hard ceiling on UTF-8 bytes returned for a single matched grep line.
 pub const MAX_GREP_LINE_BYTES: usize = 4_096;
 
+/// Dependency and build directories. A walk visits them last, so that they cannot use up
+/// [`MAX_RO_WALK_FILES`] or [`MAX_RO_WALK_DIRS`] before the files of the project.
+const LATE_WALK_DIRS: &[&str] = &["node_modules", "target", ".venv", "venv"];
+
 const DENIED_EXACT_NAMES: &[&str] = &[
     ".env",
     ".envrc",
@@ -423,7 +427,8 @@ fn collect_regular_files(
     let mut files = Vec::new();
     let mut visited_dirs = 0usize;
     let mut stack = vec![(start_dir.to_path_buf(), start_rel.to_owned(), 0usize)];
-    while let Some((dir, rel_prefix, depth)) = stack.pop() {
+    let mut late = Vec::new();
+    while let Some((dir, rel_prefix, depth)) = stack.pop().or_else(|| late.pop()) {
         if visited_dirs >= MAX_RO_WALK_DIRS || files.len() >= MAX_RO_WALK_FILES {
             break;
         }
@@ -454,8 +459,11 @@ fn collect_regular_files(
         children.sort_by(|a, b| a.1.cmp(&b.1));
         for (path, child_rel, is_dir, is_file) in children.into_iter().rev() {
             if is_dir {
-                if depth < max_depth && visited_dirs + stack.len() < MAX_RO_WALK_DIRS {
-                    stack.push((path, child_rel, depth + 1));
+                if depth < max_depth && visited_dirs + stack.len() + late.len() < MAX_RO_WALK_DIRS {
+                    let name = child_rel.rsplit('/').next().unwrap_or_default();
+                    let is_late = LATE_WALK_DIRS.contains(&name);
+                    let queue = if is_late { &mut late } else { &mut stack };
+                    queue.push((path, child_rel, depth + 1));
                 }
             } else if is_file {
                 files.push(child_rel);
@@ -734,6 +742,39 @@ mod tests {
             .unwrap_or_else(|e| panic!("grep long: {e}"));
         assert_eq!(hits.len(), 1);
         assert!(hits[0].line.len() <= MAX_GREP_LINE_BYTES);
+
+        let _ = fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn a_large_node_modules_does_not_hide_project_files() {
+        let root_dir = temp_root();
+        let deps = root_dir.join("node_modules");
+        for i in 0..=MAX_RO_WALK_DIRS {
+            fs::create_dir_all(deps.join(format!("p{i}")))
+                .unwrap_or_else(|e| panic!("mkdir dep: {e}"));
+        }
+        fs::write(deps.join("index.js"), "needle dep\n").unwrap_or_else(|e| panic!("dep: {e}"));
+        fs::create_dir_all(root_dir.join("src/ui")).unwrap_or_else(|e| panic!("mkdir src: {e}"));
+        fs::write(root_dir.join("src/ui/app.js"), "needle app\n")
+            .unwrap_or_else(|e| panic!("write app.js: {e}"));
+
+        let root = ConfinedDir::open(&root_dir).unwrap_or_else(|e| panic!("open root: {e}"));
+        let grep = |path| -> Vec<String> {
+            grep_search_ro(&root, "needle", path, 10, 1024)
+                .unwrap_or_else(|e| panic!("grep_search_ro: {e}"))
+                .into_iter()
+                .map(|m| m.rel_path)
+                .collect()
+        };
+        // The walk still includes the dependencies, after the files of the project.
+        assert_eq!(grep(None), ["node_modules/index.js", "src/ui/app.js"]);
+        assert_eq!(grep(Some("node_modules")), ["node_modules/index.js"]);
+        assert_eq!(
+            glob_files_ro(&root, "src/**/*.js", 10)
+                .unwrap_or_else(|e| panic!("glob_files_ro: {e}")),
+            ["src/ui/app.js"]
+        );
 
         let _ = fs::remove_dir_all(&root_dir);
     }
