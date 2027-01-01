@@ -1158,19 +1158,12 @@ fn check_block_sentence_lengths(
     for (idx, ch) in slice.char_indices() {
         let is_term = matches!(ch, '.' | '!' | '?');
         let is_boundary = if is_term {
-            let next_pos = idx + ch.len_utf8();
-            let next_byte = bytes.get(next_pos).copied();
-            match next_byte {
+            // Closing emphasis, brackets, and quotes may follow the terminator.
+            let after = skip_closing_marks(slice, idx + ch.len_utf8());
+            match bytes.get(after) {
                 None => true,
-                Some(b) if b.is_ascii_alphanumeric() => false,
                 Some(b' ' | b'\t' | b'\r' | b'\n') => {
                     !is_known_abbreviation(&slice[sent_start..=idx])
-                }
-                Some(b'"' | b'\'' | b')' | b']') => {
-                    bytes
-                        .get(next_pos + 1)
-                        .is_none_or(|&n| matches!(n, b' ' | b'\t' | b'\r' | b'\n'))
-                        && !is_known_abbreviation(&slice[sent_start..=idx])
                 }
                 Some(_) => false,
             }
@@ -1208,6 +1201,23 @@ fn check_block_sentence_lengths(
             sent_start = raw_end;
         }
     }
+}
+
+/// Returns the byte offset after a run of closing Markdown emphasis marks, brackets, and quotes.
+fn skip_closing_marks(text: &str, from: usize) -> usize {
+    let Some(rest) = text.get(from..) else {
+        return from;
+    };
+    let run = rest
+        .char_indices()
+        .find(|&(_, c)| {
+            !matches!(
+                c,
+                '*' | '_' | '"' | '\'' | ')' | ']' | '\u{2019}' | '\u{201D}'
+            )
+        })
+        .map_or(rest.len(), |(i, _)| i);
+    from + run
 }
 
 fn is_known_abbreviation(sent_prefix: &str) -> bool {

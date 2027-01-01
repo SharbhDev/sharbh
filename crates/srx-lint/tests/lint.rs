@@ -679,3 +679,72 @@ fn hardening_rejects_zero_dict_sha256_and_bidi_glossary_terms()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn sentence_boundary_after_closing_emphasis_and_quotes() -> Result<(), Box<dyn std::error::Error>> {
+    let linter = DefaultSteLinter::default();
+    let length_diags = |prose: &str| -> Result<Vec<String>, LintError> {
+        let diags = linter.lint_document(
+            "len.md",
+            prose,
+            &SteGlossary::default(),
+            &ExternalDictPolicy::default(),
+        )?;
+        Ok(diags
+            .into_iter()
+            .filter(|d| d.rule_id == "STE-004" || d.rule_id == "STE-005")
+            .map(|d| format!("{} {}", d.rule_id, d.message))
+            .collect())
+    };
+    // 22 words. Each sample has 4 + 22 = 26 words in total.
+    let tail = "The daemon reads the file from disk and writes the result to the log \
+                when the job stops at the end today.";
+
+    for lead in [
+        "**Keep the cache small.**",
+        "*Keep the cache small.*",
+        "_Keep the cache small._",
+        "__Keep the cache small.__",
+        "\u{201C}Keep the cache small.\u{201D}",
+        "\u{2018}Keep the cache small.\u{2019}",
+        "**\u{201C}Keep the cache small!\u{201D}**",
+        "**(Keep the cache small?)**",
+    ] {
+        let prose = format!("{lead} {tail}\n");
+        let found = length_diags(&prose)?;
+        assert!(
+            found.is_empty(),
+            "false sentence length for {prose:?}: {found:?}"
+        );
+    }
+
+    // 18 words. The list item has 4 + 18 = 22 words in total (procedural limit: 20).
+    let list_item = "- **Keep the cache small.** The daemon reads the file from disk and \
+                     writes the result to the log when the job stops.\n";
+    let found = length_diags(list_item)?;
+    assert!(
+        found.is_empty(),
+        "false STE-005 for {list_item:?}: {found:?}"
+    );
+
+    // Positive control: a real 30-word sentence inside emphasis still fires.
+    let long = "**The daemon reads the file from disk and writes the result to the log \
+                when the job stops at the end of the day and then the daemon stops too.** Next.\n";
+    let found = length_diags(long)?;
+    assert_eq!(
+        found,
+        vec!["STE-004 Sentence has 30 words (limit: 25).".to_owned()],
+        "expected one STE-004 for {long:?}"
+    );
+
+    // Abbreviation and decimal control: `_e.g._` and `2.5` do not split the sentence.
+    let abbr = "Use a short flag, _e.g._ the fast flag, and set the limit to 2.5 seconds \
+                so the daemon reads the file and writes the result to the log today.\n";
+    let found = length_diags(abbr)?;
+    assert_eq!(
+        found,
+        vec!["STE-004 Sentence has 29 words (limit: 25).".to_owned()],
+        "expected one STE-004 for {abbr:?}"
+    );
+    Ok(())
+}
