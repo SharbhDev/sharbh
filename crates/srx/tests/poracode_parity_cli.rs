@@ -1448,7 +1448,7 @@ mod unix_mcp_live_tests {
             "thread.queue_list failed: {}",
             r_steer[3]
         );
-        let q_items = r_steer[3]["result"]["structuredContent"]
+        let q_items = r_steer[3]["result"]["structuredContent"]["items"]
             .as_array()
             .ok_or("queue_list missing array")?;
         assert_eq!(q_items.len(), 1);
@@ -1670,7 +1670,7 @@ mod unix_mcp_live_tests {
             Some(true)
         );
         assert_eq!(
-            r_del[1]["result"]["structuredContent"]
+            r_del[1]["result"]["structuredContent"]["items"]
                 .as_array()
                 .map(Vec::len),
             Some(0)
@@ -1725,7 +1725,7 @@ mod unix_mcp_live_tests {
             Some(1)
         );
         assert_eq!(
-            r_kill[1]["result"]["structuredContent"]
+            r_kill[1]["result"]["structuredContent"]["items"]
                 .as_array()
                 .map(Vec::len),
             Some(0)
@@ -1947,7 +1947,7 @@ mod unix_mcp_live_tests {
             r_rev_pair[0]["result"]["structuredContent"]["revoked"].as_bool(),
             Some(true)
         );
-        let devs = r_rev_pair[1]["result"]["structuredContent"]
+        let devs = r_rev_pair[1]["result"]["structuredContent"]["items"]
             .as_array()
             .ok_or("pair.list missing array")?;
         assert!(

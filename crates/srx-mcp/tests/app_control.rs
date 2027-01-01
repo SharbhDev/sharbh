@@ -127,9 +127,14 @@ fn app_control_enforces_mode_trust_rank_skill_approval_scrubbing_and_receipts() 
         &plan,
     );
     assert!(!tool_call_is_error(&sess_list));
+    // MCP needs a `content` array and an object in `structuredContent`, also for a list.
     assert_eq!(
-        extract_tool_call_structured_content(&sess_list),
-        Some(&json!([]))
+        sess_list.result,
+        Some(json!({
+            "content": [{ "type": "text", "text": "{\"items\":[]}" }],
+            "structuredContent": { "items": [] },
+            "isError": false
+        }))
     );
 
     // Mutations rejected in Plan, untrusted, and tainted contexts.
@@ -664,7 +669,7 @@ fn cli_app_control_with_state_dir_calls_live_unix_rpc_server_and_persists_0600_s
         .collect();
     assert_eq!(resps.len(), 7);
     assert_eq!(
-        resps[0]["result"]["structuredContent"][0]["session_id"].as_str(),
+        resps[0]["result"]["structuredContent"]["items"][0]["session_id"].as_str(),
         Some("sess-live-1")
     );
     assert_eq!(

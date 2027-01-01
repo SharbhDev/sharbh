@@ -5,6 +5,7 @@
 
 use crate::app_control::{
     APP_CONTROL_SERVER_ID, AppControlBackend, AppControlCallContext, AppControlServer,
+    tool_call_result,
 };
 use crate::policy::McpError;
 use crate::serve::{ServedToolDef, ServedToolGate, ServedToolGateConfig};
@@ -234,19 +235,7 @@ impl<B: AppControlBackend> InboundMcpServer<B> {
             ..self.context.clone()
         };
         match self.tools.call_tool(name, &arguments, &context) {
-            Ok(output) => {
-                // MCP requires an object here, and list tools return arrays.
-                let structured = if output.is_object() {
-                    output
-                } else {
-                    json!({ "items": output })
-                };
-                Ok(json!({
-                    "content": [{ "type": "text", "text": structured.to_string() }],
-                    "structuredContent": structured,
-                    "isError": false
-                }))
-            }
+            Ok(output) => Ok(tool_call_result(output)),
             Err(err @ (McpError::PolicyDenied { .. } | McpError::ToolNotFound { .. })) => {
                 Err(rpc_error(err))
             }
