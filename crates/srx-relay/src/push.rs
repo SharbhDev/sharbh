@@ -1513,6 +1513,13 @@ impl BlindMailbox {
     pub fn pending_count(&self) -> usize {
         self.queues.values().map(Vec::len).sum()
     }
+
+    /// Returns unexpired envelopes queued for `recipient_node_id` at `now_ns`.
+    pub(crate) fn pending_for(&self, recipient_node_id: &[u8; 32], now_ns: i64) -> usize {
+        self.queues.get(recipient_node_id).map_or(0, |q| {
+            q.iter().filter(|(_, env)| env.expires_ns > now_ns).count()
+        })
+    }
 }
 
 /// Exact `v0.3` per-recipient bucket cap (`256 * 64 KiB = 16 MiB`, `ADR-0036`).
@@ -2365,6 +2372,13 @@ impl SegmentedMailboxStore {
     /// Returns total pending unacknowledged envelopes.
     pub fn pending_count(&self) -> usize {
         self.queues.values().map(Vec::len).sum()
+    }
+
+    /// Returns unexpired unacknowledged envelopes queued for `recipient_node_id` at `now_ns`.
+    pub(crate) fn pending_for(&self, recipient_node_id: &[u8; 32], now_ns: i64) -> usize {
+        self.queues.get(recipient_node_id).map_or(0, |q| {
+            q.iter().filter(|entry| entry.expires_ns > now_ns).count()
+        })
     }
 
     /// Returns cached total bytes occupied on disk by active segment files.

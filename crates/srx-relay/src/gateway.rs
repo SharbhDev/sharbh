@@ -721,6 +721,13 @@ impl GatewayMailboxBackend {
         }
     }
 
+    fn pending_for(&self, recipient_node_id: &[u8; 32], now_ns: i64) -> usize {
+        match self {
+            Self::Segmented(store) => store.pending_for(recipient_node_id, now_ns),
+            Self::InMemory(mem) => mem.pending_for(recipient_node_id, now_ns),
+        }
+    }
+
     const fn is_persistent(&self) -> bool {
         matches!(self, Self::Segmented(_))
     }
@@ -1207,9 +1214,27 @@ async fn handle_client(
                 let mut guard = mailbox
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                envelopes
-                    .into_iter()
-                    .try_for_each(|env| guard.deposit(env, arrival_ns).map(|_| ()))
+                // Refuse the whole set before the first write when the recipient cannot hold it.
+                if guard
+                    .pending_for(&recipient_node_id, arrival_ns)
+                    .saturating_add(count)
+                    > crate::push::MAX_MAILBOX_PER_RECIPIENT_V3
+                {
+                    Err(RelayError::BackpressureExceeded)
+                } else {
+                    let mut deposited: Vec<[u8; 16]> = Vec::with_capacity(count);
+                    let res = envelopes.into_iter().try_for_each(|env| {
+                        let envelope_id = env.envelope_id;
+                        guard.deposit(env, arrival_ns)?;
+                        deposited.push(envelope_id);
+                        Ok::<(), RelayError>(())
+                    });
+                    if res.is_err() && !deposited.is_empty() {
+                        // Remove earlier chunks when a later deposit fails for another cap or I/O.
+                        let _ = guard.ack(recipient_node_id, &deposited, arrival_ns);
+                    }
+                    res
+                }
             };
             if deposit_res.is_err() {
                 let err = serde_json::json!({ "error": "mailbox backpressure" });

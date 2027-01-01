@@ -418,3 +418,120 @@ fn edge_ingress_rejects_dup_tokens_weak_keys_symlink_dir_and_deep_json() -> Test
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_gateway_rolls_back_partial_multi_chunk_webhook_on_backpressure() -> TestResult {
+    let tmp = TempDir::new("partial")?;
+    let cap_token = "cap_partial_secret_abcdef0123456789";
+    let recipient = [0x43u8; 32];
+    let recipient_hex = "43".repeat(32);
+    let bearer = "tok-edge-partial-test";
+    let cfg_path = tmp.0.join(EDGE_INGRESS_CONFIG_FILENAME);
+    let json = serde_json::json!({
+        "schema_ver": 1,
+        "endpoints": [
+            {
+                "endpoint_id": vec![0xCCu8; 16],
+                "provider": "github",
+                "route_slug": "repo-pr",
+                "cap_token_sha256_hex": sha256_hex(cap_token.as_bytes()),
+                "enabled": true,
+                "max_body_bytes": 65536,
+                "recipient_node_id_hex": recipient_hex,
+            }
+        ]
+    });
+    std::fs::write(&cfg_path, serde_json::to_vec(&json)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    // Seed the recipient mailbox to two slots below the per-recipient cap.
+    let seeded = srx_relay::MAX_MAILBOX_PER_RECIPIENT_V3.saturating_sub(2);
+    let now_ns = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos(),
+    )?;
+    {
+        let mut store = srx_relay::SegmentedMailboxStore::open(
+            tmp.0.join("mailbox"),
+            srx_relay::MAX_MAILBOX_GLOBAL_BYTES,
+            now_ns,
+        )?;
+        for i in 0..seeded {
+            let mut id = [0xEEu8; 16];
+            id[..8].copy_from_slice(&(u64::try_from(i)?.saturating_add(1)).to_le_bytes());
+            let env = srx_relay::BlindMailboxEnvelope::new_padded(
+                id,
+                recipient,
+                [0x44u8; 32],
+                now_ns.saturating_add(3_600_000_000_000),
+                b"seed",
+            )?;
+            store.deposit(env, now_ns)?;
+        }
+        assert_eq!(store.pending_count(), seeded);
+    }
+    let mailbox_dir = tmp.0.join("mailbox");
+    let segment_bytes = || -> Result<u64, Box<dyn std::error::Error>> {
+        let mut total = 0u64;
+        for entry in std::fs::read_dir(&mailbox_dir)? {
+            total = total.saturating_add(entry?.metadata()?.len());
+        }
+        Ok(total)
+    };
+    let seeded_bytes = segment_bytes()?;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
+    let sd_srv = std::sync::Arc::clone(&shutdown);
+    let mut cfg = srx_relay::GatewayConfig::loopback(tmp.0.clone());
+    cfg.listen_addr = addr.to_string();
+    cfg.bearer_token = Some(bearer.to_owned());
+    let srv = tokio::spawn(async move { srx_relay::serve_gateway(cfg, listener, sd_srv).await });
+
+    // A `40 KB` body encodes to more than two `60 KiB` chunks, so the set does not fit.
+    let big_body = vec![b'x'; 40_000];
+    let ok_path = format!("/webhooks/github/repo-pr/{cap_token}");
+    for _ in 0..2 {
+        let resp = send_post(addr, &ok_path, &big_body).await?;
+        assert!(
+            resp.starts_with("HTTP/1.1 503"),
+            "expected 503, got: {resp}"
+        );
+    }
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await?;
+    let head = format!(
+        "GET /api/v1/identity/mailbox/status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {bearer}\r\nConnection: close\r\n\r\n",
+        addr.port()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await?;
+    let status_text = String::from_utf8_lossy(&raw);
+    assert!(
+        status_text.starts_with("HTTP/1.1 200"),
+        "got: {status_text}"
+    );
+    let status_json: serde_json::Value =
+        serde_json::from_str(status_text.split_once("\r\n\r\n").ok_or("missing body")?.1)?;
+    assert_eq!(
+        status_json["pending_envelopes"], seeded,
+        "a failed multi-chunk webhook must not leave partial chunks in the mailbox"
+    );
+
+    shutdown.notify_waiters();
+    let _ = srv.await;
+    assert_eq!(
+        segment_bytes()?,
+        seeded_bytes,
+        "a multi-chunk webhook that cannot fit must not write mailbox segment records"
+    );
+    Ok(())
+}
