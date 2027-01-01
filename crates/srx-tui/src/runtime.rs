@@ -401,14 +401,17 @@ fn poll_live_chat(app: &mut TuiApp, bridge: Option<&DaemonBridge>) -> bool {
                 .live_chat
                 .as_ref()
                 .is_some_and(|live| live.assistant_line_open);
-            if open {
-                if let Some(last) = app.chat_lines.last_mut() {
-                    last.push_str(&delta);
-                } else {
-                    app.push_chat_line(&delta);
-                }
+            // A notice can follow the answer, so the answer is not always the last entry.
+            let answer = app
+                .chat_lines
+                .len()
+                .checked_sub(app.lines_after_answer.saturating_add(1))
+                .filter(|_| open);
+            if let Some(line) = answer.and_then(|i| app.chat_lines.get_mut(i)) {
+                line.push_str(&delta);
             } else {
                 app.push_chat_line(&delta);
+                app.lines_after_answer = 0;
                 if let Some(live) = app.live_chat.as_mut() {
                     live.assistant_line_open = true;
                 }
@@ -13689,6 +13692,59 @@ mod browser_add_to_chat_tests {
             ]
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streamed_text_stays_in_its_entry_when_a_notice_follows() {
+        let dir = std::env::temp_dir().join(format!("srx-tui-live-notice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sess_dir = dir.join("cuj1").join("sess-notice");
+        let _ = std::fs::create_dir_all(&sess_dir);
+        let stream = |text: &str| {
+            let _ = std::fs::write(sess_dir.join("stream.txt"), text);
+        };
+        let bridge = DaemonBridge::new(dir.clone());
+        let mut app = TuiApp::new();
+        app.chat_lines.clear();
+        app.active_chat_session_id = Some("sess-notice".to_owned());
+        start_live_chat(&mut app, &bridge, None, "count");
+        // No `srxd` runs here, so a channel that stays open stands for the running turn.
+        let (_tx, rx) = std::sync::mpsc::channel();
+        if let Some(live) = app.live_chat.as_mut() {
+            live.rx = rx;
+        }
+
+        stream("one");
+        assert!(poll_live_chat(&mut app, Some(&bridge)));
+        stream("one two");
+        assert!(poll_live_chat(&mut app, Some(&bridge)));
+        assert_eq!(app.chat_lines, ["one two"]);
+
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        let _ = handle_key_event(&mut app, esc, &PathRedactionContext::default(), None, None);
+        app.push_chat_line("> more");
+        stream("one two three");
+        assert!(poll_live_chat(&mut app, Some(&bridge)));
+        assert_eq!(
+            app.chat_lines,
+            ["one two three", "Quick Check skipped.", "> more"]
+        );
+
+        // Old entries leave the front of a full chat; the text must still find its entry.
+        for i in 0..253 {
+            app.push_chat_line(&format!("notice {i}"));
+        }
+        assert_eq!(app.chat_lines.len(), 256);
+        stream("one two three four");
+        assert!(poll_live_chat(&mut app, Some(&bridge)));
+        assert_eq!(app.chat_lines[0], "one two three four");
+
+        // The entry is gone: the rest starts a new one and does not change a notice.
+        app.push_chat_line("last notice");
+        stream("one two three four five");
+        assert!(poll_live_chat(&mut app, Some(&bridge)));
+        assert_eq!(app.chat_lines[254..], ["last notice", " five"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

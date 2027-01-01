@@ -1131,7 +1131,7 @@ pub struct LiveChatWait {
     pub events_started: bool,
     /// Byte offset of consumed complete JSONL lines in `events.jsonl`.
     pub events_shown: usize,
-    /// True when the last pushed chat line holds the open streamed assistant delta.
+    /// True while the next streamed delta continues the chat entry of the last one.
     pub assistant_line_open: bool,
     pub rx: std::sync::mpsc::Receiver<Result<srx_proto::ChatPromptResp, String>>,
 }
@@ -1236,6 +1236,8 @@ pub struct TuiApp {
     pub active_viewport_tiles: usize,
     pub active_viewport_bytes: u64,
     pub last_live_approval_poll: Option<std::time::Instant>,
+    /// Number of chat entries after the one that holds the streamed assistant text.
+    pub lines_after_answer: usize,
     pub discovered_skills: Vec<crate::antigravity::DiscoveredSkill>,
     secrets: LinearSecretMatcher,
 }
@@ -1533,6 +1535,7 @@ impl TuiApp {
             active_viewport_tiles: 0,
             active_viewport_bytes: 0,
             last_live_approval_poll: None,
+            lines_after_answer: 0,
             discovered_skills: Vec::new(),
             host_discovery: None,
             secrets: LinearSecretMatcher::new(),
@@ -3149,6 +3152,7 @@ impl TuiApp {
         const MAX_CHAT_LINES: usize = 256;
         let clean = self.scrub_single_line(line);
         self.chat_lines.push(clean);
+        self.lines_after_answer = self.lines_after_answer.saturating_add(1);
         if self.chat_lines.len() > MAX_CHAT_LINES {
             let overflow = self.chat_lines.len() - MAX_CHAT_LINES;
             if !self.chat_follow_tail {
