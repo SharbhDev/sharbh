@@ -315,6 +315,10 @@ impl LocalTelemetryStore {
         let mut written = 0usize;
         let max_roll_attempts = config.max_files.saturating_add(64);
         let flush_res: Result<(), TelemetryError> = (|| {
+            // A store that has not written yet continues after the highest file on disk.
+            if active_seq == 1 && active_bytes == 0 && !batch.is_empty() {
+                active_seq = active_seq.max(highest_jsonl_seq(&config.dir, &config.date_tag)?);
+            }
             for event in &batch {
                 let mut line = serde_json::to_vec(event).map_err(|e| {
                     TelemetryError::Serialization(format!("encode span JSONL: {e}"))
@@ -470,6 +474,35 @@ fn jsonl_sort_key(path: &Path) -> (String, u64, String) {
         return (tag.to_owned(), seq, name);
     }
     (String::new(), u64::MAX, name)
+}
+
+/// Highest on-disk sequence a restarted store resumes from. The gap up to `u32::MAX` keeps
+/// `2^31` rollovers before `saturating_add` pins the counter on one file.
+const MAX_RESUME_SEQ: u32 = u32::MAX / 2;
+
+fn highest_jsonl_seq(dir: &Path, date_tag: &str) -> Result<u32, TelemetryError> {
+    let mut highest = 0u32;
+    for (scanned, entry_res) in fs::read_dir(dir)
+        .map_err(|e| TelemetryError::Storage(format!("read telemetry dir failed: {e}")))?
+        .enumerate()
+    {
+        if scanned >= MAX_PRUNE_DIR_ENTRIES {
+            break;
+        }
+        let entry = entry_res
+            .map_err(|e| TelemetryError::Storage(format!("read telemetry entry failed: {e}")))?;
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let (tag, seq, _) = jsonl_sort_key(&entry.path());
+        if tag == date_tag
+            && let Ok(seq) = u32::try_from(seq)
+            && seq <= MAX_RESUME_SEQ
+        {
+            highest = highest.max(seq);
+        }
+    }
+    Ok(highest)
 }
 
 fn prune_old_jsonl_files(dir: &Path, max_files: usize) -> Result<(), TelemetryError> {

@@ -275,3 +275,121 @@ fn hardening_multi_bearer_delimited_emails_spoof_trim_and_nofollow_jsonl()
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+fn flush_one(
+    store: &LocalTelemetryStore,
+    cfg: &RotatingSinkConfig,
+    idx: u64,
+    operation: &str,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let mut span = sample_span(idx, vec![]);
+    span.operation = operation.to_owned();
+    store.emit(&span).map_err(|e| format!("emit failed: {e}"))?;
+    Ok(store.flush_to_jsonl(cfg)?)
+}
+
+#[test]
+fn restarted_store_keeps_newest_span_after_prune() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("restart-prune")?;
+    let cfg = RotatingSinkConfig {
+        dir: dir.clone(),
+        max_file_bytes: 1,
+        max_files: 2,
+        date_tag: "20270101".to_owned(),
+    };
+    let store_a = LocalTelemetryStore::new(16);
+    for i in 0..3u64 {
+        assert_eq!(flush_one(&store_a, &cfg, i, "chat")?, 1);
+    }
+
+    let store_b = LocalTelemetryStore::new(16);
+    assert_eq!(flush_one(&store_b, &cfg, 9, "after-restart")?, 1);
+
+    let mut found = false;
+    for entry in fs::read_dir(&dir)? {
+        if fs::read_to_string(entry?.path())?.contains("after-restart") {
+            found = true;
+        }
+    }
+    assert!(found, "newest span lost after restart and prune");
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn restarted_store_appends_to_highest_file_with_room() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("restart-append")?;
+    let mut cfg = RotatingSinkConfig {
+        dir: dir.clone(),
+        max_file_bytes: 1,
+        max_files: 4,
+        date_tag: "20270101".to_owned(),
+    };
+    let store_a = LocalTelemetryStore::new(16);
+    for i in 0..2u64 {
+        assert_eq!(flush_one(&store_a, &cfg, i, "chat")?, 1);
+    }
+    fs::write(dir.join("spans-20270101-junk.jsonl"), b"")?;
+
+    cfg.max_file_bytes = 64 * 1024;
+    let store_b = LocalTelemetryStore::new(16);
+    assert_eq!(flush_one(&store_b, &cfg, 9, "after-restart")?, 1);
+
+    let first = fs::read_to_string(dir.join("spans-20270101-0001.jsonl"))?;
+    let highest = fs::read_to_string(dir.join("spans-20270101-0002.jsonl"))?;
+    assert!(
+        !first.contains("after-restart"),
+        "span went to the oldest file"
+    );
+    assert!(
+        highest.contains("after-restart"),
+        "span not appended to highest file"
+    );
+    assert_eq!(highest.lines().count(), 2);
+    assert!(!dir.join("spans-20270101-0003.jsonl").exists());
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn restarted_store_ignores_very_large_seq_files() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("restart-large-seq")?;
+    let cfg = RotatingSinkConfig {
+        dir: dir.clone(),
+        max_file_bytes: 1,
+        max_files: 8,
+        date_tag: "20270101".to_owned(),
+    };
+    let store_a = LocalTelemetryStore::new(16);
+    for i in 0..2u64 {
+        assert_eq!(flush_one(&store_a, &cfg, i, "chat")?, 1);
+    }
+    let large = [
+        dir.join("spans-20270101-2147483648.jsonl"),
+        dir.join("spans-20270101-4294967295.jsonl"),
+    ];
+    for path in &large {
+        fs::write(path, b"x\n")?;
+    }
+
+    let store_b = LocalTelemetryStore::new(16);
+    for i in 0..3u64 {
+        assert_eq!(flush_one(&store_b, &cfg, 10 + i, "after-restart")?, 1);
+    }
+
+    for path in &large {
+        assert_eq!(
+            fs::metadata(path)?.len(),
+            2,
+            "large seq file grew past max_file_bytes"
+        );
+    }
+    for seq in 3..=5 {
+        let text = fs::read_to_string(dir.join(format!("spans-20270101-{seq:04}.jsonl")))?;
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains("after-restart"));
+    }
+    assert!(!dir.join("spans-20270101-0006.jsonl").exists());
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
