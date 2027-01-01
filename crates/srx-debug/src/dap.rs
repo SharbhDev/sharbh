@@ -300,6 +300,8 @@ pub struct DapSessionState {
     pub stopped_thread_id: Option<u32>,
     pub breakpoints: BTreeMap<String, Vec<BreakpointState>>,
     pending_bp_requests: BTreeMap<u64, String>,
+    /// Last `continue` request as `(seq, threadId)` for response correlation.
+    pending_continue: Option<(u64, u32)>,
 }
 
 impl Default for DapSessionState {
@@ -318,6 +320,7 @@ impl DapSessionState {
             stopped_thread_id: None,
             breakpoints: BTreeMap::new(),
             pending_bp_requests: BTreeMap::new(),
+            pending_continue: None,
         }
     }
 
@@ -521,8 +524,10 @@ impl DapSessionState {
 
     /// Builds a DAP `continue` request for `thread_id`.
     pub fn build_continue_request(&mut self, thread_id: u32) -> DapMessage {
+        let seq = self.alloc_seq();
+        self.pending_continue = Some((seq, thread_id));
         DapMessage::Request {
-            seq: self.alloc_seq(),
+            seq,
             command: "continue".to_owned(),
             arguments: Some(json!({ "threadId": thread_id })),
         }
@@ -604,6 +609,24 @@ impl DapSessionState {
                 self.stopped_thread_id = None;
                 self.terminated = true;
             }
+            "continue" => {
+                // DAP adapters do not send `continued` for a `continue` request, so
+                // the response itself marks the stopped thread as resumed. A `stopped`
+                // event that arrives first removes `pending_continue` and keeps the stop.
+                let all_threads = body
+                    .as_ref()
+                    .and_then(|b| b.get("allThreadsContinued"))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                if let Some((seq, tid)) = self.pending_continue
+                    && seq == *request_seq
+                {
+                    self.pending_continue = None;
+                    if all_threads || Some(tid) == self.stopped_thread_id {
+                        self.stopped_thread_id = None;
+                    }
+                }
+            }
             "setBreakpoints" => {
                 if let Some(items) = body
                     .as_ref()
@@ -634,6 +657,7 @@ impl DapSessionState {
         match event.as_str() {
             "initialized" => self.initialized = true,
             "stopped" => {
+                self.pending_continue = None;
                 self.stopped_thread_id = body
                     .as_ref()
                     .and_then(|b| b.get("threadId"))
@@ -975,6 +999,131 @@ mod tests {
             body: None,
         });
         assert!(session.pending_bp_requests.is_empty());
+    }
+
+    fn stopped_event(thread_id: u32) -> DapMessage {
+        DapMessage::Event {
+            seq: 1,
+            event: "stopped".to_owned(),
+            body: Some(json!({ "reason": "breakpoint", "threadId": thread_id })),
+        }
+    }
+
+    /// Sends one `continue` request; the adapter replies with `before` and then the response.
+    fn exchange_continue_frames(
+        state: &mut DapSessionState,
+        thread_id: u32,
+        before: &[DapMessage],
+        success: bool,
+        body: serde_json::Value,
+    ) -> Result<usize, Box<dyn std::error::Error>> {
+        let req = state.build_continue_request(thread_id);
+        let DapMessage::Request { seq: req_seq, .. } = req else {
+            return Err("expected continue request".into());
+        };
+        let mut wire = Vec::new();
+        for msg in before {
+            wire.extend_from_slice(&encode_dap_frame(msg)?);
+        }
+        wire.extend_from_slice(&encode_dap_frame(&DapMessage::Response {
+            seq: 100,
+            request_seq: req_seq,
+            success,
+            command: "continue".to_owned(),
+            message: None,
+            body: Some(body),
+        })?);
+        let mut reader = std::io::BufReader::new(std::io::Cursor::new(wire));
+        let mut writer = Vec::new();
+        let mut console = crate::disasm::AnsiDebugConsole::new();
+        let mut events = Vec::new();
+        let resp = exchange_dap_request(
+            &mut reader,
+            &mut writer,
+            state,
+            &mut console,
+            &mut events,
+            &req,
+        )?;
+        let DapMessage::Response { success: got, .. } = resp else {
+            return Err("expected continue response".into());
+        };
+        assert_eq!(got, success);
+        Ok(events.len())
+    }
+
+    fn exchange_continue(
+        state: &mut DapSessionState,
+        thread_id: u32,
+        body: serde_json::Value,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let drained = exchange_continue_frames(state, thread_id, &[], true, body)?;
+        assert_eq!(drained, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn continue_response_clears_stopped_thread_without_continued_event()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let stopped = stopped_event(1);
+        let mut state = DapSessionState::new();
+        state.apply_event(&stopped);
+        assert_eq!(state.stopped_thread_id, Some(1));
+        exchange_continue(&mut state, 1, json!({ "allThreadsContinued": true }))?;
+        assert_eq!(state.stopped_thread_id, None);
+
+        state.apply_event(&stopped);
+        exchange_continue(&mut state, 1, json!({}))?;
+        assert_eq!(state.stopped_thread_id, None);
+
+        state.apply_event(&stopped);
+        exchange_continue(&mut state, 2, json!({ "allThreadsContinued": false }))?;
+        assert_eq!(state.stopped_thread_id, Some(1));
+        exchange_continue(&mut state, 1, json!({ "allThreadsContinued": false }))?;
+        assert_eq!(state.stopped_thread_id, None);
+        Ok(())
+    }
+
+    #[test]
+    fn continue_response_keeps_stop_reported_before_response()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = DapSessionState::new();
+        let body = json!({ "allThreadsContinued": true });
+        let drained = exchange_continue_frames(&mut state, 1, &[stopped_event(1)], true, body)?;
+        assert_eq!(drained, 1);
+        assert_eq!(state.stopped_thread_id, Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn continue_response_failure_keeps_stopped_thread() -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = DapSessionState::new();
+        state.apply_event(&stopped_event(1));
+        let drained = exchange_continue_frames(&mut state, 1, &[], false, json!({}))?;
+        assert_eq!(drained, 0);
+        assert_eq!(state.stopped_thread_id, Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn continue_response_with_unknown_seq_keeps_stopped_thread() {
+        let mut state = DapSessionState::new();
+        state.apply_event(&stopped_event(1));
+        let req_seq = match state.build_continue_request(1) {
+            DapMessage::Request { seq, .. } => seq,
+            _ => 0,
+        };
+        let before = state.clone();
+        state.apply_response(&DapMessage::Response {
+            seq: 100,
+            request_seq: req_seq.saturating_add(50),
+            success: true,
+            command: "continue".to_owned(),
+            message: None,
+            body: Some(json!({ "allThreadsContinued": true })),
+        });
+        assert_eq!(state.stopped_thread_id, Some(1));
+        assert_eq!(state, before);
     }
 
     #[test]
