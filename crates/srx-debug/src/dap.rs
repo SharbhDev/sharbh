@@ -13,7 +13,9 @@ pub const MAX_DAP_HEADER_BYTES: usize = 8_192;
 pub const MAX_DAP_HEADERS: usize = 16;
 /// Maximum pending `setBreakpoints` requests tracked for response correlation.
 const MAX_PENDING_BP_REQUESTS: usize = 256;
-/// Maximum interleaved DAP events or mismatched messages drained per request.
+/// Maximum DAP events buffered per session and mismatched messages drained per request.
+///
+/// Events do not count toward the drain limit, because the console ring bounds output.
 const MAX_DAP_DRAINED_EVENTS: usize = 256;
 /// Maximum distinct files retained inside `DapSessionState::breakpoints`.
 const MAX_TRACKED_BP_FILES: usize = 256;
@@ -709,7 +711,6 @@ pub fn exchange_dap_request<R: std::io::BufRead, W: std::io::Write>(
                 if drained_events.len() < MAX_DAP_DRAINED_EVENTS {
                     drained_events.push(msg);
                 }
-                drained += 1;
             }
             DapMessage::Response { request_seq, .. } if *request_seq == req_seq => {
                 state.apply_response(&msg);
@@ -721,7 +722,7 @@ pub fn exchange_dap_request<R: std::io::BufRead, W: std::io::Write>(
         }
         if drained > MAX_DAP_DRAINED_EVENTS {
             return Err(DebugError::InvalidFrame(format!(
-                "DAP event drain limit ({MAX_DAP_DRAINED_EVENTS}) exceeded"
+                "DAP message drain limit ({MAX_DAP_DRAINED_EVENTS}) exceeded"
             )));
         }
     }
@@ -1120,6 +1121,103 @@ mod tests {
             &detach_req,
         )?;
         assert!(state.terminated);
+        Ok(())
+    }
+
+    #[test]
+    fn exchange_dap_request_accepts_response_after_more_output_events_than_drain_cap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = DapSessionState::new();
+        let req = state.build_pause_request(1);
+        let DapMessage::Request { seq: req_seq, .. } = req else {
+            return Err("expected pause request".into());
+        };
+        let event_count = MAX_DAP_DRAINED_EVENTS + 44;
+        let mut incoming = Vec::new();
+        for n in 0..event_count {
+            incoming.extend_from_slice(&encode_dap_frame(&DapMessage::Event {
+                seq: u64::try_from(n)? + 1,
+                event: "output".to_owned(),
+                body: Some(json!({ "category": "stdout", "output": format!("line {n}\n") })),
+            })?);
+        }
+        incoming.extend_from_slice(&encode_dap_frame(&DapMessage::Response {
+            seq: u64::try_from(event_count)? + 1,
+            request_seq: req_seq,
+            success: true,
+            command: "pause".to_owned(),
+            message: None,
+            body: None,
+        })?);
+
+        let mut reader = std::io::BufReader::new(std::io::Cursor::new(incoming));
+        let mut writer = Vec::new();
+        let mut console = crate::disasm::AnsiDebugConsole::new();
+        let mut events = Vec::new();
+        let resp = exchange_dap_request(
+            &mut reader,
+            &mut writer,
+            &mut state,
+            &mut console,
+            &mut events,
+            &req,
+        )
+        .unwrap_or_else(|e| panic!("pause response after {event_count} output events: {e}"));
+        assert!(matches!(
+            resp,
+            DapMessage::Response { success: true, request_seq, .. } if request_seq == req_seq
+        ));
+        assert!(!console.is_empty());
+        assert!(console.len() <= crate::disasm::MAX_CONSOLE_ENTRIES);
+        assert_eq!(events.len(), MAX_DAP_DRAINED_EVENTS);
+        Ok(())
+    }
+
+    #[test]
+    fn exchange_dap_request_rejects_more_mismatched_responses_than_drain_cap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = DapSessionState::new();
+        let req = state.build_threads_request();
+        let DapMessage::Request { seq: req_seq, .. } = req else {
+            return Err("expected threads request".into());
+        };
+        let stale_count = MAX_DAP_DRAINED_EVENTS + 1;
+        let mut incoming = Vec::new();
+        for n in 0..stale_count {
+            incoming.extend_from_slice(&encode_dap_frame(&DapMessage::Response {
+                seq: u64::try_from(n)? + 1,
+                request_seq: req_seq + 1_000,
+                success: true,
+                command: "threads".to_owned(),
+                message: None,
+                body: None,
+            })?);
+        }
+        incoming.extend_from_slice(&encode_dap_frame(&DapMessage::Response {
+            seq: u64::try_from(stale_count)? + 1,
+            request_seq: req_seq,
+            success: true,
+            command: "threads".to_owned(),
+            message: None,
+            body: None,
+        })?);
+
+        let mut reader = std::io::BufReader::new(std::io::Cursor::new(incoming));
+        let mut writer = Vec::new();
+        let mut console = crate::disasm::AnsiDebugConsole::new();
+        let mut events = Vec::new();
+        let result = exchange_dap_request(
+            &mut reader,
+            &mut writer,
+            &mut state,
+            &mut console,
+            &mut events,
+            &req,
+        );
+        assert!(matches!(
+            result,
+            Err(DebugError::InvalidFrame(ref reason)) if reason.contains("drain limit")
+        ));
         Ok(())
     }
 
