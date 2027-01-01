@@ -1512,8 +1512,12 @@ fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Paddi
     }
     if !ed.is_large_file_mode() {
         let content = ed.text();
-        let all_lines: Vec<&str> = content.lines().collect();
-        let visible_rows = usize::from(area.height.saturating_sub(4)).max(1);
+        // `split` keeps the empty last line, where the cursor is after a line break.
+        let all_lines: Vec<&str> = content.split('\n').collect();
+        let inner = pane_block(TuiPane::Editor, app)
+            .padding(padding)
+            .inner(area);
+        let visible_rows = usize::from(inner.height).saturating_sub(lines.len()).max(1);
         let cursor_lines = ed.active_cursor_lines();
         let cursor_line = ed
             .session
@@ -4959,6 +4963,22 @@ mod plugin_render_tests {
         assert!(ide_text.contains("[*Tasks*]"));
     }
 
+    fn editor_rows(app: &TuiApp, w: u16, h: u16) -> Vec<String> {
+        let mut terminal = match Terminal::new(TestBackend::new(w, h)) {
+            Ok(t) => t,
+            Err(e) => panic!("test terminal failed: {e}"),
+        };
+        let _ = terminal.draw(|f| render_editor(f, f.area(), app, Padding::ZERO));
+        let buf = terminal.backend().buffer().clone();
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf.cell((x, y)).map_or(" ", |c| c.symbol()))
+                    .collect()
+            })
+            .collect()
+    }
+
     #[test]
     fn tui_render_editor_respects_tab_size_and_ruler_badge() {
         let mut app = TuiApp::new().with_layout_mode(LayoutMode::Full);
@@ -4990,6 +5010,40 @@ mod plugin_render_tests {
         app.editor.rulers.clear();
         let _ = terminal.draw(|f| render_editor(f, f.area(), &app, Padding::ZERO));
         assert!(!buf_text(&terminal).contains("[R:"));
+    }
+
+    #[test]
+    fn tui_render_editor_shows_the_empty_last_line_with_the_cursor() {
+        let mut app = TuiApp::new();
+        app.output_cap = OutputCapability::NoColor;
+        app.active_pane = TuiPane::Editor;
+        for ch in ['a', 'b'] {
+            let _ = app.editor.insert_char(ch);
+        }
+        let _ = app.editor.insert_newline();
+        let rows = editor_rows(&app, 60, 12);
+        assert!(rows.iter().any(|r| r.contains("    1 | ab")), "{rows:?}");
+        assert!(rows.iter().any(|r| r.contains("▸   2 |")), "{rows:?}");
+    }
+
+    #[test]
+    fn tui_render_editor_keeps_the_cursor_line_in_view() {
+        let text: Vec<String> = (1..=40).map(|n| format!("line{n}")).collect();
+        for layout in [LayoutMode::Full, LayoutMode::Minimal] {
+            let mut app = TuiApp::new().with_layout_mode(layout);
+            app.output_cap = OutputCapability::NoColor;
+            app.active_pane = TuiPane::Editor;
+            app.editor = crate::editor::TuiEditorState::open_text("n.txt", &text.join("\n"));
+            for line in [40, 25] {
+                let _ = app.editor.goto_compound(&format!(":{line}:1"));
+                let rows = editor_rows(&app, 60, 14);
+                assert!(
+                    rows.iter()
+                        .any(|r| r.contains(&format!("▸  {line} | line{line} "))),
+                    "{layout:?} line {line}: {rows:?}"
+                );
+            }
+        }
     }
 
     #[test]

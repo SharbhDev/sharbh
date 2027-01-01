@@ -4,8 +4,8 @@ use srx_proto::{
     ApprovalCard, ContentDigest, ReportKind, ReportSymptomKind, SessionId, Sha256Digest,
 };
 use srx_tui::{
-    ApprovalModal, DiffScopeMode, ReportField, TuiApp, TuiLoopAction, dispatch_submitted_line,
-    handle_key_event, read_tui_file_window, search_tui_workspace,
+    ApprovalModal, DiffScopeMode, ReportField, TuiApp, TuiEditorState, TuiLoopAction, TuiPane,
+    dispatch_submitted_line, handle_key_event, read_tui_file_window, search_tui_workspace,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -710,4 +710,35 @@ fn schedule_slash_reaches_scheduler_not_outliner_planning() {
     );
     assert!(!app.outliner.source_text.contains("SCHEDULED:"));
     assert!(app.outliner.source_text.contains("DEADLINE: <2030-01-03"));
+}
+
+#[test]
+fn enter_starts_a_new_line_in_the_focused_editor() {
+    let ctx = PathRedactionContext::default();
+    let mut app = TuiApp::new();
+    app.active_pane = TuiPane::Editor;
+    let press = |app: &mut TuiApp, code: KeyCode, mods: KeyModifiers| {
+        let _ = handle_key_event(app, key(code, mods), &ctx, None, None);
+    };
+    press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+    assert_eq!(app.editor.text(), "a\nb");
+    // A terminal with the Kitty protocol reports Shift+Enter; it must not reach the composer.
+    app.kkp_enabled = true;
+    press(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
+    assert_eq!(app.editor.text(), "a\nb\n");
+    assert!(app.composer.buffer.is_empty());
+
+    // A CRLF buffer keeps its line-ending style.
+    app.editor = TuiEditorState::open_text("dos.txt", "one\r\ntwo\r\n");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.editor.text(), "\r\none\r\ntwo\r\n");
+
+    // Enter still sends the chat message when the composer holds text.
+    app.composer.buffer = "hello".to_owned();
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.composer.buffer.is_empty());
+    assert!(app.chat_lines.iter().any(|l| l == "> hello"));
+    assert_eq!(app.editor.text(), "\r\none\r\ntwo\r\n");
 }

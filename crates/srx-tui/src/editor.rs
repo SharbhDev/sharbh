@@ -282,6 +282,14 @@ impl TuiEditorState {
         self.insert_str("\t")
     }
 
+    /// Inserts one line break at each caret in the line-ending style of the buffer.
+    pub fn insert_newline(&mut self) -> Result<(), TuiError> {
+        match self.session.buffer.encoding().line_ending {
+            srx_editor::LineEnding::Lf => self.insert_str("\n"),
+            srx_editor::LineEnding::Crlf => self.insert_str("\r\n"),
+        }
+    }
+
     /// Opens an inline edit session anchored to the current editor line.
     pub fn open_inline_edit(&mut self, prompt: impl Into<String>) -> Result<(), TuiError> {
         if self.is_large_file_mode() {

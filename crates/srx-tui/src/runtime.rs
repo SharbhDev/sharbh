@@ -1420,6 +1420,12 @@ pub fn handle_key_event(
                 app.active_pane = app.active_pane.next();
                 return TuiLoopAction::Continue;
             }
+            (KeyCode::Enter, mods)
+                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                let _ = app.editor.insert_newline();
+                return TuiLoopAction::Continue;
+            }
             (KeyCode::Backspace, KeyModifiers::NONE) => {
                 let _ = app.editor.backspace();
                 return TuiLoopAction::Continue;
