@@ -36,6 +36,8 @@ pub const MAX_VSOCK_BPS: u64 = 32 * 1024 * 1024;
 pub const MAX_CDP_FRAME_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum consecutive CDP frames read while waiting for a matching command `"id"`.
 pub const MAX_CDP_READ_FRAMES: usize = 64;
+/// Maximum bytes discarded to reach the next NUL after an oversized CDP frame (`64 MiB`).
+const MAX_CDP_DRAIN_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum interactive element refs extracted from one CDP AX/DOM snapshot.
 pub const MAX_CDP_SNAPSHOT_REFS: usize = 256;
 /// Maximum byte length of a sanitized role extracted from a CDP AX/DOM node.
@@ -1138,6 +1140,13 @@ fn read_nul_frame_bounded<R: BufRead>(
         return Err(WebviewError::Ipc("CDP pipe closed (EOF)".to_owned()));
     }
     if buf.last() != Some(&b'\0') {
+        if read > max_bytes {
+            // Discard the oversized frame tail so the next read starts at a frame boundary.
+            reader
+                .take(MAX_CDP_DRAIN_BYTES)
+                .skip_until(b'\0')
+                .map_err(|e| WebviewError::Ipc(format!("CDP pipe read failed: {e}")))?;
+        }
         return Err(WebviewError::Ipc(format!(
             "CDP pipe frame exceeded {max_bytes} bytes or lacked NUL terminator"
         )));
@@ -2222,6 +2231,26 @@ mod tests {
         );
         drop(prof);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cdp_pipe_transport_drains_oversized_frame_before_next_command() {
+        let mut rx = Vec::new();
+        for frame in [
+            serde_json::json!({"id": 1, "result": {"data": "AQID"}}),
+            serde_json::json!({"id": 2, "result": {"pad": "x".repeat(MAX_CDP_FRAME_BYTES + 64)}}),
+            serde_json::json!({"id": 3, "result": {"data": "BAUG"}}),
+        ] {
+            rx.extend(serde_json::to_vec(&frame).unwrap_or_else(|e| panic!("encode: {e}")));
+            rx.push(b'\0');
+        }
+        let mut tx = Vec::new();
+        let mut tr = CdpPipeTransport::new(std::io::Cursor::new(rx), &mut tx);
+        let first = tr.capture_screenshot().map_err(|e| e.to_string());
+        assert_eq!(first, Ok(vec![1, 2, 3]));
+        assert!(tr.get_ax_tree().is_err());
+        let third = tr.capture_screenshot().map_err(|e| e.to_string());
+        assert_eq!(third, Ok(vec![4, 5, 6]));
     }
 
     #[test]
