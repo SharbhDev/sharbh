@@ -332,7 +332,9 @@ pub const REVIEW_CSRF_TTL_NS: i64 = 15 * 60 * 1_000_000_000;
 pub fn extract_session_cookie(headers: &BTreeMap<String, String>) -> Option<&str> {
     let raw = headers.get("cookie")?;
     for pair in raw.split(';') {
-        let (k, v) = pair.trim().split_once('=')?;
+        let Some((k, v)) = pair.trim().split_once('=') else {
+            continue;
+        };
         if k.trim() == REVIEW_SESSION_COOKIE_NAME {
             let val = v.trim();
             if is_valid_session_token(val) {
@@ -1478,6 +1480,24 @@ mod tests {
         assert_eq!(cfg.bind, "127.0.0.1:3773");
         assert!(is_loopback_bind(&cfg.bind));
         assert!(validate_config(&cfg).is_ok());
+    }
+
+    #[test]
+    fn extract_session_cookie_skips_valueless_and_empty_cookie_pairs() {
+        let token = "ab".repeat(32);
+        for raw in [
+            format!("flag; srx_session={token}"),
+            format!("a=1;; srx_session={token}"),
+            format!("srx_session={token}; flag"),
+        ] {
+            let mut headers = BTreeMap::new();
+            headers.insert("cookie".to_owned(), raw.clone());
+            assert_eq!(
+                extract_session_cookie(&headers),
+                Some(token.as_str()),
+                "expected srx_session token from cookie header {raw:?}"
+            );
+        }
     }
 
     #[test]
