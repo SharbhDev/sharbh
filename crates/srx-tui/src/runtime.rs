@@ -118,6 +118,18 @@ fn read_tui_editor_journal(hot_exit_dir: &Path) -> Option<Vec<u8>> {
     .ok()
 }
 
+/// Returns the newest chat of `repo_id`, or the newest chat of all when no repository is known.
+fn newest_repo_chat(
+    rows: &[srx_proto::ChatSessionRecord],
+    repo_id: Option<&str>,
+) -> Option<String> {
+    match repo_id {
+        Some(repo) => rows.iter().find(|row| row.repo_id == repo),
+        None => rows.first(),
+    }
+    .map(|row| row.session_id.clone())
+}
+
 fn start_live_chat(
     app: &mut TuiApp,
     bridge: &DaemonBridge,
@@ -128,15 +140,7 @@ fn start_live_chat(
     let session_id = match app.active_chat_session_id.clone() {
         Some(selected) => selected,
         None => match bridge.list_chat_sessions() {
-            Ok(rows) => {
-                let matched = match repo_id.as_deref() {
-                    Some(repo) => rows.iter().find(|row| row.repo_id == repo),
-                    None => rows.first(),
-                };
-                matched
-                    .map(|row| row.session_id.clone())
-                    .unwrap_or_default()
-            }
+            Ok(rows) => newest_repo_chat(&rows, repo_id.as_deref()).unwrap_or_default(),
             Err(_) => String::new(),
         },
     };
@@ -162,6 +166,7 @@ fn start_live_chat(
     let target = app.active_chat_session_id.clone();
     let active_mode = app.active_mode.clone();
     let active_model = Some(app.active_model.clone());
+    let live_repo_id = repo_id.clone();
     std::thread::spawn(move || {
         let worker = DaemonBridge::new(state_dir);
         let _ = tx.send(worker.send_chat_prompt_with_options(
@@ -176,6 +181,7 @@ fn start_live_chat(
     });
     app.live_chat = Some(crate::app::LiveChatWait {
         session_id,
+        repo_id: live_repo_id,
         baseline,
         turn_started: false,
         shown: 0,
@@ -354,9 +360,10 @@ fn poll_live_chat(app: &mut TuiApp, bridge: Option<&DaemonBridge>) -> bool {
         let mut resolved_sid: Option<String> = None;
         if let Some(live) = app.live_chat.as_mut() {
             let session_id = if live.session_id.is_empty() {
+                // The list holds the chats of all repositories. Wait for the one of this turn.
                 b.list_chat_sessions()
                     .ok()
-                    .and_then(|rows| rows.first().map(|row| row.session_id.clone()))
+                    .and_then(|rows| newest_repo_chat(&rows, live.repo_id.as_deref()))
                     .unwrap_or_default()
             } else {
                 live.session_id.clone()
@@ -13343,6 +13350,7 @@ mod sublime_runtime_tests {
         let (_tx, rx) = std::sync::mpsc::channel();
         app.live_chat = Some(crate::app::LiveChatWait {
             session_id: "sess-live".to_owned(),
+            repo_id: None,
             baseline: None,
             turn_started: false,
             shown: 0,
@@ -13549,6 +13557,122 @@ mod browser_add_to_chat_tests {
         assert_eq!(format_live_tool_event_line(r#"{"kind":"other"}"#), None);
     }
 
+    /// Serves `rows` as the chat list on `client.sock` in `state_dir`.
+    #[cfg(unix)]
+    fn serve_chat_list(
+        state_dir: &Path,
+        rows: std::sync::Arc<std::sync::Mutex<Vec<srx_proto::ChatSessionRecord>>>,
+    ) {
+        use srx_proto::{
+            CMD_CHAT_SESSION_LIST, FrameFlags, KIND_SERVER_HELLO, ProtoVersion, RpcEnvelope,
+            SocketPlane, StreamSeqTracker, read_wire_frame, write_wire_frame,
+        };
+        let listener = std::os::unix::net::UnixListener::bind(state_dir.join("client.sock"))
+            .unwrap_or_else(|e| panic!("bind: {e}"));
+        std::thread::spawn(move || {
+            let Ok((mut s, _)) = listener.accept() else {
+                return;
+            };
+            let mut rx = StreamSeqTracker::new();
+            let _ = read_wire_frame(&mut s, true, &mut rx);
+            let mut hello = vec![srx_proto::PROTO_MAJOR as u8, srx_proto::PROTO_MINOR as u8];
+            hello.extend_from_slice(&[3u8; 32]);
+            hello.extend_from_slice(&[0u8, 0u8]);
+            let reply = |s: &mut std::os::unix::net::UnixStream, kind, body_bytes, seq| {
+                let env = RpcEnvelope {
+                    proto_version: ProtoVersion::CURRENT,
+                    kind,
+                    body_bytes,
+                    ext_bytes: Vec::new(),
+                };
+                let flags = FrameFlags::empty();
+                write_wire_frame(s, SocketPlane::Client, flags, seq, &env, seq == 0)
+            };
+            let _ = reply(&mut s, KIND_SERVER_HELLO, hello, 0);
+            let _ = read_wire_frame(&mut s, true, &mut rx);
+            let mut seq = 1u64;
+            while let Ok((_, req)) = read_wire_frame(&mut s, false, &mut rx) {
+                let body = if req.kind == CMD_CHAT_SESSION_LIST {
+                    let rows = rows.lock().unwrap_or_else(|e| e.into_inner());
+                    serde_json::to_vec(&*rows).unwrap_or_default()
+                } else {
+                    b"[]".to_vec()
+                };
+                if reply(&mut s, req.kind, body, seq).is_err() {
+                    break;
+                }
+                seq += 1;
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn first_chat_of_a_repo_does_not_join_the_chat_of_another_repo() {
+        let dir = std::env::temp_dir().join(format!("srx-tui-repo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let chat = |id: &str, repo: &str, answer: &str| {
+            let sess_dir = dir.join("cuj1").join(id);
+            let _ = std::fs::create_dir_all(&sess_dir);
+            let _ = std::fs::write(sess_dir.join("stream.txt"), answer);
+            srx_proto::ChatSessionRecord {
+                session_id: id.to_owned(),
+                parent_session_id: None,
+                repo_id: repo.to_owned(),
+                title: String::new(),
+                agent_mode: "Build".to_owned(),
+                autonomy_mode: String::new(),
+                sandbox_tier: String::new(),
+                egress_tier: String::new(),
+                tainted: false,
+                archived: false,
+                created_ns: 1,
+                updated_ns: 1,
+                worktree_id: None,
+                terminal_session_id: None,
+                browser_profile_id: None,
+            }
+        };
+        let rows = std::sync::Arc::new(std::sync::Mutex::new(vec![chat(
+            "sess-a",
+            "/work/a",
+            "answer in a",
+        )]));
+        serve_chat_list(&dir, std::sync::Arc::clone(&rows));
+
+        // `srxd` has not created the chat for `/work/b` yet.
+        let mut app = TuiApp::new();
+        app.chat_lines.clear();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.live_chat = Some(crate::app::LiveChatWait {
+            session_id: String::new(),
+            repo_id: Some("/work/b".to_owned()),
+            baseline: None,
+            turn_started: false,
+            shown: 0,
+            streamed_text: String::new(),
+            events_baseline: None,
+            events_started: false,
+            events_shown: 0,
+            assistant_line_open: false,
+            rx,
+        });
+        let bridge = DaemonBridge::new(dir.clone());
+        let _ = poll_live_chat(&mut app, Some(&bridge));
+        assert_eq!(app.active_chat_session_id, None);
+        assert!(app.chat_lines.is_empty(), "{:?}", app.chat_lines);
+
+        rows.lock().unwrap_or_else(|e| e.into_inner()).push(chat(
+            "sess-b",
+            "/work/b",
+            "answer in b",
+        ));
+        assert!(poll_live_chat(&mut app, Some(&bridge)));
+        assert_eq!(app.active_chat_session_id.as_deref(), Some("sess-b"));
+        assert_eq!(app.chat_lines, vec!["answer in b".to_owned()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn poll_live_chat_interleaves_tool_events_without_corrupting_assistant_stream() {
         let dir = std::env::temp_dir().join(format!("srx-tui-live-tools-{}", std::process::id()));
@@ -13563,6 +13687,7 @@ mod browser_add_to_chat_tests {
         let (_tx, rx) = std::sync::mpsc::channel();
         app.live_chat = Some(crate::app::LiveChatWait {
             session_id: "sess-tools".to_owned(),
+            repo_id: None,
             baseline: None,
             turn_started: false,
             shown: 0,
@@ -13697,6 +13822,7 @@ mod browser_add_to_chat_tests {
         let (_tx, rx) = std::sync::mpsc::channel();
         app.live_chat = Some(crate::app::LiveChatWait {
             session_id: "old-session".to_owned(),
+            repo_id: None,
             baseline: None,
             turn_started: false,
             shown: 0,
