@@ -5276,8 +5276,8 @@ fn parse_http_byte_range(
         };
     }
     let Some(hdr) = raw else {
-        let end = total_len.saturating_sub(1).min(max_chunk.saturating_sub(1));
-        return Ok((0, end, false));
+        // A `200` without `Range` carries the whole file; the slice streamer bounds it.
+        return Ok((0, total_len.saturating_sub(1), false));
     };
     let Some(spec) = hdr.trim().strip_prefix("bytes=") else {
         return Err((416, "Range Not Satisfiable", "unsupported range unit"));

@@ -1511,6 +1511,8 @@ mod unix_gateway_tests {
             .unwrap_or_else(|e| panic!("write .env: {e}"));
         std::fs::write(wt_dir.join("sample.png"), b"0123456789abcdef")
             .unwrap_or_else(|e| panic!("write sample.png: {e}"));
+        std::fs::write(wt_dir.join("large.png"), vec![b'z'; 4 * 1024 * 1024 + 7])
+            .unwrap_or_else(|e| panic!("write large.png: {e}"));
         std::fs::write(
             wt_dir.join("logo.svg"),
             br#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>"#,
@@ -1700,6 +1702,28 @@ mod unix_gateway_tests {
             png_range.ends_with("\r\n\r\n23456789"),
             "png_range={png_range}"
         );
+
+        let large_full = http_call(
+            port,
+            "GET /api/v1/media/large.png HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer media-tok\r\n\r\n",
+        )
+        .await;
+        let (large_head, large_body) = large_full
+            .split_once("\r\n\r\n")
+            .unwrap_or_else(|| panic!("large_full has no header end"));
+        assert!(
+            large_head.starts_with("HTTP/1.1 200 OK"),
+            "large_head={large_head}"
+        );
+        assert!(
+            large_head.contains("Content-Length: 4194311"),
+            "large_head={large_head}"
+        );
+        assert!(
+            !large_head.contains("Content-Range:"),
+            "large_head={large_head}"
+        );
+        assert_eq!(large_body.len(), 4 * 1024 * 1024 + 7);
 
         let logo_svg = http_call(
             port,
