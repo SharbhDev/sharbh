@@ -490,7 +490,7 @@ impl OrchestrationStore {
                 return Err(DaemonError::Io(format!("git worktree add: {stderr}")));
             }
             if use_cow_checkout {
-                let cow_ok = seed_git_worktree_cow(&self.workspace_root, &target_path);
+                let cow_ok = seed_git_worktree_cow(&self.workspace_root, &target_path, &base_ref);
                 let mut read_tree_ok = false;
                 if cow_ok {
                     // Populate the worktree index from HEAD so CoW-cloned files stay clean.
@@ -4351,14 +4351,15 @@ fn apply_committed_worktreeinclude(src_root: &Path, dst_root: &Path) {
     }
 }
 
-fn seed_git_worktree_cow(src_root: &Path, dst_root: &Path) -> bool {
-    // Only seed clean tracked files from HEAD so gitignored secrets (e.g. .env.local),
-    // dirty local edits, and untracked files never leak into an isolated worktree.
+fn seed_git_worktree_cow(src_root: &Path, dst_root: &Path, base_ref: &str) -> bool {
+    // Only seed tracked files that are equal to `base_ref`, so gitignored secrets (e.g.
+    // .env.local), dirty local edits, untracked files, and files of the branch that the
+    // workspace has checked out never leak into an isolated worktree.
     let mut ls = hardened_git_command(src_root);
-    ls.args(["ls-tree", "-r", "-z", "--name-only", "HEAD"]);
+    ls.args(["ls-tree", "-r", "-z", "--name-only", base_ref]);
     let Ok(ls_out) = run_command_bounded(
         &mut ls,
-        "git ls-tree HEAD",
+        "git ls-tree",
         None,
         GIT_READ_TIMEOUT,
         MAX_GIT_STDOUT_BYTES,
@@ -4371,10 +4372,10 @@ fn seed_git_worktree_cow(src_root: &Path, dst_root: &Path) -> bool {
     }
     let mut dirty = std::collections::HashSet::new();
     let mut diff = hardened_git_command(src_root);
-    diff.args(["diff-index", "--name-only", "-z", "HEAD"]);
+    diff.args(["diff-index", "--name-only", "-z", base_ref]);
     if let Ok(diff_out) = run_command_bounded(
         &mut diff,
-        "git diff-index HEAD",
+        "git diff-index",
         None,
         GIT_READ_TIMEOUT,
         MAX_GIT_STDOUT_BYTES,
@@ -5108,6 +5109,52 @@ mod tests {
         assert_eq!(wt_msgs[0].recipient, "@all");
         assert_eq!(wt_msgs[1].recipient, "@idle");
         assert_eq!(wt_msgs[2].recipient, format!("@worktree:{}", wt_cow.id));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_create_cow_seed_uses_the_files_of_the_base_ref() {
+        let dir =
+            std::env::temp_dir().join(format!("srxd-cow-base-{}", uuid::Uuid::now_v7().simple()));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("mkdir repo: {e}"));
+        let write = |name: &str, text: &str| {
+            std::fs::write(repo.join(name), text).unwrap_or_else(|e| panic!("write {name}: {e}"));
+        };
+        run_git(&repo, &["init", "-b", "main"]);
+        run_git(&repo, &["config", "user.name", "Test"]);
+        run_git(&repo, &["config", "user.email", "test@example.com"]);
+        run_git(&repo, &["config", "commit.gpgsign", "false"]);
+        write("app.txt", "main\n");
+        write("same.txt", "same\n");
+        run_git(&repo, &["add", "."]);
+        run_git(&repo, &["commit", "-m", "main"]);
+        run_git(&repo, &["checkout", "-b", "feature"]);
+        write("app.txt", "feature\n");
+        write("feature-only.txt", "new\n");
+        run_git(&repo, &["add", "."]);
+        run_git(&repo, &["commit", "-m", "feature"]);
+
+        // The workspace is on `feature`. The worktree starts from `main`.
+        let store = OrchestrationStore::open(&dir.join("state"), repo.clone())
+            .unwrap_or_else(|e| panic!("open store: {e}"));
+        let wt = store
+            .worktree_create(&WorktreeCreateReq {
+                slug: "from-main".to_owned(),
+                branch: None,
+                base_ref: Some("main".to_owned()),
+                cow_seed: true,
+            })
+            .unwrap_or_else(|e| panic!("worktree_create: {e}"));
+        let read = |name: &str| std::fs::read_to_string(Path::new(&wt.path).join(name)).ok();
+        assert_eq!(read("app.txt").as_deref(), Some("main\n"));
+        assert_eq!(read("same.txt").as_deref(), Some("same\n"));
+        assert_eq!(read("feature-only.txt"), None);
+        let st = store
+            .worktree_status(&WorktreeStatusReq { id: wt.id })
+            .unwrap_or_else(|e| panic!("worktree_status: {e}"));
+        assert_eq!(st.dirty_files, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
