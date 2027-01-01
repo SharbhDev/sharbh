@@ -3647,6 +3647,143 @@ fn verify_staged_to_model_stages_multifile_safetensors_bundle_with_bep52_checks(
 }
 
 #[test]
+fn verify_staged_to_model_accepts_single_file_bep52_torrent_and_magnet_manifests() {
+    use srx_kernel::collab::bencode::{
+        Bep52FileEntry, compute_bep52_file_piece_hashes, encode_bep52_torrent_v2,
+        parse_bep52_torrent,
+    };
+
+    let dir = unique_temp_dir("to-model-bep52");
+    let cfg = BlobConfig {
+        enabled: true,
+        ..BlobConfig::default()
+    };
+    let rt = BlobRuntime::open(dir.clone(), cfg).unwrap_or_else(|e| panic!("open rt: {e}"));
+    let audit = AuditStore::open(&dir.join("srx-audit.db"), BreakerConfig::default())
+        .unwrap_or_else(|e| panic!("open audit: {e}"));
+    let now_ns = 1_735_000_000_000_000_000i64;
+
+    // Two pieces of 32 KiB: the short last piece needs BEP 52 zero-leaf padding.
+    let piece_length = MIN_BLOB_PIECE_LENGTH * 2;
+    let payload: Vec<u8> = (0..(piece_length as usize + 100))
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let (root, layers) = compute_bep52_file_piece_hashes(&payload, piece_length)
+        .unwrap_or_else(|e| panic!("compute_bep52_file_piece_hashes: {e}"));
+    let root = root.unwrap_or_else(|| panic!("missing pieces root"));
+    assert_eq!(layers.len(), 2);
+    let torrent = encode_bep52_torrent_v2(
+        "model.gguf",
+        false,
+        piece_length,
+        &[Bep52FileEntry {
+            rel_path: "model.gguf".to_owned(),
+            byte_len: payload.len() as u64,
+            pieces_root: Some(root),
+        }],
+        &BTreeMap::from([(root, layers)]),
+    )
+    .unwrap_or_else(|e| panic!("encode_bep52_torrent_v2: {e}"));
+    let parsed = parse_bep52_torrent(&torrent).unwrap_or_else(|e| panic!("parse: {e}"));
+    assert_eq!(parsed.files.len(), 1);
+
+    let stage = |label: &str, bytes: &[u8], manifest: &BlobPointerManifest| {
+        let job_dir = rt.staging_root().join(format!("job-{label}"));
+        assert!(fs::create_dir_all(&job_dir).is_ok());
+        let slot = job_dir.join("0.part");
+        assert!(fs::write(&slot, bytes).is_ok());
+        StagedBlobReport {
+            transfer_id: [2u8; 16],
+            manifest: manifest.clone(),
+            staging_dir: job_dir.to_string_lossy().into_owned(),
+            files: vec![StagedBlobFile {
+                file_idx: 0,
+                rel_path: "model.gguf".to_owned(),
+                staging_slot: slot.to_string_lossy().into_owned(),
+                byte_len: bytes.len() as u64,
+            }],
+            audit: BlobAuditCounters {
+                dht_packets_sent: 0,
+                pex_peers_exchanged: 0,
+                lsd_packets_sent: 0,
+                ssrf_tracker_blocks: 0,
+                byzantine_pieces_dropped: 0,
+                egress_enforcement: "strict_test".to_owned(),
+                tracker_hosts_sanitized: Vec::new(),
+            },
+        }
+    };
+
+    // CLI `.torrent` manifest: `iroh_blake3` pins the torrent file and `btmh` the infohash.
+    let meta_b3 = blake3::hash(&torrent).to_hex().to_string();
+    let torrent_manifest = BlobPointerManifest {
+        schema_version: BLOB_POINTER_SCHEMA_VERSION,
+        name: parsed.name.clone(),
+        private: parsed.private,
+        total_bytes: parsed.total_bytes,
+        piece_length: parsed.piece_length,
+        file_count: 1,
+        artifact_kind: BlobArtifactKind::ModelGguf,
+        digests: BlobDigestSet {
+            btmh_sha256: hex_lower(&parsed.btmh_sha256),
+            iroh_blake3: meta_b3.clone(),
+            btih_sha1: None,
+            file_sha256: None,
+        },
+        torrent_meta_blake3: Some(meta_b3),
+        hints: BlobHints::default(),
+        sshsig: None,
+    };
+    // CLI magnet manifest: `btmh` and `iroh_blake3` both carry the `xt` hash.
+    let magnet_manifest = BlobPointerManifest {
+        piece_length: MIN_BLOB_PIECE_LENGTH,
+        digests: BlobDigestSet {
+            btmh_sha256: hex_lower(&root),
+            iroh_blake3: hex_lower(&root),
+            btih_sha1: None,
+            file_sha256: None,
+        },
+        torrent_meta_blake3: None,
+        ..torrent_manifest.clone()
+    };
+    let magnet_files = vec![Bep52FileEntry {
+        rel_path: "model.gguf".to_owned(),
+        byte_len: payload.len() as u64,
+        pieces_root: Some(root),
+    }];
+
+    let mut flipped = payload.clone();
+    flipped[piece_length as usize + 1] ^= 0x01;
+    for (label, manifest, files) in [
+        ("torrent", &torrent_manifest, &parsed.files),
+        ("magnet", &magnet_manifest, &magnet_files),
+    ] {
+        let report = stage(label, &payload, manifest);
+        let (staged, checkout) = rt
+            .verify_staged_to_model_path(&report, Some(files), false, &audit, now_ns)
+            .unwrap_or_else(|e| panic!("{label} to_model verify: {e:?}"));
+        assert!(staged.starts_with(rt.staging_root()));
+        let staged_bytes = fs::read(&staged).unwrap_or_else(|e| panic!("read staged: {e}"));
+        assert_eq!(staged_bytes, payload);
+        assert_eq!(checkout.len(), 1);
+        assert_eq!(checkout[0].rel_path, "model.gguf");
+        assert_eq!(
+            checkout[0].cas_digest,
+            blake3::hash(&payload).to_hex().to_string()
+        );
+
+        let bad_report = stage(&format!("{label}-flip"), &flipped, manifest);
+        assert!(matches!(
+            rt.verify_staged_to_model_path(&bad_report, Some(files), false, &audit, now_ns + 1),
+            Err(BlobError::PointerEquivocation)
+        ));
+        assert!(!Path::new(&bad_report.files[0].staging_slot).exists());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn verify_staged_to_model_rejects_unverified_multifile_tiny_shard_and_uppercase_safetensors() {
     use sha2::{Digest, Sha256};
     use srx_kernel::collab::bencode::Bep52FileEntry;

@@ -3626,6 +3626,13 @@ impl BlobRuntime {
             let sf = &report.files[0];
             let clean_rel = validate_torrent_rel_path(&sf.rel_path)
                 .map_err(|e| BlobError::InvalidPath(e.to_string()))?;
+            let expected_entry = match expected_bep52_files {
+                Some([exp]) if exp.rel_path == clean_rel && exp.byte_len == sf.byte_len => {
+                    Some(exp)
+                }
+                Some(_) => return Err(BlobError::PointerEquivocation),
+                None => None,
+            };
             let slot_path = self.verify_confined_staging_slot(Path::new(&sf.staging_slot))?;
             let (mut f, fmeta) = open_read_nofollow_nonblock(&slot_path, "staging slot")?;
             if !has_single_hardlink(&fmeta) {
@@ -3639,6 +3646,10 @@ impl BlobRuntime {
             let mut raw = Vec::new();
             let mut buf = [0u8; VERIFY_BUF_BYTES];
             let mut total = 0u64;
+            let piece_len = report.manifest.piece_length as usize;
+            let piece_leaves = bep52_piece_leaves(sf.byte_len, report.manifest.piece_length);
+            let mut piece_acc: Vec<u8> = Vec::new();
+            let mut piece_hashes: Vec<[u8; 32]> = Vec::new();
             let read_res = (|| -> Result<(), BlobError> {
                 loop {
                     let n = f
@@ -3661,9 +3672,24 @@ impl BlobRuntime {
                     }
                     b3.update(&buf[..n]);
                     sha.update(&buf[..n]);
-                    if raw.len() + n <= MAX_SINGLE_FILE_MERKLE_MEM_BYTES {
+                    if expected_entry.is_some() {
+                        let mut cursor = &buf[..n];
+                        while !cursor.is_empty() {
+                            let take = (piece_len - piece_acc.len()).min(cursor.len());
+                            piece_acc.extend_from_slice(&cursor[..take]);
+                            cursor = &cursor[take..];
+                            if piece_acc.len() == piece_len {
+                                piece_hashes
+                                    .push(compute_bep52_piece_hash(&piece_acc, piece_leaves));
+                                piece_acc.clear();
+                            }
+                        }
+                    } else if raw.len() + n <= MAX_SINGLE_FILE_MERKLE_MEM_BYTES {
                         raw.extend_from_slice(&buf[..n]);
                     }
+                }
+                if !piece_acc.is_empty() {
+                    piece_hashes.push(compute_bep52_piece_hash(&piece_acc, piece_leaves));
                 }
                 Ok(())
             })();
@@ -3676,14 +3702,31 @@ impl BlobRuntime {
 
             let b3_hex = hex_lower(b3.finalize().as_bytes());
             let sha_hex = hex_lower(&sha.finalize());
+            let check_b3 = expected_entry.is_none() || verify_aggregate_blake3;
             if total != sf.byte_len
                 || total != report.manifest.total_bytes
-                || b3_hex != report.manifest.digests.iroh_blake3
+                || (check_b3 && b3_hex != report.manifest.digests.iroh_blake3)
             {
                 let _ = fs::remove_file(&slot_path);
                 return Err(BlobError::PointerEquivocation);
             }
-            if (raw.len() as u64 == total) || total == 0 {
+            if let Some(exp) = expected_entry {
+                let root_ok = if total == 0 {
+                    exp.pieces_root.is_none() && piece_hashes.is_empty()
+                } else if let Some(exp_root) = exp.pieces_root {
+                    let actual_root = compute_bep52_merkle_root_from_pieces(
+                        &piece_hashes,
+                        &bep52_piece_pad(report.manifest.piece_length),
+                    );
+                    ct_eq_32(&actual_root, &exp_root)
+                } else {
+                    false
+                };
+                if !root_ok {
+                    let _ = fs::remove_file(&slot_path);
+                    return Err(BlobError::PointerEquivocation);
+                }
+            } else if (raw.len() as u64 == total) || total == 0 {
                 let merkle = compute_bep52_merkle_root(&raw, report.manifest.piece_length as usize);
                 if merkle != manifest_root_bytes {
                     let _ = fs::remove_file(&slot_path);
