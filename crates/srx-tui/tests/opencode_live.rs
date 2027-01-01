@@ -7,10 +7,10 @@
 mod unix_tui_opencode_tests {
     use srx_kernel::PathRedactionContext;
     use srx_proto::{
-        CMD_CHAT_PROMPT, CMD_CHAT_SESSION_LIST, ChatPromptReq, ChatPromptResp, ChatSessionRecord,
-        FrameFlags, InboxDeliveryMode, KIND_CLIENT_HELLO, KIND_SERVER_HELLO, PinSyncAction,
-        PinSyncReq, ProtoVersion, RevertPhaseDto, RpcEnvelope, SocketPlane, StreamSeqTracker,
-        read_wire_frame, write_wire_frame,
+        CMD_CHAT_PROMPT, CMD_CHAT_SESSION_CREATE, CMD_CHAT_SESSION_LIST, ChatPromptReq,
+        ChatPromptResp, ChatSessionRecord, FrameFlags, InboxDeliveryMode, KIND_CLIENT_HELLO,
+        KIND_SERVER_HELLO, PinSyncAction, PinSyncReq, ProtoVersion, RevertPhaseDto, RpcEnvelope,
+        SocketPlane, StreamSeqTracker, read_wire_frame, write_wire_frame,
     };
     use srx_tui::{DaemonBridge, TuiApp, dispatch_submitted_line};
     use std::fs;
@@ -823,6 +823,7 @@ mod unix_tui_opencode_tests {
 
     const FIRST_SESSION: &str = "sess-a-first";
     const SECOND_SESSION: &str = "sess-b-second";
+    const NEW_SESSION: &str = "sess-c-new";
 
     fn fake_chat_session(session_id: &str, title: &str, created_ns: i64) -> ChatSessionRecord {
         ChatSessionRecord {
@@ -901,6 +902,9 @@ mod unix_tui_opencode_tests {
                     fake_chat_session(SECOND_SESSION, "Second", 2),
                 ])
                 .unwrap_or_default(),
+                CMD_CHAT_SESSION_CREATE => {
+                    serde_json::to_vec(&fake_chat_session(NEW_SESSION, "", 3)).unwrap_or_default()
+                }
                 CMD_CHAT_PROMPT => {
                     let Ok(req) = serde_json::from_slice::<ChatPromptReq>(&env.body_bytes) else {
                         break;
@@ -962,6 +966,40 @@ mod unix_tui_opencode_tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_chat_switch_during_a_turn_leaves_that_turn_behind() {
+        let state_dir = temp_dir("oc-sw");
+        let prompted = Arc::new(Mutex::new(Vec::new()));
+        spawn_fake_chat_srxd(&state_dir, Arc::clone(&prompted));
+        let bridge = DaemonBridge::new(state_dir.clone());
+        let ctx = PathRedactionContext::default();
+        let waits_for = |app: &TuiApp| app.live_chat.as_ref().map(|live| live.session_id.clone());
+
+        for (i, (command, target)) in [("/new", NEW_SESSION), ("/resume sess-b", SECOND_SESSION)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut app = TuiApp::default();
+            let _ = dispatch_submitted_line(&mut app, "old prompt", &ctx, None, Some(&bridge));
+            assert_eq!(wait_for_prompt(&prompted, 2 * i), FIRST_SESSION);
+
+            // Control: the chat with the running turn can be selected again.
+            let _ = dispatch_submitted_line(&mut app, "/resume sess-a", &ctx, None, Some(&bridge));
+            assert_eq!(waits_for(&app).as_deref(), Some(FIRST_SESSION));
+
+            // No poll runs here, so the turn of the first chat is still active.
+            let _ = dispatch_submitted_line(&mut app, command, &ctx, None, Some(&bridge));
+            assert_eq!(waits_for(&app), None, "{command}");
+            assert_eq!(app.active_chat_session_id.as_deref(), Some(target));
+
+            let _ = dispatch_submitted_line(&mut app, "new prompt", &ctx, None, Some(&bridge));
+            assert_eq!(wait_for_prompt(&prompted, 2 * i + 1), target);
+            assert_eq!(waits_for(&app).as_deref(), Some(target), "{command}");
+        }
+
+        let _ = fs::remove_dir_all(&state_dir);
     }
 
     #[test]
