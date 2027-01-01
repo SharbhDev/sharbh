@@ -1455,7 +1455,7 @@ where
                     -32600,
                     "JSON-RPC frame exceeds cap",
                 );
-                write_jsonrpc_line(&mut writer, &err)?;
+                write_jsonrpc_line(&mut writer, None, &err)?;
                 continue;
             }
             BoundedLine::Ok(bytes) => bytes,
@@ -1466,7 +1466,7 @@ where
         if raw.contains(&0) {
             let err =
                 srx_kernel::mcp_wire::JsonRpcResponse::err(0, -32600, "JSON-RPC frame has NUL");
-            write_jsonrpc_line(&mut writer, &err)?;
+            write_jsonrpc_line(&mut writer, None, &err)?;
             continue;
         }
         if srx_kernel::mcp_wire::precheck_json_depth(
@@ -1477,14 +1477,14 @@ where
         {
             let err =
                 srx_kernel::mcp_wire::JsonRpcResponse::err(0, -32600, "JSON-RPC nesting too deep");
-            write_jsonrpc_line(&mut writer, &err)?;
+            write_jsonrpc_line(&mut writer, None, &err)?;
             continue;
         }
         let val: serde_json::Value = match serde_json::from_slice(&raw) {
             Ok(v) => v,
             Err(_) => {
                 let err = srx_kernel::mcp_wire::JsonRpcResponse::err(0, -32700, "invalid JSON");
-                write_jsonrpc_line(&mut writer, &err)?;
+                write_jsonrpc_line(&mut writer, None, &err)?;
                 continue;
             }
         };
@@ -1496,7 +1496,7 @@ where
         {
             let err =
                 srx_kernel::mcp_wire::JsonRpcResponse::err(0, -32600, "JSON-RPC nesting too deep");
-            write_jsonrpc_line(&mut writer, &err)?;
+            write_jsonrpc_line(&mut writer, None, &err)?;
             continue;
         }
         if !val.is_object() {
@@ -1505,16 +1505,14 @@ where
                 -32600,
                 "JSON-RPC payload must be object",
             );
-            write_jsonrpc_line(&mut writer, &err)?;
+            write_jsonrpc_line(&mut writer, None, &err)?;
             continue;
         }
-        let id = val
-            .get("id")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
+        let request_id = srx_kernel::mcp_wire::jsonrpc_request_id(&val);
+        let id = request_id.and_then(serde_json::Value::as_u64).unwrap_or(0);
         if val.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0") {
             let err = srx_kernel::mcp_wire::JsonRpcResponse::err(id, -32600, "jsonrpc must be 2.0");
-            write_jsonrpc_line(&mut writer, &err)?;
+            write_jsonrpc_line(&mut writer, request_id, &err)?;
             continue;
         }
         let method = val
@@ -1587,6 +1585,7 @@ where
                 let Some(params) = val.get("params").and_then(serde_json::Value::as_object) else {
                     write_jsonrpc_line(
                         &mut writer,
+                        request_id,
                         &srx_kernel::mcp_wire::JsonRpcResponse::err(
                             id,
                             -32602,
@@ -1602,6 +1601,7 @@ where
                 if !is_valid_tool_name(tool_name) {
                     write_jsonrpc_line(
                         &mut writer,
+                        request_id,
                         &srx_kernel::mcp_wire::JsonRpcResponse::err(
                             id,
                             -32602,
@@ -1618,6 +1618,7 @@ where
                         None => {
                             write_jsonrpc_line(
                                 &mut writer,
+                                request_id,
                                 &srx_kernel::mcp_wire::JsonRpcResponse::err(
                                     id,
                                     -32602,
@@ -1631,6 +1632,7 @@ where
                 let Some(spec) = tools.iter().find(|t| t.name == tool_name) else {
                     write_jsonrpc_line(
                         &mut writer,
+                        request_id,
                         &srx_kernel::mcp_wire::JsonRpcResponse::err(
                             id,
                             -32601,
@@ -1727,6 +1729,7 @@ where
                 let Some(params) = val.get("params").and_then(serde_json::Value::as_object) else {
                     write_jsonrpc_line(
                         &mut writer,
+                        request_id,
                         &srx_kernel::mcp_wire::JsonRpcResponse::err(
                             id,
                             -32602,
@@ -1742,6 +1745,7 @@ where
                 if !is_valid_tool_name(name) {
                     write_jsonrpc_line(
                         &mut writer,
+                        request_id,
                         &srx_kernel::mcp_wire::JsonRpcResponse::err(
                             id,
                             -32602,
@@ -1769,7 +1773,7 @@ where
                 format!("method not found: {method}"),
             ),
         };
-        write_jsonrpc_line(&mut writer, &resp)?;
+        write_jsonrpc_line(&mut writer, request_id, &resp)?;
     }
     Ok(())
 }
@@ -1915,13 +1919,15 @@ fn resolve_layered_ptc_config(
     .unwrap_or_default()
 }
 
+/// Writes `resp` with the ID of the request, which can be a string.
 fn write_jsonrpc_line<W: Write>(
     writer: &mut W,
+    request_id: Option<&serde_json::Value>,
     resp: &srx_kernel::mcp_wire::JsonRpcResponse,
 ) -> Result<(), String> {
-    let line = serde_json::to_string(resp).map_err(|e| e.to_string())?;
+    let line = resp.encode_reply(request_id).map_err(|e| e.to_string())?;
     writer
-        .write_all(line.as_bytes())
+        .write_all(&line)
         .and_then(|()| writer.write_all(b"\n"))
         .and_then(|()| writer.flush())
         .map_err(|e| e.to_string())
@@ -1959,7 +1965,7 @@ where
                     -32600,
                     "JSON-RPC frame exceeds cap",
                 );
-                write_jsonrpc_line(&mut writer, &err)?;
+                write_jsonrpc_line(&mut writer, None, &err)?;
                 continue;
             }
             BoundedLine::Ok(bytes) => bytes,
@@ -1972,7 +1978,7 @@ where
                     -32700,
                     "invalid JSON-RPC payload",
                 );
-                write_jsonrpc_line(&mut writer, &err)?;
+                write_jsonrpc_line(&mut writer, None, &err)?;
                 continue;
             }
         };
@@ -1988,7 +1994,7 @@ where
                     -32700,
                     "invalid JSON-RPC payload",
                 );
-                write_jsonrpc_line(&mut writer, &err)?;
+                write_jsonrpc_line(&mut writer, None, &err)?;
                 continue;
             }
         };
@@ -2000,7 +2006,7 @@ where
         {
             let err =
                 srx_kernel::mcp_wire::JsonRpcResponse::err(0, -32600, "JSON-RPC nesting too deep");
-            write_jsonrpc_line(&mut writer, &err)?;
+            write_jsonrpc_line(&mut writer, None, &err)?;
             continue;
         }
         if !val.is_object() {
@@ -2009,20 +2015,18 @@ where
                 -32600,
                 "JSON-RPC payload must be object",
             );
-            write_jsonrpc_line(&mut writer, &err)?;
+            write_jsonrpc_line(&mut writer, None, &err)?;
             continue;
         }
-        let id = val
-            .get("id")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
+        let request_id = srx_kernel::mcp_wire::jsonrpc_request_id(&val);
+        let id = request_id.and_then(serde_json::Value::as_u64).unwrap_or(0);
         let method = val
             .get("method")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
         if val.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0") {
             let err = srx_kernel::mcp_wire::JsonRpcResponse::err(id, -32600, "jsonrpc must be 2.0");
-            write_jsonrpc_line(&mut writer, &err)?;
+            write_jsonrpc_line(&mut writer, request_id, &err)?;
             continue;
         }
         let resp = match method {
@@ -2097,6 +2101,7 @@ where
                     else {
                         write_jsonrpc_line(
                             &mut writer,
+                            request_id,
                             &srx_kernel::mcp_wire::JsonRpcResponse::err(
                                 id,
                                 -32602,
@@ -2117,6 +2122,7 @@ where
                             None => {
                                 write_jsonrpc_line(
                                     &mut writer,
+                                    request_id,
                                     &srx_kernel::mcp_wire::JsonRpcResponse::err(
                                         id,
                                         -32602,
@@ -2132,6 +2138,7 @@ where
                             if args.keys().any(|k| k != "query") {
                                 write_jsonrpc_line(
                                     &mut writer,
+                                    request_id,
                                     &srx_kernel::mcp_wire::JsonRpcResponse::err(
                                         id,
                                         -32602,
@@ -2147,6 +2154,7 @@ where
                                     None => {
                                         write_jsonrpc_line(
                                             &mut writer,
+                                            request_id,
                                             &srx_kernel::mcp_wire::JsonRpcResponse::err(
                                                 id,
                                                 -32602,
@@ -2165,6 +2173,7 @@ where
                             if let Err(reason) = search_req.validate() {
                                 write_jsonrpc_line(
                                     &mut writer,
+                                    request_id,
                                     &srx_kernel::mcp_wire::JsonRpcResponse::err(id, -32602, reason),
                                 )?;
                                 continue;
@@ -2183,6 +2192,7 @@ where
                             }) {
                                 write_jsonrpc_line(
                                     &mut writer,
+                                    request_id,
                                     &srx_kernel::mcp_wire::JsonRpcResponse::err(
                                         id,
                                         -32602,
@@ -2196,6 +2206,7 @@ where
                             else {
                                 write_jsonrpc_line(
                                     &mut writer,
+                                    request_id,
                                     &srx_kernel::mcp_wire::JsonRpcResponse::err(
                                         id,
                                         -32602,
@@ -2215,6 +2226,7 @@ where
                                     _ => {
                                         write_jsonrpc_line(
                                             &mut writer,
+                                            request_id,
                                             &srx_kernel::mcp_wire::JsonRpcResponse::err(
                                                 id,
                                                 -32602,
@@ -2246,6 +2258,7 @@ where
                                         if bad_item {
                                             write_jsonrpc_line(
                                                 &mut writer,
+                                                request_id,
                                                 &srx_kernel::mcp_wire::JsonRpcResponse::err(
                                                     id,
                                                     -32602,
@@ -2259,6 +2272,7 @@ where
                                     _ => {
                                         write_jsonrpc_line(
                                             &mut writer,
+                                            request_id,
                                             &srx_kernel::mcp_wire::JsonRpcResponse::err(
                                                 id,
                                                 -32602,
@@ -2298,7 +2312,7 @@ where
             }
             _ => srx_kernel::mcp_wire::JsonRpcResponse::err(id, -32601, "unsupported MCP method"),
         };
-        write_jsonrpc_line(&mut writer, &resp)?;
+        write_jsonrpc_line(&mut writer, request_id, &resp)?;
     }
     Ok(())
 }
@@ -2490,6 +2504,60 @@ mod serve_ptc_tests {
             );
             let _ = fs::remove_dir_all(&tmp);
         }
+    }
+
+    #[test]
+    fn mcp_servers_answer_with_the_string_id_of_the_request()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let reqs = concat!(
+            r#"{"jsonrpc":"2.0","id":"c3f1-0","method":"initialize","params":{}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":"c3f1-1","method":"ping"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":"c3f1-2","method":"no/such"}"#,
+            "\n",
+        );
+        let mut ptc_out = Vec::new();
+        serve_ptc_streams(
+            Cursor::new(reqs.as_bytes()),
+            &mut ptc_out,
+            &srx_kernel::PtcConfig::default(),
+            "cli-a",
+            srx_proto::SessionId([0x11; 16]),
+            |_| Ok(serde_json::json!({})),
+            |_| Ok(serde_json::json!({})),
+        )?;
+        let mut stdio_out = Vec::new();
+        serve_mcp_stdio_streams(
+            Cursor::new(reqs.as_bytes()),
+            &mut stdio_out,
+            &McpStdioServerConfig {
+                enabled: true,
+                allow_mutations: false,
+                caller_id: "test-client".to_owned(),
+                workspace_root: std::env::temp_dir(),
+            },
+            &[],
+            &[],
+            &[],
+            &[],
+            |_, _| Ok(serde_json::json!({})),
+            |_| Ok(serde_json::json!({})),
+            |_, _| Ok(serde_json::json!({})),
+        )?;
+        for out in [ptc_out, stdio_out] {
+            let ids: Vec<serde_json::Value> = String::from_utf8(out)?
+                .lines()
+                .map(|line| Ok(serde_json::from_str::<serde_json::Value>(line)?["id"].take()))
+                .collect::<Result<_, serde_json::Error>>()?;
+            assert_eq!(
+                serde_json::Value::from(ids),
+                serde_json::json!(["c3f1-0", "c3f1-1", 7, "c3f1-2"])
+            );
+        }
+        Ok(())
     }
 
     #[test]

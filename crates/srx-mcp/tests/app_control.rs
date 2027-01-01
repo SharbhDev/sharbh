@@ -349,6 +349,20 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert_eq!(code_resps[1]["id"].as_u64(), Some(2));
     assert_eq!(code_resps[1]["error"]["code"].as_i64(), Some(-32600));
 
+    // JSON-RPC 2.0 permits a string ID. Each reply must carry it unchanged.
+    let string_id_resps = run(
+        &["--egress", "lan"],
+        &[
+            json!({"jsonrpc":"2.0","id":"c3f1-0","method":"initialize","params":{}}),
+            json!({"jsonrpc":"2.0","id":"c3f1-1","method":"tools/list","params":{}}),
+            json!({"jsonrpc":"2.0","id":"c3f1-2","method":"resources/list","params":{}}),
+        ],
+    );
+    let ids: Vec<_> = string_id_resps.iter().map(|r| r["id"].as_str()).collect();
+    assert_eq!(ids, [Some("c3f1-0"), Some("c3f1-1"), Some("c3f1-2")]);
+    assert!(string_id_resps[1]["result"]["tools"].is_array());
+    assert_eq!(string_id_resps[2]["error"]["code"].as_i64(), Some(-32601));
+
     // Default Plan mode under lan egress allows read-only and blocks mutations fail-closed.
     let plan_resps = run(
         &["--egress", "lan"],

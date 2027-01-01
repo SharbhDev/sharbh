@@ -288,6 +288,43 @@ impl JsonRpcResponse {
     pub fn validate(&self) -> bool {
         self.jsonrpc == "2.0" && (self.result.is_some() ^ self.error.is_some())
     }
+
+    /// Encodes the response with the ID of the request in place of `self.id`.
+    ///
+    /// JSON-RPC 2.0 permits a string ID, which `self.id` cannot hold. `request_id`
+    /// is the value from [`jsonrpc_request_id`]. Without one, `self.id` stays.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `serde_json` cannot encode the response.
+    pub fn encode_reply(&self, request_id: Option<&Value>) -> serde_json::Result<Vec<u8>> {
+        #[derive(Serialize)]
+        struct Reply<'a> {
+            jsonrpc: &'a str,
+            id: &'a Value,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            result: Option<&'a Value>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            error: Option<&'a JsonRpcError>,
+        }
+        match request_id {
+            Some(id) => serde_json::to_vec(&Reply {
+                jsonrpc: &self.jsonrpc,
+                id,
+                result: self.result.as_ref(),
+                error: self.error.as_ref(),
+            }),
+            None => serde_json::to_vec(self),
+        }
+    }
+}
+
+/// Returns the ID of a JSON-RPC 2.0 request, if it is a string or a number.
+#[must_use]
+pub fn jsonrpc_request_id(request: &Value) -> Option<&Value> {
+    request
+        .get("id")
+        .filter(|id| id.is_string() || id.is_number())
 }
 
 /// Launch specification for a pinned stdio MCP server.

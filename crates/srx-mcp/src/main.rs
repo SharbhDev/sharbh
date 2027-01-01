@@ -129,9 +129,11 @@ fn current_unix_ns() -> i64 {
         .unwrap_or(0)
 }
 
-fn write_ndjson_stdout(resp: &JsonRpcResponse) -> Result<(), String> {
-    let mut bytes =
-        serde_json::to_vec(resp).map_err(|e| format!("failed encoding NDJSON response: {e}"))?;
+/// Writes `resp` with the ID of the request, which can be a string.
+fn write_ndjson_stdout(resp: &JsonRpcResponse, request_id: Option<&Value>) -> Result<(), String> {
+    let mut bytes = resp
+        .encode_reply(request_id)
+        .map_err(|e| format!("failed encoding NDJSON response: {e}"))?;
     if bytes.len().saturating_add(1) > MAX_JSONRPC_FRAME_BYTES {
         return Err(format!(
             "app-control response exceeds {MAX_JSONRPC_FRAME_BYTES} byte limit"
@@ -289,27 +291,31 @@ fn serve_app_control_stdio<B: AppControlBackend>(
                 "app-control session exceeded {MAX_APP_CONTROL_FRAMES} frames"
             ));
         }
-        let val: Value = match serde_json::from_slice(&line) {
+        let mut val: Value = match serde_json::from_slice(&line) {
             Ok(v) => v,
             Err(e) => {
-                write_ndjson_stdout(&JsonRpcResponse::err(
-                    0,
-                    JSONRPC_ERR_PARSE,
-                    format!("invalid JSON frame: {e}"),
-                ))?;
+                write_ndjson_stdout(
+                    &JsonRpcResponse::err(0, JSONRPC_ERR_PARSE, format!("invalid JSON frame: {e}")),
+                    None,
+                )?;
                 continue;
             }
         };
         if let Err(reason) = check_json_depth(&val, MAX_JSON_NESTING_DEPTH) {
-            write_ndjson_stdout(&JsonRpcResponse::err(
-                0,
-                JSONRPC_ERR_INVALID_REQUEST,
-                reason,
-            ))?;
+            write_ndjson_stdout(
+                &JsonRpcResponse::err(0, JSONRPC_ERR_INVALID_REQUEST, reason),
+                None,
+            )?;
             continue;
         }
+        let request_id = srx_kernel::mcp_wire::jsonrpc_request_id(&val).cloned();
+        let id = request_id.as_ref().map(|id| id.as_u64().unwrap_or(0));
+        // `JsonRpcRequest` holds only a numeric ID. The reply carries `request_id`.
+        if let (Some(id), Some(slot)) = (id, val.get_mut("id")) {
+            *slot = id.into();
+        }
+        let request_id = request_id.as_ref();
         let method = val.get("method").and_then(Value::as_str).unwrap_or("");
-        let id = val.get("id").and_then(Value::as_u64);
         match method {
             "initialize" => {
                 let req_id = id.unwrap_or(0);
@@ -321,22 +327,25 @@ fn serve_app_control_stdio<B: AppControlBackend>(
                     .unwrap_or(MCP_PROTOCOL_VERSION_LATEST);
                 let negotiated = srx_kernel::mcp_wire::negotiate_mcp_protocol_version(requested)
                     .unwrap_or(MCP_PROTOCOL_VERSION_LATEST);
-                write_ndjson_stdout(&JsonRpcResponse::ok(
-                    req_id,
-                    json!({
-                        "protocolVersion": negotiated,
-                        "capabilities": { "tools": {} },
-                        "serverInfo": {
-                            "name": APP_CONTROL_SERVER_ID,
-                            "version": env!("CARGO_PKG_VERSION"),
-                        },
-                    }),
-                ))?;
+                write_ndjson_stdout(
+                    &JsonRpcResponse::ok(
+                        req_id,
+                        json!({
+                            "protocolVersion": negotiated,
+                            "capabilities": { "tools": {} },
+                            "serverInfo": {
+                                "name": APP_CONTROL_SERVER_ID,
+                                "version": env!("CARGO_PKG_VERSION"),
+                            },
+                        }),
+                    ),
+                    request_id,
+                )?;
             }
             // JSON-RPC 2.0: a server MUST NOT reply to a notification.
             m if m.starts_with("notifications/") => {}
             "ping" => {
-                write_ndjson_stdout(&JsonRpcResponse::ok(id.unwrap_or(0), json!({})))?;
+                write_ndjson_stdout(&JsonRpcResponse::ok(id.unwrap_or(0), json!({})), request_id)?;
             }
             // JSON-RPC 2.0: a well-formed request for a method the server lacks is -32601.
             m if id.is_some()
@@ -344,24 +353,30 @@ fn serve_app_control_stdio<B: AppControlBackend>(
                 && val.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
                 && serde_json::from_value::<McpMethod>(Value::String(m.to_owned())).is_err() =>
             {
-                write_ndjson_stdout(&JsonRpcResponse::err(
-                    id.unwrap_or(0),
-                    JSONRPC_ERR_METHOD_NOT_FOUND,
-                    format!("method not found: {m}"),
-                ))?;
+                write_ndjson_stdout(
+                    &JsonRpcResponse::err(
+                        id.unwrap_or(0),
+                        JSONRPC_ERR_METHOD_NOT_FOUND,
+                        format!("method not found: {m}"),
+                    ),
+                    request_id,
+                )?;
             }
             _ => match serde_json::from_value::<JsonRpcRequest>(val) {
                 Ok(req) => {
                     ctx.now_ns = current_unix_ns();
                     let resp = server.handle_jsonrpc(&req, ctx);
-                    write_ndjson_stdout(&resp)?;
+                    write_ndjson_stdout(&resp, request_id)?;
                 }
                 Err(e) => {
-                    write_ndjson_stdout(&JsonRpcResponse::err(
-                        id.unwrap_or(0),
-                        JSONRPC_ERR_INVALID_REQUEST,
-                        format!("invalid JSON-RPC request: {e}"),
-                    ))?;
+                    write_ndjson_stdout(
+                        &JsonRpcResponse::err(
+                            id.unwrap_or(0),
+                            JSONRPC_ERR_INVALID_REQUEST,
+                            format!("invalid JSON-RPC request: {e}"),
+                        ),
+                        request_id,
+                    )?;
                 }
             },
         }
