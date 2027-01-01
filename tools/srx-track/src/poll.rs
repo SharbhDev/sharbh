@@ -323,7 +323,17 @@ pub fn poll_into_ledger(
         }
         report.submodules_checked += 1;
 
-        let target_ref = if opts.fetch_submodules && !opts.offline {
+        // A branch with an upstream follows `@{upstream}`, as its `for-merge` `FETCH_HEAD`
+        // line did. A detached submodule marks every fetched ref `not-for-merge`, so the
+        // first `FETCH_HEAD` line is the alphabetically first branch. Use the remote
+        // default branch there, then `FETCH_HEAD` when `origin/HEAD` is absent.
+        let target_refs: &[&str] = if opts.fetch_submodules && !opts.offline {
+            const FETCHED: &[&str] = &[
+                "@{upstream}",
+                "refs/remotes/origin/HEAD",
+                "FETCH_HEAD",
+                "HEAD",
+            ];
             let mut fetch_cmd = Command::new("git");
             fetch_cmd
                 .env("GIT_TERMINAL_PROMPT", "0")
@@ -348,7 +358,7 @@ pub fn poll_into_ledger(
                 MAX_STDERR_BYTES,
                 false,
             ) {
-                Ok(out) if out.status.success() => "FETCH_HEAD",
+                Ok(out) if out.status.success() => FETCHED,
                 Ok(out) => {
                     let msg = strip_unsafe_controls(&String::from_utf8_lossy(&out.stderr))
                         .trim()
@@ -356,23 +366,21 @@ pub fn poll_into_ledger(
                     report
                         .warnings
                         .push(format!("git fetch failed for {local_rel}: {msg}"));
-                    "HEAD"
+                    &["HEAD"]
                 }
                 Err(e) => {
                     report.warnings.push(format!(
                         "git fetch failed for {local_rel}: {}",
                         e.describe("git fetch")
                     ));
-                    "HEAD"
+                    &["HEAD"]
                 }
             }
         } else {
-            "HEAD"
+            &["HEAD"]
         };
 
-        let Some(new_sha) =
-            git_rev_parse(&sub_dir, target_ref).or_else(|| git_rev_parse(&sub_dir, "HEAD"))
-        else {
+        let Some(new_sha) = target_refs.iter().find_map(|r| git_rev_parse(&sub_dir, r)) else {
             report
                 .warnings
                 .push(format!("unable to resolve HEAD for submodule {local_rel}"));

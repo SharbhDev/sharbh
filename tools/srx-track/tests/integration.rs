@@ -378,6 +378,132 @@ fn offline_submodule_poll_detects_feat_and_fix_commits() -> TestResult {
 }
 
 #[test]
+fn fetch_submodule_poll_follows_remote_default_branch() -> TestResult {
+    let repo = TempRepo::new("subfetch")?;
+    let upstream = repo.path.join("upstream");
+    let sub = repo.path.join("orca");
+    fs::create_dir_all(&upstream)?;
+
+    let run_git = |dir: &Path, args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+        let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            )
+            .into());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let commit = |msg: &str| -> Result<String, Box<dyn std::error::Error>> {
+        run_git(
+            &upstream,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                msg,
+            ],
+        )?;
+        run_git(&upstream, &["rev-parse", "HEAD"])
+    };
+
+    // Upstream has the default branch `main` and a side branch `a-side`.
+    run_git(&upstream, &["init", "--initial-branch=main"])?;
+    let base = commit("chore: initial")?;
+    run_git(&upstream, &["branch", "a-side"])?;
+    let upstream_str = upstream.to_str().ok_or("non-UTF-8 temp path")?;
+    let sub_str = sub.to_str().ok_or("non-UTF-8 temp path")?;
+    run_git(&repo.path, &["clone", "--quiet", upstream_str, sub_str])?;
+    run_git(&sub, &["checkout", "--quiet", "--detach"])?;
+    // The poll blocks the `file` transport, so reach the upstream through an
+    // ssh shim that runs `git-upload-pack` locally.
+    let ssh_url = format!("fake:{upstream_str}");
+    run_git(&sub, &["remote", "set-url", "origin", &ssh_url])?;
+    run_git(&sub, &["config", "ssh.variant", "simple"])?;
+    run_git(
+        &sub,
+        &[
+            "config",
+            "core.sshCommand",
+            "sh -c 'exec sh -c \"$2\"' fakessh",
+        ],
+    )?;
+
+    repo.write(
+        ".gitmodules",
+        "[submodule \"orca\"]\n  path = orca\n  url = git@github.com:stablyai/orca.git\n",
+    )?;
+    repo.write(
+        "dossiers/orca/README.md",
+        "# Orca\n\n* **Category:** Track 2\n* **Access & License:** MIT\n* **Sharbh Verdict:** **Supersede**\n\n## Core Concepts & Technical Mechanisms\n\n* **Worktree isolation:** Isolates agents.\n",
+    )?;
+    let mut ledger = Ledger::new();
+    scan_into_ledger(&repo.path, &mut ledger, true, "2026-12-20")?;
+    let offline = PollOptions {
+        offline: true,
+        ..PollOptions::default()
+    };
+    poll_into_ledger(&repo.path, &mut ledger, &offline, "2026-12-20")?;
+    assert_eq!(
+        ledger.sources[0].last_checked_ref.as_deref(),
+        Some(base.as_str())
+    );
+
+    let main_tip = commit("feat: on main")?;
+    run_git(&upstream, &["checkout", "--quiet", "a-side"])?;
+    commit("feat: on side")?;
+    run_git(&upstream, &["checkout", "--quiet", "main"])?;
+
+    let fetch = PollOptions {
+        fetch_submodules: true,
+        limit: 0,
+        ..PollOptions::default()
+    };
+    let report = poll_into_ledger(&repo.path, &mut ledger, &fetch, "2026-12-20")?;
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(
+        ledger.sources[0].last_checked_ref.as_deref(),
+        Some(main_tip.as_str()),
+        "poll must follow the remote default branch, not the first FETCH_HEAD line"
+    );
+    assert_eq!(report.new_features, 1);
+    assert!(ledger.items.iter().any(|i| i.title.contains("on main")));
+    assert!(!ledger.items.iter().any(|i| i.title.contains("on side")));
+
+    // A checkout on a branch with an upstream keeps following that branch.
+    run_git(
+        &sub,
+        &[
+            "checkout",
+            "--quiet",
+            "-B",
+            "track-side",
+            "--track",
+            "origin/a-side",
+        ],
+    )?;
+    run_git(&upstream, &["checkout", "--quiet", "a-side"])?;
+    let side_tip = commit("feat: side two")?;
+    run_git(&upstream, &["checkout", "--quiet", "main"])?;
+    let report = poll_into_ledger(&repo.path, &mut ledger, &fetch, "2026-12-20")?;
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(
+        ledger.sources[0].last_checked_ref.as_deref(),
+        Some(side_tip.as_str()),
+        "poll must follow the tracked upstream branch of a checked-out branch"
+    );
+    Ok(())
+}
+
+#[test]
 fn real_repo_dossier_coverage_smoke_test() -> TestResult {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = manifest_dir
