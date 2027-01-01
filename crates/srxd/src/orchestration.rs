@@ -882,6 +882,9 @@ impl OrchestrationStore {
             "diff.external=",
             "-c",
             "core.pager=cat",
+            // Git quotes non-ASCII names by default, and `worktree_apply_patch` refuses quotes.
+            "-c",
+            "core.quotePath=false",
             "--no-optional-locks",
             "diff",
             "--no-color",
@@ -5398,6 +5401,59 @@ mod tests {
             format!("{err}").contains("nothing to commit"),
             "commit error must explain nothing to commit, got: {err}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_diff_of_a_non_ascii_file_name_can_be_staged() {
+        let dir =
+            std::env::temp_dir().join(format!("srxd-diff-name-{}", uuid::Uuid::now_v7().simple()));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("mkdir repo: {e}"));
+        run_git(&repo, &["init", "-b", "main"]);
+        run_git(&repo, &["config", "user.name", "Test"]);
+        run_git(&repo, &["config", "user.email", "test@example.com"]);
+        run_git(&repo, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("計画.md"), "old\n").unwrap_or_else(|e| panic!("write: {e}"));
+        run_git(&repo, &["add", "."]);
+        run_git(&repo, &["commit", "-m", "init"]);
+
+        let store = OrchestrationStore::open(&dir.join("state"), repo)
+            .unwrap_or_else(|e| panic!("open store: {e}"));
+        let wt = store
+            .worktree_create(&WorktreeCreateReq {
+                slug: "names".to_owned(),
+                branch: None,
+                base_ref: None,
+                cow_seed: false,
+            })
+            .unwrap_or_else(|e| panic!("worktree_create: {e}"));
+        std::fs::write(Path::new(&wt.path).join("計画.md"), "new\n")
+            .unwrap_or_else(|e| panic!("edit: {e}"));
+        let diff = |cached: bool| {
+            store
+                .worktree_diff(&WorktreeDiffReq {
+                    id: wt.id.clone(),
+                    cached,
+                })
+                .unwrap_or_else(|e| panic!("worktree_diff: {e}"))
+                .diff_utf8
+        };
+        let unstaged = diff(false);
+        assert!(unstaged.contains("\n+++ b/計画.md\n"), "{unstaged}");
+
+        // The desktop app sends the diff back to stage it.
+        store
+            .worktree_apply_patch(&WorktreeApplyPatchReq {
+                id: wt.id.clone(),
+                patch_utf8: unstaged.clone(),
+                cached: true,
+                reverse: false,
+                session_id: None,
+            })
+            .unwrap_or_else(|e| panic!("worktree_apply_patch: {e}"));
+        assert_eq!(diff(true), unstaged);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
