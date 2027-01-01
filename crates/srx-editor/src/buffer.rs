@@ -311,8 +311,10 @@ impl MultiCursorState {
             let mut offset = sb;
             for segment in text.split('\n') {
                 let seg_end = offset + segment.len() as u64;
+                // The `\r` of a CRLF line break stays outside the selection.
+                let body = segment.strip_suffix('\r').unwrap_or(segment);
                 let sc = buf.byte_to_char(ByteOffset(offset))?;
-                let ec = buf.byte_to_char(ByteOffset(seg_end))?;
+                let ec = buf.byte_to_char(ByteOffset(offset + body.len() as u64))?;
                 split.push(CursorSelection {
                     anchor: sc,
                     head: ec,
@@ -4175,7 +4177,7 @@ impl MultiCursorState {
                 let line = buf.rope.char_to_line(e_idx);
                 let line_start = buf.rope.line_to_char(line);
                 let target_start = if s_idx == e_idx && e_idx == line_start && e_idx > 0 {
-                    e_idx - 1
+                    e_idx - newline_chars_before(&buf.rope, e_idx)
                 } else {
                     line_start.min(s_idx)
                 };
@@ -4313,7 +4315,8 @@ impl MultiCursorState {
             {
                 raw_ranges.push(((idx - 1) as u64, (idx + 1) as u64));
             } else {
-                raw_ranges.push(((idx - 1) as u64, idx as u64));
+                let prev = buf.prev_grapheme(CharOffset(idx as u64))?;
+                raw_ranges.push((prev.0, idx as u64));
             }
         }
         build_merged_delete_batch(buf, self.primary, &raw_ranges)
@@ -9932,17 +9935,32 @@ pub fn find_companion_file(rel_path: &str, candidates: &[String]) -> Option<Stri
     None
 }
 
+/// Returns `true` when a `\r\n` pair starts at `idx`.
+fn is_crlf_at(rope: &Rope, idx: usize) -> bool {
+    idx + 1 < rope.len_chars() && rope.char(idx) == '\r' && rope.char(idx + 1) == '\n'
+}
+
+/// Returns the length of the line break that ends at `idx`: `2` for `\r\n`, else `1`.
+fn newline_chars_before(rope: &Rope, idx: usize) -> usize {
+    if idx >= 2 && is_crlf_at(rope, idx - 2) {
+        2
+    } else {
+        1
+    }
+}
+
 fn step_word_forward(rope: &Rope, mut idx: usize, total: usize) -> usize {
     let mut skipped_space = false;
-    while idx < total && char_class(rope.char(idx)) == CharClass::Space {
+    while idx < total && char_class(rope.char(idx)) == CharClass::Space && !is_crlf_at(rope, idx) {
         idx += 1;
         skipped_space = true;
     }
     if idx < total {
         let cls = char_class(rope.char(idx));
-        if cls == CharClass::Newline {
+        let crlf = is_crlf_at(rope, idx);
+        if crlf || cls == CharClass::Newline {
             if !skipped_space {
-                idx += 1;
+                idx += if crlf { 2 } else { 1 };
             }
         } else if matches!(cls, CharClass::Word | CharClass::Punct) {
             while idx < total && char_class(rope.char(idx)) == cls {
@@ -9963,7 +9981,7 @@ fn step_word_backward(rope: &Rope, mut idx: usize) -> usize {
         let cls = char_class(rope.char(idx - 1));
         if cls == CharClass::Newline {
             if !skipped_space {
-                idx -= 1;
+                idx -= newline_chars_before(rope, idx);
             }
         } else if matches!(cls, CharClass::Word | CharClass::Punct) {
             while idx > 0 && char_class(rope.char(idx - 1)) == cls {
@@ -9993,7 +10011,8 @@ fn step_subword_forward(rope: &Rope, mut idx: usize, total: usize) -> usize {
     }
     let ch = rope.char(idx);
     if ch == '\n' || ch == '\r' {
-        return if skipped_sep { idx } else { idx + 1 };
+        let step = if is_crlf_at(rope, idx) { 2 } else { 1 };
+        return if skipped_sep { idx } else { idx + step };
     }
     if !ch.is_alphanumeric() {
         while idx < total {
@@ -10053,7 +10072,11 @@ fn step_subword_backward(rope: &Rope, mut idx: usize) -> usize {
     }
     let ch = rope.char(idx - 1);
     if ch == '\n' || ch == '\r' {
-        return if skipped_sep { idx } else { idx - 1 };
+        return if skipped_sep {
+            idx
+        } else {
+            idx - newline_chars_before(rope, idx)
+        };
     }
     if !ch.is_alphanumeric() {
         while idx > 0 {
