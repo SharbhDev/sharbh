@@ -8811,16 +8811,16 @@ impl DaemonRuntime {
         old_slug: &str,
         new_title: &str,
     ) -> Option<String> {
-        let old_t = old_title.trim();
-        let old_s = old_slug.trim();
+        // `srx-index` lowercases Unicode page names, so an ASCII-only comparison misses links.
+        let old_t = old_title.trim().to_lowercase();
+        let old_s = old_slug.trim().to_lowercase();
         let new_t = new_title.trim();
         if (old_t.is_empty() && old_s.is_empty()) || new_t.is_empty() {
             return None;
         }
         let matches_old = |candidate: &str| -> bool {
-            let c = candidate.trim();
-            (!old_t.is_empty() && c.eq_ignore_ascii_case(old_t))
-                || (!old_s.is_empty() && c.eq_ignore_ascii_case(old_s))
+            let c = candidate.trim().to_lowercase();
+            !c.is_empty() && (c == old_t || c == old_s)
         };
 
         let mut out = String::with_capacity(text.len());
@@ -9299,8 +9299,8 @@ impl DaemonRuntime {
 
     fn has_wikilink_outside_code(src: &str, title: Option<&str>, slug: &str) -> bool {
         let mut in_fence = false;
-        let slug_l = slug.to_ascii_lowercase();
-        let title_l = title.map(|t| t.to_ascii_lowercase());
+        let slug_l = slug.to_lowercase();
+        let title_l = title.map(str::to_lowercase);
         for raw_line in src.lines() {
             let trimmed = raw_line.trim_start();
             if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
@@ -9327,7 +9327,7 @@ impl DaemonRuntime {
                         .split_once("][")
                         .map_or(inner, |(t, _)| t)
                         .trim()
-                        .to_ascii_lowercase();
+                        .to_lowercase();
                     if target == slug_l || title_l.as_deref() == Some(target.as_str()) {
                         return true;
                     }
@@ -15239,6 +15239,63 @@ mod editor_broker_tests {
             std::fs::read_to_string(vault.join("pages/ref.md")).unwrap_or_default(),
             "- See [[New Topic]] and [[New Topic][alias]]\n- Keep `[[Old Topic]]`\n```\n[[Old Topic]]\n```\n"
         );
+
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn outliner_rename_and_delete_find_links_with_non_ascii_capitals() {
+        let root = std::env::temp_dir().join(format!(
+            "srxd-links-utf8-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        let vault = root.join("vault");
+        for dir in ["pages", ".srx"] {
+            std::fs::create_dir_all(vault.join(dir)).unwrap_or_else(|e| panic!("mkdir {dir}: {e}"));
+        }
+        std::fs::write(vault.join(".srx/vault.toml"), "version = 1\n")
+            .unwrap_or_else(|e| panic!("write vault.toml: {e}"));
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(root.join("state"), vault.clone()))
+            .unwrap_or_else(|e| panic!("open daemon: {e}"));
+        // `srx-index` resolves `[[Übersicht]]` to this page, because a page key is lowercase.
+        let src = "- Inhalt\n";
+        std::fs::write(vault.join("pages/übersicht.md"), src)
+            .unwrap_or_else(|e| panic!("write src: {e}"));
+        std::fs::write(
+            vault.join("pages/ref.md"),
+            "- [[Übersicht]] und [[ÜBERSICHT][Text]]\n- [[Über]] und `[[Übersicht]]`\n",
+        )
+        .unwrap_or_else(|e| panic!("write ref: {e}"));
+        let vault_str = vault.to_string_lossy().into_owned();
+        let renamed = rt
+            .handle_outliner_rename_page(srx_proto::OutlinerRenamePageReq {
+                vault_root: vault_str.clone(),
+                old_rel_path: "pages/übersicht.md".to_owned(),
+                new_rel_path: "pages/änderung.md".to_owned(),
+                old_title: "übersicht".to_owned(),
+                new_title: "Änderung".to_owned(),
+                expected_blake3: *blake3::hash(src.as_bytes()).as_bytes(),
+            })
+            .unwrap_or_else(|e| panic!("rename: {e}"));
+        assert_eq!(renamed.updated_files, 1);
+        assert_eq!(
+            std::fs::read_to_string(vault.join("pages/ref.md")).unwrap_or_default(),
+            "- [[Änderung]] und [[Änderung][Text]]\n- [[Über]] und `[[Übersicht]]`\n"
+        );
+
+        // The link `[[Änderung]]` breaks when the user deletes the page.
+        let deleted = rt
+            .handle_outliner_delete_page(srx_proto::OutlinerDeletePageReq {
+                vault_root: vault_str,
+                rel_path: "pages/änderung.md".to_owned(),
+                expected_blake3: renamed.new_blake3,
+                confirm_title: "änderung".to_owned(),
+            })
+            .unwrap_or_else(|e| panic!("delete: {e}"));
+        assert!(deleted.deleted);
+        assert_eq!(deleted.broken_backlink_count, 1);
 
         drop(rt);
         let _ = std::fs::remove_dir_all(&root);
