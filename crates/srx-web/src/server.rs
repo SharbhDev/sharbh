@@ -591,6 +591,9 @@ fn status_reason(code: u16) -> &'static str {
         408 => "Request Timeout",
         409 => "Conflict",
         413 => "Payload Too Large",
+        422 => "Unprocessable Content",
+        429 => "Too Many Requests",
+        501 => "Not Implemented",
         503 => "Service Unavailable",
         _ => "Internal Server Error",
     }
@@ -31038,6 +31041,48 @@ fn hex_val(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod status_reason_tests {
+    use super::{WebError, status_reason};
+
+    #[test]
+    fn status_reason_names_every_emitted_non_500_code() {
+        let errors = [
+            WebError::OriginIsolationMissing,
+            WebError::PairingTicketRejected(String::new()),
+            WebError::RelayConnectBlocked(String::new()),
+            WebError::InnerE2eeHandshakeFailed(String::new()),
+            WebError::CameraAccessAborted(String::new()),
+            WebError::PayloadTooLarge(String::new()),
+            WebError::BadRequest(String::new()),
+            WebError::Unauthorized(String::new()),
+            WebError::Forbidden(String::new()),
+            WebError::UnprocessableEntity(String::new()),
+            WebError::Conflict(String::new()),
+            WebError::TooManyRequests(String::new()),
+            WebError::Policy(String::new()),
+            WebError::Io(std::io::Error::other("io")),
+            WebError::ServiceUnavailable(String::new()),
+        ];
+        // Codes that routes pass as literals to `HttpResponse::{html,json}` or `with_status`.
+        let literals = [200_u16, 303, 400, 401, 403, 404, 405, 409, 413, 501, 503];
+        let codes = errors.iter().map(WebError::http_status).chain(literals);
+        for code in codes {
+            if code != 500 {
+                assert_ne!(
+                    status_reason(code),
+                    "Internal Server Error",
+                    "status {code} has no reason phrase"
+                );
+            }
+        }
+        assert_eq!(status_reason(422), "Unprocessable Content");
+        assert_eq!(status_reason(429), "Too Many Requests");
+        assert_eq!(status_reason(501), "Not Implemented");
+        assert_eq!(status_reason(500), "Internal Server Error");
     }
 }
 

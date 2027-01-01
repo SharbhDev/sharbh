@@ -287,6 +287,10 @@ mod unix_spaces_web_e2e {
             &secret_body,
         );
         assert_eq!(secret_resp.status, 422);
+        assert_eq!(
+            secret_resp.head.lines().next(),
+            Some("HTTP/1.1 422 Unprocessable Content")
+        );
         assert!(!secret_resp.body.contains(secret));
 
         // 5. Valid edit preview stages slot and returns expected_digest_hex.
