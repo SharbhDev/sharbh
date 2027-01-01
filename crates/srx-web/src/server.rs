@@ -30936,9 +30936,50 @@ fn handle_repro_shadow_post(
 fn bearer_token(headers: &BTreeMap<String, String>) -> Option<&str> {
     headers
         .get("authorization")
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim)
+        .and_then(|v| v.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim())
         .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod bearer_token_tests {
+    use super::{BTreeMap, bearer_token};
+
+    fn auth(value: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([("authorization".to_owned(), value.to_owned())])
+    }
+
+    #[test]
+    fn bearer_token_matches_scheme_case_insensitively() {
+        // RFC 9110 section 11.1: the auth-scheme token is case-insensitive.
+        for value in [
+            "Bearer tok_1",
+            "bearer tok_1",
+            "BEARER tok_1",
+            "Bearer  tok_1",
+        ] {
+            assert_eq!(
+                bearer_token(&auth(value)),
+                Some("tok_1"),
+                "{value:?} must yield the token"
+            );
+        }
+        for value in [
+            "Basic tok_1",
+            "Bearer",
+            "Bearer ",
+            "Bearer   ",
+            "Bearerx tok_1",
+        ] {
+            assert_eq!(
+                bearer_token(&auth(value)),
+                None,
+                "{value:?} must be rejected"
+            );
+        }
+        assert_eq!(bearer_token(&BTreeMap::new()), None);
+    }
 }
 
 fn parse_worktree_card_state(raw: &str) -> Result<WorktreeCardState, WebError> {
