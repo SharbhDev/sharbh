@@ -405,7 +405,7 @@ fn sanitize_cdp_text(raw: &str, max_bytes: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(max_bytes));
     let mut pending_space = false;
     for ch in raw.chars() {
-        if ch.is_control() || crate::is_invisible_format(ch) {
+        if (ch.is_control() && !ch.is_whitespace()) || crate::is_invisible_format(ch) {
             continue;
         }
         if ch.is_whitespace() {
@@ -2423,5 +2423,41 @@ mod tests {
         assert!(CdpAllowlistMediator::validate_method("DOM.getDocument").is_ok());
         assert!(CdpAllowlistMediator::validate_method("DOM.setOuterHTML").is_err());
         assert!(CdpAllowlistMediator::validate_method("Runtime.evaluate").is_err());
+    }
+
+    #[test]
+    fn sanitize_cdp_text_collapses_whitespace_controls_to_one_space() {
+        assert_eq!(sanitize_cdp_text("Sign\nin", 64), "Sign in");
+        assert_eq!(sanitize_cdp_text("Name\tValue", 64), "Name Value");
+        assert_eq!(sanitize_cdp_text("a\r\nb", 64), "a b");
+        assert_eq!(sanitize_cdp_text("Next\u{85}Page", 64), "Next Page");
+        assert_eq!(sanitize_cdp_text("\n\tLead\n", 64), "Lead");
+        assert_eq!(sanitize_cdp_text("Be\u{7}ll", 64), "Bell");
+        assert_eq!(sanitize_cdp_text("Es\u{1b}c", 64), "Esc");
+
+        let ax = serde_json::json!({
+            "nodes": [
+                { "nodeId": "1", "role": { "value": "button" }, "name": { "value": "Sign\nin" } }
+            ]
+        });
+        let ax_refs = parse_ax_tree_element_refs(&ax, 1, 10);
+        assert_eq!(ax_refs.len(), 1);
+        assert_eq!(ax_refs[0].accessible_name, "Sign in");
+
+        let dom = serde_json::json!({
+            "root": {
+                "nodeName": "#document",
+                "children": [
+                    {
+                        "localName": "a",
+                        "attributes": ["href", "/more"],
+                        "children": [ { "nodeType": 3, "nodeValue": "Read\nmore" } ]
+                    }
+                ]
+            }
+        });
+        let dom_refs = parse_dom_document_element_refs(&dom, 1, 10);
+        assert_eq!(dom_refs.len(), 1);
+        assert_eq!(dom_refs[0].accessible_name, "Read more");
     }
 }
