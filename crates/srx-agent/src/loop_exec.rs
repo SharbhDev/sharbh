@@ -46,8 +46,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 
@@ -1933,23 +1933,50 @@ fn builtin_dts_stubs(mode: AgentMode, egress: EgressTier, query_lower: &str) -> 
 
 use srx_proto::is_invisible_or_control as is_unsafe_exec_char;
 
-fn drain_pipe_capped<R: std::io::Read>(mut reader: R, cap: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(cap.min(64 * 1024));
-    let mut buf = [0u8; 4096];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                if out.len() < cap {
-                    let take = (cap - out.len()).min(n);
-                    out.extend_from_slice(&buf[..take]);
+/// Shortest wait for the rest of the output after a command ends.
+const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(250);
+
+/// Reads a command pipe on its own thread and keeps the first `cap` bytes.
+///
+/// The bytes are shared, not returned by the thread, because a process that the
+/// command started can keep the pipe open for a long time after the command ends.
+struct PipeDrain {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl PipeDrain {
+    fn spawn<R: std::io::Read + Send + 'static>(mut reader: R, cap: usize) -> Self {
+        let bytes = Arc::new(Mutex::new(Vec::with_capacity(cap.min(64 * 1024))));
+        let shared = Arc::clone(&bytes);
+        let thread = std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let mut out = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        if out.len() < cap {
+                            let take = (cap - out.len()).min(n);
+                            out.extend_from_slice(&buf[..take]);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        }
+        });
+        Self { bytes, thread }
     }
-    out
+
+    fn is_finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    /// Takes the bytes read until now.
+    fn take(self) -> Vec<u8> {
+        std::mem::take(&mut *self.bytes.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 /// Bounds command output to `max_output_bytes` and adds a truthful note when the
@@ -2131,13 +2158,10 @@ impl CommandRunner for OsCommandRunner {
         // Close stdin immediately so commands never block waiting for interactive input.
         drop(handle.take_stdin());
         let cap = max_output_bytes.saturating_add(1);
-        let stdout_handle = handle
-            .take_stdout()
-            .map(|out| std::thread::spawn(move || drain_pipe_capped(out, cap)));
-        let stderr_handle = handle
-            .take_stderr()
-            .map(|err| std::thread::spawn(move || drain_pipe_capped(err, cap)));
+        let stdout_drain = handle.take_stdout().map(|out| PipeDrain::spawn(out, cap));
+        let stderr_drain = handle.take_stderr().map(|err| PipeDrain::spawn(err, cap));
         let start = std::time::Instant::now();
+        // An early return does not wait for the drains: their output is not used.
         let code = loop {
             match handle.try_wait() {
                 Ok(Some(code)) => break code,
@@ -2147,12 +2171,6 @@ impl CommandRunner for OsCommandRunner {
                             &mut handle,
                             std::time::Duration::from_millis(250),
                         );
-                        if let Some(h) = stdout_handle {
-                            let _ = h.join();
-                        }
-                        if let Some(h) = stderr_handle {
-                            let _ = h.join();
-                        }
                         return Err(format!("command '{program}' cancelled"));
                     }
                     if start.elapsed() >= timeout {
@@ -2160,12 +2178,6 @@ impl CommandRunner for OsCommandRunner {
                             &mut handle,
                             std::time::Duration::from_millis(250),
                         );
-                        if let Some(h) = stdout_handle {
-                            let _ = h.join();
-                        }
-                        if let Some(h) = stderr_handle {
-                            let _ = h.join();
-                        }
                         return Err(format!(
                             "command '{program}' timed out after {} ms",
                             timeout.as_millis()
@@ -2178,22 +2190,29 @@ impl CommandRunner for OsCommandRunner {
                         &mut handle,
                         std::time::Duration::from_millis(250),
                     );
-                    if let Some(h) = stdout_handle {
-                        let _ = h.join();
-                    }
-                    if let Some(h) = stderr_handle {
-                        let _ = h.join();
-                    }
                     return Err(format!("wait '{program}' failed: {e}"));
                 }
             }
         };
-        let stdout_bytes = stdout_handle
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
-        let stderr_bytes = stderr_handle
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
+        // The command ended, but a process that it started can still hold the pipes open.
+        let drain_limit = timeout.max(start.elapsed().saturating_add(PIPE_DRAIN_GRACE));
+        let mut output_open = false;
+        while [&stdout_drain, &stderr_drain]
+            .into_iter()
+            .flatten()
+            .any(|drain| !drain.is_finished())
+        {
+            if cancel.is_cancelled() {
+                return Err(format!("command '{program}' cancelled"));
+            }
+            if start.elapsed() >= drain_limit {
+                output_open = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let stdout_bytes = stdout_drain.map(PipeDrain::take).unwrap_or_default();
+        let stderr_bytes = stderr_drain.map(PipeDrain::take).unwrap_or_default();
         let non_utf8 = std::str::from_utf8(&stdout_bytes).is_err()
             || std::str::from_utf8(&stderr_bytes).is_err();
         let mut combined = String::new();
@@ -2205,7 +2224,12 @@ impl CommandRunner for OsCommandRunner {
             combined.push_str(&String::from_utf8_lossy(&stderr_bytes));
         }
         let (combined, _) = cached_secret_matcher().redact(&combined);
-        let combined = bound_command_output(combined, max_output_bytes, non_utf8);
+        let mut combined = bound_command_output(combined, max_output_bytes, non_utf8);
+        if output_open {
+            combined = format!(
+                "[run_command: the command ended, but a process that it started still runs and keeps the output open; later output is not shown]\n{combined}"
+            );
+        }
         if code != 0 {
             return Err(format!("exit status: {code}: {combined}"));
         }

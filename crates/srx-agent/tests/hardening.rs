@@ -829,3 +829,43 @@ fn os_command_runner_marks_non_utf8_output() {
         "non-UTF-8 output must carry a note: {out:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn os_command_runner_stops_waiting_for_a_background_process() {
+    use srx_agent::{CommandRunner, OsCommandRunner};
+    use srx_proto::{EgressTier, SandboxTier};
+
+    let cwd = std::env::temp_dir();
+    let run = |script: &str, timeout_ms: u64| {
+        let start = std::time::Instant::now();
+        let out = OsCommandRunner
+            .run(
+                "/bin/sh",
+                &["-c".to_owned(), script.to_owned()],
+                &cwd,
+                SandboxTier::Tier2OsSandbox,
+                EgressTier::AirgapLocal,
+                64 * 1024,
+                std::time::Duration::from_millis(timeout_ms),
+            )
+            .unwrap_or_else(|e| panic!("{script}: {e}"));
+        (out, start.elapsed())
+    };
+
+    // The background process inherits the output pipe and outlives the timeout.
+    let (out, took) = run("sleep 8 & echo started", 1_000);
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "run_command must stop at its timeout, took {took:?}"
+    );
+    assert!(out.contains("started"), "output is kept: {out:?}");
+    assert!(
+        out.contains("keeps the output open"),
+        "the model must learn that output can be missing: {out:?}"
+    );
+
+    // Output that arrives before the timeout is still complete, without a note.
+    let (out, _) = run("(sleep 1; echo late) & echo early", 10_000);
+    assert_eq!(out.trim_end(), "early\nlate");
+}
