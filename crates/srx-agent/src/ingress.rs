@@ -13,7 +13,8 @@ use srx_policy::{
 /// Maximum raw JSON byte length accepted for a single tool-call argument payload (`256 KiB`).
 pub const MAX_TOOL_ARGS_BYTES: usize = 256 * 1024;
 
-/// Closed allowlist of JSON keys whose direct string values may contain ZWJ, ZWNJ, and VS-16.
+/// Closed allowlist of JSON keys whose direct string values may contain line breaks, tabs, ZWJ,
+/// ZWNJ, and VS-16.
 pub const CONTENT_VALUE_KEYS: &[&str] = &[
     "content",
     "body",
@@ -23,6 +24,8 @@ pub const CONTENT_VALUE_KEYS: &[&str] = &[
     "replacement",
     "new_str",
     "old_str",
+    "new_text",
+    "old_text",
     "message",
     "summary",
     "note",

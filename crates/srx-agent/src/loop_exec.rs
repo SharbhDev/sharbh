@@ -3343,6 +3343,26 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
         })
     }
 
+    /// Adds a refused tool call to the transcript, so the model can correct the call.
+    fn push_denied_call(&mut self, name: &str, reason: &str) -> Result<(), AgentError> {
+        let (content, _) = cached_secret_matcher().redact(&format!("tool_denied {name}: {reason}"));
+        let taint_lane = TaintLane::LaneB.max(self.taint.lane());
+        let entry = if taint_lane == TaintLane::LaneC {
+            self.make_lane_c_stub_entry("user", &content)?
+        } else {
+            TranscriptEntry {
+                role: "user".to_owned(),
+                content,
+                pinned_zone0: false,
+                taint_lane,
+                trust_rank: TrustRank::ToolOutput.min(self.taint.min_rank()),
+                cas_digest: None,
+            }
+        };
+        self.transcript.push(entry);
+        Ok(())
+    }
+
     fn alloc_audit_seq(&mut self) -> u64 {
         let seq = self.next_audit_seq;
         self.next_audit_seq = self.next_audit_seq.saturating_add(1);
@@ -4976,6 +4996,13 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                     };
                     on_event(&deny_ev);
                     events.push(deny_ev);
+                    // Do not copy a name that failed the check into the next request.
+                    let shown_name =
+                        match crate::ingress::validate_tool_call_identity(&call.id, &call.name) {
+                            Ok(()) => safe_call.name.as_str(),
+                            Err(_) => "(invalid call)",
+                        };
+                    self.push_denied_call(shown_name, &err.to_string())?;
                     if first_denied.is_none() {
                         first_denied = Some((safe_call.name, reason));
                     }
@@ -5004,21 +5031,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 };
                 on_event(&deny_ev);
                 events.push(deny_ev);
-                let deny_content = format!("tool_denied {}: {safe_reason}", safe_call.name);
-                let deny_lane = TaintLane::LaneB.max(self.taint.lane());
-                let deny_entry = if deny_lane == TaintLane::LaneC {
-                    self.make_lane_c_stub_entry("user", &deny_content)?
-                } else {
-                    TranscriptEntry {
-                        role: "user".to_owned(),
-                        content: deny_content,
-                        pinned_zone0: false,
-                        taint_lane: deny_lane,
-                        trust_rank: TrustRank::ToolOutput.min(self.taint.min_rank()),
-                        cas_digest: None,
-                    }
-                };
-                self.transcript.push(deny_entry);
+                self.push_denied_call(&safe_call.name, &safe_reason)?;
                 if first_denied.is_none() {
                     first_denied = Some((safe_call.name, safe_reason));
                 }
@@ -5039,6 +5052,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 };
                 on_event(&deny_ev);
                 events.push(deny_ev);
+                self.push_denied_call(&safe_call.name, &reason)?;
                 if first_denied.is_none() {
                     first_denied = Some((safe_call.name, reason));
                 }

@@ -1277,6 +1277,76 @@ fn v_agt_17_workspace_tools_hash_anchor_escalates_to_apply_patch() {
     let _ = std::fs::remove_dir_all(&ws);
 }
 
+/// Runs one model reply with `calls`, then a final answer. Returns the outcome and the
+/// second model request.
+async fn run_calls(ws: &Path, calls: serde_json::Value) -> (srx_agent::AgentRunOutcome, String) {
+    let reply = serde_json::json!({ "tool_calls": calls }).to_string();
+    let transport =
+        MockLlmTransport::with_replies(vec![chunk_reply(&reply, 0), chunk_reply("done", 0)]);
+    let mut runner = AgentLoopRunner::new(
+        transport.clone(),
+        AgentLoopConfig::for_workspace(ws.to_path_buf(), "mock"),
+    )
+    .unwrap_or_else(|e| panic!("runner: {e}"));
+    let outcome = runner
+        .run_prompt("Edit the file", CancelToken::new(), |_| {})
+        .await
+        .unwrap_or_else(|e| panic!("run_prompt: {e}"));
+    let requests = transport.captured_requests();
+    assert_eq!(requests.len(), 2);
+    (outcome, requests[1].messages_json.clone())
+}
+
+#[tokio::test]
+async fn apply_patch_replaces_text_of_more_than_one_line() {
+    let hunk = serde_json::json!({
+        "path": "a.txt", "old_text": "line1\n\tline2", "new_text": "line1\n\tL2\nL3"
+    });
+    for args in [hunk.clone(), serde_json::json!({ "hunks": [hunk] })] {
+        let ws = temp_dir("multi-line-patch");
+        std::fs::write(ws.join("a.txt"), "line1\n\tline2\nend\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let calls = serde_json::json!([{ "id": "p1", "name": "apply_patch", "arguments": args }]);
+        let (outcome, _) = run_calls(&ws, calls).await;
+        let text = std::fs::read_to_string(ws.join("a.txt")).unwrap_or_default();
+        assert_eq!(text, "line1\n\tL2\nL3\nend\n", "{:?}", outcome.events);
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+}
+
+#[tokio::test]
+async fn the_model_gets_the_reason_for_a_call_that_ingress_refuses() {
+    let ws = temp_dir("refused-call");
+    std::fs::write(ws.join("a.txt"), "one\n").unwrap_or_else(|e| panic!("write: {e}"));
+    // Content keys allow line breaks, but not direction controls. A path allows neither.
+    let calls = serde_json::json!([
+        { "id": "c1", "name": "apply_patch",
+          "arguments": { "path": "a.txt", "old_text": "one", "new_text": "t\u{202E}wo" } },
+        { "id": "c2", "name": "read_file", "arguments": { "path": "a\nb.txt" } },
+        { "id": "c3", "name": "bad\nname", "arguments": {} }
+    ]);
+    let (outcome, second_request) = run_calls(&ws, calls).await;
+    assert_eq!(outcome.tool_calls_executed, 0);
+    let messages: Vec<serde_json::Value> =
+        serde_json::from_str(&second_request).unwrap_or_else(|e| panic!("messages: {e}"));
+    let denials: Vec<&str> = messages
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .filter_map(|m| m["content"].as_str())
+        .filter(|c| c.starts_with("tool_denied"))
+        .collect();
+    assert_eq!(denials.len(), 3, "{second_request}");
+    assert!(denials[0].starts_with("tool_denied apply_patch: "));
+    assert!(denials[0].contains("'new_text'"), "{}", denials[0]);
+    assert!(denials[1].starts_with("tool_denied read_file: "));
+    assert!(denials[1].contains("'path'"), "{}", denials[1]);
+    assert!(denials[2].contains("invalid tool call name"));
+    assert!(!denials[2].contains("bad\n"), "{}", denials[2]);
+    let text = std::fs::read_to_string(ws.join("a.txt")).unwrap_or_default();
+    assert_eq!(text, "one\n");
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
 #[tokio::test]
 async fn k_inv_12_tool_output_and_event_secret_scrubbing() {
     let ws = temp_dir("secrets");

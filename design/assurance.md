@@ -159,7 +159,7 @@ This replaces duplicate ad-hoc BiDi checks with one shared helper that covers Va
 Create `crates/srx-agent/src/ingress.rs` and expose `canonicalize_tool_args(raw_json: &str) -> Result<String, AgentError>`.
 
 * **Size cap and shape:** Reject raw JSON above `MAX_TOOL_ARGS_BYTES = 256 * 1024`. Require a top-level JSON object.
-* **Key classifier:** Define `CONTENT_VALUE_KEYS = &["content", "body", "text", "patch", "diff", "replacement", "new_str", "old_str", "message", "summary", "note"]`.
+* **Key classifier:** Define `CONTENT_VALUE_KEYS = &["content", "body", "text", "patch", "diff", "replacement", "new_str", "old_str", "new_text", "old_text", "message", "summary", "note"]`.
   Scan all object keys and non-allowlisted string values with `StrictIdentifier`.
   Scan values under `CONTENT_VALUE_KEYS` with `ContentText`.
 * **Canonical form and call order:** Canonicalize validated objects with `srx_kernel::to_jcs` (`DefaultPreCompressHook` in `crates/srx-agent/src/types.rs`).
