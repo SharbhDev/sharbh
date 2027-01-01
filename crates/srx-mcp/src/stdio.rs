@@ -20,7 +20,7 @@ use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitSta
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Supported MCP wire protocol revision.
 pub use srx_kernel::mcp_wire::{
@@ -865,6 +865,31 @@ pub struct StdioMcpClient {
     reverse_rpc_policy: McpReverseRpcPolicy,
 }
 
+/// Longest wait for the pipe readers after the server process ends.
+const PIPE_READER_GRACE: Duration = Duration::from_millis(500);
+
+/// Joins the pipe readers, but leaves a reader whose pipe stays open.
+///
+/// A helper process that the server started can inherit the pipes. The reader
+/// then ends with that helper, which can be much later than the server.
+fn join_pipe_readers(
+    stdout_thread: &mut Option<JoinHandle<()>>,
+    stderr_thread: &mut Option<JoinHandle<()>>,
+) {
+    let started = Instant::now();
+    for thread in [stdout_thread, stderr_thread] {
+        let Some(handle) = thread.take() else {
+            continue;
+        };
+        while !handle.is_finished() && started.elapsed() < PIPE_READER_GRACE {
+            thread::sleep(Duration::from_millis(5));
+        }
+        if handle.is_finished() {
+            let _ = handle.join();
+        }
+    }
+}
+
 impl StdioMcpClient {
     fn from_pipes(
         server_id: String,
@@ -1134,12 +1159,7 @@ impl StdioMcpClient {
                 }
             }
         }
-        if let Some(handle) = self.stdout_thread.take() {
-            let _ = handle.join();
-        }
-        if let Some(handle) = self.stderr_thread.take() {
-            let _ = handle.join();
-        }
+        join_pipe_readers(&mut self.stdout_thread, &mut self.stderr_thread);
     }
 
     fn write_and_read_response(
@@ -1401,12 +1421,7 @@ impl StdioMcpClient {
                         Err(e) => {
                             let _ = child.kill();
                             let _ = child.wait();
-                            if let Some(handle) = self.stdout_thread.take() {
-                                let _ = handle.join();
-                            }
-                            if let Some(handle) = self.stderr_thread.take() {
-                                let _ = handle.join();
-                            }
+                            join_pipe_readers(&mut self.stdout_thread, &mut self.stderr_thread);
                             return Err(McpError::TransportFailed {
                                 detail: format!(
                                     "failed polling MCP server '{}': {e}",
@@ -1433,12 +1448,7 @@ impl StdioMcpClient {
                 None
             }
         };
-        if let Some(handle) = self.stdout_thread.take() {
-            let _ = handle.join();
-        }
-        if let Some(handle) = self.stderr_thread.take() {
-            let _ = handle.join();
-        }
+        join_pipe_readers(&mut self.stdout_thread, &mut self.stderr_thread);
         Ok(exit_code)
     }
 }

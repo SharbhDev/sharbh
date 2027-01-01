@@ -541,3 +541,57 @@ fn stdio_client_enforces_request_timeout_clamping_and_reaps_hanging_server() {
         .shutdown()
         .unwrap_or_else(|e| panic!("post-timeout shutdown failed: {e}"));
 }
+
+#[cfg(unix)]
+#[test]
+fn stdio_client_does_not_wait_for_a_helper_that_keeps_the_pipes_open() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("sx-mcp-helper-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir failed: {e}"));
+    let spawn = |name: &str, script: &str| {
+        let path = dir.join(name);
+        fs::write(&path, script).unwrap_or_else(|e| panic!("write {name}: {e}"));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|e| panic!("chmod {name}: {e}"));
+        let spec = McpServerSpec {
+            server_id: name.to_owned(),
+            binary_path: path.to_string_lossy().into_owned(),
+            expected_sha256: Some(sha256_file(&path)),
+            args: Vec::new(),
+            env_allowlist: Vec::new(),
+        };
+        StdioMcpClient::spawn(&spec, &BTreeMap::new())
+            .unwrap_or_else(|e| panic!("spawn {name}: {e}"))
+    };
+
+    // The helper inherits stdout and stderr, and outlives a server that answers.
+    let mut client = spawn(
+        "srv-answers",
+        "#!/bin/sh\nsleep 8 &\nread -r line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'\nread -r line\n",
+    );
+    client.ping().unwrap_or_else(|e| panic!("ping: {e}"));
+    let started = Instant::now();
+    client
+        .shutdown()
+        .unwrap_or_else(|e| panic!("shutdown: {e}"));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "shutdown waited for the helper: {elapsed:?}"
+    );
+
+    // The same helper must not extend the timeout of a server that hangs.
+    let mut client = spawn("srv-hangs", "#!/bin/sh\nsleep 8 &\nexec sleep 8\n")
+        .with_request_timeout(Duration::from_millis(200));
+    let started = Instant::now();
+    assert!(client.ping().is_err(), "hanging server must time out");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "the timeout waited for the helper: {elapsed:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
