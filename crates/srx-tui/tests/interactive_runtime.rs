@@ -472,6 +472,58 @@ fn header_renders_ambient_usage_and_breaker_badge() {
 }
 
 #[test]
+fn a_listed_command_never_answers_unknown_command() {
+    let ctx = PathRedactionContext::default();
+    let run = |line: &str| {
+        let mut app = TuiApp::new();
+        app.chat_lines.clear();
+        let _ = dispatch_submitted_line(&mut app, line, &ctx, None, None);
+        app
+    };
+    let is_unknown = |app: &TuiApp| app.chat_lines.iter().any(|l| l.contains("Unknown command"));
+    let wrong: Vec<&str> = srx_tui::SLASH_COMMAND_CATALOG
+        .iter()
+        .map(|spec| spec.command)
+        .filter(|command| is_unknown(&run(command)))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+
+    for (line, answer) in [
+        (
+            "/goal make a file",
+            "usage: /goal <task> --verify <command>",
+        ),
+        (
+            "/loop make a file",
+            "usage: /loop <task> --verify <command>",
+        ),
+        ("/map --budget x", "[map] invalid --budget value `x`"),
+        ("/swarm hi", "[swarm] usage: "),
+        ("/theme", "[theme] active=sharbh-dark"),
+        ("/theme bogus", "[theme] unknown theme 'bogus'"),
+        ("/add-dir", "[workspace] usage: /add-dir"),
+        ("/add-dir ../x", "[workspace] Rejected directory"),
+        ("/density", "[density] requested="),
+        ("/tools", "[tools] open_file="),
+    ] {
+        let app = run(line);
+        assert!(
+            app.chat_lines.len() == 1 && app.chat_lines[0].contains(answer),
+            "{line}: {:?}",
+            app.chat_lines
+        );
+    }
+
+    // Controls: a name that is not a command, and a theme that an unknown name must not reset.
+    assert!(is_unknown(&run("/no-such-command")));
+    let mut app = TuiApp::new();
+    for line in ["/theme nord", "/theme bogus"] {
+        let _ = dispatch_submitted_line(&mut app, line, &ctx, None, None);
+        assert_eq!(app.theme_ref.slug(), "nord", "{line}");
+    }
+}
+
+#[test]
 fn dag_pane_proposal_checklist_navigation_toggle_and_render() {
     let mut app = TuiApp::new();
     let ctx = PathRedactionContext::default();

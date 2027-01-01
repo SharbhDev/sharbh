@@ -307,7 +307,10 @@ pub struct LeaderHud {
 /// Outcome returned after executing a slash command or `<leader>` chord.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SlashCommandResult {
+    /// The command is complete. It printed its own answer or usage text.
     None,
+    /// No command of this surface has the given name.
+    Unknown,
     OpenedReport(ReportKind),
     ToggledContext,
     ToggledMini(LayoutMode),
@@ -2483,9 +2486,12 @@ impl TuiApp {
         ctx: PathRedactionContext,
     ) -> SlashCommandResult {
         let trimmed = input.trim();
-        if let Ok(Some(env)) = srx_kit::parse_swarm_slash_command(trimmed, None) {
-            return SlashCommandResult::SwarmDispatch(env);
-        }
+        let swarm_error = match srx_kit::parse_swarm_slash_command(trimmed, None) {
+            Ok(Some(env)) => return SlashCommandResult::SwarmDispatch(env),
+            Ok(None) => String::new(),
+            Err(srx_kit::SurfaceError::Platform(msg)) => msg,
+            Err(err) => err.to_string(),
+        };
         let (cmd, rest) = match trimmed.split_once(char::is_whitespace) {
             Some((c, r)) => (c, r.trim()),
             None => (trimmed, ""),
@@ -2535,8 +2541,24 @@ impl TuiApp {
                     SlashCommandResult::None
                 }
             }
-            "/theme" if !rest.is_empty() => {
+            "/theme" if rest.is_empty() => {
+                let active = self.theme_ref.slug();
+                self.push_chat_line(&format!(
+                    "[theme] active={active} (usage: /theme <name>, /themes shows the names)"
+                ));
+                SlashCommandResult::None
+            }
+            "/theme" => {
+                let before = (self.theme_ref, self.theme);
                 self.set_theme(rest, None);
+                if self.theme.fallback_reason.is_some() {
+                    (self.theme_ref, self.theme) = before;
+                    self.push_chat_line(&format!(
+                        "[theme] unknown theme '{}' (/themes shows the names)",
+                        self.scrub_single_line(rest)
+                    ));
+                    return SlashCommandResult::None;
+                }
                 let active_slug = self.theme_ref.slug().to_owned();
                 SlashCommandResult::ThemeChanged(active_slug)
             }
@@ -2605,7 +2627,11 @@ impl TuiApp {
                 SlashCommandResult::OpenedPlugins(q)
             }
             "/marketplace" => SlashCommandResult::MarketplaceCmd(rest.to_owned()),
-            "/add-dir" if !rest.is_empty() => {
+            "/add-dir" if rest.is_empty() => {
+                self.push_chat_line("[workspace] usage: /add-dir <folder in the workspace>");
+                SlashCommandResult::None
+            }
+            "/add-dir" => {
                 let clean = match validate_extra_dir_arg(rest) {
                     Ok(dir) => dir,
                     Err(msg) => {
@@ -3019,7 +3045,25 @@ impl TuiApp {
                 SlashCommandResult::ShowHelp
             }
             "/exit" | "/quit" => SlashCommandResult::RequestedExit,
-            _ => SlashCommandResult::None,
+            // The parser above runs these commands, so only refused arguments come here.
+            "/goal" | "/loop" => {
+                self.push_chat_line(&format!(
+                    "[goal] {swarm_error} (usage: {cmd} <task> --verify <command>)"
+                ));
+                SlashCommandResult::None
+            }
+            "/hyperplan" | "/brainstorm" | "/map" | "/scout" | "/work" => {
+                let name = cmd.trim_start_matches('/');
+                self.push_chat_line(&format!("[{name}] {swarm_error}"));
+                SlashCommandResult::None
+            }
+            "/swarm" => {
+                self.push_chat_line(
+                    "[swarm] usage: /hyperplan, /map or /scout <topic>, or /goal <task> --verify <command> (/agents shows the runs)",
+                );
+                SlashCommandResult::None
+            }
+            _ => SlashCommandResult::Unknown,
         }
     }
 

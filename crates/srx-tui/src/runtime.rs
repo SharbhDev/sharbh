@@ -6133,7 +6133,8 @@ pub fn dispatch_submitted_line(
                     app.push_chat_line("[srxd] Standalone mode (no --state-dir configured).");
                 }
             }
-            SlashCommandResult::None => {
+            SlashCommandResult::None => {}
+            SlashCommandResult::Unknown => {
                 app.push_chat_line(
                     "[tui] Unknown command. Use /search, /open, /report, /mini, /context, /theme, /diff-scope.",
                 );
