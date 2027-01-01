@@ -94,7 +94,6 @@ use std::process::ExitCode;
     version,
     disable_version_flag = true,
     about = "Unified Sharbh terminal UI (TTY) and scriptable CLI (subcommands or piped output).",
-    subcommand_precedence_over_arg = true,
     after_help = "Quick Start:\n  srx                              Start the interactive TUI\n  srx -p \"summarize git status\"    Run a one-shot prompt\n  srx theme list                   List all 64 Vyuha and community themes\n  srx --theme catppuccin-mocha     Run with an open-source community theme\n  srx --density compact            Override UI spacing density (compact, normal, comfortable)\n  srx doctor                       Check local runtime health and config layers"
 )]
 struct Cli {
@@ -2157,6 +2156,23 @@ fn theme_telemetry_json(ctx: &CliThemeContext) -> serde_json::Value {
     })
 }
 
+const OPEN_WITH_SUBCOMMAND_ERROR: &str = "ERROR: open flags (--wait, --diff, --add, --new, --reuse, --foreground) and targets cannot combine with a subcommand";
+
+/// Reports whether a word after the first TARGET is a subcommand name, as in `srx a.rs doctor`.
+///
+/// `clap` reads each word after a TARGET as one more TARGET. `srx -- a.rs doctor` opens both files.
+fn names_subcommand_after_target(targets: &[String]) -> bool {
+    if targets.len() < 2 || std::env::args_os().any(|arg| arg == "--") {
+        return false;
+    }
+    let mut cmd = Cli::command();
+    cmd.build();
+    targets
+        .iter()
+        .skip(1)
+        .any(|target| cmd.find_subcommand(target).is_some())
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let _ = cli.print_version;
     if let Some(raw) = cli.mode.as_deref() {
@@ -2206,6 +2222,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 );
             }
             return Ok(ExitCode::SUCCESS);
+        }
+        if names_subcommand_after_target(&cli.targets) {
+            eprintln!("{OPEN_WITH_SUBCOMMAND_ERROR}");
+            return Ok(ExitCode::from(2));
         }
         if cli.wait
             || cli.add
@@ -2598,9 +2618,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         || !cli.diff.is_empty()
         || !cli.targets.is_empty()
     {
-        eprintln!(
-            "ERROR: open flags (--wait, --diff, --add, --new, --reuse, --foreground) and targets cannot combine with a subcommand"
-        );
+        eprintln!("{OPEN_WITH_SUBCOMMAND_ERROR}");
         return Ok(ExitCode::from(2));
     }
 
@@ -9724,6 +9742,38 @@ mod cli_docs_parity_tests {
     use super::Cli;
     use clap::{CommandFactory, Parser};
     use std::path::Path;
+
+    #[test]
+    fn an_option_value_can_equal_a_subcommand_name() {
+        let cmd = Cli::command();
+        for sub in cmd.get_subcommands().map(clap::Command::get_name) {
+            let cli =
+                Cli::try_parse_from(["srx", "-p", sub]).unwrap_or_else(|e| panic!("-p {sub}: {e}"));
+            assert_eq!(cli.prompt.as_deref(), Some(sub));
+            assert!(cli.command.is_none(), "-p {sub} must not run `srx {sub}`");
+        }
+
+        // An option with a fixed list of values refuses `plan` and is not in this check.
+        let free_text = cmd
+            .get_arguments()
+            .filter(|arg| arg.get_action().takes_values() && arg.get_possible_values().is_empty());
+        for flag in free_text.filter_map(clap::Arg::get_long) {
+            let long = format!("--{flag}");
+            let mut argv = vec!["srx", &long, "plan"];
+            if flag == "diff" {
+                argv.push("test");
+            }
+            argv.push("doctor");
+            let cli = Cli::try_parse_from(&argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+            assert!(
+                matches!(
+                    cli.command.as_deref(),
+                    Some(super::Commands::Core(super::CoreCommands::Doctor(_)))
+                ),
+                "{argv:?} must run `srx doctor`"
+            );
+        }
+    }
 
     #[test]
     fn documented_srx_commands_parse_and_fake_drift_fails() -> std::io::Result<()> {

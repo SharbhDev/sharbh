@@ -196,6 +196,46 @@ fn preserves_subcommands_with_global_flags_and_rejects_mixed_open_flags()
 }
 
 #[test]
+fn reads_the_word_after_an_option_as_its_value() -> Result<(), Box<dyn std::error::Error>> {
+    // The unknown output format stops `srx` before it starts a daemon.
+    for args in [
+        ["--mode", "plan", "-p", "make a plan"],
+        ["-p", "make a plan", "--mode", "plan"],
+        ["-m", "model", "-p", "review"],
+        ["-p", "test", "--thinking", "low"],
+    ] {
+        let out = Command::new(srx_bin())
+            .args(args)
+            .args(["--output-format", "yaml"])
+            .output()?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains("--output-format"), "{args:?}: {stderr}");
+    }
+
+    let diff = Command::new(srx_bin())
+        .args(["--output-format", "json", "--diff", "model", "test"])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&diff.stderr);
+    assert!(diff.status.success(), "stderr: {stderr}");
+    let json: serde_json::Value = serde_json::from_slice(&diff.stdout)?;
+    assert_eq!(json["diff_pairs"].as_array().map(Vec::len), Some(1));
+
+    // A subcommand name after a file is still an error, and `--` still opens both files.
+    for name in ["doctor", "help"] {
+        let mixed = Command::new(srx_bin()).args(["a.rs", name]).output()?;
+        assert_eq!(mixed.status.code(), Some(2), "a.rs {name}");
+    }
+    let files = Command::new(srx_bin())
+        .args(["--output-format", "json", "--", "a.rs", "doctor"])
+        .output()?;
+    assert!(files.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&files.stdout)?;
+    assert_eq!(json["targets"].as_array().map(Vec::len), Some(2));
+    Ok(())
+}
+
+#[test]
 fn parses_valid_srx_ref_targets_and_rejects_hostile_ones() -> Result<(), Box<dyn std::error::Error>>
 {
     let diff_hash = "0123456789abcdef".repeat(4);
