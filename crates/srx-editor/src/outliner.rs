@@ -3039,6 +3039,9 @@ pub fn format_namespace_tree(hierarchy: &NamespaceHierarchy) -> String {
 }
 
 /// Splits a focused bullet or Org headline body at `split_body_byte` into two siblings.
+///
+/// The lines after the body (properties or an Org drawer) stay with the first sibling, so the
+/// block keeps its `id::`.
 pub fn split_block_edit(
     text: &str,
     tree: &BlockTree,
@@ -3060,24 +3063,32 @@ pub fn split_block_edit(
         return None;
     }
     let tail = &body[split..];
+    let block_end = (block.byte_range.end.0 as usize).min(text.len());
+    let attached = text
+        .get(body_end..block_end)?
+        .trim_end_matches(['\r', '\n']);
     let replacement = match tree.grammar {
         DocumentGrammar::BulletOutliner => {
             let indent = "  ".repeat(usize::from(block.depth));
-            format!("\n{indent}- {tail}")
+            format!("{attached}\n{indent}- {tail}")
         }
         DocumentGrammar::OrgOutliner => {
             let stars = "*".repeat((usize::from(block.depth) + 1).clamp(1, 16));
-            format!("\n{stars} {tail}")
+            format!("{attached}\n{stars} {tail}")
         }
         DocumentGrammar::ProseSections => return None,
     };
     Some(TextEdit {
-        range: ByteOffset((body_start + split) as u64)..ByteOffset(body_end as u64),
+        range: ByteOffset((body_start + split) as u64)
+            ..ByteOffset((body_end + attached.len()) as u64),
         replacement,
     })
 }
 
 /// Merges `block_idx`'s first-line body into the end of the preceding block and removes the marker.
+///
+/// The lines after the preceding body (properties or an Org drawer) stay. They win over a
+/// property with the same key in `block_idx`.
 pub fn merge_with_previous_block_edit(
     text: &str,
     tree: &BlockTree,
@@ -3093,6 +3104,7 @@ pub fn merge_with_previous_block_edit(
     let prev = tree.blocks.get(block_idx - 1)?;
     let cur = tree.blocks.get(block_idx)?;
     let prev_body_end = (prev.content_range.end.0 as usize).min(text.len());
+    let prev_byte_end = (prev.byte_range.end.0 as usize).min(text.len());
     let cur_body_start = cur.content_range.start.0 as usize;
     let cur_body_end = (cur.content_range.end.0 as usize).min(text.len());
     let cur_byte_end = (cur.byte_range.end.0 as usize).min(text.len());
@@ -3104,9 +3116,17 @@ pub fn merge_with_previous_block_edit(
             .or_else(|| trailing.strip_prefix('\n'))
             .unwrap_or(trailing);
         let mut replacement = String::from(cur_body);
+        let prev_tail = text.get(prev_body_end..prev_byte_end)?;
+        replacement.push_str(prev_tail.trim_end_matches(['\r', '\n']));
         if !keep_nl.is_empty() {
-            replacement.push('\n');
-            replacement.push_str(keep_nl.trim_end_matches('\n'));
+            for line in keep_nl.trim_end_matches('\n').split('\n') {
+                let repeated = parse_property_line(line.trim())
+                    .is_some_and(|new| prev.properties.iter().any(|old| old.key == new.key));
+                if !repeated {
+                    replacement.push('\n');
+                    replacement.push_str(line);
+                }
+            }
         }
         let end_trim =
             usize::from(text.as_bytes().get(cur_byte_end.saturating_sub(1)) == Some(&b'\n'));
