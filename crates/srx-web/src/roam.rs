@@ -34,6 +34,30 @@ fn pct_encode_query(raw: &str) -> String {
     out
 }
 
+/// Adds a hidden `csrf_token` field to each `POST` form of a rendered Roam page.
+///
+/// User text is escaped in these pages, so only real forms can match.
+pub fn add_csrf_token(html: &str, csrf_token: &str) -> String {
+    const FORM_START: &str = "<form method=\"post\"";
+    let field = format!(
+        "<input type=\"hidden\" name=\"csrf_token\" value=\"{}\">",
+        esc(csrf_token)
+    );
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find(FORM_START) {
+        let Some(tag_len) = rest[start..].find('>') else {
+            break;
+        };
+        let (tag, tail) = rest.split_at(start + tag_len + 1);
+        out.push_str(tag);
+        out.push_str(&field);
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
 fn page_shell(title: &str, body: &str) -> String {
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\

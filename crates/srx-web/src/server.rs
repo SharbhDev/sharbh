@@ -8999,6 +8999,7 @@ fn dispatch(
                 }
             }
         }
+        ("POST", "/roam") => handle_rfc_nav_post("/roam", req, cfg, auth, now_ns),
         ("GET", "/roam") => {
             let (mask, start_app) = if let Some(sd) = cfg.state_dir.as_deref() {
                 let onb = crate::daemon::call_daemon_roam_json::<_, srx_proto::RoamOnboardingDto>(
@@ -9018,22 +9019,16 @@ fn dispatch(
             } else {
                 (0, "home".to_owned())
             };
-            HttpResponse {
-                status: 200,
-                reason: "OK",
-                content_type: "text/html; charset=utf-8",
-                headers: document_headers(),
-                body: crate::roam::render_roam_home(mask, &start_app).into_bytes(),
-            }
+            roam_page_response(
+                req,
+                auth,
+                now_ns,
+                &crate::roam::render_roam_home(mask, &start_app),
+            )
         }
         ("GET", "/roam/plugins") => {
-            let is_op = bearer_token(&req.headers)
-                .and_then(|tok| {
-                    auth.lock()
-                        .ok()
-                        .and_then(|mut a| a.get_session(tok, now_ns))
-                })
-                .is_some_and(|s| s.role == "Operator");
+            let is_op = resolve_review_session(req, auth, now_ns)
+                .is_ok_and(|(_, session, _)| session.role == "Operator");
             let plugins = cfg
                 .state_dir
                 .as_deref()
@@ -9047,13 +9042,12 @@ fn dispatch(
                 })
                 .map(|r| r.plugins)
                 .unwrap_or_default();
-            HttpResponse {
-                status: 200,
-                reason: "OK",
-                content_type: "text/html; charset=utf-8",
-                headers: document_headers(),
-                body: crate::roam::render_roam_plugins(&plugins, is_op).into_bytes(),
-            }
+            roam_page_response(
+                req,
+                auth,
+                now_ns,
+                &crate::roam::render_roam_plugins(&plugins, is_op),
+            )
         }
         ("GET", "/places") => {
             let show_all = match req.query.get("all").map(String::as_str) {
@@ -9114,13 +9108,7 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_places(show_all)
             };
-            HttpResponse {
-                status: 200,
-                reason: "OK",
-                content_type: "text/html; charset=utf-8",
-                headers: document_headers(),
-                body: html.into_bytes(),
-            }
+            roam_page_response(req, auth, now_ns, &html)
         }
         ("GET", "/inbox") => {
             let html = if let Some(sd) = cfg.state_dir.as_deref()
@@ -9133,13 +9121,7 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_inbox(0)
             };
-            HttpResponse {
-                status: 200,
-                reason: "OK",
-                content_type: "text/html; charset=utf-8",
-                headers: document_headers(),
-                body: html.into_bytes(),
-            }
+            roam_page_response(req, auth, now_ns, &html)
         }
         ("GET", "/invites") => {
             let html = if let Some(sd) = cfg.state_dir.as_deref()
@@ -9164,13 +9146,7 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_invites()
             };
-            HttpResponse {
-                status: 200,
-                reason: "OK",
-                content_type: "text/html; charset=utf-8",
-                headers: document_headers(),
-                body: html.into_bytes(),
-            }
+            roam_page_response(req, auth, now_ns, &html)
         }
         ("GET", "/steps") => {
             let sid = req
@@ -9191,13 +9167,7 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_steps()
             };
-            HttpResponse {
-                status: 200,
-                reason: "OK",
-                content_type: "text/html; charset=utf-8",
-                headers: document_headers(),
-                body: html.into_bytes(),
-            }
+            roam_page_response(req, auth, now_ns, &html)
         }
         ("GET", "/session-info") => {
             let sid = req
@@ -9218,13 +9188,7 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_session_info()
             };
-            HttpResponse {
-                status: 200,
-                reason: "OK",
-                content_type: "text/html; charset=utf-8",
-                headers: document_headers(),
-                body: html.into_bytes(),
-            }
+            roam_page_response(req, auth, now_ns, &html)
         }
         ("GET", "/roam/docs") => {
             let doc = req
@@ -9369,13 +9333,7 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_canvas()
             };
-            HttpResponse {
-                status: 200,
-                reason: "OK",
-                content_type: "text/html; charset=utf-8",
-                headers: document_headers(),
-                body: html.into_bytes(),
-            }
+            roam_page_response(req, auth, now_ns, &html)
         }
         ("GET", "/widgets") => {
             let html = if let Some(sd) = cfg.state_dir.as_deref()
@@ -9398,13 +9356,7 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_widgets()
             };
-            HttpResponse {
-                status: 200,
-                reason: "OK",
-                content_type: "text/html; charset=utf-8",
-                headers: document_headers(),
-                body: html.into_bytes(),
-            }
+            roam_page_response(req, auth, now_ns, &html)
         }
         ("GET", "/search") => {
             let q = req.query.get("q").map(|s| s.trim()).unwrap_or("");
@@ -9430,13 +9382,7 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_search(q)
             };
-            HttpResponse {
-                status: 200,
-                reason: "OK",
-                content_type: "text/html; charset=utf-8",
-                headers: document_headers(),
-                body: html.into_bytes(),
-            }
+            roam_page_response(req, auth, now_ns, &html)
         }
         ("POST", path)
             if path == "/places/create"
@@ -9458,19 +9404,10 @@ fn dispatch(
                 || path == "/roam/handoff"
                 || (path.starts_with("/r/") && path.ends_with("/redeem")) =>
         {
-            let authed_op = bearer_token(&req.headers)
-                .and_then(|tok| {
-                    auth.lock()
-                        .ok()
-                        .and_then(|mut a| a.get_session(tok, now_ns))
-                })
-                .is_some_and(|s| s.role == "Operator");
-            if !authed_op {
+            let form = parse_form(&req.body);
+            if let Err(err) = authorize_roam_mutation(req, &form, auth, now_ns) {
                 record_audit(auth, now_ns, "roam_mutation", "Observer", &req.path, "DENY");
-                return HttpResponse::err_html(
-                    cfg.egress,
-                    &WebError::Forbidden("Roam mutation requires Operator role.".to_owned()),
-                );
+                return HttpResponse::err_html(cfg.egress, &err);
             }
             let Some(sd) = cfg.state_dir.as_deref() else {
                 return HttpResponse::err_html(
@@ -9481,7 +9418,6 @@ fn dispatch(
                     )),
                 );
             };
-            let form = parse_form(&req.body);
             let redirect_to: Result<String, WebError> = match req.path.as_str() {
                 "/places/create" => {
                     let title = form.get("title").map(String::as_str).unwrap_or("").trim();
@@ -9567,14 +9503,12 @@ fn dispatch(
                         );
                         if dry_run {
                             return match res {
-                                Ok(preview) => HttpResponse {
-                                    status: 200,
-                                    reason: "OK",
-                                    content_type: "text/html; charset=utf-8",
-                                    headers: document_headers(),
-                                    body: crate::roam::render_roam_move_preview(&preview)
-                                        .into_bytes(),
-                                },
+                                Ok(preview) => roam_page_response(
+                                    req,
+                                    auth,
+                                    now_ns,
+                                    &crate::roam::render_roam_move_preview(&preview),
+                                ),
                                 Err(err) => HttpResponse::err_html(cfg.egress, &err),
                             };
                         }
@@ -28766,6 +28700,61 @@ fn handle_rfc_nav_post(
     let mut resp = HttpResponse::see_other(target_path);
     resp.headers.push(("Set-Cookie", set_cookie));
     resp
+}
+
+/// Checks that an Operator session sends a Roam mutation.
+///
+/// A browser form sends the session cookie, so it must also send the single-use
+/// CSRF token of the page. A client that sends a Bearer token needs no CSRF token.
+fn authorize_roam_mutation(
+    req: &HttpRequest,
+    form: &BTreeMap<String, String>,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+) -> Result<(), WebError> {
+    let forbidden = || WebError::Forbidden("Roam mutation requires Operator role.".to_owned());
+    let (token, session, used_bearer) =
+        resolve_review_session(req, auth, now_ns).map_err(|_| forbidden())?;
+    if session.role != "Operator" {
+        return Err(forbidden());
+    }
+    if used_bearer {
+        return Ok(());
+    }
+    let csrf = form.get("csrf_token").map(String::as_str).unwrap_or("");
+    auth.lock()
+        .map_err(|_| forbidden())?
+        .consume_review_csrf_token(&token, csrf, now_ns)
+        .map(|_| ())
+}
+
+/// Builds a Roam page, and gives its forms a CSRF token when the session cookie
+/// belongs to an Operator.
+fn roam_page_response(
+    req: &HttpRequest,
+    auth: &Mutex<WebAuthState>,
+    now_ns: i64,
+    html: &str,
+) -> HttpResponse {
+    let csrf_token = resolve_review_session(req, auth, now_ns)
+        .ok()
+        .filter(|(_, session, used_bearer)| session.role == "Operator" && !used_bearer)
+        .and_then(|(token, _, _)| {
+            auth.lock()
+                .ok()
+                .and_then(|mut a| a.mint_review_csrf_token(&token, now_ns).ok())
+        });
+    let body = match csrf_token {
+        Some(token) => crate::roam::add_csrf_token(html, &token),
+        None => html.to_owned(),
+    };
+    HttpResponse {
+        status: 200,
+        reason: "OK",
+        content_type: "text/html; charset=utf-8",
+        headers: document_headers(),
+        body: body.into_bytes(),
+    }
 }
 
 fn require_review_operator(session: &crate::security::WebSessionSummary) -> Result<(), WebError> {

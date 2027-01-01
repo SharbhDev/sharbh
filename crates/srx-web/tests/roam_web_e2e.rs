@@ -922,5 +922,43 @@ mod unix_roam_web_e2e {
             "scope_place_id=global&role=participant&ttl_secs=abc",
         );
         assert_eq!(bad_ttl_secs.status, 400);
+
+        // A browser cannot add an Authorization header to a form. The Workspace nav
+        // form sets the session cookie, and each Roam page gives its forms a CSRF token.
+        let nav_body = format!("session_token={}", extract_form_token(&op_page.body));
+        let nav = call(&server, addr, "POST", "/roam", &[], &nav_body);
+        assert_eq!(nav.status, 303, "roam nav: {} {}", nav.head, nav.body);
+        assert_eq!(location_header(&nav.head), Some("/roam"));
+        let cookie = extract_first_between(&nav.head, "Set-Cookie: ", ";")
+            .unwrap_or_else(|| panic!("missing session cookie: {}", nav.head));
+        let browser_hdr = [
+            ("Cookie", cookie),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ];
+        let places = call(&server, addr, "GET", "/places", &browser_hdr, "");
+        assert_zero_js(&places, "/places in a browser");
+        let csrf_field = "name=\"csrf_token\" value=\"";
+        assert_eq!(
+            places.body.matches(csrf_field).count(),
+            places.body.matches("<form method=\"post\"").count(),
+            "each form needs a CSRF token"
+        );
+        let csrf = extract_first_between(&places.body, csrf_field, "\"")
+            .unwrap_or_else(|| panic!("missing csrf_token: {}", places.body));
+        let with_csrf = format!("title=BrowserPlace&csrf_token={csrf}");
+        for (body, want) in [
+            ("title=BrowserPlace", 403),
+            (with_csrf.as_str(), 303),
+            // The token is single-use.
+            (with_csrf.as_str(), 403),
+        ] {
+            let resp = call(&server, addr, "POST", "/places/create", &browser_hdr, body);
+            assert_eq!(resp.status, want, "{body}: {}", resp.body);
+        }
+        let after = call(&server, addr, "GET", "/places", &browser_hdr, "");
+        assert!(after.body.contains("BrowserPlace"), "{}", after.body);
+        // A page without the cookie has no token to send.
+        let anonymous = call(&server, addr, "GET", "/places", &[], "");
+        assert!(!anonymous.body.contains("csrf_token"));
     }
 }

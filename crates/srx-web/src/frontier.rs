@@ -204,7 +204,6 @@ shadow outbox triage, and local AST rule promotion with Operator RBAC.</p>",
 <a class=\"brand\" href=\"/\"><span class=\"brand-mark\">SR</span>SHARBH WEB <span class=\"badge badge-ok\">ADR-0038</span></a>\
 <nav class=\"nav-primary\" aria-label=\"Frontier navigation\">\
 <a href=\"/\">Workspace</a>\
-<a href=\"/roam\">Roam</a>\
 {supervision_nav}\
 </nav>\
 </div></header>\
@@ -287,9 +286,10 @@ mod tests {
         assert!(html.contains("Operator session active"));
         let needle =
             "<input type=\"hidden\" name=\"session_token\" value=\"tok-&quot;op&quot;&amp;1\">";
-        // 3 action forms + 9 header nav forms
-        assert_eq!(html.matches(needle).count(), 12);
+        // 3 action forms + 10 header nav forms
+        assert_eq!(html.matches(needle).count(), 13);
         for action in [
+            "action=\"/roam\"",
             "action=\"/review\"",
             "action=\"/contracts\"",
             "action=\"/repro\"",

@@ -744,7 +744,6 @@ alt=\"Viewport frame for {esc_sid}\"><figcaption>Live {fmt_label} frame (seq {})
 <a class=\"brand\" href=\"/\"><span class=\"brand-mark\">SR</span>SHARBH WEB <span class=\"badge badge-ok\">ADR-0037</span></a>\
 <nav class=\"nav-primary\" aria-label=\"Browser takeover navigation\">\
 <a href=\"/\">Workspace</a>\
-<a href=\"/roam\">Roam</a>\
 {supervision_nav}\
 </nav>\
 </div></header>\
@@ -842,9 +841,10 @@ mod tests {
         assert!(html.contains("Operator session active"));
         let needle =
             "<input type=\"hidden\" name=\"session_token\" value=\"tok-&quot;op&quot;&amp;1\">";
-        // 7 action forms (/browser/open, /browser/pull, 2x /browser/takeover, /browser/resume, /browser/close, /browser/input) + 9 nav forms
-        assert_eq!(html.matches(needle).count(), 16);
+        // 7 action forms (/browser/open, /browser/pull, 2x /browser/takeover, /browser/resume, /browser/close, /browser/input) + 10 nav forms
+        assert_eq!(html.matches(needle).count(), 17);
         for action in [
+            "action=\"/roam\"",
             "action=\"/review\"",
             "action=\"/contracts\"",
             "action=\"/repro\"",

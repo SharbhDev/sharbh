@@ -311,7 +311,6 @@ supervision with signed DAG ops, single-use CAS approvals, and Operator RBAC.</p
 <a class=\"brand\" href=\"/\"><span class=\"brand-mark\">SR</span>SHARBH WEB <span class=\"badge badge-ok\">ADR-0036</span></a>\
 <nav class=\"nav-primary\" aria-label=\"Team Spaces navigation\">\
 <a href=\"/\">Workspace</a>\
-<a href=\"/roam\">Roam</a>\
 {supervision_nav}\
 </nav>\
 </div></header>\
@@ -419,9 +418,10 @@ mod tests {
         assert!(html.contains("Operator session active"));
         let needle =
             "<input type=\"hidden\" name=\"session_token\" value=\"tok-&quot;op&quot;&amp;1\">";
-        // 6 action forms + 9 header nav forms + 1 inspect form
-        assert_eq!(html.matches(needle).count(), 16);
+        // 6 action forms + 10 header nav forms + 1 inspect form
+        assert_eq!(html.matches(needle).count(), 17);
         for action in [
+            "action=\"/roam\"",
             "action=\"/review\"",
             "action=\"/contracts\"",
             "action=\"/repro\"",

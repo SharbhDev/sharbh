@@ -2580,14 +2580,16 @@ fn page_shell_with_mesh_posture(
     )
 }
 
-/// Renders the nine zero-JS supervision and RFC navigation buttons when a paired `session_token`
+/// Renders the zero-JS Roam, supervision, and RFC navigation buttons when a paired `session_token`
 /// input is active, or read-only GET links when unpaired.
 pub(crate) fn render_operator_supervision_nav(token_input: &str) -> String {
     if token_input.is_empty() {
-        "<a href=\"/browser\">Browser</a><a href=\"/spaces\">Spaces</a><a href=\"/frontier\">Frontier</a>".to_owned()
+        "<a href=\"/roam\">Roam</a><a href=\"/browser\">Browser</a><a href=\"/spaces\">Spaces</a><a href=\"/frontier\">Frontier</a>".to_owned()
     } else {
         format!(
-            "<form method=\"post\" action=\"/browser\">{token_input}\
+            "<form method=\"post\" action=\"/roam\">{token_input}\
+<button type=\"submit\" class=\"nav-btn\">Roam</button></form>\
+<form method=\"post\" action=\"/browser\">{token_input}\
 <button type=\"submit\" class=\"nav-btn\">Browser</button></form>\
 <form method=\"post\" action=\"/spaces\">{token_input}\
 <button type=\"submit\" class=\"nav-btn\">Spaces</button></form>\
