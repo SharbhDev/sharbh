@@ -1380,10 +1380,23 @@ impl OrchestrationStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(store_err)
     }
 
+    /// Starts a worker whose session, if any, already runs.
     pub fn worker_start(
         &self,
         req: &WorkerStartReq,
         session_id: Option<String>,
+    ) -> Result<DispatchRecord, DaemonError> {
+        self.worker_start_with(req, || Ok(session_id))
+    }
+
+    /// Starts a worker and gets its session from `spawn`.
+    ///
+    /// `spawn` runs after all checks, so a refused request never starts a command.
+    /// It runs inside the transaction and must not use this store.
+    pub fn worker_start_with(
+        &self,
+        req: &WorkerStartReq,
+        spawn: impl FnOnce() -> Result<Option<String>, DaemonError>,
     ) -> Result<DispatchRecord, DaemonError> {
         if req.run_id.trim().is_empty() || req.task_id.trim().is_empty() {
             return Err(DaemonError::BadRequest(
@@ -1524,6 +1537,7 @@ impl OrchestrationStore {
                 )));
             }
         }
+        let session_id = spawn()?;
         let rec = DispatchRecord {
             dispatch_id: uuid::Uuid::now_v7().to_string(),
             run_id: req.run_id.clone(),

@@ -3108,32 +3108,35 @@ impl DaemonRuntime {
                         }
                     }
                 }
-                let session_id = if !req.command.is_empty() {
-                    let cwd = match req.worktree_id.as_deref() {
-                        Some(id) => Some(
-                            self.orch
-                                .worktree_status(&WorktreeStatusReq { id: id.to_owned() })?
-                                .record
-                                .path,
-                        ),
-                        None => None,
+                let cwd = match req.worktree_id.as_deref() {
+                    Some(id) if !req.command.is_empty() => Some(
+                        self.orch
+                            .worktree_status(&WorktreeStatusReq { id: id.to_owned() })?
+                            .record
+                            .path,
+                    ),
+                    _ => None,
+                };
+                let mut session_id = None;
+                let started = self.orch.worker_start_with(&req, || {
+                    let Some((program, args)) = req.command.split_first() else {
+                        return Ok(None);
                     };
                     let spawned = self.pty_mgr.spawn(
                         &SessionSpawnReq {
                             worktree_id: req.worktree_id.clone(),
                             cwd,
-                            program: Some(req.command[0].clone()),
-                            args: req.command[1..].to_vec(),
+                            program: Some(program.clone()),
+                            args: args.to_vec(),
                             cols: Some(100),
                             rows: Some(30),
                         },
                         &self.config.workspace_root.to_string_lossy(),
                     )?;
-                    Some(spawned.session_id)
-                } else {
-                    None
-                };
-                match self.orch.worker_start(&req, session_id.clone()) {
+                    session_id = Some(spawned.session_id);
+                    Ok(session_id.clone())
+                });
+                match started {
                     Ok(rec) => encode_json(&rec),
                     Err(err) => {
                         if let Some(sid) = session_id {

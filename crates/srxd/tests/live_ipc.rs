@@ -695,6 +695,43 @@ mod unix_tests {
             .unwrap_or_else(|e| panic!("{e}"));
             assert!(sessions.is_empty(), "expected leaked PTY cleanup");
 
+            // A refused start must never run the command. The database is busy for a
+            // moment here, so a command that starts before the checks has time to run.
+            let marker = client_sock_t.with_file_name("refused-worker-ran");
+            let db =
+                rusqlite::Connection::open(client_sock_t.with_file_name("srx-orchestration.db"))
+                    .unwrap_or_else(|e| panic!("open orchestration db: {e}"));
+            db.execute_batch("BEGIN IMMEDIATE")
+                .unwrap_or_else(|e| panic!("lock orchestration db: {e}"));
+            let busy = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1_500));
+                drop(db);
+            });
+            let refused = client.call_raw(
+                CMD_WORKER_START,
+                serde_json::to_vec(&WorkerStartReq {
+                    run_id: run.id.clone(),
+                    task_id: task.id.clone(),
+                    worktree_id: None,
+                    agent: "claude".to_owned(),
+                    command: vec![
+                        "/usr/bin/touch".to_owned(),
+                        marker.to_string_lossy().into_owned(),
+                    ],
+                    parent_depth: 1,
+                    target_server: None,
+                    inject_prompt: None,
+                })
+                .unwrap_or_default(),
+            );
+            let _ = busy.join();
+            assert!(
+                refused
+                    .err()
+                    .is_some_and(|e| e.to_string().contains("exceeds max_depth"))
+            );
+            assert!(!marker.exists(), "srxd ran the command of a refused worker");
+
             // 4. Double worker_done rejected fail-closed.
             let disp: DispatchRecord = serde_json::from_slice(
                 &client
