@@ -1860,6 +1860,10 @@ pub fn handle_key_event(
         (KeyCode::Enter, mods) if mods.contains(KeyModifiers::ALT) => {
             if let Some(SubmitAction::Steer(text)) = app.composer.submit_steer() {
                 app.dismiss_canvas_turn0_hint();
+                // The answer shows in the chat pane. A slash command selects its own pane.
+                if !text.starts_with('/') {
+                    app.active_pane = crate::app::TuiPane::ChatPty;
+                }
                 if text.starts_with('/') {
                     return dispatch_submitted_line(app, &text, ctx, workspace_root, bridge);
                 }
@@ -1902,6 +1906,15 @@ pub fn handle_key_event(
             }
             if app.should_show_canvas_turn0_hint() && app.live_chat.is_none() {
                 app.dismiss_canvas_turn0_hint();
+                return TuiLoopAction::Continue;
+            }
+            // Like an overlay, another pane closes before Esc reaches a running turn. The
+            // distraction-free editor stays: the chat shows no prompt line in that view.
+            if app.active_pane != crate::app::TuiPane::ChatPty
+                && !app.composer.slash_popup_open
+                && !app.zen_mode
+            {
+                app.active_pane = crate::app::TuiPane::ChatPty;
                 return TuiLoopAction::Continue;
             }
             if app.live_chat.is_some() {
@@ -2895,6 +2908,8 @@ pub fn dispatch_submitted_line(
     }
     app.dismiss_canvas_turn0_hint();
     if !trimmed.starts_with('/') {
+        // The answer shows in the chat pane.
+        app.active_pane = crate::app::TuiPane::ChatPty;
         let typed = trimmed;
         let prompt = prompt_with_browser_context(&app.browser_context, typed);
         let trimmed = prompt.as_str();
@@ -2944,6 +2959,7 @@ pub fn dispatch_submitted_line(
                 (app.active_mode.clone(), p)
             }
         };
+        app.active_pane = crate::app::TuiPane::ChatPty;
         if keep_oversize_prompt(app, text, &prompt) {
             return TuiLoopAction::Continue;
         }

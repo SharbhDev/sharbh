@@ -639,6 +639,59 @@ fn dag_pane_proposal_checklist_navigation_toggle_and_render() {
 }
 
 #[test]
+fn esc_or_a_prompt_goes_back_from_another_pane_to_the_chat() {
+    use srx_tui::TuiPane;
+    let ctx = PathRedactionContext::default();
+    let press = |app: &mut TuiApp, code: KeyCode, mods: KeyModifiers| {
+        let _ = handle_key_event(app, key(code, mods), &ctx, None, None);
+    };
+    for pane in TuiPane::ALL {
+        let mut app = TuiApp::new();
+        app.composer.buffer = "draft".to_owned();
+        app.active_pane = pane;
+        app.dismiss_canvas_turn0_hint();
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.active_pane, TuiPane::ChatPty, "{pane:?}");
+        assert_eq!(app.composer.buffer, "draft");
+        // Only an Esc in the chat counts as the first of the two that cancel a turn.
+        assert_eq!(app.composer.pending_esc, pane == TuiPane::ChatPty);
+    }
+
+    let mut app = TuiApp::new();
+    let open_diff = |app: &mut TuiApp| {
+        let _ = dispatch_submitted_line(app, "/diff", &ctx, None, None);
+        assert_eq!(app.active_pane, TuiPane::DiffReview);
+    };
+    for (text, mods) in [
+        ("hello", KeyModifiers::NONE),
+        ("hello", KeyModifiers::ALT),
+        ("/plan hello", KeyModifiers::NONE),
+    ] {
+        open_diff(&mut app);
+        app.composer.buffer = text.to_owned();
+        press(&mut app, KeyCode::Enter, mods);
+        assert_eq!(app.active_pane, TuiPane::ChatPty, "{text} {mods:?}");
+    }
+
+    // A command for the diff keeps the diff open, and Esc closes the command list first.
+    open_diff(&mut app);
+    let _ = dispatch_submitted_line(&mut app, "/diff-scope", &ctx, None, None);
+    assert_eq!(app.active_pane, TuiPane::DiffReview);
+    press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(app.active_pane, TuiPane::DiffReview);
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(app.active_pane, TuiPane::ChatPty);
+
+    // The distraction-free editor has no prompt line, so Esc does not leave it.
+    app.active_pane = TuiPane::Editor;
+    app.composer.buffer.clear();
+    press(&mut app, KeyCode::F(11), KeyModifiers::SHIFT);
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(app.active_pane, TuiPane::Editor);
+}
+
+#[test]
 fn diff_pane_risk_sorting_and_boilerplate_fold_toggle() {
     let mut app = TuiApp::new();
     let ctx = PathRedactionContext::default();
