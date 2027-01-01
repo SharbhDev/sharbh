@@ -3360,7 +3360,8 @@ impl EditorDocument {
                 case_sensitive,
                 whole_word,
                 selection_only: None,
-                max_matches: MAX_EDITOR_SEARCH_MATCHES,
+                // `MAX_EDITOR_SEARCH_MATCHES` limits the highlighted matches, not the replaced text.
+                max_matches: srx_editor::MAX_BUFFER_FIND_MATCHES,
             };
             let matches = srx_editor::find_in_buffer(&self.buffer, &opts);
             srx_editor::build_replace_edits(&self.buffer, &matches, replacement, preserve_case)
