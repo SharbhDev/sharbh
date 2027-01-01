@@ -1863,9 +1863,12 @@ pub fn handle_key_event(
                 if text.starts_with('/') {
                     return dispatch_submitted_line(app, &text, ctx, workspace_root, bridge);
                 }
+                let prompt = prompt_with_browser_context(&app.browser_context, &text);
+                if keep_oversize_prompt(app, &text, &prompt) {
+                    return TuiLoopAction::Continue;
+                }
                 if let Some(b) = bridge {
                     let repo_id = canonical_tui_repo_id(workspace_root);
-                    let prompt = prompt_with_browser_context(&app.browser_context, &text);
                     match b.send_chat_prompt_with_options(
                         app.active_chat_session_id.as_deref(),
                         &prompt,
@@ -1883,7 +1886,12 @@ pub fn handle_key_event(
                                 app.push_chat_line(&resp.assistant_text);
                             }
                         }
-                        Err(err) => app.push_chat_line(&format!("[chat error] {err}")),
+                        Err(err) => {
+                            app.composer.buffer = text;
+                            app.push_chat_line(&format!(
+                                "[chat error] {err} (message kept in the composer)"
+                            ));
+                        }
                     }
                 } else {
                     app.push_chat_line(&format!("[steer] {text}"));
@@ -11996,6 +12004,51 @@ mod sublime_runtime_tests {
                 .any(|l| l.starts_with("[chat error]") && l.contains("kept in the composer"))
         );
         assert_eq!(app.active_mode, "Plan");
+    }
+
+    #[test]
+    fn steer_over_the_send_budget_is_kept_not_sent() {
+        let mut app = TuiApp::new();
+        let ctx = PathRedactionContext::default();
+        // Quotes double under JSON escaping, so 48 KiB of quotes exceeds the 64 KiB frame.
+        let quotes = "\"".repeat(MAX_COMPOSER_BUF_BYTES);
+        app.composer.buffer = quotes.clone();
+        let steer = KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT);
+        let _ = handle_key_event(&mut app, steer, &ctx, None, None);
+        assert!(
+            app.composer.buffer == quotes,
+            "oversize steer must stay in the composer; composer holds {} of {} bytes",
+            app.composer.buffer.len(),
+            quotes.len()
+        );
+        assert!(
+            app.chat_lines
+                .iter()
+                .any(|l| l.contains("over the 64 KiB send limit"))
+        );
+        assert!(!app.chat_lines.iter().any(|l| l.starts_with("[steer]")));
+    }
+
+    #[test]
+    fn steer_send_error_keeps_the_line_in_the_composer() {
+        let mut app = TuiApp::new();
+        let ctx = PathRedactionContext::default();
+        // No `srxd` listens in this empty state directory, so the send fails.
+        let dir =
+            std::env::temp_dir().join(format!("srx-tui-steer-send-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create state dir: {e}"));
+        let bridge = DaemonBridge::new(dir.clone());
+        app.composer.buffer = "steer hello".to_owned();
+        let steer = KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT);
+        let _ = handle_key_event(&mut app, steer, &ctx, None, Some(&bridge));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(app.composer.buffer, "steer hello");
+        assert!(
+            app.chat_lines
+                .iter()
+                .any(|l| l.starts_with("[chat error]") && l.contains("kept in the composer"))
+        );
     }
 
     #[test]
