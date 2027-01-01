@@ -1353,7 +1353,10 @@ impl ParsedWasmModule {
 
         let code = &body.code;
         let mut pc = 0usize;
-        let mut blocks: Vec<(u8, usize, Option<usize>)> = Vec::new(); // (kind: 0x02 block / 0x03 loop / 0x04 if, start_pc, end_pc)
+        let frame_base = stack.len();
+        let result_count = ftype.result_count;
+        // (kind: 0x02 block / 0x03 loop / 0x04 if, start_pc, end_pc, entry stack height, arity)
+        let mut blocks: Vec<(u8, usize, Option<usize>, usize, usize)> = Vec::new();
 
         while pc < code.len() {
             if *fuel == 0 {
@@ -1374,7 +1377,7 @@ impl ParsedWasmModule {
                 0x01 => {} // nop
                 0x02 => {
                     // block bt
-                    let _bt = *code
+                    let bt = *code
                         .get(pc)
                         .ok_or_else(|| WasmError::InvalidModule("truncated block".to_owned()))?;
                     pc += 1;
@@ -1382,11 +1385,11 @@ impl ParsedWasmModule {
                     if blocks.len() >= MAX_WASM_BLOCK_DEPTH {
                         return Err(WasmError::GuestTrap("block depth exceeded".to_owned()));
                     }
-                    blocks.push((0x02, pc, Some(end_pc)));
+                    blocks.push((0x02, pc, Some(end_pc), stack.len(), block_arity(bt)?));
                 }
                 0x03 => {
                     // loop bt
-                    let _bt = *code
+                    let bt = *code
                         .get(pc)
                         .ok_or_else(|| WasmError::InvalidModule("truncated loop".to_owned()))?;
                     pc += 1;
@@ -1394,11 +1397,11 @@ impl ParsedWasmModule {
                     if blocks.len() >= MAX_WASM_BLOCK_DEPTH {
                         return Err(WasmError::GuestTrap("block depth exceeded".to_owned()));
                     }
-                    blocks.push((0x03, pc, Some(end_pc)));
+                    blocks.push((0x03, pc, Some(end_pc), stack.len(), block_arity(bt)?));
                 }
                 0x04 => {
                     // if bt
-                    let _bt = *code
+                    let bt = *code
                         .get(pc)
                         .ok_or_else(|| WasmError::InvalidModule("truncated if".to_owned()))?;
                     pc += 1;
@@ -1407,7 +1410,7 @@ impl ParsedWasmModule {
                     if blocks.len() >= MAX_WASM_BLOCK_DEPTH {
                         return Err(WasmError::GuestTrap("block depth exceeded".to_owned()));
                     }
-                    blocks.push((0x04, pc, Some(end_pc)));
+                    blocks.push((0x04, pc, Some(end_pc), stack.len(), block_arity(bt)?));
                     if cond == 0 {
                         if let Some(ep) = else_pc {
                             pc = ep;
@@ -1419,7 +1422,7 @@ impl ParsedWasmModule {
                 }
                 0x05 => {
                     // else -> jump to matching end (valid only inside an `if` block)
-                    if let Some((0x04, _, Some(end_pc))) = blocks.pop() {
+                    if let Some((0x04, _, Some(end_pc), _, _)) = blocks.pop() {
                         pc = end_pc;
                     } else {
                         return Err(WasmError::InvalidModule("unmatched else".to_owned()));
@@ -1443,14 +1446,17 @@ impl ParsedWasmModule {
                     };
                     if take {
                         if rel_depth >= blocks.len() {
+                            unwind_operands(stack, frame_base, result_count)?;
                             return Ok(());
                         }
                         let target_idx = blocks.len() - 1 - rel_depth;
-                        let (kind, start_pc, end_pc) = blocks[target_idx];
+                        let (kind, start_pc, end_pc, height, arity) = blocks[target_idx];
                         if kind == 0x03 {
+                            unwind_operands(stack, height, 0)?;
                             blocks.truncate(target_idx + 1);
                             pc = start_pc;
                         } else {
+                            unwind_operands(stack, height, arity)?;
                             blocks.truncate(target_idx);
                             pc = end_pc.ok_or_else(|| {
                                 WasmError::InvalidModule("missing block end".to_owned())
@@ -1458,7 +1464,11 @@ impl ParsedWasmModule {
                         }
                     }
                 }
-                0x0f => return Ok(()), // return
+                0x0f => {
+                    // return
+                    unwind_operands(stack, frame_base, result_count)?;
+                    return Ok(());
+                }
                 0x10 => {
                     // call idx
                     let mut r = Reader::new(&code[pc..]);
@@ -1933,6 +1943,28 @@ fn pop_i64(stack: &mut Vec<i64>) -> Result<i64, WasmError> {
 
 fn pop_i32(stack: &mut Vec<i64>) -> Result<i32, WasmError> {
     pop_i64(stack).map(|v| v as i32)
+}
+
+/// Returns the result arity of a WebAssembly 1.0 single-byte block type.
+fn block_arity(bt: u8) -> Result<usize, WasmError> {
+    match bt {
+        0x40 => Ok(0),
+        0x7c..=0x7f => Ok(1),
+        other => Err(WasmError::InvalidModule(format!(
+            "unsupported block type 0x{other:02x}"
+        ))),
+    }
+}
+
+/// Keeps the top `keep` operands and drops every operand between `height` and them.
+fn unwind_operands(stack: &mut Vec<i64>, height: usize, keep: usize) -> Result<(), WasmError> {
+    let kept_from = stack
+        .len()
+        .checked_sub(keep)
+        .filter(|&start| start >= height)
+        .ok_or_else(|| WasmError::GuestTrap("operand stack underflow".to_owned()))?;
+    stack.drain(height..kept_from);
+    Ok(())
 }
 
 fn skip_immediates(code: &[u8], op: u8, pc: &mut usize) -> Result<(), WasmError> {
@@ -2847,6 +2879,68 @@ mod tests {
             }
         );
         assert!(ParsedWasmModule::parse(&valid).is_ok());
+        Ok(())
+    }
+
+    /// Builds a module that exports `f() -> i32` with one function `body`.
+    fn i32_result_module(body: &[u8]) -> Vec<u8> {
+        let mut out = WASM_MAGIC.to_vec();
+        out.extend_from_slice(&[1, 5, 1, 0x60, 0, 1, 0x7f]);
+        out.extend_from_slice(&[3, 2, 1, 0]);
+        out.extend_from_slice(&[7, 5, 1, 1, b'f', 0x00, 0]);
+        out.extend_from_slice(&[10, (body.len() + 2) as u8, 1, body.len() as u8]);
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn wasm_branch_and_return_unwind_operand_stack_to_label_height()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let limits = ExtensionLimits::default();
+        let mut host = NullHostDispatcher;
+
+        // i32.const 5; block (result i32) i32.const 1; i32.const 2; br 0; end; i32.sub
+        let block_br = [
+            0u8, 0x41, 5, 0x02, 0x7f, 0x41, 1, 0x41, 2, 0x0c, 0, 0x0b, 0x6b, 0x0b,
+        ];
+        let parsed = ParsedWasmModule::parse(&i32_result_module(&block_br))?;
+        let res = parsed.execute_export("f", &[], &limits, &mut host)?;
+        assert_eq!(res.values, vec![3], "br must keep only the block result");
+
+        // i32.const 1; i32.const 2; return
+        let early_return = [0u8, 0x41, 1, 0x41, 2, 0x0f, 0x0b];
+        let parsed = ParsedWasmModule::parse(&i32_result_module(&early_return))?;
+        let res = parsed.execute_export("f", &[], &limits, &mut host)?;
+        assert_eq!(
+            res.values,
+            vec![2],
+            "return must keep only the function result"
+        );
+
+        // func 0 is `early_return`; func 1: i32.const 10; call 0; i32.add
+        let mut nested = WASM_MAGIC.to_vec();
+        nested.extend_from_slice(&[1, 5, 1, 0x60, 0, 1, 0x7f]);
+        nested.extend_from_slice(&[3, 3, 2, 0, 0]);
+        nested.extend_from_slice(&[7, 5, 1, 1, b'f', 0x00, 1]);
+        nested.extend_from_slice(&[10, 17, 2, 7]);
+        nested.extend_from_slice(&early_return);
+        nested.extend_from_slice(&[7, 0, 0x41, 10, 0x10, 0, 0x6a, 0x0b]);
+        let parsed = ParsedWasmModule::parse(&nested)?;
+        let res = parsed.execute_export("f", &[], &limits, &mut host)?;
+        assert_eq!(res.values, vec![12], "return must keep the caller operands");
+
+        // local n; loop: i32.const 7; n = n + 1; br_if 0 (n < 5000); drop; end; n
+        let loop_br_if = [
+            1u8, 1, 0x7f, 0x03, 0x40, 0x41, 7, 0x20, 0, 0x41, 1, 0x6a, 0x22, 0, 0x41, 0x88, 0x27,
+            0x48, 0x0d, 0, 0x1a, 0x0b, 0x20, 0, 0x0b,
+        ];
+        let parsed = ParsedWasmModule::parse(&i32_result_module(&loop_br_if))?;
+        let res = parsed.execute_export("f", &[], &limits, &mut host)?;
+        assert_eq!(
+            res.values,
+            vec![5_000],
+            "br_if to a loop must drop extra operands"
+        );
         Ok(())
     }
 }
