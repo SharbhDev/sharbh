@@ -2716,6 +2716,29 @@ fn prompt_with_browser_context(context: &[String], text: &str) -> String {
     format!("{}\n\n{text}", context.join("\n\n"))
 }
 
+/// Keeps `text` in the composer and returns `true` when `prompt` is too large to send.
+///
+/// The prompt is JSON-escaped into a client frame capped at `INLINE_PAYLOAD_CAP`
+/// (64 KiB). Escaping can roughly double a prompt full of quotes or newlines, so a
+/// 48 KiB message can still overflow the frame. Refuse an oversize prompt, keep it
+/// in the composer, and tell the user, rather than losing it to a failed send.
+fn keep_oversize_prompt(app: &mut TuiApp, text: &str, prompt: &str) -> bool {
+    let escaped_len = serde_json::to_string(prompt)
+        .map(|s| s.len())
+        .unwrap_or_else(|_| prompt.len());
+    let send_budget = srx_proto::INLINE_PAYLOAD_CAP.saturating_sub(COMPOSER_SEND_RESERVE_BYTES);
+    if escaped_len <= send_budget {
+        return false;
+    }
+    app.composer.buffer = text.to_owned();
+    app.push_chat_line(&format!(
+        "[composer] message is {} bytes ({escaped_len} after escaping), over the {} KiB send limit; kept in the composer. Shorten it or send less.",
+        prompt.len(),
+        srx_proto::INLINE_PAYLOAD_CAP / 1024
+    ));
+    true
+}
+
 pub fn dispatch_submitted_line(
     app: &mut TuiApp,
     text: &str,
@@ -2729,24 +2752,10 @@ pub fn dispatch_submitted_line(
     }
     app.dismiss_canvas_turn0_hint();
     if !trimmed.starts_with('/') {
-        // The prompt is JSON-escaped into a client frame capped at `INLINE_PAYLOAD_CAP`
-        // (64 KiB). Escaping can roughly double a prompt full of quotes or newlines, so a
-        // 48 KiB message can still overflow the frame. Refuse an oversize prompt, keep it
-        // in the composer, and tell the user, rather than losing it to a failed send.
         let typed = trimmed;
         let prompt = prompt_with_browser_context(&app.browser_context, typed);
         let trimmed = prompt.as_str();
-        let escaped_len = serde_json::to_string(trimmed)
-            .map(|s| s.len())
-            .unwrap_or_else(|_| trimmed.len());
-        let send_budget = srx_proto::INLINE_PAYLOAD_CAP.saturating_sub(COMPOSER_SEND_RESERVE_BYTES);
-        if escaped_len > send_budget {
-            app.composer.buffer = text.to_owned();
-            app.push_chat_line(&format!(
-                "[composer] message is {} bytes ({escaped_len} after escaping), over the {} KiB send limit; kept in the composer. Shorten it or send less.",
-                trimmed.len(),
-                srx_proto::INLINE_PAYLOAD_CAP / 1024
-            ));
+        if keep_oversize_prompt(app, text, trimmed) {
             return TuiLoopAction::Continue;
         }
         app.push_chat_line(&format!("> {typed}"));
@@ -2785,20 +2794,18 @@ pub fn dispatch_submitted_line(
     };
 
     if let Some(fwd) = crate::antigravity::classify_slash_forward(trimmed, &app.discovered_skills) {
-        let (mode, prompt, display) = match fwd {
-            crate::antigravity::SlashForward::Plan(p) => {
-                app.active_mode = "Plan".to_owned();
-                ("Plan".to_owned(), p, trimmed)
-            }
-            crate::antigravity::SlashForward::Fast(p) => {
-                app.active_mode = "Fast".to_owned();
-                ("Fast".to_owned(), p, trimmed)
-            }
+        let (mode, prompt) = match fwd {
+            crate::antigravity::SlashForward::Plan(p) => ("Plan".to_owned(), p),
+            crate::antigravity::SlashForward::Fast(p) => ("Fast".to_owned(), p),
             crate::antigravity::SlashForward::Skill { prompt: p, .. } => {
-                (app.active_mode.clone(), p, trimmed)
+                (app.active_mode.clone(), p)
             }
         };
-        app.push_chat_line(&format!("> {display}"));
+        if keep_oversize_prompt(app, text, &prompt) {
+            return TuiLoopAction::Continue;
+        }
+        app.active_mode = mode.clone();
+        app.push_chat_line(&format!("> {trimmed}"));
         app.chat_scroll_to_bottom();
         if let Some(b) = bridge {
             let repo_id = canonical_tui_repo_id(workspace_root);
@@ -2812,7 +2819,12 @@ pub fn dispatch_submitted_line(
                 repo_id.as_deref(),
             ) {
                 Ok(resp) => app.push_chat_line(&resp.assistant_text),
-                Err(err) => app.push_chat_line(&format!("[chat error] {err}")),
+                Err(err) => {
+                    app.composer.buffer = text.to_owned();
+                    app.push_chat_line(&format!(
+                        "[chat error] {err} (message kept in the composer)"
+                    ));
+                }
             }
         }
         return TuiLoopAction::Continue;
@@ -11791,6 +11803,51 @@ mod sublime_runtime_tests {
                 .any(|l| l.contains("over the 64 KiB send limit"))
         );
         assert!(app.chat_lines.iter().any(|l| l.starts_with("> a")));
+    }
+
+    #[test]
+    fn slash_plan_over_the_send_budget_is_kept_not_sent() {
+        let mut app = TuiApp::new();
+        let ctx = PathRedactionContext::default();
+        let mode_before = app.active_mode.clone();
+        // Quotes double under JSON escaping, so 48 KiB of quotes exceeds the 64 KiB frame.
+        let line = format!("/plan {}", "\"".repeat(MAX_COMPOSER_BUF_BYTES));
+        let _ = dispatch_submitted_line(&mut app, &line, &ctx, None, None);
+        assert!(
+            app.composer.buffer == line,
+            "oversize /plan line must stay in the composer; composer holds {} of {} bytes",
+            app.composer.buffer.len(),
+            line.len()
+        );
+        assert!(
+            app.chat_lines
+                .iter()
+                .any(|l| l.contains("over the 64 KiB send limit"))
+        );
+        assert!(!app.chat_lines.iter().any(|l| l.starts_with("> /plan")));
+        assert_eq!(app.active_mode, mode_before);
+    }
+
+    #[test]
+    fn slash_plan_send_error_keeps_the_line_in_the_composer() {
+        let mut app = TuiApp::new();
+        let ctx = PathRedactionContext::default();
+        // No `srxd` listens in this empty state directory, so the send fails.
+        let dir =
+            std::env::temp_dir().join(format!("srx-tui-slash-send-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create state dir: {e}"));
+        let bridge = DaemonBridge::new(dir.clone());
+        let _ = dispatch_submitted_line(&mut app, "/plan hello", &ctx, None, Some(&bridge));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(app.composer.buffer, "/plan hello");
+        assert!(app.chat_lines.iter().any(|l| l == "> /plan hello"));
+        assert!(
+            app.chat_lines
+                .iter()
+                .any(|l| l.starts_with("[chat error]") && l.contains("kept in the composer"))
+        );
+        assert_eq!(app.active_mode, "Plan");
     }
 
     #[test]
