@@ -8950,7 +8950,9 @@ impl DaemonRuntime {
     }
 
     fn collect_vault_note_paths(root: &Path, out: &mut Vec<String>, prefix: &str, depth: u8) {
-        const MAX_FILES: usize = 512;
+        // The same limit as `DEFAULT_MAX_VAULT_FILES` in `srx-index`. A lower one leaves the links
+        // of the other notes broken after a rename.
+        const MAX_FILES: usize = 10_000;
         if out.len() >= MAX_FILES || depth > 2 {
             return;
         }
@@ -15350,6 +15352,55 @@ mod editor_broker_tests {
         assert!(!cfg.contains("default_home"));
         assert!(!cfg.contains("old_topic"));
         assert!(cfg.contains("arch"));
+
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn outliner_rename_and_delete_find_links_in_a_vault_with_more_than_512_notes() {
+        let root = std::env::temp_dir().join(format!(
+            "srxd-links-many-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        let vault = root.join("vault");
+        for dir in ["pages", "journals", ".srx"] {
+            std::fs::create_dir_all(vault.join(dir)).unwrap_or_else(|e| panic!("mkdir {dir}: {e}"));
+        }
+        std::fs::write(vault.join(".srx/vault.toml"), "version = 1\n")
+            .unwrap_or_else(|e| panic!("write vault.toml: {e}"));
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(root.join("state"), vault.clone()))
+            .unwrap_or_else(|e| panic!("open daemon: {e}"));
+        let src = "- Body\n";
+        std::fs::write(vault.join("pages/old.md"), src)
+            .unwrap_or_else(|e| panic!("write src: {e}"));
+        for i in 0..520 {
+            std::fs::write(vault.join(format!("journals/n{i}.md")), "- [[Old]]\n")
+                .unwrap_or_else(|e| panic!("write note {i}: {e}"));
+        }
+        let vault_str = vault.to_string_lossy().into_owned();
+        let renamed = rt
+            .handle_outliner_rename_page(srx_proto::OutlinerRenamePageReq {
+                vault_root: vault_str.clone(),
+                old_rel_path: "pages/old.md".to_owned(),
+                new_rel_path: "pages/new.md".to_owned(),
+                old_title: "Old".to_owned(),
+                new_title: "New".to_owned(),
+                expected_blake3: *blake3::hash(src.as_bytes()).as_bytes(),
+            })
+            .unwrap_or_else(|e| panic!("rename: {e}"));
+        assert_eq!(renamed.updated_files, 520);
+
+        let deleted = rt
+            .handle_outliner_delete_page(srx_proto::OutlinerDeletePageReq {
+                vault_root: vault_str,
+                rel_path: "pages/new.md".to_owned(),
+                expected_blake3: renamed.new_blake3,
+                confirm_title: "new".to_owned(),
+            })
+            .unwrap_or_else(|e| panic!("delete: {e}"));
+        assert_eq!(deleted.broken_backlink_count, 520);
 
         drop(rt);
         let _ = std::fs::remove_dir_all(&root);
