@@ -1884,7 +1884,7 @@ fn dispatch_inbound(
                 let topic_filter = req.topics;
                 tokio::spawn(async move {
                     let _sub_permit = sub_permit;
-                    let _ui_guard = wants_ui.then_some(UiSubscriberGuard(_ui_runtime_ref));
+                    let _ui_guard = wants_ui.then(|| UiSubscriberGuard(_ui_runtime_ref));
                     if let Some(payload_json) = cold_start_ui {
                         let frame = srx_proto::DaemonEventFrame {
                             seq: req.last_seq.saturating_add(1),

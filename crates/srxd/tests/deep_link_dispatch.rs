@@ -215,6 +215,115 @@ fn dispatch_enforces_osc8_airgap_safe_mode_and_two_phase_approval() {
     let _ = std::fs::remove_dir_all(airgap_dir);
 }
 
+/// The desktop app opens one `ui` subscription and more for `quota.updated` and `chat`.
+#[cfg(unix)]
+#[tokio::test]
+async fn palette_and_links_reach_the_app_next_to_other_subscriptions() {
+    use srx_proto::{
+        CMD_DEEP_LINK_DISPATCH, CMD_EVENTS_SUBSCRIBE, CMD_PALETTE_SUMMON, DaemonEventFrame,
+        EventsSubscribeReq, LocalRpcClient, PaletteSummonResp, SocketPlane,
+    };
+    use std::path::Path;
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    fn subscribe(sock: &Path, topic: &str) -> LocalRpcClient {
+        let mut conn = LocalRpcClient::connect(sock, SocketPlane::Client)
+            .unwrap_or_else(|e| panic!("connect {topic}: {e}"));
+        let body = serde_json::to_vec(&EventsSubscribeReq {
+            last_seq: 0,
+            topics: vec![topic.to_owned()],
+        })
+        .unwrap_or_else(|e| panic!("encode {topic}: {e}"));
+        let _ = conn
+            .call_raw(CMD_EVENTS_SUBSCRIBE, body)
+            .unwrap_or_else(|e| panic!("subscribe {topic}: {e}"));
+        conn
+    }
+
+    fn next_ui_kind(app: &mut LocalRpcClient) -> Option<String> {
+        app.set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap_or_else(|e| panic!("set timeout: {e}"));
+        let (_hdr, env) = app.try_recv_push().ok().flatten()?;
+        let frame: DaemonEventFrame = serde_json::from_slice(&env.body_bytes).ok()?;
+        let payload: serde_json::Value = serde_json::from_str(&frame.payload_json).ok()?;
+        payload["kind"].as_str().map(str::to_owned)
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    // Keep the path short: macOS caps Unix socket paths near 104 bytes.
+    let dir = std::env::temp_dir().join(format!("srxd-pal-{nanos}"));
+    let ws = dir.join("ws");
+    std::fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("mkdir ws: {e}"));
+    let rt = Arc::new(
+        DaemonRuntime::open(DaemonConfig::zero_config(dir.join("s"), ws))
+            .unwrap_or_else(|e| panic!("open srxd: {e}")),
+    );
+    let stop = Arc::new(Notify::new());
+    let server = tokio::spawn(srxd::server::serve_daemon(
+        Arc::clone(&rt),
+        Arc::clone(&stop),
+    ));
+    for _ in 0..200 {
+        if rt.client_sock.exists() && rt.admin_sock.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let sock = rt.client_sock.clone();
+    let counter = Arc::clone(&rt);
+    tokio::task::spawn_blocking(move || {
+        let mut app = subscribe(&sock, "ui");
+        let _quota = subscribe(&sock, "quota.updated");
+        let _chat = subscribe(&sock, "chat");
+        // The acknowledgment comes before the push task starts, so give the tasks time to run.
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(counter.ui_subscriber_count(), 1);
+
+        let mut cli = LocalRpcClient::connect(&sock, SocketPlane::Client)
+            .unwrap_or_else(|e| panic!("connect cli: {e}"));
+        let summon = serde_json::to_vec(&PaletteSummonReq { query: None })
+            .unwrap_or_else(|e| panic!("encode summon: {e}"));
+        let reply = cli
+            .call_raw(CMD_PALETTE_SUMMON, summon)
+            .unwrap_or_else(|e| panic!("summon: {e}"));
+        let reply: PaletteSummonResp =
+            serde_json::from_slice(&reply).unwrap_or_else(|e| panic!("decode summon: {e}"));
+        assert!(reply.delivered);
+        assert_eq!(next_ui_kind(&mut app).as_deref(), Some("palette_summon"));
+
+        let link = serde_json::to_vec(&DeepLinkDispatchReq {
+            raw_uri: "sharbh://v1/open-session?id=s42".to_owned(),
+            source: DeepLinkSource::OsHandler,
+        })
+        .unwrap_or_else(|e| panic!("encode link: {e}"));
+        let _ = cli
+            .call_raw(CMD_DEEP_LINK_DISPATCH, link)
+            .unwrap_or_else(|e| panic!("link: {e}"));
+        assert_eq!(next_ui_kind(&mut app).as_deref(), Some("deep_link"));
+
+        // The last `ui` subscriber leaves: a later summon waits for the next app again.
+        drop(app);
+        for _ in 0..200 {
+            if counter.ui_subscriber_count() == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(counter.ui_subscriber_count(), 0);
+    })
+    .await
+    .unwrap_or_else(|e| panic!("client task: {e}"));
+
+    stop.notify_waiters();
+    let _ = tokio::time::timeout(Duration::from_secs(10), server).await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn cold_start_ui_buffer_ttl_and_palette_pagination() {
     let (dir, rt) = boot_runtime("ui-buf", false, EgressTier::AirgapLocal);
