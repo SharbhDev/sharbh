@@ -233,7 +233,7 @@ flowchart LR
 
 | Gate | Advance Criteria | Stop-Loss Trigger |
 | :--- | :--- | :--- |
-| **`H0 -> H1`** (Closed except `replay.rs` merge) | `RFC-A` `review_proof.rs` and `Lane::Control`/`Serial` live; `ADR-0038` `Accepted`; `RFC-H1` and Checkpoint `0C` landed; `replay.rs`/`replay_tape.rs` merge tracked in `RFC-H1C`. | If `srxd` idle RSS exceeds `45 MiB` (90% budget), freeze new `HAVO` and speculative additions until `L0` shrinks. |
+| **`H0 -> H1`** (Closed) | `RFC-A` `review_proof.rs` and `Lane::Control`/`Serial` live; `ADR-0038` `Accepted`; `RFC-H1`, `RFC-H1B`, `RFC-H1C` (including canonical `replay_tape.rs` merge), and Checkpoint `0C`/`0C-B` landed. | If `srxd` idle RSS exceeds `45 MiB` (90% budget), freeze new `HAVO` and speculative additions until `L0` shrinks. |
 | **`H1 -> H2`** (`v0.2.0` -> `v0.3.0+`) | `>= 500` `Trusted` (`TrustRank >= 3`) scrubbed CAS trajectories (`0` secret leaks, `0` `cas_pins` misses); `>= 25` offline replays green; `>= 15%` `HAVO` cut with `0` P0/P1 escapes (`30`-day soak); `kv_prefix_leases` hit rate `>= 85%`; `8 h` soak `<= 12 GiB` RAM. | If zero-gradient rules cut `HAVO` by `< 10%`, or speculative drafts exceed `60%` discard rate or `15%` idle CPU: disable drafts and halt LoRA spend. |
 | **`H2 -> H3`** (`v0.3.0+` -> `RFC-H3`/`H4`) | `Shulni` `G10` (`10,000` differential fuzz programs) and `WASI 0.3` escape tests pass; `DEF-MN-02` PRNG reseed verified before `ForkTier::TierA`; LoRA beats baseline on held-out `srx-oracle` (`>= +5 pp` `pass^3` at `<=` USD/outcome); `0` policy-widening escapes; `100%` revoke inside `1` `policy_epoch`. | Any policy-widening escape, `DEF-MN-02` collision, holdout leak, or negative net `HAVO`/USD ROI trips `org_policy_state.freeze_epoch` and reverts to Day-1 deterministic checks. |
 
