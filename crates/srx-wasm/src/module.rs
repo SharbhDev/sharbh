@@ -1990,11 +1990,29 @@ fn skip_immediates(code: &[u8], op: u8, pc: &mut usize) -> Result<(), WasmError>
             let _ = r.read_leb_i64()?;
             *pc += r.pos;
         }
-        0x28 | 0x2d | 0x36 | 0x3a => {
+        // call_indirect (typeidx, table byte) and every memarg load/store (align, offset).
+        0x11 | 0x28..=0x3e => {
             let mut r = Reader::new(&code[*pc..]);
             let _ = r.read_leb_u32()?;
             let _ = r.read_leb_u32()?;
             *pc += r.pos;
+        }
+        // br_table: vec(labelidx) then the default labelidx.
+        0x0e => {
+            let mut r = Reader::new(&code[*pc..]);
+            let count = r.read_leb_u32()?;
+            for _ in 0..=count {
+                let _ = r.read_leb_u32()?;
+            }
+            *pc += r.pos;
+        }
+        // f32.const and f64.const carry fixed-width IEEE 754 bytes.
+        0x43 | 0x44 => {
+            let width = if op == 0x43 { 4 } else { 8 };
+            *pc = pc
+                .checked_add(width)
+                .filter(|&next| next <= code.len())
+                .ok_or_else(|| WasmError::InvalidModule("truncated immediate".to_owned()))?;
         }
         _ => {}
     }
