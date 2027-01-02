@@ -1776,20 +1776,7 @@ fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Paddi
         srx_editor::LineEnding::Lf => "LF",
         srx_editor::LineEnding::Crlf => "CRLF",
     };
-    let find_matches = if ed.find_query.is_empty() || ed.is_large_file_mode() {
-        Vec::new()
-    } else {
-        srx_editor::find_in_buffer(
-            &ed.session.buffer,
-            &srx_editor::BufferFindOptions {
-                query: ed.find_query.clone(),
-                case_sensitive: false,
-                whole_word: false,
-                selection_only: None,
-                max_matches: 1_024,
-            },
-        )
-    };
+    let find_matches = ed.find_matches();
     let header = format!(
         "{}{dirty_mark}{macro_badge}{keymap_badge}{large_badge}{ruler_badge} | Ln {primary_ln}, Col {primary_col} | {indent_label} | {eol_label} | cursors={cursors} bookmarks={bookmarks} | {}",
         app.scrub_text(&ed.rel_path),
@@ -1824,20 +1811,71 @@ fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Paddi
         &split_divider,
         &widget_theme,
     ));
-    let find_bar_title = if ed.find_query.is_empty() {
-        "Find".to_owned()
+    let mut find_flags = String::new();
+    if ed.find_case_sensitive {
+        find_flags.push_str(" [Aa]");
+    }
+    if ed.find_whole_word {
+        find_flags.push_str(" [W]");
+    }
+    let find_counter = if ed.find_query.is_empty() {
+        String::new()
+    } else if find_matches.is_empty() {
+        " (0)".to_owned()
     } else {
-        format!("Find ({})", find_matches.len())
+        let cur = ed.find_match_index.min(find_matches.len() - 1) + 1;
+        format!(" ({cur}/{})", find_matches.len())
     };
-    let find_bar = if ed.find_query.is_empty() {
-        srx_kit::SearchFilterBarModel::new(1, &find_bar_title, "Search buffer...")
-    } else {
-        srx_kit::SearchFilterBarModel::new(1, &find_bar_title, "Search buffer...")
-            .with_query(app.scrub_text(&ed.find_query))
+    let find_bar_title = match ed.input_mode {
+        crate::editor::TuiEditorInputMode::Find => {
+            format!("Find [ACTIVE]{find_counter}{find_flags}")
+        }
+        crate::editor::TuiEditorInputMode::Replace => {
+            format!("Find{find_counter}{find_flags}")
+        }
+        crate::editor::TuiEditorInputMode::Goto | crate::editor::TuiEditorInputMode::Normal => {
+            if ed.find_query.is_empty() {
+                "Find".to_owned()
+            } else {
+                format!("Find ({})", find_matches.len())
+            }
+        }
+    };
+    let find_bar = match ed.input_mode {
+        crate::editor::TuiEditorInputMode::Find => {
+            let query_display = format!("{}▏", app.scrub_text(&ed.find_query));
+            srx_kit::SearchFilterBarModel::new(1, &find_bar_title, "Search buffer...")
+                .with_query(query_display)
+        }
+        _ if !ed.find_query.is_empty() => {
+            srx_kit::SearchFilterBarModel::new(1, &find_bar_title, "Search buffer...")
+                .with_query(app.scrub_text(&ed.find_query))
+        }
+        _ => srx_kit::SearchFilterBarModel::new(1, &find_bar_title, "Search buffer..."),
     };
     if let Some(find_line) = crate::widgets::render_search_filter_bar_line(&find_bar, &widget_theme)
     {
         lines.push(find_line);
+    }
+    match ed.input_mode {
+        crate::editor::TuiEditorInputMode::Find => {
+            lines.push(Line::from(
+                "Enter:Next · Shift+Enter:Prev · Alt+Enter:All · Alt+C:Case · Alt+W:Word · Tab:Replace · Esc:Close",
+            ));
+        }
+        crate::editor::TuiEditorInputMode::Replace => {
+            lines.push(Line::from(format!(
+                "Replace [ACTIVE]: {}▏  [Enter:One · Alt+Enter:All · Tab:Find · Esc:Close]",
+                app.scrub_text(&ed.replace_text)
+            )));
+        }
+        crate::editor::TuiEditorInputMode::Goto => {
+            lines.push(Line::from(format!(
+                "Goto [ACTIVE] (:line / @sym / #term): {}▏  [Enter:Jump · Esc:Close]",
+                app.scrub_text(&ed.goto_query)
+            )));
+        }
+        crate::editor::TuiEditorInputMode::Normal => {}
     }
     if !ed.is_large_file_mode() {
         let content = ed.text();

@@ -1325,7 +1325,40 @@ details.srx-canvas-disclosure > summary::-webkit-details-marker { display: none;
 .logseq-shell-split { grid-template-columns: 220px minmax(0, 1fr) 300px; max-width: 1480px; }\n\
 @media (max-width: 1080px) { .logseq-shell-split { grid-template-columns: 220px minmax(0, 1fr); } }\n\
 .logseq-right-sidebar { display: flex; flex-direction: column; gap: 0.4rem; padding: var(--sp-card-pad); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--panel); align-self: start; }\n\
-.rsb-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 0.35rem; border-bottom: 1px solid var(--border); }\n",
+.rsb-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 0.35rem; border-bottom: 1px solid var(--border); }\n\
+.srx-ed-shell { max-width: 1440px; margin: 0 auto; padding: 0.75rem 1rem 1.25rem; display: flex; flex-direction: column; gap: 0.6rem; }\n\
+.srx-ed-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.45rem 0.75rem; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--panel); }\n\
+.srx-ed-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }\n\
+.srx-ed-tab { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.18rem 0.58rem; border-radius: var(--r-sm); background: var(--elev); border: 1px solid var(--border-hi); font-family: var(--font-mono); font-size: 0.78rem; color: var(--ink); }\n\
+.srx-ed-crumbs { font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); }\n\
+.srx-ed-toolbar { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--panel); }\n\
+.srx-ed-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }\n\
+.srx-ed-form input[type=\"text\"], .srx-ed-form input[type=\"number\"] { min-width: 0; padding: 0.28rem 0.5rem; border: 1px solid var(--border); border-radius: var(--r-ctrl); background: var(--bg); color: var(--ink); font-family: var(--font-mono); font-size: 0.78rem; }\n\
+.srx-ed-form input[name=\"find\"] { flex: 1 1 180px; }\n\
+.srx-ed-form input[name=\"goto\"] { width: 92px; }\n\
+.srx-ed-form button { padding: 0.28rem 0.7rem; border: 1px solid var(--border-hi); border-radius: var(--r-ctrl); background: var(--elev); color: var(--ink); font-size: 0.78rem; font-weight: 600; cursor: pointer; }\n\
+.srx-ed-case { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.75rem; color: var(--muted); }\n\
+.srx-ed-hits { display: inline-flex; align-items: center; padding: 0.16rem 0.5rem; border-radius: var(--r-pill); background: var(--elev); border: 1px solid var(--border); font-family: var(--font-mono); font-size: 0.74rem; color: var(--accent-hi); }\n\
+.srx-ed-hints { margin: 0; font-size: 0.72rem; color: var(--muted); font-family: var(--font-mono); }\n\
+.srx-ed-body { display: grid; grid-template-columns: minmax(0, 1fr) 72px; gap: 0.5rem; align-items: stretch; }\n\
+.srx-ed-canvas { border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg); overflow-x: auto; min-height: 220px; }\n\
+.srx-ed-lines { list-style: none; margin: 0; padding: 0.4rem 0; font-family: var(--font-mono); font-size: 0.8rem; line-height: 1.45; }\n\
+.srx-ed-line { display: grid; grid-template-columns: 3.6rem minmax(0, 1fr); gap: 0.6rem; padding: 0 0.65rem; white-space: pre; }\n\
+.srx-ed-line-active { background: var(--elev); }\n\
+.srx-ed-gutter { display: flex; justify-content: flex-end; align-items: center; gap: 0.25rem; color: var(--muted); user-select: none; }\n\
+.srx-ed-bm { color: var(--accent-hi); font-size: 0.7rem; }\n\
+.srx-ed-code { color: var(--ink); }\n\
+.srx-ed-match { background: var(--elev); color: var(--accent-hi); border-radius: 2px; padding: 0 1px; outline: 1px solid var(--border-hi); }\n\
+.srx-ed-match-active { background: var(--accent-hi); color: var(--bg); border-radius: 2px; padding: 0 1px; font-weight: 700; }\n\
+.srx-ed-minimap { border: 1px solid var(--border); border-radius: var(--r-md); background: var(--panel); padding: 0.35rem 0.25rem; display: flex; flex-direction: column; gap: 2px; }\n\
+.srx-ed-mm-row { display: block; height: 4px; border-radius: 1px; background: var(--elev); opacity: 0.55; }\n\
+.srx-ed-mm-hit { background: var(--accent-hi); opacity: 0.9; }\n\
+.srx-ed-mm-active { background: var(--ink); opacity: 0.95; }\n\
+.srx-ed-mm-bm { outline: 1px solid var(--accent-hi); }\n\
+.srx-ed-status { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.35rem 0.75rem; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--panel); font-family: var(--font-mono); font-size: 0.73rem; color: var(--muted); }\n\
+.srx-ed-status-group { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }\n\
+.srx-ed-status-pill { padding: 0.1rem 0.45rem; border-radius: var(--r-xs); background: var(--elev); border: 1px solid var(--border); color: var(--prose); }\n\
+@media (max-width: 820px) { .srx-ed-body { grid-template-columns: minmax(0, 1fr); } .srx-ed-minimap { display: none; } }\n",
     );
     out
 }
@@ -11975,25 +12008,252 @@ pub fn render_browser_snapshot_ssr_html(
     )
 }
 
-/// Renders the `/editor` shell that mounts the `wasm32` editor island with zero browser storage.
-pub fn render_editor_island_page(egress: EgressTier, rel_path: Option<&str>) -> String {
-    let target = html_escape(rel_path.unwrap_or("scratch.txt"));
-    let posture = match egress {
+const MAX_WEB_EDITOR_RENDER_LINES: usize = 2_000;
+const MAX_WEB_EDITOR_MINIMAP_ROWS: usize = 64;
+
+/// View model for the pure-CSS Sublime-style `/editor` & `/ide` workbench page.
+#[derive(Debug, Clone)]
+pub struct EditorWorkbenchView<'a> {
+    pub egress: EgressTier,
+    pub rel_path: &'a str,
+    pub content: &'a str,
+    pub find_query: &'a str,
+    pub find_case_sensitive: bool,
+    pub goto_line: Option<usize>,
+    pub authenticated_file: bool,
+}
+
+fn expand_tabs_escaped(raw: &str, tab_size: usize) -> String {
+    let width = tab_size.max(1);
+    let mut out = String::with_capacity(raw.len());
+    let mut col = 0usize;
+    for ch in raw.chars() {
+        if ch == '\t' {
+            let spaces = width - (col % width);
+            for _ in 0..spaces {
+                out.push(' ');
+            }
+            col = col.saturating_add(spaces);
+        } else {
+            let mut buf = [0u8; 4];
+            let s = ch.encode_utf8(&mut buf);
+            out.push_str(&html_escape(s));
+            col = col.saturating_add(1);
+        }
+    }
+    out
+}
+
+fn render_editor_line_with_highlights(
+    line_text: &str,
+    line_byte_start: u64,
+    matches: &[(usize, &srx_editor::BufferFindMatch)],
+    active_match_idx: Option<usize>,
+    tab_size: usize,
+) -> String {
+    let line_len = line_text.len() as u64;
+    let line_byte_end = line_byte_start.saturating_add(line_len);
+    let mut out = String::with_capacity(line_text.len() + 16);
+    let mut cursor = 0usize;
+    for &(match_idx, hit) in matches {
+        if hit.range.end.0 <= line_byte_start || hit.range.start.0 >= line_byte_end {
+            continue;
+        }
+        let rel_s = (hit.range.start.0.max(line_byte_start) - line_byte_start) as usize;
+        let rel_e = (hit.range.end.0.min(line_byte_end) - line_byte_start) as usize;
+        if rel_s < cursor || rel_e <= rel_s || rel_e > line_text.len() {
+            continue;
+        }
+        if !line_text.is_char_boundary(rel_s) || !line_text.is_char_boundary(rel_e) {
+            continue;
+        }
+        if rel_s > cursor {
+            out.push_str(&expand_tabs_escaped(&line_text[cursor..rel_s], tab_size));
+        }
+        let cls = if active_match_idx == Some(match_idx + 1) {
+            "srx-ed-match-active"
+        } else {
+            "srx-ed-match"
+        };
+        out.push_str("<mark class=\"");
+        out.push_str(cls);
+        out.push_str("\">");
+        out.push_str(&expand_tabs_escaped(&line_text[rel_s..rel_e], tab_size));
+        out.push_str("</mark>");
+        cursor = rel_e;
+    }
+    if cursor < line_text.len() {
+        out.push_str(&expand_tabs_escaped(&line_text[cursor..], tab_size));
+    }
+    if out.is_empty() { " ".to_owned() } else { out }
+}
+
+/// Renders the `/editor` & `/ide` Sublime-style workbench wrapping the `wasm32` editor island.
+#[must_use]
+pub fn render_editor_workbench_page(view: &EditorWorkbenchView<'_>) -> String {
+    let raw_path = if view.rel_path.trim().is_empty() {
+        "scratch.txt"
+    } else {
+        view.rel_path
+    };
+    let target = html_escape(raw_path);
+    let basename = html_escape(raw_path.rsplit('/').next().unwrap_or(raw_path));
+    let posture = match view.egress {
         EgressTier::AirgapLocal => "AIRGAP:LOCAL",
         EgressTier::LanVpnMesh => "LAN/VPN",
         EgressTier::InternetRelay => "RELAY",
     };
+
+    let mut island = crate::wasm_client::WebEditorIsland::open_text(raw_path, view.content);
+    island.find_case_sensitive = view.find_case_sensitive;
+    if !view.find_query.is_empty() {
+        let _ = island.set_find_query(view.find_query);
+    }
+    if let Some(ln) = view.goto_line {
+        let _ = island.goto_line(ln);
+    }
+    let matches = island.find_matches();
+    let indexed_matches: Vec<(usize, &srx_editor::BufferFindMatch)> =
+        matches.iter().enumerate().collect();
+    let status = island.status_bar();
+    let tab_size = usize::from(island.indentation.normalized().tab_size);
+    let active_line_1 = status.line;
+    let find_val = html_escape(&island.find_query);
+    let goto_val = view.goto_line.map(|n| n.to_string()).unwrap_or_default();
+    let cs_checked = if view.find_case_sensitive {
+        " checked"
+    } else {
+        ""
+    };
+    let hits_label = if island.find_query.is_empty() {
+        "Find ready".to_owned()
+    } else if status.find_matches == 0 {
+        "0 matches".to_owned()
+    } else {
+        format!(
+            "{}/{}",
+            status.find_active_index.unwrap_or(1),
+            status.find_matches
+        )
+    };
+    let source_badge = if view.authenticated_file {
+        "<span class=\"srx-ed-status-pill\">Workspace buffer</span>"
+    } else {
+        "<span class=\"srx-ed-status-pill\">Scratch island</span>"
+    };
+    let large_badge = if status.large_file_mode {
+        "<span class=\"srx-ed-status-pill\">LargeFileMode (read-only)</span>"
+    } else {
+        ""
+    };
+
+    let all_lines: Vec<&str> = view.content.split('\n').collect();
+    let render_count = all_lines.len().min(MAX_WEB_EDITOR_RENDER_LINES);
+    let mut lines_html = String::new();
+    let mut line_byte_start = 0u64;
+    let mut hit_lines = std::collections::BTreeSet::new();
+    for hit in &matches {
+        hit_lines.insert(hit.line as usize + 1);
+    }
+    for (idx, raw_line) in all_lines.iter().take(render_count).enumerate() {
+        let ln_1 = idx + 1;
+        let line_cls = if ln_1 == active_line_1 {
+            "srx-ed-line srx-ed-line-active"
+        } else {
+            "srx-ed-line"
+        };
+        let rendered = render_editor_line_with_highlights(
+            raw_line,
+            line_byte_start,
+            &indexed_matches,
+            status.find_active_index,
+            tab_size,
+        );
+        lines_html.push_str("<li class=\"");
+        lines_html.push_str(line_cls);
+        lines_html.push_str("\" data-line=\"");
+        lines_html.push_str(&ln_1.to_string());
+        lines_html.push_str("\"><span class=\"srx-ed-gutter\">");
+        lines_html.push_str(&ln_1.to_string());
+        lines_html.push_str("</span><span class=\"srx-ed-code\">");
+        lines_html.push_str(&rendered);
+        lines_html.push_str("</span></li>");
+        line_byte_start = line_byte_start.saturating_add(raw_line.len() as u64 + 1);
+    }
+
+    let mm_total = all_lines.len().max(1);
+    let mm_rows = mm_total.min(MAX_WEB_EDITOR_MINIMAP_ROWS);
+    let mut minimap_html = String::new();
+    for r in 0..mm_rows {
+        let start_ln = (r * mm_total) / mm_rows + 1;
+        let end_ln = (((r + 1) * mm_total) / mm_rows).max(start_ln);
+        let has_hit = (start_ln..=end_ln).any(|ln| hit_lines.contains(&ln));
+        let is_active = active_line_1 >= start_ln && active_line_1 <= end_ln;
+        let mut cls = String::from("srx-ed-mm-row");
+        if has_hit {
+            cls.push_str(" srx-ed-mm-hit");
+        }
+        if is_active {
+            cls.push_str(" srx-ed-mm-active");
+        }
+        minimap_html.push_str("<span class=\"");
+        minimap_html.push_str(&cls);
+        minimap_html.push_str("\"></span>");
+    }
+
+    let truncation_note = if all_lines.len() > MAX_WEB_EDITOR_RENDER_LINES {
+        format!(
+            "<p class=\"srx-ed-hints\">Showing first {MAX_WEB_EDITOR_RENDER_LINES} of {} lines.</p>",
+            all_lines.len()
+        )
+    } else {
+        String::new()
+    };
+
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\" />\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\
 <title>Sharbh Web Editor</title><link rel=\"stylesheet\" href=\"/assets/app.css\" /></head>\
-<body><main id=\"srx-editor-root\" data-island=\"srx-editor-wasm\" data-path=\"{target}\" data-egress=\"{posture}\">\
-<header><h1>Sharbh Editor</h1><span class=\"badge\">{posture}</span></header>\
-<p>Zero browser persistent storage (INV-SURF-06, FF-185). Document CSP active.</p>\
-<p>Target: <code>{target}</code></p>\
+<body><main id=\"srx-editor-root\" class=\"srx-ed-shell\" data-island=\"srx-editor-wasm\" data-path=\"{target}\" data-egress=\"{posture}\">\
+<header class=\"srx-ed-header\">\
+<div class=\"srx-ed-title-row\"><h1>Sharbh Editor</h1><span class=\"srx-ed-tab\">{basename}</span><span class=\"srx-ed-crumbs\"><code>{target}</code></span><span class=\"badge\">{posture}</span></div>\
 <nav aria-label=\"Workspace navigation\"><a href=\"/\">Home</a> <a href=\"/delta\">Delta</a> <a href=\"/marketplace\">Marketplace</a> <a href=\"/?mode=tv\">TV Wallboard</a></nav>\
-</main></body></html>"
+</header>\
+<section class=\"srx-ed-toolbar\" aria-label=\"Find and Goto\">\
+<form class=\"srx-ed-form\" method=\"GET\" action=\"/editor\">\
+<input type=\"hidden\" name=\"path\" value=\"{target}\" />\
+<input type=\"text\" name=\"find\" value=\"{find_val}\" placeholder=\"Find in buffer...\" aria-label=\"Find query\" />\
+<label class=\"srx-ed-case\"><input type=\"checkbox\" name=\"cs\" value=\"1\"{cs_checked} /> Aa</label>\
+<input type=\"number\" name=\"goto\" min=\"1\" value=\"{goto_val}\" placeholder=\"Line\" aria-label=\"Goto line\" />\
+<button type=\"submit\">Go</button>\
+<span class=\"srx-ed-hits\">{hits_label}</span>\
+</form>\
+<p class=\"srx-ed-hints\">Ctrl+F Find · Alt+Enter Find All · Ctrl+D Next Match · Ctrl+P Goto Anything · Ctrl+G Goto Line</p>\
+</section>\
+<section class=\"srx-ed-body\" aria-label=\"Editor canvas\">\
+<div class=\"srx-ed-canvas\"><ol class=\"srx-ed-lines\">{lines_html}</ol>{truncation_note}</div>\
+<aside class=\"srx-ed-minimap\" aria-label=\"Minimap\">{minimap_html}</aside>\
+</section>\
+<footer class=\"srx-ed-status\" data-widget-id=\"editor-status-bar\">\
+<div class=\"srx-ed-status-group\"><span class=\"srx-ed-status-pill\">Ln {}, Col {}</span><span class=\"srx-ed-status-pill\">{}</span><span class=\"srx-ed-status-pill\">{}</span><span class=\"srx-ed-status-pill\">{} lines</span><span class=\"srx-ed-status-pill\">Sublime</span>{source_badge}{large_badge}</div>\
+<span>Zero browser persistent storage (INV-SURF-06, FF-185). Document CSP active.</span>\
+</footer>\
+</main></body></html>",
+        status.line, status.col, status.indent_label, status.eol_label, status.line_count
     )
+}
+
+/// Renders the `/editor` shell that mounts the `wasm32` editor island with zero browser storage.
+pub fn render_editor_island_page(egress: EgressTier, rel_path: Option<&str>) -> String {
+    render_editor_workbench_page(&EditorWorkbenchView {
+        egress,
+        rel_path: rel_path.unwrap_or("scratch.txt"),
+        content: "",
+        find_query: "",
+        find_case_sensitive: false,
+        goto_line: None,
+        authenticated_file: false,
+    })
 }
 
 #[cfg(test)]
@@ -13090,5 +13350,39 @@ mod chat_text_wrap_tests {
         assert!(html.contains("<code>src/lib.rs</code>"));
         assert!(html.contains("<blockquote>"));
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    }
+
+    #[test]
+    fn web_sublime_wave7c_workbench_renders_highlights_minimap_status_and_no_inline_style_or_script()
+     {
+        let html = render_editor_workbench_page(&EditorWorkbenchView {
+            egress: EgressTier::AirgapLocal,
+            rel_path: "src/main.rs",
+            content: "fn alpha() {}\nlet x = \"<script>alert(1)</script>\";\nlet y = alpha;\n",
+            find_query: "alpha",
+            find_case_sensitive: false,
+            goto_line: Some(3),
+            authenticated_file: true,
+        });
+        assert!(html.contains("data-island=\"srx-editor-wasm\""));
+        assert!(html.contains("data-path=\"src/main.rs\""));
+        assert!(html.contains("srx-ed-match-active"));
+        assert!(html.contains("srx-ed-match"));
+        assert!(html.contains("1/2"));
+        assert!(html.contains("srx-ed-line-active\" data-line=\"3\""));
+        assert!(html.contains("srx-ed-minimap"));
+        assert!(html.contains("data-widget-id=\"editor-status-bar\""));
+        assert!(html.contains("Ln 3, Col 1"));
+        assert!(html.contains("Workspace buffer"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!html.to_ascii_lowercase().contains("<script"));
+        assert!(!html.to_ascii_lowercase().contains("style=\""));
+        for forbidden in ["localStorage", "sessionStorage", "indexedDB"] {
+            assert!(!html.contains(forbidden), "unexpected {forbidden}");
+        }
+        let css = build_app_css();
+        assert!(css.contains(".srx-ed-shell"));
+        assert!(css.contains(".srx-ed-match-active"));
+        assert!(css.contains(".srx-ed-minimap"));
     }
 }

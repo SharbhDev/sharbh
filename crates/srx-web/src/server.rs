@@ -2212,13 +2212,61 @@ fn dispatch(
         }
         ("POST", "/workspace") => handle_workspace_post(req, cfg, auth, now_ns),
         ("GET", "/editor" | "/ide") => {
-            let rel_path = req.query.get("path").map(String::as_str);
+            let rel_path = req
+                .query
+                .get("path")
+                .map(String::as_str)
+                .unwrap_or("scratch.txt");
+            let find_query = req
+                .query
+                .get("find")
+                .map(|s| {
+                    let mut q = s.as_str();
+                    if q.len() > 256 {
+                        let mut end = 256;
+                        while end > 0 && !q.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        q = &q[..end];
+                    }
+                    q
+                })
+                .unwrap_or("");
+            let find_case_sensitive = req
+                .query
+                .get("cs")
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let goto_line = req
+                .query
+                .get("goto")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .filter(|&n| n >= 1);
+            let mut hydrated = String::new();
+            let mut authenticated_file = false;
+            if let Ok(_auth) = resolve_review_session(req, auth, now_ns)
+                && let Some(p) = req.query.get("path").map(String::as_str)
+                && let Some(root) = cfg.workspace_dir.as_deref()
+                && let Ok(file_view) = read_workspace_file(root, p, cfg.egress)
+                && !file_view.is_binary
+            {
+                hydrated = file_view.lines.join("\n");
+                authenticated_file = true;
+            }
+            let view = crate::ui::EditorWorkbenchView {
+                egress: cfg.egress,
+                rel_path,
+                content: &hydrated,
+                find_query,
+                find_case_sensitive,
+                goto_line,
+                authenticated_file,
+            };
             HttpResponse {
                 status: 200,
                 reason: "OK",
                 content_type: "text/html; charset=utf-8",
                 headers: editor_document_headers(),
-                body: crate::ui::render_editor_island_page(cfg.egress, rel_path).into_bytes(),
+                body: crate::ui::render_editor_workbench_page(&view).into_bytes(),
             }
         }
         ("GET", "/review") => handle_review_queue_get(req, cfg, auth, now_ns),

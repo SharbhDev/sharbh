@@ -7,13 +7,13 @@
 pub use crate::csp::{FORBIDDEN_WASM_RUNTIME_TOKENS, validate_bundle_hygiene, validate_relay_url};
 use crate::error::WebError;
 use srx_editor::{
-    ByteOffset, CaseTransform, CharOffset, CompoundGotoQuery, CopyCutPayload, CursorSelection,
-    EditorSession, FindError, FoldIndex, IndentationStyle, LineEnding, LinePermuteOp,
-    MAX_MULTI_CURSOR_LIMIT, MAX_REPLACE_EXPANDED_COMPACT_BYTES, MAX_UNDO_BYTES, MultiCursorState,
-    RopeBuffer, SnippetContext, TextBuffer, TextCodecOp, TextEdit, TextStats,
-    build_convert_indentation_edits, build_ensure_final_newline_edit, build_regex_replace_edits,
-    build_trim_trailing_whitespace_edits, comment_prefix_for_path, detect_indentation,
-    expand_snippet, find_regex_in_buffer, permute_lines_edits,
+    BufferFindMatch, BufferFindOptions, ByteOffset, CaseTransform, CharOffset, CompoundGotoQuery,
+    CopyCutPayload, CursorSelection, EditorSession, FindError, FoldIndex, IndentationStyle,
+    LineEnding, LinePermuteOp, MAX_MULTI_CURSOR_LIMIT, MAX_REPLACE_EXPANDED_COMPACT_BYTES,
+    MAX_UNDO_BYTES, MultiCursorState, RopeBuffer, SnippetContext, TextBuffer, TextCodecOp,
+    TextEdit, TextStats, build_convert_indentation_edits, build_ensure_final_newline_edit,
+    build_regex_replace_edits, build_trim_trailing_whitespace_edits, comment_prefix_for_path,
+    detect_indentation, expand_snippet, find_in_buffer, find_regex_in_buffer, permute_lines_edits,
 };
 use srx_kit::{
     BreakpointClass, DEFAULT_REFRESH_MHZ, DpadDir, EffectIntent, FidelityProfile, GpuAdapterKind,
@@ -628,6 +628,25 @@ pub fn validate_web_endpoint(
     Ok(())
 }
 
+/// Maximum query byte cap for [`WebEditorIsland`] live find/replace state.
+pub const MAX_WEB_FIND_QUERY_BYTES: usize = 512;
+
+/// Snapshot of the live Sublime-style status bar derived from [`WebEditorIsland`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebEditorStatus {
+    pub line: usize,
+    pub col: usize,
+    pub cursors: usize,
+    pub bookmarks: usize,
+    pub indent_label: String,
+    pub eol_label: &'static str,
+    pub line_count: usize,
+    pub large_file_mode: bool,
+    pub dirty: bool,
+    pub find_matches: usize,
+    pub find_active_index: Option<usize>,
+}
+
 /// Headless `wasm32`-clean editor island mounted on `/editor` with zero browser storage (`FF-185`).
 #[derive(Debug, Clone)]
 pub struct WebEditorIsland {
@@ -640,6 +659,13 @@ pub struct WebEditorIsland {
     pub rulers: Vec<u16>,
     pub clipboard: Option<CopyCutPayload>,
     pub folds: FoldIndex,
+    pub find_query: String,
+    pub replace_text: String,
+    pub find_open: bool,
+    pub find_case_sensitive: bool,
+    pub find_whole_word: bool,
+    pub find_match_index: usize,
+    pub goto_query: String,
     edit_ts_seq: u64,
 }
 
@@ -667,6 +693,13 @@ impl WebEditorIsland {
             rulers: vec![80],
             clipboard: None,
             folds,
+            find_query: String::new(),
+            replace_text: String::new(),
+            find_open: false,
+            find_case_sensitive: false,
+            find_whole_word: false,
+            find_match_index: 0,
+            goto_query: String::new(),
             edit_ts_seq: 1,
         }
     }
@@ -1105,6 +1138,210 @@ impl WebEditorIsland {
             .cursors
             .extract_find_target(&self.session.buffer)
             .map_err(|e| WebError::BadRequest(e.to_string()))
+    }
+
+    /// Opens the live find bar, auto-seeding from a single-line selection or word under caret.
+    pub fn open_find(&mut self) {
+        self.find_open = true;
+        if let Ok(Some(seed)) = self.extract_find_target()
+            && !seed.is_empty()
+            && !seed.contains('\n')
+            && seed.len() <= MAX_WEB_FIND_QUERY_BYTES
+        {
+            self.find_query = seed;
+            self.find_match_index = 0;
+        }
+    }
+
+    /// Closes the live find bar and resets match indexing.
+    pub fn close_find(&mut self) {
+        self.find_open = false;
+        self.find_query.clear();
+        self.find_match_index = 0;
+    }
+
+    /// Updates `find_query` (capped at `512` bytes) and returns total match count.
+    pub fn set_find_query(&mut self, query: impl Into<String>) -> usize {
+        let mut q = query.into();
+        if q.len() > MAX_WEB_FIND_QUERY_BYTES {
+            let mut end = MAX_WEB_FIND_QUERY_BYTES;
+            while end > 0 && !q.is_char_boundary(end) {
+                end -= 1;
+            }
+            q.truncate(end);
+        }
+        self.find_query = q;
+        self.find_open = !self.find_query.is_empty();
+        self.find_match_index = 0;
+        let matches = self.find_matches();
+        if let Some(first) = matches.first() {
+            self.select_find_match_range(first);
+        }
+        matches.len()
+    }
+
+    /// Returns active literal find matches respecting case and whole-word flags.
+    pub fn find_matches(&self) -> Vec<BufferFindMatch> {
+        if self.find_query.is_empty() || self.is_large_file_mode() {
+            return Vec::new();
+        }
+        find_in_buffer(
+            &self.session.buffer,
+            &BufferFindOptions {
+                query: self.find_query.clone(),
+                case_sensitive: self.find_case_sensitive,
+                whole_word: self.find_whole_word,
+                selection_only: None,
+                max_matches: 1_024,
+            },
+        )
+    }
+
+    fn select_find_match_range(&mut self, hit: &BufferFindMatch) {
+        let start = self
+            .session
+            .buffer
+            .byte_to_char(hit.range.start)
+            .unwrap_or(CharOffset(0));
+        let end = self
+            .session
+            .buffer
+            .byte_to_char(hit.range.end)
+            .unwrap_or(start);
+        self.session.cursors = MultiCursorState::new(CursorSelection {
+            anchor: start,
+            head: end,
+            preferred_col: None,
+        });
+    }
+
+    /// Cycles to the next find match with wrap-around and selects it.
+    pub fn find_next(&mut self) -> Option<(usize, usize)> {
+        let matches = self.find_matches();
+        let total = matches.len();
+        if total == 0 {
+            self.find_match_index = 0;
+            return None;
+        }
+        self.find_match_index = (self.find_match_index + 1) % total;
+        if let Some(hit) = matches.get(self.find_match_index) {
+            self.select_find_match_range(hit);
+        }
+        Some((self.find_match_index + 1, total))
+    }
+
+    /// Cycles to the previous find match with wrap-around and selects it.
+    pub fn find_prev(&mut self) -> Option<(usize, usize)> {
+        let matches = self.find_matches();
+        let total = matches.len();
+        if total == 0 {
+            self.find_match_index = 0;
+            return None;
+        }
+        self.find_match_index = if self.find_match_index == 0 {
+            total - 1
+        } else {
+            self.find_match_index - 1
+        };
+        if let Some(hit) = matches.get(self.find_match_index) {
+            self.select_find_match_range(hit);
+        }
+        Some((self.find_match_index + 1, total))
+    }
+
+    /// Converts all active find matches into multi-cursor selections (`Alt+Enter` Find All).
+    pub fn select_all_find_matches(&mut self) -> Result<usize, WebError> {
+        let matches = self.find_matches();
+        if matches.is_empty() {
+            return Ok(0);
+        }
+        let mut sels = Vec::with_capacity(matches.len().min(MAX_MULTI_CURSOR_LIMIT));
+        for hit in matches.into_iter().take(MAX_MULTI_CURSOR_LIMIT) {
+            let start = self
+                .session
+                .buffer
+                .byte_to_char(hit.range.start)
+                .unwrap_or(CharOffset(0));
+            let end = self
+                .session
+                .buffer
+                .byte_to_char(hit.range.end)
+                .unwrap_or(start);
+            sels.push(CursorSelection {
+                anchor: start,
+                head: end,
+                preferred_col: None,
+            });
+        }
+        let mut state = MultiCursorState {
+            selections: sels,
+            primary: 0,
+        };
+        state.normalize_with_cap(MAX_MULTI_CURSOR_LIMIT);
+        let count = state.selections.len();
+        self.session.cursors = state;
+        self.find_open = false;
+        self.find_match_index = 0;
+        Ok(count)
+    }
+
+    /// Jumps the primary cursor to `line_one_based` (clamped to `[1, line_count]`).
+    pub fn goto_line(&mut self, line_one_based: usize) -> usize {
+        let line_count = self.session.buffer.len_lines().max(1);
+        let target_1 = line_one_based.max(1).min(line_count as usize);
+        let target_0 = (target_1 - 1) as u64;
+        let start_char = self
+            .session
+            .buffer
+            .line_byte_range(target_0)
+            .and_then(|r| self.session.buffer.byte_to_char(r.start).ok())
+            .unwrap_or(CharOffset(0));
+        self.session.cursors = MultiCursorState::new(CursorSelection::caret(start_char));
+        target_1
+    }
+
+    /// Returns a live snapshot of the Sublime-style editor status bar.
+    pub fn status_bar(&self) -> WebEditorStatus {
+        let (line, col) = self
+            .session
+            .cursors
+            .selections
+            .get(self.session.cursors.primary)
+            .or_else(|| self.session.cursors.selections.first())
+            .and_then(|s| self.session.buffer.char_to_byte(s.head).ok())
+            .and_then(|b| self.session.buffer.byte_to_line_byte_col(b).ok())
+            .map_or((1usize, 1usize), |(ln, col_b)| {
+                (ln as usize + 1, col_b.0 as usize + 1)
+            });
+        let indent = self.indentation.normalized();
+        let indent_label = if indent.use_spaces {
+            format!("Spaces:{}", indent.tab_size)
+        } else {
+            format!("Tabs:{}", indent.tab_size)
+        };
+        let eol_label = match self.session.buffer.encoding().line_ending {
+            LineEnding::Lf => "LF",
+            LineEnding::Crlf => "CRLF",
+        };
+        let find_count = self.find_matches().len();
+        let find_active_index = if find_count > 0 {
+            Some(self.find_match_index.min(find_count - 1) + 1)
+        } else {
+            None
+        };
+        WebEditorStatus {
+            line,
+            col,
+            cursors: self.session.cursors.selections.len(),
+            bookmarks: self.session.bookmarks.list().len(),
+            indent_label,
+            eol_label,
+            line_count: self.session.buffer.len_lines().max(1) as usize,
+            large_file_mode: self.is_large_file_mode(),
+            dirty: self.dirty,
+            find_matches: find_count,
+            find_active_index,
+        }
     }
 
     /// Turns every bookmark anchor into a multi-cursor caret (capped at `MAX_MULTI_CURSOR_LIMIT`).
@@ -3560,6 +3797,41 @@ mod issue_1291_tests {
         }];
         assert_eq!(suf.toggle_line_suffix('.')?, 2);
         assert_eq!(suf.text(), "one:.\ntwo:.\n");
+        Ok(())
+    }
+
+    #[test]
+    fn web_sublime_wave7c_live_find_all_goto_and_status_bar() -> Result<(), WebError> {
+        let mut ed =
+            WebEditorIsland::open_text("src/app.rs", "fn alpha() {}\nlet x = alpha;\n// Alpha\n");
+        assert_eq!(ed.set_find_query("alpha"), 3);
+        let st = ed.status_bar();
+        assert_eq!(st.find_matches, 3);
+        assert_eq!(st.find_active_index, Some(1));
+        assert_eq!(st.line, 1);
+        assert_eq!(st.eol_label, "LF");
+        assert_eq!(st.line_count, 4);
+
+        ed.find_case_sensitive = true;
+        assert_eq!(ed.find_matches().len(), 2);
+        assert_eq!(ed.find_next(), Some((2, 2)));
+        assert_eq!(ed.find_prev(), Some((1, 2)));
+
+        ed.find_case_sensitive = false;
+        assert_eq!(ed.select_all_find_matches()?, 3);
+        assert_eq!(ed.status_bar().cursors, 3);
+        assert!(!ed.find_open);
+
+        assert_eq!(ed.goto_line(3), 3);
+        assert_eq!(ed.status_bar().line, 3);
+        assert_eq!(ed.goto_line(999), 4);
+        assert_eq!(ed.status_bar().line, 4);
+
+        ed.open_find();
+        assert!(ed.find_open);
+        ed.close_find();
+        assert!(!ed.find_open);
+        assert!(ed.find_query.is_empty());
         Ok(())
     }
 }

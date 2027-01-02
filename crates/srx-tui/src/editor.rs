@@ -154,6 +154,19 @@ fn validate_editor_rel_path(path: &str) -> Result<(), TuiError> {
     Ok(())
 }
 
+/// Active inline keyboard bar mode inside [`TuiEditorState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TuiEditorInputMode {
+    #[default]
+    Normal,
+    Find,
+    Replace,
+    Goto,
+}
+
+const MAX_TUI_FIND_QUERY_BYTES: usize = 512;
+const MAX_TUI_GOTO_QUERY_BYTES: usize = 256;
+
 /// Headless-testable editor pane state embedded inside [`crate::TuiApp`].
 #[derive(Debug, Clone)]
 pub struct TuiEditorState {
@@ -180,6 +193,11 @@ pub struct TuiEditorState {
     pub scroll_line: usize,
     pub find_query: String,
     pub replace_text: String,
+    pub input_mode: TuiEditorInputMode,
+    pub goto_query: String,
+    pub find_match_index: usize,
+    pub find_case_sensitive: bool,
+    pub find_whole_word: bool,
     pub status_message: String,
     pub dirty: bool,
     pub inline_edit: Option<srx_editor::InlineCommandSession>,
@@ -245,6 +263,11 @@ impl TuiEditorState {
             scroll_line: 0,
             find_query: String::new(),
             replace_text: String::new(),
+            input_mode: TuiEditorInputMode::Normal,
+            goto_query: String::new(),
+            find_match_index: 0,
+            find_case_sensitive: false,
+            find_whole_word: false,
             status_message,
             dirty: false,
             inline_edit: None,
@@ -530,6 +553,518 @@ impl TuiEditorState {
             self.status_message = "Collapsed to single cursor".to_owned();
         }
         collapsed
+    }
+
+    /// Returns `true` when any active selection spans at least one character.
+    pub fn has_non_empty_selection(&self) -> bool {
+        self.session
+            .cursors
+            .selections
+            .iter()
+            .any(|s| !s.is_empty())
+    }
+
+    fn selected_single_line_seed(&self) -> Option<String> {
+        let sel = self
+            .session
+            .cursors
+            .selections
+            .get(self.session.cursors.primary)
+            .or_else(|| self.session.cursors.selections.first())?;
+        if sel.is_empty() {
+            return None;
+        }
+        let (start, end) = sel.ordered();
+        let sb = self.session.buffer.char_to_byte(start).ok()?;
+        let eb = self.session.buffer.char_to_byte(end).ok()?;
+        let text = self.session.buffer.slice_utf8(sb..eb).ok()?;
+        if text.is_empty() || text.contains('\n') || text.len() > MAX_TUI_FIND_QUERY_BYTES {
+            return None;
+        }
+        Some(text)
+    }
+
+    /// Returns active in-buffer find matches respecting case/whole-word flags.
+    pub fn find_matches(&self) -> Vec<srx_editor::BufferFindMatch> {
+        if self.find_query.is_empty() || self.is_large_file_mode() {
+            return Vec::new();
+        }
+        srx_editor::find_in_buffer(
+            &self.session.buffer,
+            &srx_editor::BufferFindOptions {
+                query: self.find_query.clone(),
+                case_sensitive: self.find_case_sensitive,
+                whole_word: self.find_whole_word,
+                selection_only: None,
+                max_matches: 1_024,
+            },
+        )
+    }
+
+    fn select_find_match_at(&mut self, matches: &[srx_editor::BufferFindMatch], idx: usize) {
+        let Some(hit) = matches.get(idx) else {
+            return;
+        };
+        let start = self
+            .session
+            .buffer
+            .byte_to_char(hit.range.start)
+            .unwrap_or(CharOffset(0));
+        let end = self
+            .session
+            .buffer
+            .byte_to_char(hit.range.end)
+            .unwrap_or(start);
+        self.session.cursors = MultiCursorState::new(CursorSelection {
+            anchor: start,
+            head: end,
+            preferred_col: None,
+        });
+    }
+
+    fn sync_find_matches(&mut self, select_active: bool) -> usize {
+        if self.find_query.is_empty() {
+            self.find_match_index = 0;
+            self.status_message = "Find: type to search".to_owned();
+            return 0;
+        }
+        if self.is_large_file_mode() {
+            self.find_match_index = 0;
+            self.status_message = "Find disabled in LargeFileMode".to_owned();
+            return 0;
+        }
+        let matches = self.find_matches();
+        let total = matches.len();
+        if total == 0 {
+            self.find_match_index = 0;
+            self.status_message = "Find: 0 matches".to_owned();
+            return 0;
+        }
+        if self.find_match_index >= total {
+            self.find_match_index = 0;
+        }
+        if select_active {
+            self.select_find_match_at(&matches, self.find_match_index);
+        }
+        self.status_message = format!("Find: {}/{total}", self.find_match_index + 1);
+        total
+    }
+
+    /// Opens the live keyboard Find bar (`Ctrl+F`), seeding from a single-line selection.
+    pub fn open_find_bar(&mut self) {
+        self.input_mode = TuiEditorInputMode::Find;
+        if let Some(seed) = self.selected_single_line_seed() {
+            self.find_query = seed;
+            self.find_match_index = 0;
+        }
+        self.sync_find_matches(false);
+    }
+
+    /// Opens the live keyboard Replace bar (`Ctrl+H`), seeding `find_query` if empty.
+    pub fn open_replace_bar(&mut self) {
+        self.input_mode = TuiEditorInputMode::Replace;
+        if self.find_query.is_empty()
+            && let Some(seed) = self.selected_single_line_seed()
+        {
+            self.find_query = seed;
+            self.find_match_index = 0;
+        }
+        let total = self.find_matches().len();
+        self.status_message = if self.find_query.is_empty() {
+            "Replace: enter replacement text".to_owned()
+        } else if total == 0 {
+            "Replace: 0 matches".to_owned()
+        } else {
+            format!(
+                "Replace: {}/{total}",
+                self.find_match_index.min(total - 1) + 1
+            )
+        };
+    }
+
+    /// Opens the live keyboard Goto bar (`Ctrl+G`).
+    pub fn open_goto_bar(&mut self) {
+        self.input_mode = TuiEditorInputMode::Goto;
+        self.goto_query.clear();
+        self.status_message = "Goto (:line, @symbol, #term)".to_owned();
+    }
+
+    /// Closes the active Find, Replace, or Goto bar and clears its query buffer.
+    pub fn close_input_bar(&mut self) {
+        match self.input_mode {
+            TuiEditorInputMode::Find | TuiEditorInputMode::Replace => {
+                self.find_query.clear();
+                self.find_match_index = 0;
+            }
+            TuiEditorInputMode::Goto => {
+                self.goto_query.clear();
+            }
+            TuiEditorInputMode::Normal => {}
+        }
+        self.input_mode = TuiEditorInputMode::Normal;
+        self.status_message = "Ready".to_owned();
+    }
+
+    /// Appends a character to `find_query` and updates search-as-you-type selection.
+    pub fn push_find_char(&mut self, ch: char) -> usize {
+        if self.find_query.len().saturating_add(ch.len_utf8()) <= MAX_TUI_FIND_QUERY_BYTES {
+            self.find_query.push(ch);
+            self.find_match_index = 0;
+        }
+        self.sync_find_matches(true)
+    }
+
+    /// Removes the trailing character from `find_query` and refreshes match selection.
+    pub fn pop_find_char(&mut self) -> usize {
+        self.find_query.pop();
+        self.find_match_index = 0;
+        self.sync_find_matches(!self.find_query.is_empty())
+    }
+
+    /// Toggles case sensitivity for the live Find/Replace bar and re-syncs matches.
+    pub fn toggle_find_case_sensitive(&mut self) -> usize {
+        self.find_case_sensitive = !self.find_case_sensitive;
+        self.find_match_index = 0;
+        self.sync_find_matches(!self.find_query.is_empty())
+    }
+
+    /// Toggles whole-word matching for the live Find/Replace bar and re-syncs matches.
+    pub fn toggle_find_whole_word(&mut self) -> usize {
+        self.find_whole_word = !self.find_whole_word;
+        self.find_match_index = 0;
+        self.sync_find_matches(!self.find_query.is_empty())
+    }
+
+    /// Appends a character to `replace_text` within the `512`-byte cap.
+    pub fn push_replace_char(&mut self, ch: char) {
+        if self.replace_text.len().saturating_add(ch.len_utf8()) <= MAX_TUI_FIND_QUERY_BYTES {
+            self.replace_text.push(ch);
+        }
+    }
+
+    /// Removes the trailing character from `replace_text`.
+    pub fn pop_replace_char(&mut self) {
+        self.replace_text.pop();
+    }
+
+    /// Appends a character to `goto_query` within the `256`-byte cap.
+    pub fn push_goto_char(&mut self, ch: char) {
+        if self.goto_query.len().saturating_add(ch.len_utf8()) <= MAX_TUI_GOTO_QUERY_BYTES {
+            self.goto_query.push(ch);
+        }
+    }
+
+    /// Removes the trailing character from `goto_query`.
+    pub fn pop_goto_char(&mut self) {
+        self.goto_query.pop();
+    }
+
+    /// Cycles to the next find match with wrap-around and selects it.
+    pub fn find_next_match(&mut self) -> Option<(usize, usize)> {
+        let matches = self.find_matches();
+        let total = matches.len();
+        if total == 0 {
+            self.find_match_index = 0;
+            self.status_message = if self.find_query.is_empty() {
+                "Find: query empty".to_owned()
+            } else {
+                "Find: 0 matches".to_owned()
+            };
+            return None;
+        }
+        self.find_match_index = (self.find_match_index + 1) % total;
+        self.select_find_match_at(&matches, self.find_match_index);
+        self.status_message = format!("Find: {}/{total}", self.find_match_index + 1);
+        Some((self.find_match_index + 1, total))
+    }
+
+    /// Cycles to the previous find match with wrap-around and selects it.
+    pub fn find_prev_match(&mut self) -> Option<(usize, usize)> {
+        let matches = self.find_matches();
+        let total = matches.len();
+        if total == 0 {
+            self.find_match_index = 0;
+            self.status_message = if self.find_query.is_empty() {
+                "Find: query empty".to_owned()
+            } else {
+                "Find: 0 matches".to_owned()
+            };
+            return None;
+        }
+        self.find_match_index = if self.find_match_index == 0 {
+            total - 1
+        } else {
+            self.find_match_index - 1
+        };
+        self.select_find_match_at(&matches, self.find_match_index);
+        self.status_message = format!("Find: {}/{total}", self.find_match_index + 1);
+        Some((self.find_match_index + 1, total))
+    }
+
+    /// Converts all active find matches into multi-cursor selections (`Alt+Enter` Find All).
+    pub fn select_all_find_matches_as_cursors(&mut self) -> usize {
+        let matches = self.find_matches();
+        if matches.is_empty() {
+            self.status_message = "Find All: 0 matches".to_owned();
+            return 0;
+        }
+        let mut sels = Vec::with_capacity(matches.len().min(MAX_MULTI_CURSOR_LIMIT));
+        for hit in matches.into_iter().take(MAX_MULTI_CURSOR_LIMIT) {
+            let start = self
+                .session
+                .buffer
+                .byte_to_char(hit.range.start)
+                .unwrap_or(CharOffset(0));
+            let end = self
+                .session
+                .buffer
+                .byte_to_char(hit.range.end)
+                .unwrap_or(start);
+            sels.push(CursorSelection {
+                anchor: start,
+                head: end,
+                preferred_col: None,
+            });
+        }
+        let mut state = MultiCursorState {
+            selections: sels,
+            primary: 0,
+        };
+        state.normalize_with_cap(MAX_MULTI_CURSOR_LIMIT);
+        let count = state.selections.len();
+        self.session.cursors = state;
+        self.input_mode = TuiEditorInputMode::Normal;
+        self.find_query.clear();
+        self.find_match_index = 0;
+        self.status_message = format!("Find All: {count} cursor(s)");
+        count
+    }
+
+    /// Replaces the currently indexed find match with `replace_text` as a single undoable edit.
+    pub fn replace_current_find_match(&mut self) -> Result<bool, TuiError> {
+        if self.is_large_file_mode() {
+            return Err(TuiError::EditorError {
+                detail: "Replace blocked in read-only LargeFileMode.".to_owned(),
+            });
+        }
+        let matches = self.find_matches();
+        if matches.is_empty() {
+            self.status_message = "Replace: 0 matches".to_owned();
+            return Ok(false);
+        }
+        if self.find_match_index >= matches.len() {
+            self.find_match_index = 0;
+        }
+        let hit = &matches[self.find_match_index];
+        let start_char = self
+            .session
+            .buffer
+            .byte_to_char(hit.range.start)
+            .unwrap_or(CharOffset(0));
+        let end_char = CharOffset(
+            start_char
+                .0
+                .saturating_add(self.replace_text.chars().count() as u64),
+        );
+        let edit = TextEdit {
+            range: hit.range.clone(),
+            replacement: self.replace_text.clone(),
+        };
+        let after = MultiCursorState::new(CursorSelection::caret(end_char));
+        self.apply_line_op_edits("replace_one", vec![edit], after)?;
+        let remaining = self.find_matches();
+        if remaining.is_empty() {
+            self.find_match_index = 0;
+            self.status_message = "Replaced last match".to_owned();
+        } else {
+            if self.find_match_index >= remaining.len() {
+                self.find_match_index = 0;
+            }
+            self.select_find_match_at(&remaining, self.find_match_index);
+            self.status_message = format!(
+                "Replaced (next {}/{})",
+                self.find_match_index + 1,
+                remaining.len()
+            );
+        }
+        Ok(true)
+    }
+
+    /// Submits `goto_query`, normalizing bare ASCII digits to `:line`.
+    pub fn submit_goto_bar(&mut self) -> Result<String, TuiError> {
+        let trimmed = self.goto_query.trim().to_owned();
+        let normalized = if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            format!(":{trimmed}")
+        } else {
+            trimmed
+        };
+        self.goto_query.clear();
+        self.input_mode = TuiEditorInputMode::Normal;
+        if normalized.is_empty() {
+            self.status_message = "Ready".to_owned();
+            return Ok("Ready".to_owned());
+        }
+        self.goto_compound(&normalized)
+    }
+
+    fn line_char_bounds(&self, line_idx: u64, line_count: u64) -> (u64, u64) {
+        let Some(range) = self.session.buffer.line_byte_range(line_idx) else {
+            let end = self.session.buffer.len_chars().0;
+            return (end, end);
+        };
+        let start = self
+            .session
+            .buffer
+            .byte_to_char(range.start)
+            .map_or(0, |c| c.0);
+        let mut end = self
+            .session
+            .buffer
+            .byte_to_char(range.end)
+            .map_or(start, |c| c.0);
+        if line_idx + 1 < line_count && end > start {
+            end = end.saturating_sub(1);
+        }
+        (start, end)
+    }
+
+    /// Moves every cursor horizontally by one character (or collapses an active selection).
+    pub fn move_horizontal(&mut self, forward: bool, extend: bool) -> bool {
+        let max_char = self.session.buffer.len_chars().0;
+        let mut changed = false;
+        let mut next = Vec::with_capacity(self.session.cursors.selections.len());
+        for sel in &self.session.cursors.selections {
+            let (new_anchor, new_head) = if !extend && !sel.is_empty() {
+                let (s, e) = sel.ordered();
+                let pos = if forward { e } else { s };
+                (pos, pos)
+            } else {
+                let target = if forward {
+                    sel.head.0.saturating_add(1).min(max_char)
+                } else {
+                    sel.head.0.saturating_sub(1)
+                };
+                let head = CharOffset(target);
+                let anchor = if extend { sel.anchor } else { head };
+                (anchor, head)
+            };
+            if new_anchor != sel.anchor || new_head != sel.head {
+                changed = true;
+            }
+            next.push(CursorSelection {
+                anchor: new_anchor,
+                head: new_head,
+                preferred_col: None,
+            });
+        }
+        if changed {
+            let mut state = MultiCursorState {
+                selections: next,
+                primary: self.session.cursors.primary,
+            };
+            state.normalize_with_cap(MAX_MULTI_CURSOR_LIMIT);
+            self.session.cursors = state;
+        }
+        changed
+    }
+
+    /// Moves every cursor vertically by one line, preserving character column.
+    pub fn move_vertical(&mut self, down: bool, extend: bool) -> bool {
+        let line_count = self.session.buffer.len_lines().max(1);
+        let mut changed = false;
+        let mut next = Vec::with_capacity(self.session.cursors.selections.len());
+        for sel in &self.session.cursors.selections {
+            let head_byte = self
+                .session
+                .buffer
+                .char_to_byte(sel.head)
+                .unwrap_or(ByteOffset(0));
+            let cur_line = self.session.buffer.byte_to_line(head_byte).unwrap_or(0);
+            let (cur_start, _) = self.line_char_bounds(cur_line, line_count);
+            let cur_col = sel.head.0.saturating_sub(cur_start);
+            let pref = sel.preferred_col.unwrap_or(cur_col as u32);
+            let target_line = if down {
+                cur_line.saturating_add(1).min(line_count.saturating_sub(1))
+            } else {
+                cur_line.saturating_sub(1)
+            };
+            let (t_start, t_end) = self.line_char_bounds(target_line, line_count);
+            let new_head = CharOffset(t_start.saturating_add(u64::from(pref)).min(t_end));
+            let new_anchor = if extend { sel.anchor } else { new_head };
+            if new_anchor != sel.anchor || new_head != sel.head {
+                changed = true;
+            }
+            next.push(CursorSelection {
+                anchor: new_anchor,
+                head: new_head,
+                preferred_col: Some(pref),
+            });
+        }
+        if changed {
+            let mut state = MultiCursorState {
+                selections: next,
+                primary: self.session.cursors.primary,
+            };
+            state.normalize_with_cap(MAX_MULTI_CURSOR_LIMIT);
+            self.session.cursors = state;
+        }
+        changed
+    }
+
+    /// Moves every cursor to smart line start (`Home`) or line end (`End`).
+    pub fn move_line_boundary(&mut self, to_end: bool, extend: bool) -> bool {
+        let line_count = self.session.buffer.len_lines().max(1);
+        let mut changed = false;
+        let mut next = Vec::with_capacity(self.session.cursors.selections.len());
+        for sel in &self.session.cursors.selections {
+            let head_byte = self
+                .session
+                .buffer
+                .char_to_byte(sel.head)
+                .unwrap_or(ByteOffset(0));
+            let cur_line = self.session.buffer.byte_to_line(head_byte).unwrap_or(0);
+            let (l_start, l_end) = self.line_char_bounds(cur_line, line_count);
+            let target = if to_end {
+                l_end
+            } else {
+                let first_non_ws = self
+                    .session
+                    .buffer
+                    .line_utf8(cur_line)
+                    .map(|s| {
+                        s.trim_end_matches(['\r', '\n'])
+                            .chars()
+                            .take_while(|c| *c == ' ' || *c == '\t')
+                            .count() as u64
+                    })
+                    .unwrap_or(0);
+                let indent_pos = l_start.saturating_add(first_non_ws).min(l_end);
+                if sel.head.0 == indent_pos {
+                    l_start
+                } else {
+                    indent_pos
+                }
+            };
+            let new_head = CharOffset(target);
+            let new_anchor = if extend { sel.anchor } else { new_head };
+            if new_anchor != sel.anchor || new_head != sel.head {
+                changed = true;
+            }
+            next.push(CursorSelection {
+                anchor: new_anchor,
+                head: new_head,
+                preferred_col: None,
+            });
+        }
+        if changed {
+            let mut state = MultiCursorState {
+                selections: next,
+                primary: self.session.cursors.primary,
+            };
+            state.normalize_with_cap(MAX_MULTI_CURSOR_LIMIT);
+            self.session.cursors = state;
+        }
+        changed
     }
 
     fn apply_line_op_edits(

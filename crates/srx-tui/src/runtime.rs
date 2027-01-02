@@ -1593,21 +1593,199 @@ pub fn handle_key_event(
                 return TuiLoopAction::Continue;
             }
         }
+        if app.editor.input_mode != crate::editor::TuiEditorInputMode::Normal {
+            match app.editor.input_mode {
+                crate::editor::TuiEditorInputMode::Find => match (key.code, key.modifiers) {
+                    (KeyCode::Esc, _) => app.editor.close_input_bar(),
+                    (KeyCode::Tab, _) => app.editor.open_replace_bar(),
+                    (KeyCode::Enter, mods) if mods.contains(KeyModifiers::ALT) => {
+                        let _ = app.editor.select_all_find_matches_as_cursors();
+                    }
+                    (KeyCode::Enter, mods) if mods.contains(KeyModifiers::SHIFT) => {
+                        let _ = app.editor.find_prev_match();
+                    }
+                    (KeyCode::F(3), mods) if mods.contains(KeyModifiers::SHIFT) => {
+                        let _ = app.editor.find_prev_match();
+                    }
+                    (KeyCode::Enter | KeyCode::F(3), _) => {
+                        let _ = app.editor.find_next_match();
+                    }
+                    (KeyCode::Backspace, _) => {
+                        let _ = app.editor.pop_find_char();
+                    }
+                    (KeyCode::Char('c' | 'C'), mods)
+                        if mods.contains(KeyModifiers::ALT)
+                            && !mods.contains(KeyModifiers::CONTROL) =>
+                    {
+                        let _ = app.editor.toggle_find_case_sensitive();
+                    }
+                    (KeyCode::Char('w' | 'W'), mods)
+                        if mods.contains(KeyModifiers::ALT)
+                            && !mods.contains(KeyModifiers::CONTROL) =>
+                    {
+                        let _ = app.editor.toggle_find_whole_word();
+                    }
+                    (KeyCode::Char(c), mods)
+                        if !mods.contains(KeyModifiers::CONTROL)
+                            && !mods.contains(KeyModifiers::ALT)
+                            && !c.is_control()
+                            && !crate::app::is_bidi_control(c) =>
+                    {
+                        let _ = app.editor.push_find_char(c);
+                    }
+                    _ => {}
+                },
+                crate::editor::TuiEditorInputMode::Replace => match (key.code, key.modifiers) {
+                    (KeyCode::Esc, _) => app.editor.close_input_bar(),
+                    (KeyCode::Tab | KeyCode::BackTab, _) => app.editor.open_find_bar(),
+                    (KeyCode::Enter, mods) if mods.contains(KeyModifiers::ALT) => {
+                        let q = app.editor.find_query.clone();
+                        let r = app.editor.replace_text.clone();
+                        let cs = app.editor.find_case_sensitive;
+                        let ww = app.editor.find_whole_word;
+                        match app.editor.replace_all_literal(&q, &r, cs, ww, false) {
+                            Ok(n) => {
+                                app.editor.close_input_bar();
+                                app.editor.status_message = format!("Replaced {n} match(es)");
+                            }
+                            Err(err) => {
+                                app.editor.status_message = format!("Replace failed: {err}");
+                            }
+                        }
+                    }
+                    (KeyCode::Enter, _) => {
+                        if let Err(err) = app.editor.replace_current_find_match() {
+                            app.editor.status_message = format!("Replace failed: {err}");
+                        }
+                    }
+                    (KeyCode::Backspace, _) => app.editor.pop_replace_char(),
+                    (KeyCode::Char(c), mods)
+                        if !mods.contains(KeyModifiers::CONTROL)
+                            && !mods.contains(KeyModifiers::ALT)
+                            && !c.is_control()
+                            && !crate::app::is_bidi_control(c) =>
+                    {
+                        app.editor.push_replace_char(c);
+                    }
+                    _ => {}
+                },
+                crate::editor::TuiEditorInputMode::Goto => match (key.code, key.modifiers) {
+                    (KeyCode::Esc, _) => app.editor.close_input_bar(),
+                    (KeyCode::Enter, _) => {
+                        if let Err(err) = app.editor.submit_goto_bar() {
+                            app.editor.status_message = format!("Goto failed: {err}");
+                        }
+                    }
+                    (KeyCode::Backspace, _) => app.editor.pop_goto_char(),
+                    (KeyCode::Char(c), mods)
+                        if !mods.contains(KeyModifiers::CONTROL)
+                            && !mods.contains(KeyModifiers::ALT)
+                            && !c.is_control()
+                            && !crate::app::is_bidi_control(c) =>
+                    {
+                        app.editor.push_goto_char(c);
+                    }
+                    _ => {}
+                },
+                crate::editor::TuiEditorInputMode::Normal => {}
+            }
+            return TuiLoopAction::Continue;
+        }
         match (key.code, key.modifiers) {
             (KeyCode::Esc, KeyModifiers::NONE) => {
                 if app.editor.collapse_selections_to_primary() {
                     return TuiLoopAction::Continue;
                 }
             }
-            // Isolate Tab (0x09) inside Editor pane: expand matching Sublime snippet or insert literal tab.
+            // Isolate Tab (0x09) inside Editor pane: indent selection, expand snippet, or insert tab.
             (KeyCode::Tab, KeyModifiers::NONE) => {
-                if !matches!(app.editor.try_expand_snippet_at_cursor(), Ok(true)) {
+                if app.editor.has_non_empty_selection() {
+                    let _ = app.editor.indent_lines(true);
+                } else if !matches!(app.editor.try_expand_snippet_at_cursor(), Ok(true)) {
                     let _ = app.editor.insert_tab();
                 }
                 return TuiLoopAction::Continue;
             }
             (KeyCode::BackTab, _) => {
-                app.active_pane = app.active_pane.next();
+                if app.editor.has_non_empty_selection() {
+                    let _ = app.editor.indent_lines(false);
+                } else {
+                    app.active_pane = app.active_pane.next();
+                }
+                return TuiLoopAction::Continue;
+            }
+            (KeyCode::Char('f' | 'F'), mods)
+                if mods.contains(KeyModifiers::CONTROL) && !mods.contains(KeyModifiers::SHIFT) =>
+            {
+                app.editor.open_find_bar();
+                return TuiLoopAction::Continue;
+            }
+            (KeyCode::Char('h' | 'H'), mods)
+                if mods.contains(KeyModifiers::CONTROL) && !mods.contains(KeyModifiers::SHIFT) =>
+            {
+                app.editor.open_replace_bar();
+                return TuiLoopAction::Continue;
+            }
+            (KeyCode::Char('g' | 'G'), mods)
+                if mods.contains(KeyModifiers::CONTROL) && !mods.contains(KeyModifiers::SHIFT) =>
+            {
+                app.editor.open_goto_bar();
+                return TuiLoopAction::Continue;
+            }
+            (KeyCode::F(3), mods) if mods.contains(KeyModifiers::ALT) => {
+                let _ = app.editor.select_all_find_matches_as_cursors();
+                return TuiLoopAction::Continue;
+            }
+            (KeyCode::F(3), mods) if mods.contains(KeyModifiers::SHIFT) => {
+                let _ = app.editor.find_prev_match();
+                return TuiLoopAction::Continue;
+            }
+            (KeyCode::F(3), _) => {
+                let _ = app.editor.find_next_match();
+                return TuiLoopAction::Continue;
+            }
+            (KeyCode::Left, mods)
+                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                let _ = app
+                    .editor
+                    .move_horizontal(false, mods.contains(KeyModifiers::SHIFT));
+                return TuiLoopAction::Continue;
+            }
+            (KeyCode::Right, mods)
+                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                let _ = app
+                    .editor
+                    .move_horizontal(true, mods.contains(KeyModifiers::SHIFT));
+                return TuiLoopAction::Continue;
+            }
+            (KeyCode::Up, mods) if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                let _ = app
+                    .editor
+                    .move_vertical(false, mods.contains(KeyModifiers::SHIFT));
+                return TuiLoopAction::Continue;
+            }
+            (KeyCode::Down, mods)
+                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                let _ = app
+                    .editor
+                    .move_vertical(true, mods.contains(KeyModifiers::SHIFT));
+                return TuiLoopAction::Continue;
+            }
+            (KeyCode::Home, mods)
+                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                let _ = app
+                    .editor
+                    .move_line_boundary(false, mods.contains(KeyModifiers::SHIFT));
+                return TuiLoopAction::Continue;
+            }
+            (KeyCode::End, mods) if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                let _ = app
+                    .editor
+                    .move_line_boundary(true, mods.contains(KeyModifiers::SHIFT));
                 return TuiLoopAction::Continue;
             }
             (KeyCode::Enter, mods)
@@ -14472,5 +14650,308 @@ mod browser_add_to_chat_tests {
         assert_eq!(app.composer.buffer, "inspect @src/main.rs ");
         assert_eq!(app.active_mode, "Build");
         assert_eq!(app.active_pane, crate::app::TuiPane::ChatPty);
+    }
+
+    #[test]
+    fn tui_sublime_wave7c_live_find_replace_goto_and_cursor_navigation() {
+        let mut app = TuiApp::new();
+        app.layout_mode = LayoutMode::Full;
+        app.active_pane = crate::app::TuiPane::Editor;
+        app.editor = crate::editor::TuiEditorState::open_text(
+            "src/demo.rs",
+            "  alpha beta\nalpha gamma\n  delta\nalpha end",
+        );
+        let ctx = PathRedactionContext::default();
+
+        // Ctrl+F -> search-as-you-type -> Enter/Shift+Enter cycle -> Alt+Enter Find All multi-cursors.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(
+            app.editor.input_mode,
+            crate::editor::TuiEditorInputMode::Find
+        );
+        for ch in "alpha".chars() {
+            handle_key_event(
+                &mut app,
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                &ctx,
+                None,
+                None,
+            );
+        }
+        assert_eq!(app.editor.find_query, "alpha");
+        assert_eq!(app.editor.find_matches().len(), 3);
+        assert_eq!(app.editor.find_match_index, 0);
+        assert_eq!(app.editor.status_message, "Find: 1/3");
+
+        // Render active Find bar and verify status text is present.
+        let backend = ratatui::backend::TestBackend::new(120, 30);
+        let mut term = ratatui::Terminal::new(backend).expect("terminal");
+        term.draw(|f| crate::render::render_app(f, &app))
+            .expect("draw");
+        let rendered = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert!(rendered.contains("Find [ACTIVE] (1/3)"));
+        assert!(rendered.contains("Alt+Enter:All"));
+
+        // Enter -> next match (2/3), Shift+Enter -> prev match (1/3).
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.editor.find_match_index, 1);
+        assert_eq!(app.editor.status_message, "Find: 2/3");
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.editor.find_match_index, 0);
+
+        // Alt+Enter turns all 3 matches into multi-cursors and returns to Normal mode.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(
+            app.editor.input_mode,
+            crate::editor::TuiEditorInputMode::Normal
+        );
+        assert_eq!(app.editor.session.cursors.selections.len(), 3);
+
+        // Collapse cursors with Esc, test Replace single and Replace All via Ctrl+H.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.editor.session.cursors.selections.len(), 1);
+        app.editor.find_query = "alpha".to_owned();
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(
+            app.editor.input_mode,
+            crate::editor::TuiEditorInputMode::Replace
+        );
+        for ch in "omega".chars() {
+            handle_key_event(
+                &mut app,
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                &ctx,
+                None,
+                None,
+            );
+        }
+        // Enter replaces one occurrence.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.editor.text().matches("omega").count(), 1);
+        assert_eq!(app.editor.text().matches("alpha").count(), 2);
+        // Alt+Enter replaces all remaining occurrences and closes bar.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(
+            app.editor.input_mode,
+            crate::editor::TuiEditorInputMode::Normal
+        );
+        assert_eq!(app.editor.text().matches("omega").count(), 3);
+        assert_eq!(app.editor.text().matches("alpha").count(), 0);
+
+        // Ctrl+G -> "3" -> Enter jumps to line 3 (0-based line 2).
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(
+            app.editor.input_mode,
+            crate::editor::TuiEditorInputMode::Goto
+        );
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.editor.current_line(), 2);
+        assert_eq!(
+            app.editor.input_mode,
+            crate::editor::TuiEditorInputMode::Normal
+        );
+
+        // Smart Home / Shift+End / Tab indent / Shift+Tab outdent.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::End, KeyModifiers::SHIFT),
+            &ctx,
+            None,
+            None,
+        );
+        assert!(app.editor.has_non_empty_selection());
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert!(
+            app.editor
+                .text()
+                .lines()
+                .nth(2)
+                .is_some_and(|l| l.starts_with("    "))
+        );
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            &ctx,
+            None,
+            None,
+        );
+        assert!(
+            app.editor
+                .text()
+                .lines()
+                .nth(2)
+                .is_some_and(|l| l.starts_with("  delta"))
+        );
+        // Smart Home moves to col 2 (first non-whitespace), then again to col 0.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        let head1 = app.editor.session.cursors.selections[0].head.0;
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        let head2 = app.editor.session.cursors.selections[0].head.0;
+        assert_eq!(head1.saturating_sub(head2), 2);
+        // Right/Down cursor movement.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.editor.session.cursors.selections[0].head.0, head2 + 1);
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.editor.current_line(), 3);
+
+        // SafetyCapsuleLock (Alt+A) still preempts active Find bar.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(
+            app.editor.input_mode,
+            crate::editor::TuiEditorInputMode::Find
+        );
+        app.approval_modal = Some(crate::app::ApprovalModal::new(srx_proto::ApprovalCard {
+            request_id: [1u8; 16],
+            session_id: srx_proto::SessionId([2u8; 16]),
+            worktree_label: "wt-wave7c".to_owned(),
+            agent_label: "agent-1".to_owned(),
+            action_digest: srx_proto::ContentDigest([3u8; 32]),
+            challenge_nonce: [4u8; 32],
+            card_display_digest: srx_proto::Sha256Digest([5u8; 32]),
+            determining_policy_ids: vec!["inv-5".to_owned()],
+            scope_summary: "test approval".to_owned(),
+            command_preview: "echo hi".to_owned(),
+            diff_hunks: Vec::new(),
+            impacted_file_count: 1,
+            impacted_symbol_count: 0,
+            top_impacted_paths: vec!["src/demo.rs".to_owned()],
+            action_risk: 1,
+            reversible: true,
+            tainted: false,
+            session_scope_eligible: false,
+            prompt_options: vec!["Allow once".to_owned(), "Deny".to_owned()],
+            arming_deadzone_ms: 0,
+            expires_ns: 9_999_999_999,
+        }));
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT),
+            &ctx,
+            None,
+            None,
+        );
+        assert!(app.approval_modal.as_ref().is_some_and(|m| m.minimized));
+        assert_eq!(
+            app.editor.input_mode,
+            crate::editor::TuiEditorInputMode::Find
+        );
+
+        // Read-only LargeFileMode blocks replace fail-closed.
+        let big = "a".repeat((crate::editor::TUI_MAX_EDITABLE_BYTES as usize) + 16);
+        let mut large_ed = crate::editor::TuiEditorState::open_text("big.log", &big);
+        large_ed.find_query = "a".to_owned();
+        large_ed.replace_text = "b".to_owned();
+        assert!(large_ed.is_large_file_mode());
+        assert!(large_ed.find_matches().is_empty());
+        assert!(large_ed.replace_current_find_match().is_err());
     }
 }

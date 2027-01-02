@@ -713,3 +713,78 @@ fn batch_av_outliner_routes_enforce_rbac_vault_root_confinement_and_ssr_validati
     let _ = fs::remove_dir_all(&outside);
     let _ = fs::remove_dir_all(&state_dir);
 }
+
+#[test]
+fn web_sublime_wave7c_editor_route_fail_closed_unauth_and_hydrates_auth() {
+    let base = std::env::temp_dir().join(format!("srx-web-wave7c-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let ws = base.join("ws");
+    let state_dir = base.join("state");
+    fs::create_dir_all(ws.join("src")).unwrap_or_else(|e| panic!("mkdir ws: {e}"));
+    fs::create_dir_all(&state_dir).unwrap_or_else(|e| panic!("mkdir state: {e}"));
+    fs::write(
+        ws.join("src/demo.rs"),
+        "fn secret_needle() {}\nlet y = secret_needle();\nlet z = 3;\n",
+    )
+    .unwrap_or_else(|e| panic!("write demo: {e}"));
+
+    let cfg = WebSecurityConfig {
+        bind: "127.0.0.1:0".to_owned(),
+        egress: EgressTier::AirgapLocal,
+        workspace_dir: Some(ws.clone()),
+        state_dir: Some(state_dir.clone()),
+        ..WebSecurityConfig::default()
+    };
+    let server = Arc::new(WebServer::bind(cfg).unwrap_or_else(|e| panic!("bind: {e}")));
+
+    // Unauthenticated request stays fail-closed: serves scratch island with zero file content leak.
+    let (u_st, u_head, u_body) = call_once_raw(
+        &server,
+        "GET",
+        "/editor?path=src/demo.rs&find=secret_needle",
+        "",
+        None,
+    );
+    assert_eq!(u_st, 200);
+    assert!(u_head.contains(srx_web::EDITOR_DOCUMENT_CSP));
+    assert!(u_body.contains("Scratch island"));
+    assert!(!u_body.contains("fn secret_needle()"));
+
+    // Mint Operator session and confirm authenticated request hydrates file + <mark> highlights.
+    let (mint_st, mint_body) = call_once(
+        &server,
+        "POST",
+        "/api/v1/pair/mint",
+        "{\"role\":\"Operator\"}",
+        None,
+    );
+    assert_eq!(mint_st, 200, "mint: {mint_body}");
+    let mint_json: serde_json::Value =
+        serde_json::from_str(&mint_body).unwrap_or_else(|e| panic!("mint json: {e}"));
+    let claim_req = serde_json::json!({ "ticket": mint_json["ticket"] }).to_string();
+    let (claim_st, claim_body) = call_once(&server, "POST", "/api/v1/pair/claim", &claim_req, None);
+    assert_eq!(claim_st, 200, "claim: {claim_body}");
+    let claim_json: serde_json::Value =
+        serde_json::from_str(&claim_body).unwrap_or_else(|e| panic!("claim json: {e}"));
+    let op_bearer = claim_json["session_token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing session_token"));
+
+    let (a_st, a_head, a_body) = call_once_raw(
+        &server,
+        "GET",
+        "/editor?path=src/demo.rs&find=secret_needle&goto=2",
+        "",
+        Some(op_bearer),
+    );
+    assert_eq!(a_st, 200);
+    assert!(a_head.contains(srx_web::EDITOR_DOCUMENT_CSP));
+    assert!(a_body.contains("Workspace buffer"));
+    assert!(a_body.contains("srx-ed-match-active"));
+    assert!(a_body.contains("1/2"));
+    assert!(a_body.contains("Ln 2, Col 1"));
+    assert!(!a_body.to_ascii_lowercase().contains("<script"));
+    assert!(!a_body.to_ascii_lowercase().contains("style=\""));
+
+    let _ = fs::remove_dir_all(&base);
+}
