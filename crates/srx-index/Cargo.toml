@@ -77,7 +77,7 @@ required-features = ["store"]
 workspace = true
 
 [dependencies]
-suchi = { path = "../../apps/suchi" }
+suchi = { path = "../../apps/suchi", version = "0.0.1" }
 srx-proto = { workspace = true, features = ["std"] }
 srx-policy = { workspace = true, optional = true }
 srx-editor = { workspace = true, features = ["ade"], optional = true }

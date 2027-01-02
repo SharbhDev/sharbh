@@ -55,7 +55,7 @@ name = "zed_delta"
 required-features = ["runtime"]
 
 [dependencies]
-shakh = { path = "../../apps/shakh" }
+shakh = { path = "../../apps/shakh", version = "0.0.1" }
 srx-proto = { workspace = true, features = ["std"], optional = true }
 srx-sys = { workspace = true, optional = true }
 srx-policy = { workspace = true, optional = true }
