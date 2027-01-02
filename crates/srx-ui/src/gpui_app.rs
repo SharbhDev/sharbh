@@ -1645,6 +1645,20 @@ impl Render for SharbhDesktopView {
             );
         }
         if !self.distraction_free {
+            let show_turn0_hint = chrome_policy.mask.hide_status_bar
+                && !self.status_bar_peek_open
+                && !raw_lock_active
+                && self.should_show_canvas_turn0_hint(&chrome_policy, raw_lock_active);
+            let toast_right_px = if show_turn0_hint && viewport_w_u32 >= 900 {
+                272.0
+            } else {
+                12.0
+            };
+            let toast_bottom_px = if show_turn0_hint && viewport_w_u32 < 900 {
+                36.0
+            } else {
+                8.0
+            };
             if !chrome_policy.mask.hide_status_bar {
                 root = root.child(crate::gpui::chrome::render_status_bar(
                     self,
@@ -1655,7 +1669,7 @@ impl Render for SharbhDesktopView {
                 root = root.child(div().absolute().bottom_0().left_0().right_0().child(
                     crate::gpui::chrome::render_status_bar(self, viewport_w_u32, cx),
                 ));
-            } else if self.should_show_canvas_turn0_hint(&chrome_policy, raw_lock_active) {
+            } else if show_turn0_hint {
                 root = root.child(
                     div()
                         .absolute()
@@ -1669,9 +1683,15 @@ impl Render for SharbhDesktopView {
                 && !raw_lock_active
                 && let Some(toast_msg) = self.active_status_toast(render_now_ms, true)
             {
-                root = root.child(div().absolute().bottom(px(12.0)).left(px(12.0)).child(
-                    crate::gpui::chrome::render_transient_status_toast(self, toast_msg, cx),
-                ));
+                root = root.child(
+                    div()
+                        .absolute()
+                        .bottom(px(toast_bottom_px))
+                        .right(px(toast_right_px))
+                        .child(crate::gpui::chrome::render_transient_status_toast(
+                            self, toast_msg, cx,
+                        )),
+                );
             }
             if chrome_policy.mask.hide_status_bar
                 && !self.status_bar_peek_open
@@ -1711,12 +1731,9 @@ impl Render for SharbhDesktopView {
         for el in self.ime_and_overlay_elements(viewport_w_u32, viewport_h_u32, cx) {
             root = root.child(el);
         }
-        if let Some(menu_el) = crate::gpui::context_menu::render_context_menu(
-            self,
-            viewport_w_u32,
-            viewport_h_u32,
-            cx,
-        ) {
+        if let Some(menu_el) =
+            crate::gpui::context_menu::render_context_menu(self, viewport_w_u32, viewport_h_u32, cx)
+        {
             root = root.child(menu_el);
         }
         if !self.window_dormant {

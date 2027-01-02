@@ -1,7 +1,7 @@
 //! Zed-native right-click context menu state, dispatch, and GPUI presenter
 //! (`EditorTab`, `EditorCanvas`, and `FileTreeRow`).
 
-use crate::gpui::tokens::rgba8;
+use crate::gpui::tokens::{allows_elevation_shadow_ref, rgba8, surface_overlay_hairline_ref};
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -99,7 +99,13 @@ pub fn build_context_menu_items(target: &ContextMenuTarget, kiosk: bool) -> Vec<
                 false,
             ),
             item("Close All Tabs", "", "editor: close all tabs", true, false),
-            item("Split Right", "Cmd+\\", "workspace: split right", true, true),
+            item(
+                "Split Right",
+                "Cmd+\\",
+                "workspace: split right",
+                true,
+                true,
+            ),
             item("Split Down", "", "workspace: split down", true, false),
             item(
                 "Copy Relative Path",
@@ -111,7 +117,13 @@ pub fn build_context_menu_items(target: &ContextMenuTarget, kiosk: bool) -> Vec<
             item("Copy Path", "", "ctx: copy path", false, false),
         ],
         ContextMenuTarget::EditorCanvas { .. } => vec![
-            item("Go to Definition", "F12", "lsp: goto definition", false, false),
+            item(
+                "Go to Definition",
+                "F12",
+                "lsp: goto definition",
+                false,
+                false,
+            ),
             item(
                 "Format Document",
                 "Shift+Alt+F",
@@ -126,8 +138,20 @@ pub fn build_context_menu_items(target: &ContextMenuTarget, kiosk: bool) -> Vec<
                 true,
                 false,
             ),
-            item("Toggle Fold", "Cmd+Alt+[", "editor: fold current", true, false),
-            item("Split Right", "Cmd+\\", "workspace: split right", true, true),
+            item(
+                "Toggle Fold",
+                "Cmd+Alt+[",
+                "editor: fold current",
+                true,
+                false,
+            ),
+            item(
+                "Split Right",
+                "Cmd+\\",
+                "workspace: split right",
+                true,
+                true,
+            ),
             item("Split Down", "", "workspace: split down", true, false),
             item(
                 "Copy Relative Path",
@@ -357,10 +381,17 @@ pub fn render_context_menu(
         return None;
     }
     let menu = view.context_menu.as_ref()?;
+    let theme_id = view.shell.theme_ref();
     let palette = view.shell.active_palette();
     let chrome = palette.chrome();
-    let (left, top) =
-        clamp_context_menu_origin(menu.x_px, menu.y_px, viewport_w, viewport_h, menu.items.len());
+    let hairline = surface_overlay_hairline_ref(theme_id, chrome);
+    let (left, top) = clamp_context_menu_origin(
+        menu.x_px,
+        menu.y_px,
+        viewport_w,
+        viewport_h,
+        menu.items.len(),
+    );
     let mut panel = div()
         .id("editor-context-menu")
         .debug_selector(|| "editor-context-menu".to_owned())
@@ -372,9 +403,10 @@ pub fn render_context_menu(
         .flex()
         .flex_col()
         .rounded(px(6.0))
-        .bg(rgba8(chrome.bg_elevated))
+        .bg(rgba8(chrome.bg_overlay))
         .border_1()
-        .border_color(rgba8(chrome.border_subtle))
+        .border_color(hairline)
+        .when(allows_elevation_shadow_ref(theme_id), |el| el.shadow_lg())
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|_, _, _, cx| {
@@ -384,13 +416,7 @@ pub fn render_context_menu(
 
     for (idx, row) in menu.items.iter().enumerate() {
         if row.separator_before {
-            panel = panel.child(
-                div()
-                    .my_1()
-                    .mx_2()
-                    .h(px(1.0))
-                    .bg(rgba8(chrome.border_subtle)),
-            );
+            panel = panel.child(div().my_1().mx_2().h(px(1.0)).bg(hairline));
         }
         let is_selected = idx == menu.selected;
         panel = panel.child(
