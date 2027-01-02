@@ -7,7 +7,7 @@ use crate::gpui::tokens::{
     morph_inner_radius_px, morph_pill_radius_px, pill_padding_metrics, rgba8, surface_divider_ref,
     surface_overlay_hairline_ref, tv_capsule_palette, zone1_accent_border_ref,
 };
-use crate::gpui::widgets::{OverflowBarEntry, render_overflow_bar};
+use crate::gpui::widgets::{OverflowBarEntry, hover_tooltip, render_overflow_bar};
 use crate::gpui_app::{ReviewSubTab, SettingsSection, SharbhDesktopView, native_backend_label};
 use gpui::{
     AnyElement, Context, Decorations, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -372,68 +372,32 @@ pub fn render_titlebar(
                 .h_full()
                 .window_control_area(WindowControlArea::Drag),
         )
-        .child({
-            let show_palette_box =
-                view.workbench_surface_cfg.chrome_posture == srx_kit::ChromePosture::Pinned;
+        .child(
             div()
                 .id("btn-titlebar-palette")
                 .debug_selector(|| "btn-titlebar-palette".to_owned())
                 .flex()
                 .flex_row()
                 .items_center()
-                .when(show_palette_box, |el| {
-                    el.justify_between()
-                        .flex_shrink_0()
-                        .min_w(px(110.0))
-                        .max_w(px(320.0))
-                        .w(px(if compact_bar || tight_ide {
-                            132.0
-                        } else {
-                            180.0
-                        }))
-                        .h(px(28.0))
-                        .px_3()
-                        .bg(rgba8(chrome.bg_elevated))
-                        .border_1()
-                        .border_color(rgba8(border))
-                })
-                .when(!show_palette_box, |el| {
-                    el.justify_center().flex_shrink_0().w(px(28.0)).h(px(28.0))
-                })
+                .justify_center()
+                .flex_shrink_0()
+                .w(px(28.0))
+                .h(px(28.0))
                 .rounded(px(pill_r))
                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                .text_xs()
-                .text_color(rgba8(chrome.fg_muted))
                 .cursor_pointer()
+                .tooltip(hover_tooltip(
+                    "Command Palette (⌘K)",
+                    "Search commands, files, sessions, and actions.",
+                    chrome,
+                    border,
+                ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.open_palette();
                     cx.notify();
                 }))
-                .when(!show_palette_box, |el| {
-                    el.child(icon("search", 13.0, chrome.fg_muted))
-                })
-                .when(show_palette_box, |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(icon("search", 12.0, chrome.fg_muted))
-                            .child("Search..."),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .text_color(rgba8(chrome.fg_muted))
-                            .child(icon("command", 11.0, chrome.fg_muted))
-                            .child("K"),
-                    )
-                })
-        })
+                .child(icon("search", 13.0, chrome.fg_muted)),
+        )
         .child(
             div()
                 .flex_1()
@@ -455,8 +419,6 @@ pub fn render_titlebar(
                     dm.item_gap_px as f32
                 }))
                 .when(!kiosk && !compact_bar, |el| {
-                    let show_text_labels =
-                        view.workbench_surface_cfg.chrome_posture == srx_kit::ChromePosture::Pinned;
                     let thread_active = view.shell.layout.mode == WorkspaceMode::ThreadFirst;
                     let ide_active = !thread_active;
                     let thread_fg = if thread_active {
@@ -485,27 +447,23 @@ pub fn render_titlebar(
                                     .flex_row()
                                     .items_center()
                                     .justify_center()
-                                    .gap_1()
                                     .min_w(px(28.0))
                                     .h(px(24.0))
-                                    .when(show_text_labels, |b| b.px_2())
                                     .rounded(px(inner_r))
-                                    .when(thread_active, |b| {
-                                        b.bg(rgba8(chrome.bg_selection))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                    })
+                                    .when(thread_active, |b| b.bg(rgba8(chrome.bg_selection)))
                                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                    .text_xs()
-                                    .text_color(rgba8(thread_fg))
                                     .cursor_pointer()
+                                    .tooltip(hover_tooltip(
+                                        "Focus Mode",
+                                        "Show the thread-first agent conversation workspace.",
+                                        chrome,
+                                        border,
+                                    ))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.set_workspace_mode(WorkspaceMode::ThreadFirst);
                                         cx.notify();
                                     }))
-                                    .when(!show_text_labels, |b| {
-                                        b.child(icon("message-square", 13.0, thread_fg))
-                                    })
-                                    .when(show_text_labels, |b| b.child("Thread")),
+                                    .child(icon("message-square", 13.0, thread_fg)),
                             )
                             .child(
                                 div()
@@ -515,27 +473,23 @@ pub fn render_titlebar(
                                     .flex_row()
                                     .items_center()
                                     .justify_center()
-                                    .gap_1()
                                     .min_w(px(28.0))
                                     .h(px(24.0))
-                                    .when(show_text_labels, |b| b.px_2())
                                     .rounded(px(inner_r))
-                                    .when(ide_active, |b| {
-                                        b.bg(rgba8(chrome.bg_selection))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                    })
+                                    .when(ide_active, |b| b.bg(rgba8(chrome.bg_selection)))
                                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                    .text_xs()
-                                    .text_color(rgba8(ide_fg))
                                     .cursor_pointer()
+                                    .tooltip(hover_tooltip(
+                                        "IDE Mode",
+                                        "Show the full IDE layout with code editor, explorer, and inspector.",
+                                        chrome,
+                                        border,
+                                    ))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.set_workspace_mode(WorkspaceMode::IdeFull);
                                         cx.notify();
                                     }))
-                                    .when(!show_text_labels, |b| {
-                                        b.child(icon("columns", 13.0, ide_fg))
-                                    })
-                                    .when(show_text_labels, |b| b.child("IDE")),
+                                    .child(icon("columns", 13.0, ide_fg)),
                             ),
                     )
                     .when(ide_active, |el| {
@@ -551,7 +505,7 @@ pub fn render_titlebar(
                                     "btn-tool-terminal",
                                     "terminal",
                                     "Terminal",
-                                    show_text_labels,
+                                    false,
                                     view.terminal_drawer_open
                                         && view.active_stage_overlay.is_none(),
                                     inner_r,
@@ -565,7 +519,7 @@ pub fn render_titlebar(
                                     "btn-tool-review",
                                     "diff",
                                     "Review",
-                                    show_text_labels,
+                                    false,
                                     view.inspector_open
                                         && view.active_drawer_tool == srx_kit::ToolId::Review
                                         && view.review_sub_tab == ReviewSubTab::Diff,
@@ -580,7 +534,7 @@ pub fn render_titlebar(
                                     "btn-tool-files",
                                     "folder",
                                     "Files",
-                                    show_text_labels,
+                                    false,
                                     view.active_stage_overlay.is_none()
                                         && view.shell.layout.mode == WorkspaceMode::IdeFull,
                                     inner_r,
@@ -883,8 +837,38 @@ pub fn render_titlebar(
                         view.terminal_drawer_open,
                         pill_r,
                         chrome,
+                        border,
+                        "Cycle Split Layout",
+                        "Switch center pane split and terminal drawer layout.",
                         cx.listener(|this, _, _, cx| {
                             this.cycle_center_split();
+                            cx.notify();
+                        }),
+                    ))
+                })
+                .when(!kiosk, |el| {
+                    let top_bar_pinned = !(view.workbench_surface_cfg.chrome_posture
+                        == srx_kit::ChromePosture::Canvas
+                        && view.tab_strip.visibility == srx_kit::TabStripVisibility::AutoHide);
+                    let (pin_title, pin_detail) = if top_bar_pinned {
+                        (
+                            "Auto-Hide Top Bar",
+                            "Hide the top bar at rest and reveal it on hover.",
+                        )
+                    } else {
+                        ("Pin Top Bar", "Keep the top bar permanently visible.")
+                    };
+                    el.child(icon_btn(
+                        "btn-titlebar-pin-top-bar",
+                        "pin",
+                        top_bar_pinned,
+                        pill_r,
+                        chrome,
+                        border,
+                        pin_title,
+                        pin_detail,
+                        cx.listener(|this, _, _, cx| {
+                            this.toggle_top_bar_pin();
                             cx.notify();
                         }),
                     ))
@@ -895,6 +879,9 @@ pub fn render_titlebar(
                     view.settings_open,
                     pill_r,
                     chrome,
+                    border,
+                    "Settings",
+                    "Open appearance, agent, and workspace settings.",
                     cx.listener(|this, _, _, cx| {
                         this.open_settings();
                         cx.notify();
@@ -987,12 +974,16 @@ fn drawer_pill(
         .when(show_label, |el| el.child(label.to_owned()))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn icon_btn(
     id: &'static str,
     glyph: &'static str,
     active: bool,
     radius_px: f32,
     chrome: &srx_icons::theme::ChromeTokens,
+    border: srx_icons::theme::Rgba8,
+    tooltip_title: &'static str,
+    tooltip_detail: &'static str,
     handler: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let fg = if active {
@@ -1016,6 +1007,7 @@ fn icon_btn(
         })
         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
         .cursor_pointer()
+        .tooltip(hover_tooltip(tooltip_title, tooltip_detail, chrome, border))
         .on_click(handler)
         .child(icon_id_styled(
             resolve_icon_id(glyph),
@@ -2087,6 +2079,12 @@ pub fn render_canvas_drag_strip(
                     .border_color(pill_border)
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                     .cursor_pointer()
+                    .tooltip(hover_tooltip(
+                        "Files & Sidebar",
+                        "Toggle the left workspace file and session sidebar.",
+                        chrome,
+                        border,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar_collapsed = !this.sidebar_collapsed;
                         this.persist_workbench_layout();
@@ -2109,6 +2107,12 @@ pub fn render_canvas_drag_strip(
                     .border_color(pill_border)
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                     .cursor_pointer()
+                    .tooltip(hover_tooltip(
+                        "Surface & Transparency",
+                        "Adjust backdrop vibrancy, opacity, and chrome posture.",
+                        chrome,
+                        border,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_morph_popover();
                         cx.notify();
@@ -2130,6 +2134,12 @@ pub fn render_canvas_drag_strip(
                     .border_color(pill_border)
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                     .cursor_pointer()
+                    .tooltip(hover_tooltip(
+                        "Command Palette (⌘K)",
+                        "Search commands, files, sessions, and actions.",
+                        chrome,
+                        border,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_palette();
                         cx.notify();
@@ -2151,6 +2161,12 @@ pub fn render_canvas_drag_strip(
                     .border_color(pill_border)
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                     .cursor_pointer()
+                    .tooltip(hover_tooltip(
+                        "New Terminal",
+                        "Open and focus a new interactive shell terminal.",
+                        chrome,
+                        border,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.new_terminal_and_focus();
                         cx.notify();

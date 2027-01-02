@@ -2,10 +2,10 @@
 
 use crate::gpui::tokens::rgba8;
 use gpui::{
-    AnyElement, InteractiveElement, IntoElement, ParentElement, Rgba, Styled, div,
-    prelude::FluentBuilder, px,
+    AnyElement, AnyView, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, Rgba, SharedString, Styled, Window, div, prelude::FluentBuilder, px,
 };
-use srx_icons::theme::ChromeTokens;
+use srx_icons::theme::{ChromeTokens, Rgba8};
 use srx_kit::{
     ActionListModel, ActionListOrientation, ButtonBarModel, FocusModality, PillPaddingMetrics,
     SplitTabOrientation, SplitTabStripModel, UiDensity, pill_padding_metrics,
@@ -16,6 +16,75 @@ use super::{sanitize_ui_text, sanitized_selector};
 
 const MAX_ACTION_LIST_ITEMS: usize = 128;
 const MAX_SPLIT_TABS: usize = 32;
+
+/// Hover tooltip card displaying a concise control title and explanation.
+pub struct HoverTooltip {
+    title: SharedString,
+    detail: SharedString,
+    bg: Rgba8,
+    border: Rgba8,
+    fg_title: Rgba8,
+    fg_detail: Rgba8,
+}
+
+impl Render for HoverTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+        div()
+            .max_w(px(260.0))
+            .px_2p5()
+            .py_1p5()
+            .rounded(px(8.0))
+            .bg(rgba8(self.bg))
+            .border_1()
+            .border_color(rgba8(self.border))
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba8(self.fg_title))
+                    .child(self.title.clone()),
+            )
+            .when(!self.detail.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba8(self.fg_detail))
+                        .child(self.detail.clone()),
+                )
+            })
+    }
+}
+
+/// Builds a GPUI hover tooltip factory showing a title and brief explanation.
+pub fn hover_tooltip(
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    chrome: &ChromeTokens,
+    border: Rgba8,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let title = title.into();
+    let detail = detail.into();
+    let bg = chrome.bg_elevated;
+    let fg_title = chrome.fg_primary;
+    let fg_detail = chrome.fg_muted;
+    move |_, cx| {
+        let title = title.clone();
+        let detail = detail.clone();
+        cx.new(|_| HoverTooltip {
+            title,
+            detail,
+            bg,
+            border,
+            fg_title,
+            fg_detail,
+        })
+        .into()
+    }
+}
 
 /// Shared visual tokens for code-level Prangri GPUI control presenters.
 #[derive(Clone, Copy, Debug)]

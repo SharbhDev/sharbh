@@ -5,6 +5,7 @@
 
 use crate::gpui::assets::icon;
 use crate::gpui::tokens::{morph_chrome_bg_palette, rgba8, surface_divider_ref};
+use crate::gpui::widgets::hover_tooltip;
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -90,13 +91,41 @@ impl EdgeHotZoneState {
         is_fullscreen: bool,
         strip: &mut TabStripState,
     ) -> bool {
+        self.update_pointer_with_revealed_extent(
+            pointer_pos_px,
+            BASE_TOP_BAR_HEIGHT_PX + 4.0,
+            now_ms,
+            is_macos,
+            is_fullscreen,
+            strip,
+        )
+    }
+
+    /// Updates pointer proximity with an expanded stay-open zone while `strip.revealed` is `true`.
+    ///
+    /// Enters reveal when `pointer_pos_px <= EDGE_HOT_ZONE_PX` and keeps the revealed strip open
+    /// while `pointer_pos_px <= revealed_extent_px.max(EDGE_HOT_ZONE_PX)`.
+    pub fn update_pointer_with_revealed_extent(
+        &mut self,
+        pointer_pos_px: f32,
+        revealed_extent_px: f32,
+        now_ms: u64,
+        is_macos: bool,
+        is_fullscreen: bool,
+        strip: &mut TabStripState,
+    ) -> bool {
         if (is_macos && is_fullscreen) || strip.visibility != TabStripVisibility::AutoHide {
             self.pointer_in_zone = false;
             self.enter_at_ms = None;
             self.exit_at_ms = None;
             return false;
         }
-        let in_zone = pointer_pos_px <= EDGE_HOT_ZONE_PX;
+        let threshold_px = if strip.revealed {
+            revealed_extent_px.max(EDGE_HOT_ZONE_PX)
+        } else {
+            EDGE_HOT_ZONE_PX
+        };
+        let in_zone = pointer_pos_px <= threshold_px;
         if in_zone {
             self.pointer_in_zone = true;
             self.exit_at_ms = None;
@@ -378,18 +407,25 @@ pub fn render_integrated_top_bar(
             div()
                 .id("top-bar-new-session")
                 .debug_selector(|| "top-bar-new-session".to_owned())
-                .px_2()
-                .py_1()
+                .w(px(26.0))
+                .h(px(26.0))
+                .flex()
+                .items_center()
+                .justify_center()
                 .rounded(px(6.0))
                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                .text_xs()
-                .text_color(rgba8(chrome.fg_secondary))
                 .cursor_pointer()
+                .tooltip(hover_tooltip(
+                    "New Session",
+                    "Start a new agent thread in this workspace.",
+                    chrome,
+                    border,
+                ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.oc_create_session();
                     cx.notify();
                 }))
-                .child("+"),
+                .child(icon("plus", 13.0, chrome.fg_secondary)),
         );
     }
 
@@ -426,9 +462,15 @@ pub fn render_integrated_top_bar(
 
     let is_thread = view.shell.layout.mode == WorkspaceMode::ThreadFirst;
     let is_ide = view.shell.layout.mode == WorkspaceMode::IdeFull;
-    let tabs_mode_label = match orientation {
-        TabStripOrientation::Horizontal => "Tabs: H",
-        TabStripOrientation::Vertical => "Tabs: V",
+    let (tabs_mode_title, tabs_mode_detail) = match orientation {
+        TabStripOrientation::Horizontal => (
+            "Horizontal Tabs",
+            "Switch session tabs between the top bar and vertical side rail.",
+        ),
+        TabStripOrientation::Vertical => (
+            "Vertical Tabs",
+            "Switch session tabs between the top bar and vertical side rail.",
+        ),
     };
     let show_autohide_dot = !kiosk
         && view.tab_strip.visibility == TabStripVisibility::AutoHide
@@ -463,24 +505,29 @@ pub fn render_integrated_top_bar(
             el.child(
                 div()
                     .id("top-bar-toggle-orientation")
-                    .px_2()
-                    .py_1()
+                    .w(px(28.0))
+                    .h(px(26.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .rounded(px(6.0))
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                    .text_xs()
-                    .text_color(rgba8(chrome.fg_muted))
                     .cursor_pointer()
+                    .tooltip(hover_tooltip(
+                        tabs_mode_title,
+                        tabs_mode_detail,
+                        chrome,
+                        border,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_tab_strip_orientation();
                         cx.notify();
                     }))
-                    .child(tabs_mode_label),
+                    .child(icon("layers", 13.0, chrome.fg_muted)),
             )
             .child(divider())
         })
         .child({
-            let show_text_labels =
-                view.workbench_surface_cfg.chrome_posture == srx_kit::ChromePosture::Pinned;
             let thread_fg = if is_thread {
                 chrome.fg_primary
             } else {
@@ -507,25 +554,23 @@ pub fn render_integrated_top_bar(
                         .flex_row()
                         .items_center()
                         .justify_center()
-                        .gap_1()
                         .min_w(px(28.0))
                         .h(px(24.0))
-                        .when(show_text_labels, |el| el.px_2())
                         .rounded(px(5.0))
                         .when(is_thread, |el| el.bg(rgba8(chrome.bg_elevated)))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .text_xs()
-                        .when(is_thread, |el| el.font_weight(FontWeight::MEDIUM))
-                        .text_color(rgba8(thread_fg))
                         .cursor_pointer()
+                        .tooltip(hover_tooltip(
+                            "Focus Mode",
+                            "Show the thread-first agent conversation workspace.",
+                            chrome,
+                            border,
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.set_workspace_mode(WorkspaceMode::ThreadFirst);
                             cx.notify();
                         }))
-                        .when(!show_text_labels, |el| {
-                            el.child(icon("message-square", 13.0, thread_fg))
-                        })
-                        .when(show_text_labels, |el| el.child("Focus")),
+                        .child(icon("message-square", 13.0, thread_fg)),
                 )
                 .child(
                     div()
@@ -535,31 +580,27 @@ pub fn render_integrated_top_bar(
                         .flex_row()
                         .items_center()
                         .justify_center()
-                        .gap_1()
                         .min_w(px(28.0))
                         .h(px(24.0))
-                        .when(show_text_labels, |el| el.px_2())
                         .rounded(px(5.0))
                         .when(is_ide, |el| el.bg(rgba8(chrome.bg_elevated)))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .text_xs()
-                        .when(is_ide, |el| el.font_weight(FontWeight::MEDIUM))
-                        .text_color(rgba8(ide_fg))
                         .cursor_pointer()
+                        .tooltip(hover_tooltip(
+                            "IDE Mode",
+                            "Show the full IDE layout with code editor, explorer, and inspector.",
+                            chrome,
+                            border,
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.set_workspace_mode(WorkspaceMode::IdeFull);
                             cx.notify();
                         }))
-                        .when(!show_text_labels, |el| {
-                            el.child(icon("columns", 13.0, ide_fg))
-                        })
-                        .when(show_text_labels, |el| el.child("IDE")),
+                        .child(icon("columns", 13.0, ide_fg)),
                 )
         })
         .child(divider())
         .child({
-            let show_text_labels =
-                view.workbench_surface_cfg.chrome_posture == srx_kit::ChromePosture::Pinned;
             let files_fg = if !view.sidebar_collapsed {
                 chrome.accent_primary
             } else {
@@ -573,18 +614,20 @@ pub fn render_integrated_top_bar(
                     .flex_row()
                     .items_center()
                     .justify_center()
-                    .gap_1()
                     .min_w(px(28.0))
                     .h(px(26.0))
-                    .when(show_text_labels, |el| el.px_1p5())
                     .rounded(px(6.0))
                     .when(!view.sidebar_collapsed, |el| {
                         el.bg(rgba8(chrome.bg_selection))
                     })
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                    .text_xs()
-                    .text_color(rgba8(files_fg))
                     .cursor_pointer()
+                    .tooltip(hover_tooltip(
+                        "Files & Sidebar",
+                        "Toggle the left workspace file and session sidebar.",
+                        chrome,
+                        border,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar_collapsed = !this.sidebar_collapsed;
                         this.sync_tab_strip_guards();
@@ -592,15 +635,10 @@ pub fn render_integrated_top_bar(
                         this.persist_workbench_layout();
                         cx.notify();
                     }))
-                    .when(!show_text_labels, |el| {
-                        el.child(icon("sidebar-left", 13.0, files_fg))
-                    })
-                    .when(show_text_labels, |el| el.child("Files")),
+                    .child(icon("sidebar-left", 13.0, files_fg)),
             )
         })
         .child({
-            let show_text_labels =
-                view.workbench_surface_cfg.chrome_posture == srx_kit::ChromePosture::Pinned;
             let diff_fg = if view.inspector_open {
                 chrome.accent_primary
             } else {
@@ -616,29 +654,26 @@ pub fn render_integrated_top_bar(
                         .flex_row()
                         .items_center()
                         .justify_center()
-                        .gap_1()
                         .min_w(px(28.0))
                         .h(px(26.0))
-                        .when(show_text_labels, |el| el.px_1p5())
                         .rounded(px(6.0))
                         .when(view.inspector_open, |el| el.bg(rgba8(chrome.bg_selection)))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .text_xs()
-                        .text_color(rgba8(diff_fg))
                         .cursor_pointer()
+                        .tooltip(hover_tooltip(
+                            "Review Diff",
+                            "Toggle the right Git diff and code review inspector.",
+                            chrome,
+                            border,
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.toggle_inspector(Some(srx_kit::ToolId::Review));
                             cx.notify();
                         }))
-                        .when(!show_text_labels, |el| {
-                            el.child(icon("diff", 13.0, diff_fg))
-                        })
-                        .when(show_text_labels, |el| el.child("Diff")),
+                        .child(icon("diff", 13.0, diff_fg)),
                 )
         })
         .when(!kiosk, |el| {
-            let show_text_labels =
-                view.workbench_surface_cfg.chrome_posture == srx_kit::ChromePosture::Pinned;
             let term_fg = if view.terminal_drawer_open {
                 chrome.accent_primary
             } else {
@@ -652,85 +687,174 @@ pub fn render_integrated_top_bar(
                     .flex_row()
                     .items_center()
                     .justify_center()
-                    .gap_1()
                     .min_w(px(28.0))
                     .h(px(26.0))
-                    .when(show_text_labels, |el| el.px_1p5())
                     .rounded(px(6.0))
                     .when(view.terminal_drawer_open, |el| {
                         el.bg(rgba8(chrome.bg_selection))
                     })
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                    .text_xs()
-                    .text_color(rgba8(term_fg))
                     .cursor_pointer()
+                    .tooltip(hover_tooltip(
+                        "Terminal",
+                        "Toggle the bottom interactive shell terminal drawer.",
+                        chrome,
+                        border,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_terminal_drawer();
                         cx.notify();
                     }))
-                    .when(!show_text_labels, |el| {
-                        el.child(icon("terminal", 13.0, term_fg))
-                    })
-                    .when(show_text_labels, |el| el.child("Term")),
+                    .child(icon("terminal", 13.0, term_fg)),
             )
         })
         .child(divider())
-        .child({
-            let show_text_labels =
-                view.workbench_surface_cfg.chrome_posture == srx_kit::ChromePosture::Pinned;
+        .when(!kiosk, |el| {
+            el.child(
+                div()
+                    .id("canvas-anchor-posture")
+                    .debug_selector(|| "canvas-anchor-posture".to_owned())
+                    .w(px(28.0))
+                    .h(px(26.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .cursor_pointer()
+                    .tooltip(hover_tooltip(
+                        "Surface & Transparency",
+                        "Adjust backdrop vibrancy, opacity, and chrome posture.",
+                        chrome,
+                        border,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_morph_popover();
+                        cx.notify();
+                    }))
+                    .child(icon("shield", 13.0, chrome.fg_muted)),
+            )
+        })
+        .child(
             div()
-                .id("btn-titlebar-palette")
-                .debug_selector(|| "btn-titlebar-palette".to_owned())
+                .debug_selector(|| "canvas-anchor-palette".to_owned())
                 .flex()
-                .flex_row()
                 .items_center()
                 .justify_center()
-                .gap_1()
                 .min_w(px(28.0))
                 .h(px(26.0))
-                .when(show_text_labels, |el| el.px_1p5())
-                .rounded(px(6.0))
-                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                .text_xs()
-                .text_color(rgba8(chrome.fg_muted))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_palette();
-                    cx.notify();
-                }))
-                .when(!show_text_labels, |el| {
-                    el.child(icon("search", 13.0, chrome.fg_muted))
-                })
-                .when(show_text_labels, |el| el.child("⌘K"))
-        })
+                .child(
+                    div()
+                        .id("btn-titlebar-palette")
+                        .debug_selector(|| "btn-titlebar-palette".to_owned())
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .min_w(px(28.0))
+                        .h(px(26.0))
+                        .rounded(px(6.0))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .cursor_pointer()
+                        .tooltip(hover_tooltip(
+                            "Command Palette (⌘K)",
+                            "Search commands, files, sessions, and actions.",
+                            chrome,
+                            border,
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_palette();
+                            cx.notify();
+                        }))
+                        .child(icon("search", 13.0, chrome.fg_muted)),
+                ),
+        )
         .when(!kiosk, |el| {
             el.child(
                 div()
                     .id("btn-titlebar-tools")
                     .debug_selector(|| "btn-titlebar-tools".to_owned())
-                    .px_1p5()
-                    .py_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .min_w(px(28.0))
+                    .h(px(26.0))
                     .rounded(px(6.0))
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                    .text_xs()
-                    .text_color(rgba8(chrome.fg_muted))
                     .cursor_pointer()
+                    .tooltip(hover_tooltip(
+                        "Tools",
+                        "Open workspace tools and quick actions.",
+                        chrome,
+                        border,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_palette();
                         cx.notify();
                     }))
-                    .child("Tools"),
+                    .child(icon("wrench", 13.0, chrome.fg_muted)),
+            )
+        })
+        .when(!kiosk, |el| {
+            let top_bar_pinned = !(view.workbench_surface_cfg.chrome_posture
+                == srx_kit::ChromePosture::Canvas
+                && view.tab_strip.visibility == TabStripVisibility::AutoHide);
+            let (pin_title, pin_detail) = if top_bar_pinned {
+                (
+                    "Auto-Hide Top Bar",
+                    "Hide the top bar at rest and reveal it on hover.",
+                )
+            } else {
+                ("Pin Top Bar", "Keep the top bar permanently visible.")
+            };
+            el.child(
+                div()
+                    .id("btn-titlebar-pin-top-bar")
+                    .debug_selector(|| "btn-titlebar-pin-top-bar".to_owned())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .min_w(px(28.0))
+                    .h(px(26.0))
+                    .rounded(px(6.0))
+                    .when(top_bar_pinned, |el| el.bg(rgba8(chrome.bg_selection)))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .cursor_pointer()
+                    .tooltip(hover_tooltip(pin_title, pin_detail, chrome, border))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_top_bar_pin();
+                        cx.notify();
+                    }))
+                    .child(icon(
+                        "pin",
+                        12.0,
+                        if top_bar_pinned {
+                            chrome.accent_primary
+                        } else {
+                            chrome.fg_muted
+                        },
+                    )),
             )
         })
         .child(
             div()
                 .id("btn-settings-toggle")
                 .debug_selector(|| "btn-settings-toggle".to_owned())
-                .p_1()
+                .min_w(px(28.0))
+                .h(px(26.0))
+                .flex()
+                .items_center()
+                .justify_center()
                 .rounded(px(6.0))
                 .when(view.settings_open, |el| el.bg(rgba8(chrome.bg_selection)))
                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                 .cursor_pointer()
+                .tooltip(hover_tooltip(
+                    "Settings",
+                    "Open appearance, agent, and workspace settings.",
+                    chrome,
+                    border,
+                ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.open_settings();
                     cx.notify();
@@ -856,6 +980,21 @@ impl SharbhDesktopView {
             self.tab_strip.visibility == TabStripVisibility::AutoHide;
         self.persist_user_surface_config();
     }
+
+    /// Toggles the top bar between resting auto-hide (`Canvas`) and permanently visible (`Pinned`).
+    pub fn toggle_top_bar_pin(&mut self) {
+        let currently_auto_hide = self.workbench_surface_cfg.chrome_posture
+            == srx_kit::ChromePosture::Canvas
+            && self.tab_strip.visibility == TabStripVisibility::AutoHide;
+        if currently_auto_hide {
+            let _ = self.set_chrome_posture(srx_kit::ChromePosture::Pinned);
+            self.window_controls_hovered = false;
+            self.caption_zone_hovered = false;
+            self.top_hover_watcher_active = false;
+        } else {
+            let _ = self.set_chrome_posture(srx_kit::ChromePosture::Canvas);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -921,6 +1060,58 @@ mod tests {
         assert!(!zone.update_pointer(50.0, 300, true, false, &mut strip));
         assert!(!zone.update_pointer(50.0, 599, true, false, &mut strip));
         assert!(zone.update_pointer(50.0, 600, true, false, &mut strip));
+        assert!(!strip.revealed);
+    }
+
+    #[test]
+    fn edge_hot_zone_stays_revealed_within_revealed_extent() {
+        let mut zone = EdgeHotZoneState::default();
+        let mut strip = TabStripState {
+            visibility: TabStripVisibility::AutoHide,
+            ..Default::default()
+        };
+
+        // Open horizontal top bar via 8 px edge hot-zone.
+        assert!(!zone.update_pointer_with_revealed_extent(4.0, 44.0, 0, true, false, &mut strip));
+        assert!(zone.update_pointer_with_revealed_extent(4.0, 44.0, 150, true, false, &mut strip));
+        assert!(strip.revealed);
+
+        // Moving inside the revealed 44 px bar keeps it open indefinitely.
+        assert!(
+            !zone.update_pointer_with_revealed_extent(28.0, 44.0, 200, true, false, &mut strip)
+        );
+        assert!(
+            !zone.update_pointer_with_revealed_extent(28.0, 44.0, 900, true, false, &mut strip)
+        );
+        assert!(strip.revealed);
+
+        // Moving past 44 px closes after the exit delay.
+        assert!(
+            !zone.update_pointer_with_revealed_extent(60.0, 44.0, 1000, true, false, &mut strip)
+        );
+        assert!(
+            zone.update_pointer_with_revealed_extent(60.0, 44.0, 1300, true, false, &mut strip)
+        );
+        assert!(!strip.revealed);
+
+        // Vertical rail extent (240 px) keeps the floating rail open at x = 180 px.
+        assert!(
+            !zone.update_pointer_with_revealed_extent(2.0, 240.0, 2000, true, false, &mut strip)
+        );
+        assert!(
+            zone.update_pointer_with_revealed_extent(2.0, 240.0, 2150, true, false, &mut strip)
+        );
+        assert!(strip.revealed);
+        assert!(
+            !zone.update_pointer_with_revealed_extent(180.0, 240.0, 2800, true, false, &mut strip)
+        );
+        assert!(strip.revealed);
+        assert!(
+            !zone.update_pointer_with_revealed_extent(260.0, 240.0, 3000, true, false, &mut strip)
+        );
+        assert!(
+            zone.update_pointer_with_revealed_extent(260.0, 240.0, 3300, true, false, &mut strip)
+        );
         assert!(!strip.revealed);
     }
 

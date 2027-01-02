@@ -81,7 +81,10 @@ pub use composites::{
     render_select, render_status_toast_bar, render_theme_picker, render_theme_picker_div,
     render_toggle, render_toggle_div, render_tree_view,
 };
-pub use controls::{ControlStyle, render_action_list, render_button_bar, render_split_tab_strip};
+pub use controls::{
+    ControlStyle, HoverTooltip, hover_tooltip, render_action_list, render_button_bar,
+    render_split_tab_strip,
+};
 pub use input::{SrxTextField, SrxTextInput, sanitize_text_for_input};
 pub use modal::{ModalConfig, render_clamped_modal};
 pub use panels::render_focus_stable_panel;

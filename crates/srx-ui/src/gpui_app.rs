@@ -319,6 +319,7 @@ pub struct SharbhDesktopView {
     pub mode_picker_open: bool,
     pub caption_zone_hovered: bool,
     pub window_controls_hovered: bool,
+    pub(crate) top_hover_watcher_active: bool,
     pub os_prefers_dark: bool,
     pub theme_polarity_pinned: bool,
     pub(crate) last_native_titlebar_visible: Option<bool>,
@@ -1188,6 +1189,7 @@ impl SharbhDesktopView {
             mode_picker_open: false,
             caption_zone_hovered: false,
             window_controls_hovered: false,
+            top_hover_watcher_active: false,
             os_prefers_dark: srx_kit::detect_terminal_prefers_dark().unwrap_or(true),
             theme_polarity_pinned: false,
             last_native_titlebar_visible: None,
@@ -1290,11 +1292,65 @@ impl Render for SharbhDesktopView {
                 self.shell.font_profile().effective != DesktopFontProfile::SystemNative,
                 |el| el.font_family(SharedString::from(self.shell.font_profile().ui_family)),
             )
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 if !hovered && (this.window_controls_hovered || this.caption_zone_hovered) {
-                    this.window_controls_hovered = false;
-                    this.caption_zone_hovered = false;
-                    cx.notify();
+                    let pos = window.mouse_position();
+                    let vp = window.viewport_size();
+                    let in_macos_top_band = cfg!(target_os = "macos")
+                        && this.window_controls_hovered
+                        && f32::from(pos.x) >= 0.0
+                        && f32::from(pos.x) <= f32::from(vp.width)
+                        && f32::from(pos.y) >= 0.0
+                        && f32::from(pos.y) <= 44.0;
+                    if !in_macos_top_band {
+                        this.window_controls_hovered = false;
+                        this.caption_zone_hovered = false;
+                        this.top_hover_watcher_active = false;
+                        cx.notify();
+                    } else if !this.top_hover_watcher_active {
+                        this.top_hover_watcher_active = true;
+                        cx.spawn_in(
+                            window,
+                            async move |this: gpui::WeakEntity<Self>,
+                                        cx: &mut gpui::AsyncWindowContext| {
+                                for _ in 0..240 {
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_millis(150))
+                                        .await;
+                                    let keep_watching = this.update_in(cx, |view, window, cx| {
+                                        if !view.window_controls_hovered
+                                            && !view.caption_zone_hovered
+                                        {
+                                            view.top_hover_watcher_active = false;
+                                            return false;
+                                        }
+                                        let pos = window.mouse_position();
+                                        let vp = window.viewport_size();
+                                        let in_top_band = f32::from(pos.x) >= 0.0
+                                            && f32::from(pos.x) <= f32::from(vp.width)
+                                            && f32::from(pos.y) >= 0.0
+                                            && f32::from(pos.y) <= 44.0;
+                                        if in_top_band {
+                                            true
+                                        } else {
+                                            view.window_controls_hovered = false;
+                                            view.caption_zone_hovered = false;
+                                            view.top_hover_watcher_active = false;
+                                            cx.notify();
+                                            false
+                                        }
+                                    });
+                                    if !matches!(keep_watching, Ok(true)) {
+                                        break;
+                                    }
+                                }
+                                let _ = this.update(cx, |view, _| {
+                                    view.top_hover_watcher_active = false;
+                                });
+                            },
+                        )
+                        .detach();
+                    }
                 }
             }))
             .on_mouse_down(
@@ -1312,14 +1368,19 @@ impl Render for SharbhDesktopView {
                     dirty = true;
                 }
                 if this.shell.layout.mode == WorkspaceMode::ThreadFirst {
-                    let pos = match this.tab_strip.orientation {
-                        srx_kit::TabStripOrientation::Horizontal => f32::from(ev.position.y),
-                        srx_kit::TabStripOrientation::Vertical => f32::from(ev.position.x),
+                    let (pos, revealed_extent) = match this.tab_strip.orientation {
+                        srx_kit::TabStripOrientation::Horizontal => {
+                            (f32::from(ev.position.y), 44.0)
+                        }
+                        srx_kit::TabStripOrientation::Vertical => {
+                            (f32::from(ev.position.x), this.rail_width_px + 8.0)
+                        }
                     };
                     let now_ms = this.monotonic_origin.elapsed().as_millis() as u64;
                     this.sync_tab_strip_guards();
-                    if this.edge_hot_zone.update_pointer(
+                    if this.edge_hot_zone.update_pointer_with_revealed_extent(
                         pos,
+                        revealed_extent,
                         now_ms,
                         cfg!(target_os = "macos"),
                         window.is_fullscreen(),
@@ -1576,10 +1637,14 @@ impl Render for SharbhDesktopView {
         self.sync_status_toast(render_now_ms);
         let chrome_policy = self.resolved_chrome_policy();
         let win_chrome = crate::gpui::chrome::WindowChromeState::from_window(window);
-        let resting_canvas_strip = chrome_policy.mask.hide_top_bar
-            && self.tab_strip.visibility == srx_kit::TabStripVisibility::AutoHide
+        let top_bar_hovered = self.window_controls_hovered || self.caption_zone_hovered;
+        let top_bar_auto_hide = chrome_policy.mask.hide_top_bar
+            && self.tab_strip.visibility == srx_kit::TabStripVisibility::AutoHide;
+        let resting_canvas_strip = top_bar_auto_hide
             && !self.tab_strip.revealed
-            && !self.approval_beacon_popover_open;
+            && !top_bar_hovered
+            && !self.approval_beacon_popover_open
+            && !self.tab_overflow_open;
         let top_win_controls = self.resolved_window_controls(
             win_chrome.platform,
             win_chrome.decorations,
@@ -1595,12 +1660,7 @@ impl Render for SharbhDesktopView {
         let raw_lock_active =
             (chrome_policy.pin_reasons & srx_kit::Zone0PinReason::PtyRawLockActive.bit()) != 0;
         let show_top_chrome = !self.distraction_free;
-        let overlay_top_chrome = show_top_chrome
-            && chrome_policy.mask.hide_top_bar
-            && (resting_canvas_strip
-                || (self.shell.layout.mode == WorkspaceMode::ThreadFirst
-                    && self.tab_strip.visibility == srx_kit::TabStripVisibility::AutoHide
-                    && self.tab_strip.revealed));
+        let overlay_top_chrome = show_top_chrome && top_bar_auto_hide;
         if show_top_chrome && !overlay_top_chrome {
             if self.shell.layout.mode == WorkspaceMode::ThreadFirst {
                 let (tabs, active_idx) = crate::gpui::tabs::build_top_bar_tabs(&self.oc);
@@ -1633,7 +1693,7 @@ impl Render for SharbhDesktopView {
                     cx,
                 )
                 .into_any_element()
-            } else {
+            } else if self.shell.layout.mode == WorkspaceMode::ThreadFirst {
                 let (tabs, active_idx) = crate::gpui::tabs::build_top_bar_tabs(&self.oc);
                 crate::gpui::tabs::render_integrated_top_bar(
                     self,
@@ -1645,6 +1705,9 @@ impl Render for SharbhDesktopView {
                     cx,
                 )
                 .into_any_element()
+            } else {
+                crate::gpui::chrome::render_titlebar(self, win_chrome, viewport_w_f32, cx)
+                    .into_any_element()
             };
             root = root.child(
                 div()

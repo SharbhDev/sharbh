@@ -7706,3 +7706,116 @@ fn composer_backend_and_mode_dropdowns_select_orchestrator_and_backend() {
     });
     assert!(vcx.debug_bounds("workbench-mode-dropdown-menu").is_none());
 }
+
+#[test]
+fn top_bar_hover_reveals_full_bar_and_pin_toggle_persists_stay() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let handle = cx.focus_handle();
+        let mut view =
+            SharbhDesktopView::with_workspace(None, None, false, ThemeId::SharbhDark, false);
+        view.set_focus_handle(handle.clone());
+        window.focus(&handle, cx);
+        view
+    });
+    vcx.simulate_resize(size(px(1360.0), px(860.0)));
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+
+    // At rest in Canvas / AutoHide mode, only the slim drag strip renders.
+    assert!(vcx.debug_bounds("canvas-drag-strip").is_some());
+    assert!(vcx.debug_bounds("titlebar").is_none());
+    let center_before = must_some(vcx.debug_bounds("center-stage"), "center-stage resting");
+
+    // Turn-0 starter chips render as icon-only buttons with non-zero bounds.
+    for sel in [
+        "thread-starter-files",
+        "thread-starter-terminal",
+        "thread-starter-diff",
+        "thread-starter-ide",
+    ] {
+        let b = must_some(vcx.debug_bounds(sel), sel);
+        assert!(
+            f32::from(b.size.width) >= 24.0 && f32::from(b.size.height) >= 24.0,
+            "{sel} starter icon too small: {:?}",
+            b.size
+        );
+    }
+
+    // Hovering the top edge reveals the full integrated top bar with 0 px layout shift.
+    view.update(vcx, |v, cx| {
+        assert!(v.update_window_controls_hover(12.0));
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    assert!(vcx.debug_bounds("titlebar").is_some());
+    for sel in [
+        "btn-titlebar-pin-top-bar",
+        "top-bar-toggle-terminal",
+        "btn-settings-toggle",
+        "canvas-anchor-posture",
+        "canvas-anchor-palette",
+        "btn-titlebar-tools",
+    ] {
+        let b = must_some(vcx.debug_bounds(sel), sel);
+        assert!(
+            f32::from(b.size.width) >= 24.0 && f32::from(b.size.height) >= 24.0,
+            "{sel} bounds too small when hovered: {:?}",
+            b.size
+        );
+    }
+    let center_hovered = must_some(vcx.debug_bounds("center-stage"), "center-stage hovered");
+    assert_eq!(center_before.origin.y, center_hovered.origin.y);
+    assert_eq!(center_before.size.height, center_hovered.size.height);
+
+    // Clicking the pin toggle keeps the top bar visible even after the pointer leaves.
+    let pin_btn = must_some(
+        vcx.debug_bounds("btn-titlebar-pin-top-bar"),
+        "btn-titlebar-pin-top-bar",
+    );
+    vcx.simulate_click(bounds_center(pin_btn), Modifiers::none());
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    view.read_with(vcx, |v, _| {
+        assert_eq!(
+            v.workbench_surface_cfg.chrome_posture,
+            srx_kit::ChromePosture::Pinned
+        );
+        assert_eq!(v.tab_strip.visibility, srx_kit::TabStripVisibility::Pinned);
+    });
+    view.update(vcx, |v, cx| {
+        let _ = v.update_window_controls_hover(120.0);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    assert!(vcx.debug_bounds("titlebar").is_some());
+
+    // Clicking the pin toggle again restores auto-hide; moving pointer away hides the bar.
+    let unpin_btn = must_some(
+        vcx.debug_bounds("btn-titlebar-pin-top-bar"),
+        "btn-titlebar-pin-top-bar unpin",
+    );
+    vcx.simulate_click(bounds_center(unpin_btn), Modifiers::none());
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    view.update(vcx, |v, cx| {
+        let _ = v.update_window_controls_hover(120.0);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    view.read_with(vcx, |v, _| {
+        assert_eq!(
+            v.workbench_surface_cfg.chrome_posture,
+            srx_kit::ChromePosture::Canvas
+        );
+        assert_eq!(
+            v.tab_strip.visibility,
+            srx_kit::TabStripVisibility::AutoHide
+        );
+    });
+    assert!(vcx.debug_bounds("titlebar").is_none());
+    assert!(vcx.debug_bounds("canvas-drag-strip").is_some());
+}

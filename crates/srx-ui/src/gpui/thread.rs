@@ -7,7 +7,7 @@ use crate::gpui::tokens::{
     hsla8, morph_card_radius_px, morph_chip_radius_px, resolve_mono_font, rgba8,
     surface_divider_ref, surface_pane_border_ref,
 };
-use crate::gpui::widgets::SrxTextInput;
+use crate::gpui::widgets::{SrxTextInput, hover_tooltip};
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
 use crate::security::DropPasteGuard;
 use gpui::{
@@ -1634,28 +1634,57 @@ pub fn render_thread_stage(
                 .items_center()
                 .justify_center()
                 .gap(px(item_gap));
-            for (id, label, action) in [
-                ("thread-starter-files", "Browse Files", "files"),
-                ("thread-starter-terminal", "Open Terminal", "terminal"),
-                ("thread-starter-diff", "Review Diff", "diff"),
-                ("thread-starter-ide", "Switch to IDE", "ide"),
+            for (id, icon_id, title, detail, action) in [
+                (
+                    "thread-starter-files",
+                    "folder-open",
+                    "Browse Files",
+                    "Open the workspace file browser in the left sidebar.",
+                    "files",
+                ),
+                (
+                    "thread-starter-terminal",
+                    "terminal",
+                    "Open Terminal",
+                    "Open an interactive shell terminal drawer.",
+                    "terminal",
+                ),
+                (
+                    "thread-starter-diff",
+                    "file-diff",
+                    "Review Diff",
+                    "Inspect Git changes and review hunks in the right panel.",
+                    "diff",
+                ),
+                (
+                    "thread-starter-ide",
+                    "columns",
+                    "Switch to IDE",
+                    "Switch to the full IDE layout with editor, rail, and inspector.",
+                    "ide",
+                ),
             ] {
                 starter_row = starter_row.child(
                     div()
                         .id(id)
-                        .px_2p5()
-                        .py_1()
-                        .rounded(px(chip_r.max(6.0)))
+                        .debug_selector(move || id.to_owned())
+                        .w(px(36.0))
+                        .h(px(34.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(chip_r.max(8.0)))
                         .bg(rgba8(chrome.bg_recessed))
+                        .border_1()
+                        .border_color(rgba8(border))
                         .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .text_xs()
-                        .text_color(rgba8(chrome.fg_secondary))
                         .cursor_pointer()
+                        .tooltip(hover_tooltip(title, detail, chrome, border))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.run_starter_chip_action(action);
                             cx.notify();
                         }))
-                        .child(label),
+                        .child(icon(icon_id, 15.0, chrome.fg_secondary)),
                 );
             }
             el.child(starter_row)
@@ -2573,6 +2602,12 @@ pub fn render_thread_stage(
                             })
                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                             .cursor_pointer()
+                            .tooltip(hover_tooltip(
+                                "Inference Backend",
+                                "Choose local loopback or external ACP agent backend.",
+                                chrome,
+                                border,
+                            ))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.backend_picker_open = !this.backend_picker_open;
                                 if this.backend_picker_open {
@@ -2997,6 +3032,12 @@ pub fn render_thread_stage(
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgba8(chrome.accent_primary))
                                             .cursor_pointer()
+                                            .tooltip(hover_tooltip(
+                                                "Agent Mode",
+                                                "Choose Build, Orchestrator, Plan, Fast, General, or Explore mode.",
+                                                chrome,
+                                                border,
+                                            ))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.mode_picker_open = !this.mode_picker_open;
                                                 if this.mode_picker_open {
@@ -3040,13 +3081,20 @@ pub fn render_thread_stage(
                                                 .debug_selector(|| {
                                                     "thread-composer-steer".to_owned()
                                                 })
-                                                .px_2()
-                                                .py_1()
+                                                .w(px(28.0))
+                                                .h(px(28.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
                                                 .rounded(px(chip_r.max(6.0)))
                                                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                                .text_xs()
-                                                .text_color(rgba8(chrome.fg_secondary))
                                                 .cursor_pointer()
+                                                .tooltip(hover_tooltip(
+                                                    "Steer",
+                                                    "Redirect the running thread with this instruction.",
+                                                    chrome,
+                                                    border,
+                                                ))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     let res = this
                                                         .submit_composer_to_active_thread(
@@ -3056,7 +3104,7 @@ pub fn render_thread_stage(
                                                     this.apply_action_status(res);
                                                     cx.notify();
                                                 }))
-                                                .child("Steer"),
+                                                .child(icon("compass", 14.0, chrome.fg_secondary)),
                                         )
                                         .child(
                                             div()
@@ -3064,13 +3112,20 @@ pub fn render_thread_stage(
                                                 .debug_selector(|| {
                                                     "thread-composer-queue".to_owned()
                                                 })
-                                                .px_2()
-                                                .py_1()
+                                                .w(px(28.0))
+                                                .h(px(28.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
                                                 .rounded(px(chip_r.max(6.0)))
                                                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                                .text_xs()
-                                                .text_color(rgba8(chrome.fg_secondary))
                                                 .cursor_pointer()
+                                                .tooltip(hover_tooltip(
+                                                    "Queue",
+                                                    "Append this prompt to run after the active turn.",
+                                                    chrome,
+                                                    border,
+                                                ))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     let res = this
                                                         .submit_composer_to_active_thread(
@@ -3080,7 +3135,7 @@ pub fn render_thread_stage(
                                                     this.apply_action_status(res);
                                                     cx.notify();
                                                 }))
-                                                .child("Queue"),
+                                                .child(icon("list", 14.0, chrome.fg_secondary)),
                                         )
                                     })
                                     .when(is_streaming, |row| {
@@ -3090,40 +3145,56 @@ pub fn render_thread_stage(
                                                 .debug_selector(|| {
                                                     "thread-composer-stop".to_owned()
                                                 })
-                                                .px_3()
-                                                .py_1()
+                                                .w(px(28.0))
+                                                .h(px(28.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
                                                 .rounded(px(chip_r.max(6.0)))
                                                 .bg(rgba8(chrome.bg_recessed))
                                                 .border_1()
                                                 .border_color(rgba8(border))
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgba8(chrome.status_warn))
                                                 .cursor_pointer()
+                                                .tooltip(hover_tooltip(
+                                                    "Stop",
+                                                    "Cancel the active streaming agent turn.",
+                                                    chrome,
+                                                    border,
+                                                ))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.cancel_active_chat_turn_live();
                                                     cx.notify();
                                                 }))
-                                                .child("Stop"),
+                                                .child(icon("x", 14.0, chrome.status_warn)),
                                         )
                                     })
                                     .child(
                                         div()
                                             .id("thread-composer-send")
                                             .debug_selector(|| "thread-composer-send".to_owned())
-                                            .px_3()
-                                            .py_1()
+                                            .w(px(30.0))
+                                            .h(px(28.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
                                             .rounded(px(chip_r.max(6.0)))
                                             .bg(rgba8(chrome.accent_primary))
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgba8(chrome.accent_on_primary))
                                             .cursor_pointer()
+                                            .tooltip(hover_tooltip(
+                                                "Send",
+                                                "Send the prompt to the selected agent backend.",
+                                                chrome,
+                                                border,
+                                            ))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.submit_chat_composer_live();
                                                 cx.notify();
                                             }))
-                                            .child("Send"),
+                                            .child(icon(
+                                                "arrow-up",
+                                                14.0,
+                                                chrome.accent_on_primary,
+                                            )),
                                     ),
                             ),
                     ),

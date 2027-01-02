@@ -441,6 +441,7 @@ impl SharbhDesktopView {
         if dormant {
             self.window_controls_hovered = false;
             self.caption_zone_hovered = false;
+            self.top_hover_watcher_active = false;
         }
         self.mark_region_dirty(PartRegion::StatusBar);
     }
