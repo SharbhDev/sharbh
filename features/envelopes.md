@@ -14,7 +14,7 @@ This document summarizes delegated policy envelopes, dev-to-prod feedback loops,
 <!-- srx:sync:start:feature_spec_envelopes -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Delegated Policy Envelopes and Ratified Agent Contracts | Built Today (Source) | `v0.3.0` | `srx-proto`, `srx-policy`, `srx-store`, `srx-telemetry`, `srxd`, `srx`, `srx-web` |
+| Delegated Policy Envelopes and Ratified Agent Contracts | In Source (v0.0.1) | `v0.3.0` | `srx-proto`, `srx-policy`, `srx-store`, `srx-telemetry`, `srxd`, `srx`, `srx-web` |
 <!-- srx:sync:end:feature_spec_envelopes -->
 
 * **Signed policy envelopes (`v0.3.0`):** Bound delegated agent authority strictly inside human-approved scopes that cannot widen downstream ([ADR-0052](../adr/0052-envelopes.md)).

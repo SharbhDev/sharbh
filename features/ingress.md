@@ -14,7 +14,7 @@ This document summarizes authenticated webhook ingress, time-bounded scheduled g
 <!-- srx:sync:start:feature_spec_ingress -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Edge Webhooks, Scheduled Grants, and CLI Catalog | Built Today (Source) | `v0.2.0` | `srx-proto`, `srx-kernel`, `srx-policy`, `srx-store`, `srx-bots`, `srx-mcp`, `srx-relay`, `srx-agent` |
+| Edge Webhooks, Scheduled Grants, and CLI Catalog | In Source (v0.0.1) | `v0.2.0` | `srx-proto`, `srx-kernel`, `srx-policy`, `srx-store`, `srx-bots`, `srx-mcp`, `srx-relay`, `srx-agent` |
 <!-- srx:sync:end:feature_spec_ingress -->
 
 * **Edge webhook ingress (`v0.2.0`):** Validate signed external triggers inside `srx-relay` and dispatch bounded jobs without exposing host secrets ([ADR-0046](../adr/0046-ingress.md)).

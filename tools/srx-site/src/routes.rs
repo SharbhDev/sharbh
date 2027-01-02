@@ -2539,7 +2539,7 @@ fn build_gh_pages(
                 badge: "TYPED IPC",
                 title: "One Rust daemon across six native surfaces",
                 body: "CLI, TUI, Desktop, Web, Mobile, and TV attach to srxd with zero duplicate agent state.",
-                code: "srxd (core daemon, < 50 MiB target)\n  ├── CLI / TUI (srx)\n  ├── Desktop / Mobile (Prangri)\n  └── Web / TV (0 B Tier-1 JS)",
+                code: "srxd (core daemon, < 50 MiB target)\n  ├── CLI / TUI (srx)\n  ├── Desktop / Mobile (native Rust GPUI / C-ABI)\n  └── Web / TV (0 B Tier-1 JS)",
                 links: &[(&resolver.href("/docs/"), "Read Docs")],
             },
             nx::EdStageTab {
@@ -2606,17 +2606,14 @@ fn build_gh_pages(
 <div class=\"ed-diagram-frame\">{}</div>\n\
 </section>\n\
 <section class=\"home-band\" data-band=\"5\">\n\
-<div class=\"ed-sec-head\"><div><p class=\"ed-eyebrow\">STATUS</p><h2>Built Today vs. Targets</h2></div></div>\n\
-<div class=\"ed-table-wrap\"><table class=\"ed-table\"><thead><tr><th>Area</th><th>Status</th><th>Evidence or Target</th></tr></thead><tbody>\n\
-<tr><td>Pure-Rust workspace</td><td><span class=\"ed-status ed-status--built\">Built Today</span></td><td>{} crates on stable Rust, Apache-2.0</td></tr>\n\
-<tr><td>Cedar policy and sandbox</td><td><span class=\"ed-status ed-status--built\">Built Today</span></td><td><code>srx-policy</code> and <code>srx-sandbox</code> isolation tests</td></tr>\n\
-<tr><td>CLI and TUI runtime</td><td><span class=\"ed-status ed-status--target\">Target</span></td><td><code>v0.1.0</code> exit gate: <code>srxd &lt; 50 MiB</code>, <code>srx-pty &lt; 15 MiB</code></td></tr>\n\
-<tr><td>Desktop and mobile apps</td><td><span class=\"ed-status ed-status--target\">Target</span></td><td>Signed installers with <code>SHA256SUMS.sig</code></td></tr>\n\
+<div class=\"ed-sec-head\"><div><p class=\"ed-eyebrow\">STATUS</p><h2>Core pillars in source vs. release targets</h2><p>{}</p></div><a class=\"btn btn-primary\" href=\"{}\">Explore All Features</a></div>\n\
+<div class=\"ed-table-wrap\"><table class=\"ed-table\"><thead><tr><th>Pillar</th><th>Status</th><th>Coverage</th></tr></thead><tbody>\n\
+{}\
 </tbody></table></div>\n\
 </section>\n\
 <section id=\"verify-locally\" class=\"home-band\" data-band=\"6\">\n\
 <div class=\"ed-cta-band\">\n\
-<div><p class=\"ed-eyebrow\">VERIFY LOCALLY</p><h2>Reproduce checks on your machine</h2><p class=\"ed-lead\">Run the policy test suite and pure-Rust doc checks with no Node toolchain.</p><div class=\"ed-cta-row\"><a class=\"btn btn-primary\" href=\"{}\">Read Guides</a><a class=\"btn btn-secondary\" href=\"https://github.com/Tantrh/sharbh\" rel=\"noopener noreferrer\" target=\"_blank\">GitHub Source</a></div></div>\n\
+<div><p class=\"ed-eyebrow\">VERIFY LOCALLY</p><h2>Reproduce checks on your machine</h2><p class=\"ed-lead\">Clone the repository and run the policy test suite with no Node toolchain.</p><div class=\"ed-cta-row\"><a class=\"btn btn-primary\" href=\"{}\">Read Guides</a><a class=\"btn btn-secondary\" href=\"https://github.com/Tantrh/sharbh\" rel=\"noopener noreferrer\" target=\"_blank\">GitHub Source</a></div></div>\n\
 <pre class=\"ed-snippet\"><code>git clone https://github.com/Tantrh/sharbh.git &amp;&amp; cd sharbh\ncargo test -p srx-policy</code></pre>\n\
 </div>\n\
 </section>\n",
@@ -2639,7 +2636,27 @@ fn build_gh_pages(
         data.catalog.papers.len(),
         resolver.href("/build-manifest.json"),
         render_ipc_topology_static_svg(),
-        data.workspace_crate_count,
+        if let Some(Ok(cat)) = data.facts.features_catalog.as_ref() {
+            use srx_docgen::features::CapabilityMaturity;
+            let built = cat
+                .capabilities
+                .iter()
+                .filter(|c| c.maturity == CapabilityMaturity::BuiltToday)
+                .count();
+            format!(
+                "{} capabilities across {} domains ({built} in source at v0.0.1). Pre-binary targets stay clearly labeled.",
+                cat.capabilities.len(),
+                cat.domains.len()
+            )
+        } else {
+            "Pre-binary budgets stay separate from verified source-build artifacts.".to_owned()
+        },
+        resolver.href("/features/"),
+        if let Some(Ok(cat)) = data.facts.features_catalog.as_ref() {
+            crate::features_page::render_home_band5_rows_for_target(cat, resolver, false)
+        } else {
+            String::new()
+        },
         resolver.href("/guides/"),
     );
     let gh_home_desc =
@@ -3114,7 +3131,7 @@ fn build_website(
     let mut ed_pillars_html = String::new();
     for pillar in &nar.proof_pillars {
         let status_lbl = match pillar.status.as_str() {
-            "built_today" => "Built Today",
+            "built_today" => "In Source (v0.0.1)",
             "measured" => "Measured",
             _ => "v0.1.0 Target",
         };
@@ -3143,7 +3160,7 @@ fn build_website(
                 badge: "TYPED IPC",
                 title: "One Rust daemon across six native surfaces",
                 body: "CLI, TUI, Desktop, Web, Mobile, and TV attach to srxd with zero duplicate agent state.",
-                code: "srxd (core daemon, < 50 MiB target)\n  ├── CLI / TUI (srx)\n  ├── Desktop / Mobile (Prangri)\n  └── Web / TV (0 B Tier-1 JS)",
+                code: "srxd (core daemon, < 50 MiB target)\n  ├── CLI / TUI (srx)\n  ├── Desktop / Mobile (native Rust GPUI / C-ABI)\n  └── Web / TV (0 B Tier-1 JS)",
                 links: &[(&secondary_cta_url, "Read Docs")],
             },
             nx::EdStageTab {

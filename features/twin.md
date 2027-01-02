@@ -14,7 +14,7 @@ This document summarizes isolated stateful runtime twins, scrubbed trace ingesti
 <!-- srx:sync:start:feature_spec_twin -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Stateful Runtime Twins and Scrubbed Trace Replay | Built Today (Source) | `v0.4.0` | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-sandbox`, `srx-telemetry`, `srx-verify`, `srx-web` |
+| Stateful Runtime Twins and Scrubbed Trace Replay | In Source (v0.0.1) | `v0.4.0` | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-sandbox`, `srx-telemetry`, `srx-verify`, `srx-web` |
 <!-- srx:sync:end:feature_spec_twin -->
 
 * **Isolated twin execution (`v0.4.0`):** Delegate stateful incident replays to `Mandrh` `fork_world()` snapshots or an optional `Tier1MicroVm` behind `RuntimeTwinProvider` ([ADR-0048](../adr/0048-twin.md)).

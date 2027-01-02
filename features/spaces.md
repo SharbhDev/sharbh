@@ -14,8 +14,8 @@ This document summarizes multiplayer `Places`/`Things` workspaces, role-bearing 
 <!-- srx:sync:start:feature_spec_spaces -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Multiplayer Workspaces, Invites, and Sketch Canvas | Built Today (Source) | `v0.1.0` | `srx-proto`, `srx-policy`, `srx-store`, `srx-kit`, `srxd`, `srx-ui`, `srx-web`, `srx-mobile`, `srx` |
-| Multi-Principal Team Spaces and Blind Mailbox | Built Today (Source) | `v0.3.0` | `srx-kernel`, `srx-collab`, `srx-store`, `srx-relay`, `srx-web`, `srx-mobile` |
+| Multiplayer Workspaces, Invites, and Sketch Canvas | In Source (v0.0.1) | `v0.1.0` | `srx-proto`, `srx-policy`, `srx-store`, `srx-kit`, `srxd`, `srx-ui`, `srx-web`, `srx-mobile`, `srx` |
+| Multi-Principal Team Spaces and Blind Mailbox | In Source (v0.0.1) | `v0.3.0` | `srx-kernel`, `srx-collab`, `srx-store`, `srx-relay`, `srx-web`, `srx-mobile` |
 <!-- srx:sync:end:feature_spec_spaces -->
 
 * **Multiplayer Roam (`v0.1.0`):** Hierarchical `Places`/`Things`, `4`-rung RBAC, scoped invites, `Chat Mode`, `ReturnsDoc`, `Handoff`, `Canvas`, declarative `Widgets`, `Inbox`, and `12`-step onboarding ([design/roam.md](../design/roam.md)).

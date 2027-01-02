@@ -14,7 +14,7 @@ This document summarizes unified `plugin.toml` packages, signed Hub taps, and ma
 <!-- srx:sync:start:feature_spec_plugins -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Signed Plugins, Skills, and Static Marketplace | Built Today (Source) | `v0.1.0` | `srx-mcp`, `srx-wasm`, `srx-wit`, `srx-policy`, `srx-kernel`, `srx-kit`, `srxd`, `srx-web` |
+| Signed Plugins, Skills, and Static Marketplace | In Source (v0.0.1) | `v0.1.0` | `srx-mcp`, `srx-wasm`, `srx-wit`, `srx-policy`, `srx-kernel`, `srx-kit`, `srxd`, `srx-web` |
 <!-- srx:sync:end:feature_spec_plugins -->
 
 * **Unified manifests (`v0.1.0`):** `plugin.toml` schema, RFC 8785 `JCS` digests, regular-file `BLAKE3` lockfiles, and non-rewindable trust tables ([ADR-0015](../adr/0015-plugin.md)).

@@ -14,7 +14,7 @@ This document summarizes lexicographic human-attention ordering, fast pre-checks
 <!-- srx:sync:start:feature_spec_havo -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Lexicographic Attention Routing and Fast Pre-Checks | Built Today (Source) | `v0.1.0` | `srx-proto`, `srx-kernel`, `srx-policy`, `srx-store`, `srx-verify`, `srx-web` |
+| Lexicographic Attention Routing and Fast Pre-Checks | In Source (v0.0.1) | `v0.1.0` | `srx-proto`, `srx-kernel`, `srx-policy`, `srx-store`, `srx-verify`, `srx-web` |
 <!-- srx:sync:end:feature_spec_havo -->
 
 * **Lexicographic ordering (`v0.1.0`):** Separate hard correctness gates from review priority so attention budgets never weaken policy checks ([ADR-0045](../adr/0045-attention.md)).

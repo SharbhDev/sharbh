@@ -250,13 +250,14 @@ pub(crate) fn render_features_page(
         out.push_str(&format!(
             "<article class=\"feat-item\" id=\"cap-{}\" data-dom=\"{}\" data-mat=\"{mat_slug}\">\n\
 <div class=\"feat-head\"><h2 class=\"feat-title\">{}</h2><span class=\"feat-badge feat-badge--{mat_slug}\">{}</span></div>\n\
-<span class=\"feat-dom-tag\">{}</span>\n\
+<span class=\"feat-dom-tag\">{} &middot; target {}</span>\n\
 <p class=\"feat-summary\">{}</p>\n",
             html_escape(&c.id),
             html_escape(&c.domain),
             html_escape(&c.title),
             html_escape(mat_label),
             html_escape(dom_title),
+            html_escape(&c.target_release),
             html_escape(&c.summary),
         ));
         if !c.surfaces.is_empty() {
@@ -335,6 +336,14 @@ pub(crate) fn render_features_page(
 
 /// Renders up to 6 capability pillar rows for the `/` homepage Band 5 table.
 pub fn render_home_band5_rows(catalog: &FeatureCatalog, resolver: &UrlResolver) -> String {
+    render_home_band5_rows_for_target(catalog, resolver, true)
+}
+
+pub fn render_home_band5_rows_for_target(
+    catalog: &FeatureCatalog,
+    resolver: &UrlResolver,
+    use_parity_links: bool,
+) -> String {
     let mut pillars: Vec<_> = catalog
         .domains
         .iter()
@@ -355,13 +364,17 @@ pub fn render_home_band5_rows(catalog: &FeatureCatalog, resolver: &UrlResolver) 
             .count();
         let status_html = if built_count > 0 {
             format!(
-                "<span class=\"ed-status ed-status--built\">{} Built</span>",
+                "<span class=\"ed-status ed-status--built\">{} In Source</span>",
                 built_count
             )
         } else {
             "<span class=\"ed-status ed-status--target\">Target</span>".to_owned()
         };
-        let href = canonical_parity_href(&d.parity_page);
+        let href = if use_parity_links {
+            canonical_parity_href(&d.parity_page)
+        } else {
+            "/features/"
+        };
         rows.push_str(&format!(
             "<tr><td><strong>{}</strong></td><td>{status_html}</td><td>{} capabilities &middot; <a href=\"{}\">Explore</a></td></tr>\n",
             html_escape(&d.title),

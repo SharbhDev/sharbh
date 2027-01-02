@@ -74,7 +74,7 @@ impl CapabilityMaturity {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::BuiltToday => "Built Today (Source)",
+            Self::BuiltToday => "In Source (v0.0.1)",
             Self::V010 => "Target: v0.1.0",
             Self::Staged => "Planned: v0.2–v0.4",
             Self::DraftRfc => "Proposal: Draft RFC",
@@ -1022,6 +1022,25 @@ fn is_auto_skipped_design_doc(text: &str) -> bool {
     false
 }
 
+fn is_draft_or_proposed_status_doc(text: &str) -> bool {
+    for line in text.lines().take(20) {
+        let t = line.trim();
+        let rest = t
+            .strip_prefix("* **Status:**")
+            .or_else(|| t.strip_prefix("Status:"))
+            .map(str::trim);
+        if let Some(st) = rest {
+            let cleaned = st.trim_start_matches(['*', '`', '(']);
+            let token = cleaned
+                .split(|c: char| !c.is_ascii_alphabetic() && c != '-')
+                .find(|part| !part.is_empty())
+                .unwrap_or("");
+            return token.eq_ignore_ascii_case("Draft") || token.eq_ignore_ascii_case("Proposed");
+        }
+    }
+    false
+}
+
 /// Validates coverage ratchets, crate/file links, and `built_today` evidence proofs.
 pub fn validate_catalog(
     root: &Path,
@@ -1069,7 +1088,24 @@ pub fn validate_catalog(
         for d in &c.design_docs {
             cap_designs.insert(d.clone());
             match is_regular_file_no_symlink(root, d) {
-                Ok(true) => {}
+                Ok(true) => {
+                    if c.maturity == CapabilityMaturity::BuiltToday {
+                        let doc_text = crate::read_regular_utf8_capped(
+                            &root.join(d),
+                            crate::MAX_DOC_FILE_BYTES,
+                        )?;
+                        if is_draft_or_proposed_status_doc(&doc_text) {
+                            errs.push(CatalogError::error(
+                                c.line,
+                                "CATALOG_BUILT_TODAY_DRAFT_DOC",
+                                format!(
+                                    "built_today capability '{}' cites Draft/Proposed design doc '{d}'.",
+                                    c.id
+                                ),
+                            ));
+                        }
+                    }
+                }
                 Ok(false) => errs.push(CatalogError::error(
                     c.line,
                     "CATALOG_DESIGN_MISSING_FILE",
@@ -1360,6 +1396,21 @@ non_product_adrs:
         assert_eq!(cat.capabilities[0].maturity, CapabilityMaturity::BuiltToday);
         assert_eq!(cat.non_product_design_docs.len(), 1);
         assert_eq!(cat.non_product_adrs.len(), 1);
+    }
+
+    #[test]
+    fn built_today_rejects_draft_or_proposed_design_doc() {
+        assert!(is_draft_or_proposed_status_doc("* **Status:** Draft\n"));
+        assert!(is_draft_or_proposed_status_doc(
+            "* **Status:** Draft (v0.2 RFC)\n"
+        ));
+        assert!(is_draft_or_proposed_status_doc("Status: Proposed\n"));
+        assert!(!is_draft_or_proposed_status_doc(
+            "* **Status:** Implemented (v0.4 Track A Complete)\n"
+        ));
+        assert!(!is_draft_or_proposed_status_doc(
+            "* **Status:** Active (Waves 0–2B Complete)\n"
+        ));
     }
 
     #[test]

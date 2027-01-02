@@ -14,7 +14,7 @@ This document summarizes live protocol convergence for `MCP`, `ACP`, `LSP`, `DAP
 <!-- srx:sync:start:feature_spec_protocols -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Live MCP, ACP, LSP, DAP, and Telemetry Protocols | Built Today (Source) | `v0.1.0` | `srx-mcp`, `srx-agent`, `srx-index`, `srx-debug`, `srx-telemetry`, `srx` |
+| Live MCP, ACP, LSP, DAP, and Telemetry Protocols | In Source (v0.0.1) | `v0.1.0` | `srx-mcp`, `srx-agent`, `srx-index`, `srx-debug`, `srx-telemetry`, `srx` |
 <!-- srx:sync:end:feature_spec_protocols -->
 
 * **Clean-room `MCP` (`2025-11-25`):** Retires `rmcp`; negotiates Streamable HTTP, `Last-Event-ID`, sandboxed stdio via `spawn_piped`, and opt-in `srx mcp serve` ([ADR-0035](../adr/0035-protocols.md)).

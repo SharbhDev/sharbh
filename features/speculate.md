@@ -14,7 +14,7 @@ This document summarizes bounded background speculative drafts, fail-closed AC p
 <!-- srx:sync:start:feature_spec_speculate -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Speculative Background Drafts and Power-Gated Dream | Built Today (Source) | `v0.2.0` | `srx-proto`, `srx-sys`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-dream`, `srxd`, `srx`, `srx-web` |
+| Speculative Background Drafts and Power-Gated Dream | In Source (v0.0.1) | `v0.2.0` | `srx-proto`, `srx-sys`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-dream`, `srxd`, `srx`, `srx-web` |
 <!-- srx:sync:end:feature_spec_speculate -->
 
 * **Fail-closed power gate (`v0.2.0`):** Require confirmed AC power via `PowerSourceProbe` before launching idle background drafts ([ADR-0049](../adr/0049-speculate.md)).

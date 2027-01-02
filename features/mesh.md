@@ -14,8 +14,8 @@ This document summarizes content-verified blob swarms, default-off BLE 5 proximi
 <!-- srx:sync:start:feature_spec_mesh -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Content-Verified Blob Swarms and Compute Mesh | Built Today (Source) | `v0.4.0` | `srx-collab`, `srx-remote`, `srx-llm`, `srxd`, `srx` |
-| Default-Off BLE Proximity Sync | Built Today (Source) | `v0.3.0` | `srx-collab`, `srx-sandbox-sys`, `srxd`, `srx` |
+| Content-Verified Blob Swarms and Compute Mesh | In Source (v0.0.1) | `v0.4.0` | `srx-collab`, `srx-remote`, `srx-llm`, `srxd`, `srx` |
+| Default-Off BLE Proximity Sync | In Source (v0.0.1) | `v0.3.0` | `srx-collab`, `srx-sandbox-sys`, `srxd`, `srx` |
 <!-- srx:sync:end:feature_spec_mesh -->
 
 * **Blob distribution:** `iroh-blobs` default transport, allowlisted `BEP 19` WebSeeds, `.srx/blobs/<name>.toml` pointers, and opt-in `blob-bt` (`BEP 52`) ([ADR-0016](../adr/0016-blobs.md)).

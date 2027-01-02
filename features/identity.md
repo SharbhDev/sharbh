@@ -14,9 +14,9 @@ This document summarizes local `SrxId` identity, encrypted vault sync, and state
 <!-- srx:sync:start:feature_spec_identity -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Local Cryptographic Identity and Recovery Kit | Built Today (Source) | `v0.2.0` | `srx-store`, `srx-collab`, `srx-policy`, `srxd`, `srx` |
-| Sensitive Policy, Secret, and History Vaults | Built Today (Source) | `v0.3.0` | `srx-store`, `srx-policy`, `srx-collab`, `srxd` |
-| Stateless Federation and Isolated Profiles | Built Today (Source) | `v0.4.0` | `srx-store`, `srx-policy`, `srx-collab`, `srxd`, `srx` |
+| Local Cryptographic Identity and Recovery Kit | In Source (v0.0.1) | `v0.2.0` | `srx-store`, `srx-collab`, `srx-policy`, `srxd`, `srx` |
+| Sensitive Policy, Secret, and History Vaults | In Source (v0.0.1) | `v0.3.0` | `srx-store`, `srx-policy`, `srx-collab`, `srxd` |
+| Stateless Federation and Isolated Profiles | In Source (v0.0.1) | `v0.4.0` | `srx-store`, `srx-policy`, `srx-collab`, `srxd`, `srx` |
 <!-- srx:sync:end:feature_spec_identity -->
 
 * **Identity core (`v0.2.0`):** Local `SrxId` genesis, causal `IdLog` DAG, `SRX-RK1-` recovery kit, and Vault `0`/`1` sync ([ADR-0025](../adr/0025-identity.md)).

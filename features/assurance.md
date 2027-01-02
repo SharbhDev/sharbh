@@ -14,10 +14,10 @@ This document summarizes preventive Track A assurance controls, offline containm
 <!-- srx:sync:start:feature_spec_assurance -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Self-Host Bootstrap Verifier | Built Today (Source) | `v0.1.0` | `srx-verify`, `srx-policy`, `srx-store`, `srxd` |
-| Offline Containment Drills and Signed Proof Cards | Built Today (Source) | `v0.1.0` | `srx`, `srx-sandbox`, `srx-oracle`, `srx-verify` |
-| Preventive Assurance and Monotonic Architecture Gates | Built Today (Source) | `v0.1.0` | `srx-verify`, `srx-policy`, `srx-store`, `srx-cluster`, `srxd` |
-| Cross-Repo Contracts and Causal Incident Reproducers | Built Today (Source) | `v0.3.0` | `srx-verify`, `srx-vcs`, `srxd` |
+| Self-Host Bootstrap Verifier | In Source (v0.0.1) | `v0.1.0` | `srx-verify`, `srx-policy`, `srx-store`, `srxd` |
+| Offline Containment Drills and Signed Proof Cards | In Source (v0.0.1) | `v0.1.0` | `srx`, `srx-sandbox`, `srx-oracle`, `srx-verify` |
+| Preventive Assurance and Monotonic Architecture Gates | In Source (v0.0.1) | `v0.1.0` | `srx-verify`, `srx-policy`, `srx-store`, `srx-cluster`, `srxd` |
+| Cross-Repo Contracts and Causal Incident Reproducers | In Source (v0.0.1) | `v0.3.0` | `srx-verify`, `srx-vcs`, `srxd` |
 <!-- srx:sync:end:feature_spec_assurance -->
 
 * **Seven Track A controls (`v0.1.0`):** `SRX-ASSURE-01`–`03` and `05`–`08`, clean-room boundaries, bounded VCS range scans, pinned `SARIF` proof, fail-closed Wasm allowlists, and single-writer audit custody ([design/assurance.md](../design/assurance.md)).

@@ -14,7 +14,7 @@ This document summarizes out-of-process webviews, pure-Rust media previews, desi
 <!-- srx:sync:start:feature_spec_browser -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Out-of-Process Browser, Media, and Design Mode | Built Today (Source) | `v0.1.0` | `srx-webview`, `srx-design`, `srxd`, `srx-policy`, `srx-proto` |
+| Out-of-Process Browser, Media, and Design Mode | In Source (v0.0.1) | `v0.1.0` | `srx-webview`, `srx-design`, `srxd`, `srx-policy`, `srx-proto` |
 <!-- srx:sync:end:feature_spec_browser -->
 
 * **Out-of-process webviews and media (`v0.1.0`):** Pure-Rust `hayro` PDF and `resvg` SVG previews, fail-closed `.svgz` reject, viewport RPCs, and password vault boundaries ([design/browser.md](../design/browser.md)).

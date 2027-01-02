@@ -540,7 +540,7 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
                 .filter(|c| c.maturity == crate::features::CapabilityMaturity::DraftRfc)
                 .count();
             format!(
-                "* **Cataloged Capabilities:** {} across {} domains | **Built Today (Source):** {built} | **Target `v0.1.0`:** {v010} | **Planned `v0.2`–`v0.4`:** {staged} | **Draft RFC:** {draft}",
+                "* **Cataloged Capabilities:** {} across {} domains | **In Source (`v0.0.1`):** {built} | **Target `v0.1.0`:** {v010} | **Planned `v0.2`–`v0.4`:** {staged} | **Draft RFC:** {draft}",
                 cat.capabilities.len(),
                 cat.domains.len()
             )

@@ -14,7 +14,7 @@ This document summarizes solo multi-profile bots, approval-gated automations, HM
 <!-- srx:sync:start:feature_spec_bots -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Self-Hosted Bots, Automations, and Webhooks | Built Today (Source) | `v0.2.0` | `srx-bots`, `srx-relay`, `srx-store`, `srx-policy`, `srxd`, `srx` |
+| Self-Hosted Bots, Automations, and Webhooks | In Source (v0.0.1) | `v0.2.0` | `srx-bots`, `srx-relay`, `srx-store`, `srx-policy`, `srxd`, `srx` |
 <!-- srx:sync:end:feature_spec_bots -->
 
 * **Bot runtime (`v0.2.0`):** `24` templates, signed `@mention` group rooms with rank clamping, `SOUL.md`/`MEMORY.md` lanes, and isolated `srx-bots.db` custody ([design/bots.md](../design/bots.md)).

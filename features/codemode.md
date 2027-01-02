@@ -14,7 +14,7 @@ This document summarizes pure-Rust `srx-ptc` Code Mode execution, taint custody,
 <!-- srx:sync:start:feature_spec_codemode -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Sandboxed Scripted Tool Chaining | Built Today (Source) | `v0.1.0` | `srx-wasm`, `srx-proto`, `srxd`, `srx-kit`, `srx-llm`, `srx-agent` |
+| Sandboxed Scripted Tool Chaining | In Source (v0.0.1) | `v0.1.0` | `srx-wasm`, `srx-proto`, `srxd`, `srx-kit`, `srx-llm`, `srx-agent` |
 <!-- srx:sync:end:feature_spec_codemode -->
 
 * **Read-only Code Mode (`v0.1.0`):** Pure-Rust `srx-ptc` sandbox inside `srx-wasm` with daemon-owned `Origin` taint and hybrid `Zone 0` discovery ([ADR-0029](../adr/0029-ptc.md)).

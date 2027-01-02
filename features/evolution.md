@@ -14,7 +14,7 @@ This document summarizes off-box GPU LoRA contracts, heuristic value ranking, no
 <!-- srx:sync:start:feature_spec_evolution -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Off-Box GPU Adaptation and Value Ranking | Built Today (Source) | `v0.4.0` | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-telemetry`, `srx-remote`, `srx-llm`, `srx-agent`, `srx-verify`, `srx-oracle`, `srx-dream`, `srxd`, `srx`, `srx-web` |
+| Off-Box GPU Adaptation and Value Ranking | In Source (v0.0.1) | `v0.4.0` | `srx-proto`, `srx-policy`, `srx-kernel`, `srx-store`, `srx-telemetry`, `srx-remote`, `srx-llm`, `srx-agent`, `srx-verify`, `srx-oracle`, `srx-dream`, `srxd`, `srx`, `srx-web` |
 <!-- srx:sync:end:feature_spec_evolution -->
 
 * **Off-box GPU LoRA contracts (`v0.4.0`):** Submit scrubbed `ReplayTapeV2` distillation jobs with constant-time `base_model_sha256` verification and at most `2` retained adapter generations ([ADR-0053](../adr/0053-evolution.md)).

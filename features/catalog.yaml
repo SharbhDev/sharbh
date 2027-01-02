@@ -353,8 +353,6 @@ capabilities:
       - /downloads/
     adrs:
       - ADR-0043
-    design_docs:
-      - design/updater.md
     specs:
       - specs/sandbox.md
     freeze_ids:
@@ -1367,8 +1365,6 @@ capabilities:
       - /benchmarks/
     adrs:
       - ADR-0038
-    design_docs:
-      - design/frontier.md
     specs:
       - specs/verify.md
       - features/frontier.md
@@ -2155,7 +2151,6 @@ capabilities:
     design_docs:
       - design/ptc.md
       - design/codemode.md
-      - design/grounding.md
     specs:
       - specs/sandbox.md
       - features/codemode.md
@@ -2237,6 +2232,38 @@ capabilities:
     evidence:
       - crates/srx-drive/src/lib.rs
 
+  - id: modular-headless-engines
+    domain: surfaces
+    title: "Modular Headless Application Engines"
+    summary: "Runs Terminal, Editor, Chat, and Browser focus modes via srx --app from seven extracted Layer 0 engines with fail-closed limits."
+    maturity: built_today
+    target_release: v0.1.0
+    surfaces:
+      - cli
+      - tui
+      - desktop
+    parity_pages:
+      - /surfaces/
+    adrs:
+      - ADR-0056
+    design_docs:
+      - design/apps.md
+    specs:
+      - specs/surfaces.md
+      - specs/pty.md
+    crates:
+      - srx-pty
+      - srx-editor
+      - srx-kit
+      - srx-webview
+      - srx
+    evidence:
+      - crates/srx-pty/src/lib.rs
+      - crates/srx-editor/src/lib.rs
+      - crates/srx-kit/src/lib.rs
+      - crates/srx-webview/src/lib.rs
+      - crates/srx/src/main.rs
+
 non_product_design_docs:
   - path: design/arcade.md
     category: brand_web
@@ -2274,9 +2301,15 @@ non_product_design_docs:
   - path: design/flagship.md
     category: brand_web
     reason: "Website flagship WebGL2 showcase game specification."
+  - path: design/frontier.md
+    category: meta
+    reason: "Draft RFC pending implementation; excluded from built_today capabilities."
   - path: design/games.md
     category: brand_web
     reason: "Website game narrative and reference grounding specification."
+  - path: design/grounding.md
+    category: meta
+    reason: "Draft RFC pending implementation; excluded from built_today capabilities."
   - path: design/gtm.md
     category: gtm
     reason: "Master go-to-market and displacement strategy."
@@ -2337,9 +2370,6 @@ non_product_design_docs:
   - path: design/settings.md
     category: meta
     reason: "Cross-ADE settings synthesis reference."
-  - path: design/apps.md
-    category: meta
-    reason: "Modular headless application engine architecture and naming catalog (ADR-0056)."
   - path: design/audit.md
     category: meta
     reason: "Consolidated 5-stage EGM Goldfish review report for design/rewrite.md."
@@ -2376,6 +2406,9 @@ non_product_design_docs:
   - path: design/venture.md
     category: gtm
     reason: "Investor readiness and proof-gate framing."
+  - path: design/updater.md
+    category: meta
+    reason: "Draft RFC pending implementation; excluded from built_today capabilities."
   - path: design/voice.md
     category: brand_web
     reason: "Verbal identity and locked tagline guide."
@@ -2420,6 +2453,3 @@ non_product_adrs:
   - id: ADR-0054
     category: governance
     reason: "Clean-room Zone 2 code ban, ExitClass taxonomy, and Composite Surface Ratchet."
-  - id: ADR-0056
-    category: governance
-    reason: "Three-layer headless application engine seams, 44-crate freeze, and post-M3 Tantrh graduation gate."

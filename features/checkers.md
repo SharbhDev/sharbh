@@ -14,7 +14,7 @@ This document summarizes sandboxed custom checker modules, canonical replay tape
 <!-- srx:sync:start:feature_spec_checkers -->
 | Capability | Maturity | Target | Primary Crates |
 | :--- | :--- | :--- | :--- |
-| Sandboxed Custom Checker Lifecycle and Replay | Built Today (Source) | `v0.2.0` | `srx-proto`, `srx-policy`, `srx-store`, `srx-verify`, `srx-wasm`, `srx-kernel`, `srxd`, `srx-web` |
+| Sandboxed Custom Checker Lifecycle and Replay | In Source (v0.0.1) | `v0.2.0` | `srx-proto`, `srx-policy`, `srx-store`, `srx-verify`, `srx-wasm`, `srx-kernel`, `srxd`, `srx-web` |
 <!-- srx:sync:end:feature_spec_checkers -->
 
 * **Custom checker lifecycle (`v0.2.0`):** Load, verify, promote, and revoke optional `Lane 1` checker modules under `KERNEL_V25_DDL` ([ADR-0050](../adr/0050-checkers.md)).
