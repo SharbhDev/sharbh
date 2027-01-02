@@ -136,10 +136,10 @@ pub use srx_proto::{
     CMD_CHAT_SESSION_GET, CMD_CHAT_SESSION_IMPORT, CMD_CHAT_SESSION_LIST, CMD_CHAT_SESSION_MOVE,
     CMD_CHAT_SESSION_UPDATE, CMD_COLLAB_ADD_PEER, CMD_COLLAB_FOLLOW, CMD_COLLAB_JOIN,
     CMD_COLLAB_LEAVE, CMD_COLLAB_P2P_INFO, CMD_COLLAB_PEER_CURSORS, CMD_COLLAB_VOICE_STATE,
-    CMD_CONFIG_SHOW, CMD_CUSTOMIZATION_LIST, CMD_DAP_EVALUATE, CMD_DAP_SET_BREAKPOINTS,
-    CMD_DAP_STACK_TRACE, CMD_DAP_START, CMD_DAP_STEP, CMD_DAP_STOP, CMD_DAP_VARIABLES,
-    CMD_DELTA_BLAME, CMD_DELTA_COMMENT, CMD_DELTA_RECORD_OP, CMD_DELTA_REWIND, CMD_DELTA_SHARE,
-    CMD_DELTA_SNAPSHOT, CMD_DELTA_WORKTREE_FORK, CMD_DELTA_WORKTREE_SWITCH,
+    CMD_CONFIG_SHOW, CMD_CONFINEMENT_ACK_RECORD, CMD_CUSTOMIZATION_LIST, CMD_DAP_EVALUATE,
+    CMD_DAP_SET_BREAKPOINTS, CMD_DAP_STACK_TRACE, CMD_DAP_START, CMD_DAP_STEP, CMD_DAP_STOP,
+    CMD_DAP_VARIABLES, CMD_DELTA_BLAME, CMD_DELTA_COMMENT, CMD_DELTA_RECORD_OP, CMD_DELTA_REWIND,
+    CMD_DELTA_SHARE, CMD_DELTA_SNAPSHOT, CMD_DELTA_WORKTREE_FORK, CMD_DELTA_WORKTREE_SWITCH,
     CMD_DESIGN_OVERLAY_STATE, CMD_DESIGN_SOURCEMAP_RESOLVE, CMD_DEVICE_APPROVAL_CHECK,
     CMD_DIAG_BUNDLE, CMD_DIFF_COMMENT_ADD, CMD_DIFF_COMMENT_LIST, CMD_DIFF_COMMENT_RESOLVE,
     CMD_DIFF_COMMENT_SEND, CMD_DOCTOR, CMD_EDITOR_APPLY, CMD_EDITOR_AUDIT_SAVE, CMD_EDITOR_CHUNK,
@@ -5507,6 +5507,13 @@ impl DaemonRuntime {
             CMD_SESSION_OSC7501 => {
                 let req: srx_proto::SessionOsc7501UpdateReq = decode_json(&env.body_bytes)?;
                 encode_json(&self.handle_session_osc7501(&req)?)
+            }
+            CMD_CONFINEMENT_ACK_RECORD => {
+                if plane == SocketPlane::Worker {
+                    return Err(DaemonError::UnauthorizedPlane(CMD_CONFINEMENT_ACK_RECORD));
+                }
+                let req: srx_proto::ConfinementAckRecordReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_confinement_ack_record(&req)?)
             }
             CMD_PAIR_EXCHANGE => {
                 let req: srx_proto::PairExchangeReq = decode_json(&env.body_bytes)?;
@@ -14991,6 +14998,57 @@ mod worker_exec_tests {
     }
 }
 
+impl DaemonRuntime {
+    /// Records a one-time `UserGlobal` acknowledgment for `BestEffort` OS confinement (`CMD_CONFINEMENT_ACK_RECORD`).
+    pub fn handle_confinement_ack_record(
+        &self,
+        req: &srx_proto::ConfinementAckRecordReq,
+    ) -> Result<srx_proto::ConfinementAckRecordResp, DaemonError> {
+        const MAX_ACK_FIELD_BYTES: usize = 128;
+        fn validate<'a>(value: &'a str, name: &str) -> Result<&'a str, DaemonError> {
+            let trimmed = value.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > MAX_ACK_FIELD_BYTES
+                || trimmed.chars().any(srx_proto::is_invisible_or_control)
+            {
+                return Err(DaemonError::BadRequest(format!(
+                    "invalid {name}: must be 1..={MAX_ACK_FIELD_BYTES} bytes without control or BiDi characters"
+                )));
+            }
+            Ok(trimmed)
+        }
+        let host_id = validate(&req.host_id, "host_id")?;
+        let os = validate(&req.os, "os")?;
+        let backend_id = validate(&req.backend_id, "backend_id")?;
+        let now_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+            .unwrap_or(1)
+            .max(1);
+        let row = {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            db.record_best_effort_acknowledgment(
+                host_id,
+                os,
+                backend_id,
+                now_ns,
+                srx_kernel::ConfigLayer::UserGlobal,
+            )
+            .map_err(|e| DaemonError::Store(e.to_string()))?
+        };
+        Ok(srx_proto::ConfinementAckRecordResp {
+            host_id: row.host_id,
+            os: row.os,
+            backend_id: row.backend_id,
+            acknowledged_ns: row.acknowledged_ns,
+            layer: "UserGlobal".to_owned(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod worker_sanitize_tests {
     use super::sanitize_worker_line;
@@ -17216,6 +17274,69 @@ mod inline_edit_tests {
             .ok_or_else(|| DaemonError::Io("missing protocol_counters".to_owned()))?;
         assert_eq!(counters["interaction"].connections_total, 2);
         assert_eq!(counters["interaction"].queue_depth, 0);
+
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn confinement_ack_record_rpc_persists_user_global_and_rejects_worker_plane()
+    -> Result<(), DaemonError> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("srxd-confinement-ack-{nanos}"));
+        let state_dir = root.join("state");
+        let ws_dir = root.join("ws");
+        std::fs::create_dir_all(&state_dir).map_err(|e| DaemonError::Io(e.to_string()))?;
+        std::fs::create_dir_all(&ws_dir).map_err(|e| DaemonError::Io(e.to_string()))?;
+
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(state_dir, ws_dir))?;
+        let req = srx_proto::ConfinementAckRecordReq {
+            host_id: "mac-studio".to_owned(),
+            os: "macos".to_owned(),
+            backend_id: "seatbelt".to_owned(),
+        };
+        let body = serde_json::to_vec(&req).map_err(|e| DaemonError::Io(e.to_string()))?;
+        let env = RpcEnvelope {
+            proto_version: DAEMON_PROTO_VERSION,
+            kind: CMD_CONFINEMENT_ACK_RECORD,
+            body_bytes: body,
+            ext_bytes: Vec::new(),
+        };
+
+        // Worker plane must be rejected.
+        let worker_res = rt.handle_rpc(SocketPlane::Worker, &env);
+        assert!(matches!(
+            worker_res,
+            Err(DaemonError::UnauthorizedPlane(CMD_CONFINEMENT_ACK_RECORD))
+        ));
+
+        // Client plane records a UserGlobal row and returns it.
+        let (bytes, is_err) = rt.handle_rpc(SocketPlane::Client, &env)?;
+        assert!(!is_err);
+        let resp: srx_proto::ConfinementAckRecordResp =
+            serde_json::from_slice(&bytes).map_err(|e| DaemonError::Io(e.to_string()))?;
+        assert_eq!(resp.host_id, "mac-studio");
+        assert_eq!(resp.os, "macos");
+        assert_eq!(resp.backend_id, "seatbelt");
+        assert_eq!(resp.layer, "UserGlobal");
+        assert!(resp.acknowledged_ns > 0);
+
+        let stored = {
+            let db = rt
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            db.get_best_effort_acknowledgment("mac-studio", "macos")
+                .map_err(|e| DaemonError::Store(e.to_string()))?
+        };
+        assert_eq!(
+            stored.as_ref().map(|r| r.backend_id.as_str()),
+            Some("seatbelt")
+        );
 
         drop(rt);
         let _ = std::fs::remove_dir_all(&root);
