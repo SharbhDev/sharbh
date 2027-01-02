@@ -40,6 +40,7 @@ const NOT_SERVED: &[&str] = &[
     "srx.pair.revoke",
     "srx.diag.bundle",
     "srx.machine.list",
+    "srx.chat.delete",
 ];
 const MAX_LOG_NAME_CHARS: usize = 96;
 const MAX_LOG_REASON_CHARS: usize = 256;

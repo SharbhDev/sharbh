@@ -359,6 +359,42 @@ const APP_CONTROL_TOOLS: &[ToolSpec] = &[
         schema_json: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
         action_risk: ActionRisk::ReadOnly,
     },
+    ToolSpec {
+        name: "srx.chat.list",
+        summary: "List durable chat sessions (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{"include_archived":{"type":"boolean"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.chat.create",
+        summary: "Create a durable chat session.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{"title":{"type":"string"},"agent_mode":{"type":"string","enum":["build","plan","general","explore"]},"parent_session_id":{"type":"string"},"worktree_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.chat.get",
+        summary: "Read one durable chat session with bounded nodes (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["session_id"],"properties":{"session_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.chat.update",
+        summary: "Update title, archive flag, or mode of a chat session.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["session_id"],"properties":{"session_id":{"type":"string"},"title":{"type":"string"},"archived":{"type":"boolean"},"agent_mode":{"type":"string","enum":["build","plan","general","explore"]}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.chat.delete",
+        summary: "Delete a durable chat session with human approval.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["session_id"],"properties":{"session_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::DestructiveOrPrivilege,
+    },
+    ToolSpec {
+        name: "srx.chat.backends",
+        summary: "List discovered chat backends with keyring slot names redacted.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
 ];
 
 /// Returns `true` when `key` is malformed or protected by `SafetyCapsuleLock` rules.
@@ -585,6 +621,19 @@ fn validate_rel_path(field: &str, value: &str) -> Result<(), McpError> {
         });
     }
     Ok(())
+}
+
+fn validate_chat_agent_mode(value: &str) -> Result<&'static str, McpError> {
+    validate_text("agent_mode", value, MAX_APP_CONTROL_LABEL_BYTES)?;
+    match value.trim().to_ascii_lowercase().as_str() {
+        "build" => Ok("Build"),
+        "plan" => Ok("Plan"),
+        "general" => Ok("General"),
+        "explore" => Ok("Explore"),
+        _ => Err(McpError::FrameInvalid {
+            reason: "agent_mode must be one of build, plan, general, or explore".to_owned(),
+        }),
+    }
 }
 
 const MAX_IN_MEMORY_SUBAGENTS: usize = 16;
@@ -1036,6 +1085,80 @@ pub struct AppControlMachineInfo {
     pub verified: bool,
 }
 
+/// Durable chat session summary returned by `srx.chat.list/create/update`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlChatSession {
+    pub session_id: String,
+    pub parent_session_id: Option<String>,
+    pub repo_id: String,
+    pub title: String,
+    pub agent_mode: String,
+    pub autonomy_mode: String,
+    pub sandbox_tier: String,
+    pub egress_tier: String,
+    pub tainted: bool,
+    pub archived: bool,
+    pub created_ns: i64,
+    pub updated_ns: i64,
+    pub worktree_id: Option<String>,
+}
+
+/// Bounded chat node returned inside [`AppControlChatSessionDetail`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlChatNode {
+    pub node_id: String,
+    pub turn_index: u32,
+    pub role: String,
+    pub content: String,
+    pub model_id: Option<String>,
+    pub trust_rank: u8,
+    pub tainted: bool,
+    pub created_ns: i64,
+}
+
+/// Chat session detail returned by `srx.chat.get`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlChatSessionDetail {
+    pub session: AppControlChatSession,
+    pub node_count: usize,
+    pub inbox_count: usize,
+    pub nodes: Vec<AppControlChatNode>,
+}
+
+/// Result returned by `srx.chat.delete`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlChatDeleteResult {
+    pub session_id: String,
+    pub deleted: bool,
+}
+
+/// Redacted chat backend summary returned by `srx.chat.backends`.
+/// Intentionally omits `keyring_ref` so credential slot names never enter agent context.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlChatBackendInfo {
+    pub profile_id: String,
+    pub label: String,
+    pub provider_id: String,
+    pub trust_tier: String,
+    pub available: bool,
+    pub models: Vec<String>,
+    pub has_keyring_ref: bool,
+    pub detail: Option<String>,
+}
+
+/// Backend inventory returned by `srx.chat.backends`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlChatBackendList {
+    pub egress_tier: String,
+    pub backends: Vec<AppControlChatBackendInfo>,
+}
+
 /// Delegated subagent summary returned by `srx.subagent.list/spawn`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1484,6 +1607,60 @@ pub trait AppControlBackend: Send + Sync {
             tool_name: "srx.machine.list".to_owned(),
         })
     }
+    fn list_chat_sessions(
+        &self,
+        _include_archived: bool,
+    ) -> Result<Vec<AppControlChatSession>, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.chat.list".to_owned(),
+        })
+    }
+    fn create_chat_session(
+        &self,
+        _title: Option<&str>,
+        _agent_mode: Option<&str>,
+        _parent_session_id: Option<&str>,
+        _worktree_id: Option<&str>,
+    ) -> Result<AppControlChatSession, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.chat.create".to_owned(),
+        })
+    }
+    fn get_chat_session(&self, _session_id: &str) -> Result<AppControlChatSessionDetail, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.chat.get".to_owned(),
+        })
+    }
+    fn update_chat_session(
+        &self,
+        _session_id: &str,
+        _title: Option<&str>,
+        _archived: Option<bool>,
+        _agent_mode: Option<&str>,
+    ) -> Result<AppControlChatSession, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.chat.update".to_owned(),
+        })
+    }
+    fn delete_chat_session(
+        &self,
+        _session_id: &str,
+    ) -> Result<AppControlChatDeleteResult, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.chat.delete".to_owned(),
+        })
+    }
+    fn list_chat_backends(&self) -> Result<AppControlChatBackendList, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.chat.backends".to_owned(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -1499,6 +1676,7 @@ struct InMemoryBackendState {
     paired_devices: Vec<AppControlPairedDevice>,
     diff_comments: Vec<AppControlDiffComment>,
     machines: Vec<AppControlMachineInfo>,
+    chat_sessions: Vec<AppControlChatSession>,
     skills: Vec<AppControlSkillInstallResult>,
     settings: BTreeMap<String, String>,
     threads: Vec<AppControlThreadInfo>,
@@ -2513,6 +2691,128 @@ impl AppControlBackend for InMemoryAppControlBackend {
 
     fn list_machines(&self) -> Result<Vec<AppControlMachineInfo>, McpError> {
         Ok(self.lock_state()?.machines.clone())
+    }
+
+    fn list_chat_sessions(
+        &self,
+        include_archived: bool,
+    ) -> Result<Vec<AppControlChatSession>, McpError> {
+        let st = self.lock_state()?;
+        Ok(st
+            .chat_sessions
+            .iter()
+            .filter(|c| include_archived || !c.archived)
+            .cloned()
+            .collect())
+    }
+
+    fn create_chat_session(
+        &self,
+        title: Option<&str>,
+        agent_mode: Option<&str>,
+        parent_session_id: Option<&str>,
+        worktree_id: Option<&str>,
+    ) -> Result<AppControlChatSession, McpError> {
+        let mut st = self.lock_state()?;
+        Self::check_cap(st.chat_sessions.len(), "chat_sessions")?;
+        if let Some(pid) = parent_session_id
+            && !st.chat_sessions.iter().any(|c| c.session_id == pid)
+        {
+            return Err(McpError::FrameInvalid {
+                reason: format!("parent chat session not found: {pid}"),
+            });
+        }
+        let session_id = Self::next_id(&mut st, "chat");
+        let now_ns = i64::try_from(st.next_id).unwrap_or(1);
+        let rec = AppControlChatSession {
+            session_id,
+            parent_session_id: parent_session_id.map(str::to_owned),
+            repo_id: "/virtual/workspace".to_owned(),
+            title: title.map(scrub_text).unwrap_or_default(),
+            agent_mode: agent_mode.unwrap_or("Build").to_owned(),
+            autonomy_mode: "Ask".to_owned(),
+            sandbox_tier: "Strict".to_owned(),
+            egress_tier: "AirgapLocal".to_owned(),
+            tainted: false,
+            archived: false,
+            created_ns: now_ns,
+            updated_ns: now_ns,
+            worktree_id: worktree_id.map(str::to_owned),
+        };
+        st.chat_sessions.push(rec.clone());
+        Ok(rec)
+    }
+
+    fn get_chat_session(&self, session_id: &str) -> Result<AppControlChatSessionDetail, McpError> {
+        let st = self.lock_state()?;
+        let Some(session) = st
+            .chat_sessions
+            .iter()
+            .find(|c| c.session_id == session_id)
+            .cloned()
+        else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("chat session not found: {session_id}"),
+            });
+        };
+        Ok(AppControlChatSessionDetail {
+            session,
+            node_count: 0,
+            inbox_count: 0,
+            nodes: Vec::new(),
+        })
+    }
+
+    fn update_chat_session(
+        &self,
+        session_id: &str,
+        title: Option<&str>,
+        archived: Option<bool>,
+        agent_mode: Option<&str>,
+    ) -> Result<AppControlChatSession, McpError> {
+        let mut st = self.lock_state()?;
+        let bump = i64::try_from(st.next_id.saturating_add(1)).unwrap_or(1);
+        st.next_id = st.next_id.saturating_add(1);
+        let Some(rec) = st
+            .chat_sessions
+            .iter_mut()
+            .find(|c| c.session_id == session_id)
+        else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("chat session not found: {session_id}"),
+            });
+        };
+        if let Some(t) = title {
+            rec.title = scrub_text(t);
+        }
+        if let Some(a) = archived {
+            rec.archived = a;
+        }
+        if let Some(m) = agent_mode {
+            rec.agent_mode = m.to_owned();
+        }
+        rec.updated_ns = bump;
+        Ok(rec.clone())
+    }
+
+    fn delete_chat_session(
+        &self,
+        session_id: &str,
+    ) -> Result<AppControlChatDeleteResult, McpError> {
+        let mut st = self.lock_state()?;
+        let before = st.chat_sessions.len();
+        st.chat_sessions.retain(|c| c.session_id != session_id);
+        Ok(AppControlChatDeleteResult {
+            session_id: session_id.to_owned(),
+            deleted: st.chat_sessions.len() < before,
+        })
+    }
+
+    fn list_chat_backends(&self) -> Result<AppControlChatBackendList, McpError> {
+        Ok(AppControlChatBackendList {
+            egress_tier: "AirgapLocal".to_owned(),
+            backends: Vec::new(),
+        })
     }
 }
 
@@ -3728,6 +4028,144 @@ impl AppControlBackend for DaemonAppControlBackend {
             })
             .collect())
     }
+
+    fn list_chat_sessions(
+        &self,
+        include_archived: bool,
+    ) -> Result<Vec<AppControlChatSession>, McpError> {
+        let req = srx_proto::ChatSessionListReq { include_archived };
+        let rows: Vec<srx_proto::ChatSessionRecord> =
+            self.rpc_call(srx_proto::CMD_CHAT_SESSION_LIST, &req)?;
+        Ok(rows.into_iter().map(map_chat_session).collect())
+    }
+
+    fn create_chat_session(
+        &self,
+        title: Option<&str>,
+        agent_mode: Option<&str>,
+        parent_session_id: Option<&str>,
+        worktree_id: Option<&str>,
+    ) -> Result<AppControlChatSession, McpError> {
+        let req = srx_proto::ChatSessionCreateReq {
+            repo_id: None,
+            title: title.map(str::to_owned),
+            agent_mode: agent_mode.map(str::to_owned),
+            parent_session_id: parent_session_id.map(str::to_owned),
+            worktree_id: worktree_id.map(str::to_owned),
+        };
+        let row: srx_proto::ChatSessionRecord =
+            self.rpc_call(srx_proto::CMD_CHAT_SESSION_CREATE, &req)?;
+        Ok(map_chat_session(row))
+    }
+
+    fn get_chat_session(&self, session_id: &str) -> Result<AppControlChatSessionDetail, McpError> {
+        let req = srx_proto::ChatSessionIdReq {
+            session_id: session_id.to_owned(),
+        };
+        let resp: srx_proto::ChatSessionDetailResp =
+            self.rpc_call(srx_proto::CMD_CHAT_SESSION_GET, &req)?;
+        let node_count = resp.nodes.len();
+        let inbox_count = resp.inbox.len();
+        let start = node_count.saturating_sub(MAX_APP_CONTROL_LIST_ITEMS);
+        let nodes = resp
+            .nodes
+            .into_iter()
+            .skip(start)
+            .map(|n| AppControlChatNode {
+                node_id: n.node_id,
+                turn_index: n.turn_index,
+                role: scrub_text(&n.role),
+                content: scrub_text(&n.content),
+                model_id: n.model_id.map(|m| scrub_text(&m)),
+                trust_rank: n.trust_rank,
+                tainted: n.tainted,
+                created_ns: n.created_ns,
+            })
+            .collect();
+        Ok(AppControlChatSessionDetail {
+            session: map_chat_session(resp.session),
+            node_count,
+            inbox_count,
+            nodes,
+        })
+    }
+
+    fn update_chat_session(
+        &self,
+        session_id: &str,
+        title: Option<&str>,
+        archived: Option<bool>,
+        agent_mode: Option<&str>,
+    ) -> Result<AppControlChatSession, McpError> {
+        let req = srx_proto::ChatSessionUpdateReq {
+            session_id: session_id.to_owned(),
+            title: title.map(str::to_owned),
+            archived,
+            agent_mode: agent_mode.map(str::to_owned),
+        };
+        let row: srx_proto::ChatSessionRecord =
+            self.rpc_call(srx_proto::CMD_CHAT_SESSION_UPDATE, &req)?;
+        Ok(map_chat_session(row))
+    }
+
+    fn delete_chat_session(
+        &self,
+        session_id: &str,
+    ) -> Result<AppControlChatDeleteResult, McpError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ChatDeleteResp {
+            deleted: bool,
+        }
+        let req = srx_proto::ChatSessionIdReq {
+            session_id: session_id.to_owned(),
+        };
+        let resp: ChatDeleteResp = self.rpc_call(srx_proto::CMD_CHAT_SESSION_DELETE, &req)?;
+        Ok(AppControlChatDeleteResult {
+            session_id: session_id.to_owned(),
+            deleted: resp.deleted,
+        })
+    }
+
+    fn list_chat_backends(&self) -> Result<AppControlChatBackendList, McpError> {
+        let resp: srx_proto::ChatBackendListResp =
+            self.rpc_call(srx_proto::CMD_CHAT_BACKEND_LIST, &())?;
+        Ok(AppControlChatBackendList {
+            egress_tier: format!("{:?}", resp.egress_tier),
+            backends: resp
+                .backends
+                .into_iter()
+                .map(|b| AppControlChatBackendInfo {
+                    profile_id: scrub_text(&b.profile_id),
+                    label: scrub_text(&b.label),
+                    provider_id: scrub_text(&b.provider_id),
+                    trust_tier: format!("{:?}", b.trust_tier),
+                    available: b.available,
+                    models: b.models.into_iter().map(|m| scrub_text(&m)).collect(),
+                    has_keyring_ref: b.keyring_ref.is_some(),
+                    detail: b.detail.map(|d| scrub_text(&d)),
+                })
+                .collect(),
+        })
+    }
+}
+
+fn map_chat_session(r: srx_proto::ChatSessionRecord) -> AppControlChatSession {
+    AppControlChatSession {
+        session_id: r.session_id,
+        parent_session_id: r.parent_session_id,
+        repo_id: scrub_text(&r.repo_id),
+        title: scrub_text(&r.title),
+        agent_mode: scrub_text(&r.agent_mode),
+        autonomy_mode: scrub_text(&r.autonomy_mode),
+        sandbox_tier: scrub_text(&r.sandbox_tier),
+        egress_tier: scrub_text(&r.egress_tier),
+        tainted: r.tainted,
+        archived: r.archived,
+        created_ns: r.created_ns,
+        updated_ns: r.updated_ns,
+        worktree_id: r.worktree_id.map(|w| scrub_text(&w)),
+    }
 }
 
 fn map_diff_comment(r: srx_proto::DiffCommentRecord) -> AppControlDiffComment {
@@ -4068,6 +4506,44 @@ struct BgTasksSummaryArgs {
 
 fn default_bg_tasks_limit() -> u16 {
     50
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatListArgs {
+    #[serde(default)]
+    include_archived: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatCreateArgs {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    agent_mode: Option<String>,
+    #[serde(default)]
+    parent_session_id: Option<String>,
+    #[serde(default)]
+    worktree_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatIdArgs {
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatUpdateArgs {
+    session_id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    archived: Option<bool>,
+    #[serde(default)]
+    agent_mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -4802,6 +5278,72 @@ where
             "srx.machine.list" => {
                 let _: EmptyArgs = parse_args(args)?;
                 to_value(&self.backend.list_machines()?)
+            }
+            "srx.chat.list" => {
+                let parsed: ChatListArgs = parse_args(args)?;
+                to_value(&self.backend.list_chat_sessions(parsed.include_archived)?)
+            }
+            "srx.chat.create" => {
+                let parsed: ChatCreateArgs = parse_args(args)?;
+                if let Some(ref t) = parsed.title {
+                    validate_text("title", t, 120)?;
+                }
+                let mode = parsed
+                    .agent_mode
+                    .as_deref()
+                    .map(validate_chat_agent_mode)
+                    .transpose()?;
+                if let Some(ref p) = parsed.parent_session_id {
+                    validate_identifier("parent_session_id", p)?;
+                }
+                if let Some(ref w) = parsed.worktree_id {
+                    validate_identifier("worktree_id", w)?;
+                }
+                to_value(&self.backend.create_chat_session(
+                    parsed.title.as_deref(),
+                    mode,
+                    parsed.parent_session_id.as_deref(),
+                    parsed.worktree_id.as_deref(),
+                )?)
+            }
+            "srx.chat.get" => {
+                let parsed: ChatIdArgs = parse_args(args)?;
+                validate_identifier("session_id", &parsed.session_id)?;
+                to_value(&self.backend.get_chat_session(&parsed.session_id)?)
+            }
+            "srx.chat.update" => {
+                let parsed: ChatUpdateArgs = parse_args(args)?;
+                validate_identifier("session_id", &parsed.session_id)?;
+                if parsed.title.is_none() && parsed.archived.is_none() && parsed.agent_mode.is_none()
+                {
+                    return Err(McpError::FrameInvalid {
+                        reason: "at least one of title, archived, or agent_mode must be set"
+                            .to_owned(),
+                    });
+                }
+                if let Some(ref t) = parsed.title {
+                    validate_text("title", t, 120)?;
+                }
+                let mode = parsed
+                    .agent_mode
+                    .as_deref()
+                    .map(validate_chat_agent_mode)
+                    .transpose()?;
+                to_value(&self.backend.update_chat_session(
+                    &parsed.session_id,
+                    parsed.title.as_deref(),
+                    parsed.archived,
+                    mode,
+                )?)
+            }
+            "srx.chat.delete" => {
+                let parsed: ChatIdArgs = parse_args(args)?;
+                validate_identifier("session_id", &parsed.session_id)?;
+                to_value(&self.backend.delete_chat_session(&parsed.session_id)?)
+            }
+            "srx.chat.backends" => {
+                let _: EmptyArgs = parse_args(args)?;
+                to_value(&self.backend.list_chat_backends()?)
             }
             other => Err(McpError::ToolNotFound {
                 server_id: APP_CONTROL_SERVER_ID.to_owned(),

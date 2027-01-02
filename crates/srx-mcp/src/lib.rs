@@ -22,7 +22,9 @@ pub mod wire;
 
 pub use app_control::{
     APP_CONTROL_SERVER_ID, AppControlApprovalInfo, AppControlBackend, AppControlBgTaskEntry,
-    AppControlBgTasksSummary, AppControlCallContext, AppControlCheckpointInfo,
+    AppControlBgTasksSummary, AppControlCallContext, AppControlChatBackendInfo,
+    AppControlChatBackendList, AppControlChatDeleteResult, AppControlChatNode,
+    AppControlChatSession, AppControlChatSessionDetail, AppControlCheckpointInfo,
     AppControlCheckpointRevertResult, AppControlCommitResult, AppControlCustomizationEntry,
     AppControlCustomizationList, AppControlDiagSummary, AppControlDiffComment,
     AppControlDiffCommentResolveResult, AppControlDiffFileSummary, AppControlDiffHunk,

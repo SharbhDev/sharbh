@@ -116,7 +116,7 @@ fn app_control_enforces_mode_trust_rank_skill_approval_scrubbing_and_receipts() 
             .and_then(|v| v.get("tools"))
             .and_then(|t| t.as_array())
             .map(Vec::len),
-        Some(49)
+        Some(55)
     );
     let sess_list = server.handle_jsonrpc(
         &JsonRpcRequest::new(
@@ -330,7 +330,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert!(resps[1]["result"].is_object());
     assert_eq!(
         resps[2]["result"]["tools"].as_array().map(Vec::len),
-        Some(49)
+        Some(55)
     );
     assert_eq!(resps[3]["result"]["isError"].as_bool(), Some(false));
     assert!(resps[4]["error"].is_object());
@@ -391,7 +391,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert_eq!(airgap_resps.len(), 2);
     assert_eq!(
         airgap_resps[0]["result"]["tools"].as_array().map(Vec::len),
-        Some(49)
+        Some(55)
     );
     assert!(
         airgap_resps[1]["error"]["message"]
@@ -1753,6 +1753,88 @@ fn workspace_status_fork_bg_tasks_and_machines_enforce_policy_and_bounds() -> Re
         &build,
     )?;
     assert_eq!(isolated["worktree_slug"].as_str(), Some("fork-iso"));
+
+    Ok(())
+}
+
+#[test]
+fn chat_sessions_and_backends_enforce_policy_validation_and_redaction() -> Result<(), McpError> {
+    let server = AppControlServer::new(PermitAllPolicy, InMemoryAppControlBackend::new());
+    let plan = call_ctx(AgentMode::Plan, TrustRank::OperatorSigned, false, false);
+    let build = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, false);
+    let approved = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, true);
+
+    assert!(server.call_tool("srx.chat.list", &json!({}), &plan).is_ok());
+    let backends = server.call_tool("srx.chat.backends", &json!({}), &plan)?;
+    assert!(!backends.to_string().contains("keyring_ref"));
+
+    // Plan mode blocks mutations and destructive delete.
+    for (tool, args) in [
+        ("srx.chat.create", json!({"title": "blocked"})),
+        ("srx.chat.update", json!({"session_id": "chat-1", "title": "x"})),
+        ("srx.chat.delete", json!({"session_id": "chat-1"})),
+    ] {
+        assert!(matches!(
+            server.call_tool(tool, &args, &plan),
+            Err(McpError::PolicyDenied { .. })
+        ));
+    }
+
+    // Invalid agent_mode and empty update rejected fail-closed.
+    assert!(matches!(
+        server.call_tool("srx.chat.create", &json!({"agent_mode": "yolo"}), &build),
+        Err(McpError::FrameInvalid { .. })
+    ));
+    assert!(matches!(
+        server.call_tool("srx.chat.update", &json!({"session_id": "chat-1"}), &build),
+        Err(McpError::FrameInvalid { .. })
+    ));
+
+    // Create, scrub, get, update/archive, list filtering, and human-approved delete.
+    let created = server.call_tool(
+        "srx.chat.create",
+        &json!({
+            "title": "audit token=sk-proj-1234567890abcdefghijklmnop",
+            "agent_mode": "plan"
+        }),
+        &build,
+    )?;
+    assert!(!created.to_string().contains("sk-proj-"));
+    assert_eq!(created["agent_mode"].as_str(), Some("Plan"));
+    let sid = created["session_id"].as_str().unwrap_or_default().to_owned();
+
+    let got = server.call_tool("srx.chat.get", &json!({"session_id": sid}), &plan)?;
+    assert_eq!(got["session"]["session_id"].as_str(), Some(sid.as_str()));
+
+    let updated = server.call_tool(
+        "srx.chat.update",
+        &json!({"session_id": sid, "title": "renamed", "archived": true}),
+        &build,
+    )?;
+    assert_eq!(updated["title"].as_str(), Some("renamed"));
+    assert_eq!(updated["archived"].as_bool(), Some(true));
+
+    assert_eq!(
+        server
+            .call_tool("srx.chat.list", &json!({"include_archived": false}), &plan)?
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+    assert_eq!(
+        server
+            .call_tool("srx.chat.list", &json!({"include_archived": true}), &plan)?
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+
+    assert!(matches!(
+        server.call_tool("srx.chat.delete", &json!({"session_id": sid}), &build),
+        Err(McpError::PolicyDenied { .. })
+    ));
+    let deleted = server.call_tool("srx.chat.delete", &json!({"session_id": sid}), &approved)?;
+    assert_eq!(deleted["deleted"].as_bool(), Some(true));
 
     Ok(())
 }
