@@ -1827,7 +1827,8 @@ impl TuiOutlinerState {
             .map_or(0, |(s, e)| e.saturating_sub(s));
     }
 
-    /// Splits the focused bullet at the caret (outdents an empty indented bullet, or inserts a sibling).
+    /// Splits the focused bullet at the caret, or inserts a sibling after its subtree when the
+    /// caret is at the end of the body (outdents an empty indented bullet).
     pub fn split_or_insert_block(&mut self) -> bool {
         self.clamp_cursor_to_focused();
         if self.block_tree.grammar == DocumentGrammar::BulletOutliner
@@ -1842,12 +1843,17 @@ impl TuiOutlinerState {
             self.edit_cursor_byte = 0;
             return true;
         }
-        if let Some(edit) = split_block_edit(
-            &self.source_text,
-            &self.block_tree,
-            self.focused_block,
-            self.edit_cursor_byte,
-        ) && self.apply_text_edit(edit).is_ok()
+        let inside_body = self
+            .focused_body_bounds()
+            .is_some_and(|(s, e)| self.edit_cursor_byte < e.saturating_sub(s));
+        if inside_body
+            && let Some(edit) = split_block_edit(
+                &self.source_text,
+                &self.block_tree,
+                self.focused_block,
+                self.edit_cursor_byte,
+            )
+            && self.apply_text_edit(edit).is_ok()
         {
             self.focused_block =
                 (self.focused_block + 1).min(self.block_tree.blocks.len().saturating_sub(1));

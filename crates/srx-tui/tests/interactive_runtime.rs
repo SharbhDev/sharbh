@@ -818,6 +818,35 @@ fn schedule_slash_reaches_scheduler_not_outliner_planning() {
 }
 
 #[test]
+fn enter_at_the_end_of_a_parent_bullet_keeps_its_children() {
+    let mut app = TuiApp::new();
+    let ctx = PathRedactionContext::default();
+    let press = |app: &mut TuiApp, code: KeyCode| {
+        let _ = handle_key_event(app, key(code, KeyModifiers::NONE), &ctx, None, None);
+    };
+    app.outliner
+        .load_document_from_disk("pages/demo.md", "- Parent\n  id:: u-1\n  - Child\n- Next\n");
+    app.outliner.active = true;
+    app.outliner.focused_block = 0;
+    app.outliner.enter_edit_mode();
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('x'));
+    assert_eq!(
+        app.outliner.source_text,
+        "- Parent\n  id:: u-1\n  - Child\n- x\n- Next\n"
+    );
+
+    // With the cursor inside the text, Enter still splits the bullet.
+    app.outliner.focused_block = 1;
+    app.outliner.edit_cursor_byte = 2;
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.outliner.source_text,
+        "- Parent\n  id:: u-1\n  - Ch\n  - ild\n- x\n- Next\n"
+    );
+}
+
+#[test]
 fn enter_starts_a_new_line_in_the_focused_editor() {
     let ctx = PathRedactionContext::default();
     let mut app = TuiApp::new();
