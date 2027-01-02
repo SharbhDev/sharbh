@@ -4,7 +4,9 @@ use crate::error::DesignError;
 use crate::overlay::DesignOverlayState;
 use crate::scrub::{RawDomInspection, SanitizedDesignPayload, scrub_dom_inspection};
 use crate::sourcemap::{SourceMapV3, SourceNavigationTarget, WorkspaceSourceResolver};
-use srx_editor::{CharOffset, CursorSelection, RopeBuffer, TextBuffer};
+use srx_editor::{
+    BufferError, CharOffset, CursorSelection, RopeBuffer, TextBuffer, Utf16UnitOffset,
+};
 use srx_webview::{
     BrowserProfileId, ElementRef, IsolatedWebviewEngine, WebviewIpcRequest, WebviewIpcResponse,
     dispatch_ipc_request,
@@ -315,8 +317,21 @@ pub fn open_source_in_editor(
     let raw_line = buffer.line_utf8(line_idx).unwrap_or_default();
     let no_lf = raw_line.strip_suffix('\n').unwrap_or(&raw_line);
     let no_cr = no_lf.strip_suffix('\r').unwrap_or(no_lf);
-    let line_char_len = no_cr.chars().count() as u64;
-    let clamped_col = u64::from(target.column).min(line_char_len);
+    // Source Map v3 (ECMA-426) columns count UTF-16 code units, not chars.
+    let line_utf16_len: u64 = no_cr.chars().map(|c| c.len_utf16() as u64).sum();
+    let clamped_utf16 = u64::from(target.column).min(line_utf16_len);
+    let nav_err = |e: BufferError| {
+        DesignError::EditorNavigation(format!(
+            "map source column in {} failed: {e}",
+            target.relative_path.display()
+        ))
+    };
+    let line_start_utf16 = buffer
+        .char_to_utf16(CharOffset(char_offset))
+        .map_err(nav_err)?;
+    let target_utf16 = Utf16UnitOffset(line_start_utf16.0.saturating_add(clamped_utf16));
+    let target_char = buffer.utf16_to_char(target_utf16).map_err(nav_err)?;
+    let clamped_col = target_char.0.saturating_sub(char_offset);
     char_offset = char_offset
         .saturating_add(clamped_col)
         .min(buffer.len_chars().0);

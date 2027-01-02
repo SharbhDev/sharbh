@@ -495,3 +495,51 @@ fn design_hardening_strict_serde_and_bounded_open_source() -> Result<(), Box<dyn
     let _ = fs::remove_dir_all(&ws);
     Ok(())
 }
+
+#[test]
+fn open_source_in_editor_maps_utf16_source_map_column_to_char_column()
+-> Result<(), Box<dyn std::error::Error>> {
+    use srx_design::{SourceNavigationTarget, open_source_in_editor};
+
+    // Source Map v3 (ECMA-426) columns count UTF-16 code units; U+1F525 is 2 units, 1 char.
+    let line0 = "const s = '\u{1F525}'; go();";
+    let line1 = "\u{1F525}\u{1F525}x";
+    let ws = temp_dir("open-utf16")?;
+    let file_path = ws.join("emoji.ts");
+    fs::write(&file_path, format!("{line0}\n{line1}\n"))?;
+    let open_at = |line: u32, column: u32| {
+        let target = SourceNavigationTarget {
+            relative_path: PathBuf::from("emoji.ts"),
+            canonical_path: file_path.clone(),
+            line,
+            column,
+            symbol_name: None,
+        };
+        open_source_in_editor(&target, 1024)
+    };
+
+    // `go` starts at UTF-16 column 16 and char column 15 on line 0.
+    let go_char = "const s = '\u{1F525}'; ".chars().count() as u64;
+    let go_utf16 = "const s = '\u{1F525}'; ".encode_utf16().count() as u32;
+    let (_buf, nav) = open_at(0, go_utf16)?;
+    assert_eq!(nav.column_char, go_char);
+    assert_eq!(nav.cursor.head, CharOffset(go_char));
+
+    // A column inside the surrogate pair rounds down to the emoji char.
+    let emoji_char = "const s = '".chars().count() as u64;
+    let (_buf, nav) = open_at(0, emoji_char as u32 + 1)?;
+    assert_eq!(nav.column_char, emoji_char);
+    assert_eq!(nav.cursor.head, CharOffset(emoji_char));
+
+    // Line 1: `x` is at UTF-16 column 4 and char column 2; past the end clamps to 3 chars.
+    let line1_start = line0.chars().count() as u64 + 1;
+    let (_buf, nav) = open_at(1, 4)?;
+    assert_eq!(nav.column_char, 2);
+    assert_eq!(nav.cursor.head, CharOffset(line1_start + 2));
+    let (_buf, nav) = open_at(1, 99)?;
+    assert_eq!(nav.column_char, 3);
+    assert_eq!(nav.cursor.head, CharOffset(line1_start + 3));
+
+    let _ = fs::remove_dir_all(&ws);
+    Ok(())
+}
