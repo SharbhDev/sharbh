@@ -1931,6 +1931,12 @@ fn sqlite_nonce_replay_store_rejects_bad_paths_symlink_parent_journal_and_uses_f
         let sym_dir = tmp.join("sym");
         symlink(&real_dir, &sym_dir).map_err(|e| format!("symlink dir: {e}"))?;
         assert!(SqliteNonceReplayStore::open(&sym_dir.join("replay.db")).is_err());
+        let real_sub = real_dir.join("sub");
+        std::fs::create_dir_all(&real_sub).map_err(|e| format!("mkdir real_sub: {e}"))?;
+        assert!(
+            SqliteNonceReplayStore::open(&sym_dir.join("sub").join("replay.db")).is_err(),
+            "expected open to reject symlinked ancestor directory"
+        );
 
         let dummy = tmp.join("dummy");
         std::fs::write(&dummy, b"").map_err(|e| format!("write dummy: {e}"))?;

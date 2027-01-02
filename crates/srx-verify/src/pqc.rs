@@ -670,13 +670,27 @@ fn validate_replay_db_path(path: &Path) -> Result<(), SupplyChainError> {
     }
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
-        && let Ok(meta) = std::fs::symlink_metadata(parent)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
     {
-        return Err(SupplyChainError::SignatureInvalid(format!(
-            "replay db parent directory must not be a symlink or non-directory: {}",
-            parent.display()
-        )));
+        for ancestor in parent.ancestors() {
+            if ancestor.as_os_str().is_empty()
+                || ancestor == Path::new("/")
+                || ancestor == Path::new(".")
+            {
+                continue;
+            }
+            #[cfg(target_os = "macos")]
+            if matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc")) {
+                continue;
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(ancestor)
+                && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+            {
+                return Err(SupplyChainError::SignatureInvalid(format!(
+                    "replay db parent or ancestor directory must not be a symlink or non-directory: {}",
+                    ancestor.display()
+                )));
+            }
+        }
     }
     Ok(())
 }

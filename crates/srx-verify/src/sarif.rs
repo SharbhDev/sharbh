@@ -538,6 +538,57 @@ fn verify_sarif_attestation(
     }
     let payload_bytes =
         decode_base64_strict(&env.payload).map_err(|e| VerifyError::InvalidInput(e.to_string()))?;
+    // Verify DSSE signatures and trust root strictly over exact decoded bytes before JSON parsing.
+    let pae = dsse_pae(&env.payload_type, &payload_bytes);
+    let mut signers_by_id: BTreeMap<&str, &[u8]> = BTreeMap::new();
+    for s in &trust_root.signers {
+        if signers_by_id
+            .insert(s.key_id.as_str(), s.public_key_bytes.as_slice())
+            .is_some()
+        {
+            return Err(VerifyError::InvalidInput(
+                "duplicate trust root signer key_id".to_owned(),
+            ));
+        }
+    }
+    let mut seen_keys = BTreeSet::new();
+    let mut active_key_ids = Vec::with_capacity(env.signatures.len());
+    for entry in &env.signatures {
+        validate_attestation_token("keyid", &entry.keyid)?;
+        if !seen_keys.insert(entry.keyid.as_str()) {
+            return Err(VerifyError::InvalidInput(
+                "duplicate keyid in sarif attestation".to_owned(),
+            ));
+        }
+        let Some(&pk_bytes) = signers_by_id.get(entry.keyid.as_str()) else {
+            return Err(VerifyError::InvalidInput(format!(
+                "unknown signer keyid {}",
+                entry.keyid
+            )));
+        };
+        let pk_arr: [u8; 32] = pk_bytes.try_into().map_err(|_| {
+            VerifyError::InvalidInput("invalid ed25519 public key length".to_owned())
+        })?;
+        let vk = VerifyingKey::from_bytes(&pk_arr)
+            .map_err(|e| VerifyError::InvalidInput(format!("invalid ed25519 key: {e}")))?;
+        if vk.is_weak() {
+            return Err(VerifyError::InvalidInput(
+                "weak ed25519 verifying key rejected".to_owned(),
+            ));
+        }
+        let sig_bytes = decode_base64_strict(&entry.sig)
+            .map_err(|e| VerifyError::InvalidInput(e.to_string()))?;
+        let sig_arr: [u8; 64] = sig_bytes.try_into().map_err(|_| {
+            VerifyError::InvalidInput("invalid ed25519 signature length".to_owned())
+        })?;
+        let sig = Signature::from_bytes(&sig_arr);
+        vk.verify_strict(&pae, &sig).map_err(|_| {
+            VerifyError::InvalidInput("sarif attestation signature invalid".to_owned())
+        })?;
+        active_key_ids.push(entry.keyid.clone());
+    }
+    verify_trust_root(trust_root, last_seen_version, now_ns, &active_key_ids)
+        .map_err(|e| VerifyError::InvalidInput(e.to_string()))?;
     let stmt_val = parse_json_no_duplicate_keys(&payload_bytes, MAX_JSON_DEPTH)
         .map_err(|e| VerifyError::InvalidInput(format!("invalid sarif attestation json: {e}")))?;
     let stmt: SarifInTotoStatement = serde_json::from_value(stmt_val)
@@ -592,56 +643,6 @@ fn verify_sarif_attestation(
             ));
         }
     }
-    let pae = dsse_pae(&env.payload_type, &payload_bytes);
-    let mut signers_by_id: BTreeMap<&str, &[u8]> = BTreeMap::new();
-    for s in &trust_root.signers {
-        if signers_by_id
-            .insert(s.key_id.as_str(), s.public_key_bytes.as_slice())
-            .is_some()
-        {
-            return Err(VerifyError::InvalidInput(
-                "duplicate trust root signer key_id".to_owned(),
-            ));
-        }
-    }
-    let mut seen_keys = BTreeSet::new();
-    let mut active_key_ids = Vec::with_capacity(env.signatures.len());
-    for entry in &env.signatures {
-        validate_attestation_token("keyid", &entry.keyid)?;
-        if !seen_keys.insert(entry.keyid.as_str()) {
-            return Err(VerifyError::InvalidInput(
-                "duplicate keyid in sarif attestation".to_owned(),
-            ));
-        }
-        let Some(&pk_bytes) = signers_by_id.get(entry.keyid.as_str()) else {
-            return Err(VerifyError::InvalidInput(format!(
-                "unknown signer keyid {}",
-                entry.keyid
-            )));
-        };
-        let pk_arr: [u8; 32] = pk_bytes.try_into().map_err(|_| {
-            VerifyError::InvalidInput("invalid ed25519 public key length".to_owned())
-        })?;
-        let vk = VerifyingKey::from_bytes(&pk_arr)
-            .map_err(|e| VerifyError::InvalidInput(format!("invalid ed25519 key: {e}")))?;
-        if vk.is_weak() {
-            return Err(VerifyError::InvalidInput(
-                "weak ed25519 verifying key rejected".to_owned(),
-            ));
-        }
-        let sig_bytes = decode_base64_strict(&entry.sig)
-            .map_err(|e| VerifyError::InvalidInput(e.to_string()))?;
-        let sig_arr: [u8; 64] = sig_bytes.try_into().map_err(|_| {
-            VerifyError::InvalidInput("invalid ed25519 signature length".to_owned())
-        })?;
-        let sig = Signature::from_bytes(&sig_arr);
-        vk.verify_strict(&pae, &sig).map_err(|_| {
-            VerifyError::InvalidInput("sarif attestation signature invalid".to_owned())
-        })?;
-        active_key_ids.push(entry.keyid.clone());
-    }
-    verify_trust_root(trust_root, last_seen_version, now_ns, &active_key_ids)
-        .map_err(|e| VerifyError::InvalidInput(e.to_string()))?;
     let mut sorted_signers = active_key_ids.clone();
     sorted_signers.sort();
     let signer_binding = sorted_signers.join(",");
@@ -1468,6 +1469,103 @@ mod roundtrip_tests {
             Some((&sha1_proof, &trust_root, 1, &mut replay)),
         )?;
         assert_eq!(sha1_ok.assurance_cap, AssuranceRank::DeterministicProof);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn sarif_attestation_verifies_signatures_and_fingerprint_revocations_before_json_parse()
+    -> Result<(), VerifyError> {
+        use crate::types::TrustRootSigner;
+        let dir = make_temp_dir("sig-before-json")?;
+        let root =
+            ConfinedDir::open(&dir).map_err(|e| VerifyError::InvalidInput(format!("open: {e}")))?;
+        let replay_path = dir.join("verify-replay.db");
+        let mut replay = SqliteNonceReplayStore::open(&replay_path)
+            .map_err(|e| VerifyError::InvalidInput(e.to_string()))?;
+
+        let sk = SigningKey::from_bytes(&[44u8; 32]);
+        let pk_bytes = sk.verifying_key().to_bytes().to_vec();
+        let fp_upper = srx_policy::hub::sha256_hex_lower(&pk_bytes).to_ascii_uppercase();
+        let tree_oid = Oid {
+            algo: srx_proto::RepoHashAlgo::Sha256,
+            bytes: [9u8; 32],
+        };
+        let sarif = br#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"srx-lint"}},"results":[{"ruleId":"R1","message":{"text":"ok"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/lib.rs"}}}]}]}]}"#;
+        let bad_json = b"{not valid json";
+        let trust_root = TrustRoot {
+            version: 1,
+            not_before_ns: 0,
+            expires_ns: 1_000,
+            quorum_m: 1,
+            signers: vec![TrustRootSigner {
+                key_id: "k1".to_owned(),
+                principal_nfc: "ci".to_owned(),
+                public_key_bytes: pk_bytes,
+            }],
+            revoked_key_ids: BTreeSet::new(),
+        };
+
+        let forged_proof = SarifAttestationProof {
+            dsse_envelope: DsseEnvelope {
+                payload_type: IN_TOTO_DSSE_PAYLOAD_TYPE.to_owned(),
+                payload: encode_base64(bad_json),
+                signatures: vec![DsseSignature {
+                    keyid: "k1".to_owned(),
+                    sig: encode_base64(&[0x42u8; 64]),
+                }],
+            },
+        };
+        let forged_err = ingest_sarif_bytes(
+            sarif,
+            &root,
+            &tree_oid,
+            100,
+            Some((&forged_proof, &trust_root, 1, &mut replay)),
+        )
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+        assert!(
+            forged_err.contains("signature invalid"),
+            "expected signature error before JSON parse, got: {forged_err}"
+        );
+        assert!(
+            !forged_err.contains("invalid sarif attestation json"),
+            "unexpected JSON error before signature verify: {forged_err}"
+        );
+
+        let pae = dsse_pae(IN_TOTO_DSSE_PAYLOAD_TYPE, bad_json);
+        let sig = sk.sign(&pae);
+        let signed_bad_json_proof = SarifAttestationProof {
+            dsse_envelope: DsseEnvelope {
+                payload_type: IN_TOTO_DSSE_PAYLOAD_TYPE.to_owned(),
+                payload: encode_base64(bad_json),
+                signatures: vec![DsseSignature {
+                    keyid: "k1".to_owned(),
+                    sig: encode_base64(&sig.to_bytes()),
+                }],
+            },
+        };
+        let mut revoked_root = trust_root;
+        revoked_root
+            .revoked_key_ids
+            .insert(format!("sha256:{fp_upper}"));
+        let revoked_err = ingest_sarif_bytes(
+            sarif,
+            &root,
+            &tree_oid,
+            100,
+            Some((&signed_bad_json_proof, &revoked_root, 1, &mut replay)),
+        )
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+        assert!(
+            revoked_err.to_ascii_lowercase().contains("revoked"),
+            "expected revoked signer error before JSON parse, got: {revoked_err}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
