@@ -1387,6 +1387,219 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn explain_config_default_keys_unknown_key_and_disabled_branches() -> Result<(), String> {
+        let disabled_mdm = HostDiscoveryConfig {
+            schema_version: 1,
+            enabled: false,
+            allow_account_probes: false,
+            allow_local_llm_probe: false,
+            allow_session_usage_scan: false,
+        };
+        let state = HostDiscoveryState::init_phase0(disabled_mdm, EgressTier::AirgapLocal);
+        let axes = SecurityAxes::default();
+
+        let all = state
+            .explain_config(&ConfigExplainReq { keys: Vec::new() }, &axes)
+            .map_err(|e| e.to_string())?;
+        assert!(all.entries.len() >= 14);
+        assert!(all.entries.iter().any(|e| {
+            e.key == "host_discovery.enabled" && e.source == EffectiveConfigSource::OrgMdm
+        }));
+        assert!(all.entries.iter().any(|e| {
+            e.key == "host_discovery.allow_account_probes"
+                && e.source == EffectiveConfigSource::OrgMdm
+        }));
+        assert!(all.entries.iter().any(|e| {
+            e.key == "host_discovery.allow_local_llm_probe"
+                && e.source == EffectiveConfigSource::OrgMdm
+        }));
+        assert!(all.entries.iter().any(|e| {
+            e.key == "host_discovery.allow_session_usage_scan"
+                && e.source == EffectiveConfigSource::OrgMdm
+        }));
+
+        let unk = state
+            .explain_config(
+                &ConfigExplainReq {
+                    keys: vec!["host_discovery.unknown_field".to_owned()],
+                },
+                &axes,
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(unk.entries[0].value_redacted, "<unknown>");
+        assert_eq!(unk.entries[0].source, EffectiveConfigSource::BuiltIn);
+
+        let disabled_rollup = state.refresh_usage_rollup_blocking();
+        assert!(!disabled_rollup.enabled);
+        assert_eq!(disabled_rollup.rollup_epoch, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn local_ollama_and_endpoint_probe_variants_cover_all_paths() -> Result<(), String> {
+        assert!(!has_local_ollama_model(&serde_json::json!({})));
+        assert!(!has_local_ollama_model(
+            &serde_json::json!({"models": [{}]})
+        ));
+        assert!(!has_local_ollama_model(&serde_json::json!({
+            "models": [{"name": "llama3:cloud"}]
+        })));
+        assert!(!has_local_ollama_model(&serde_json::json!({
+            "models": [{"name": "llama3:latest-cloud"}]
+        })));
+        assert!(!has_local_ollama_model(&serde_json::json!({
+            "models": [{"name": "llama3", "remote_host": "https://example.invalid"}]
+        })));
+        assert!(has_local_ollama_model(&serde_json::json!({
+            "models": [{"name": "qwen2.5-coder:7b", "remote_host": null}]
+        })));
+
+        async fn spawn_mock_http(
+            responses: &'static [(&'static str, u16, &'static str)],
+        ) -> Result<SocketAddr, String> {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .map_err(|e| e.to_string())?;
+            let addr = listener.local_addr().map_err(|e| e.to_string())?;
+            tokio::spawn(async move {
+                for _ in 0..responses.len() {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    let path = first.split_whitespace().nth(1).unwrap_or("/");
+                    let (status, body) = responses
+                        .iter()
+                        .find(|(p, _, _)| *p == path)
+                        .map(|(_, s, b)| (*s, *b))
+                        .unwrap_or((404, "{}"));
+                    let raw = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(raw.as_bytes()).await;
+                }
+            });
+            Ok(addr)
+        }
+
+        let owner = |_: SocketAddr| PortOwnerVerdict::SameUid { pid: 1, uid: 1 };
+        let budget = Duration::from_millis(250);
+
+        let ollama_ok =
+            spawn_mock_http(&[("/api/tags", 200, r#"{"models":[{"name":"llama3:8b"}]}"#)]).await?;
+        assert!(matches!(
+            probe_local_endpoint_with_uid_guard(ollama_ok, "ollama", budget, owner).await,
+            LocalProbeOutcome::Active { engine, .. } if engine == "ollama"
+        ));
+
+        let ollama_cloud =
+            spawn_mock_http(&[("/api/tags", 200, r#"{"models":[{"name":"llama3:cloud"}]}"#)])
+                .await?;
+        assert!(matches!(
+            probe_local_endpoint_with_uid_guard(ollama_cloud, "ollama", budget, owner).await,
+            LocalProbeOutcome::Inactive
+        ));
+
+        let llama_health_ok = spawn_mock_http(&[("/health", 200, r#"{"slots_idle":1}"#)]).await?;
+        assert!(matches!(
+            probe_local_endpoint_with_uid_guard(llama_health_ok, "llama-server", budget, owner)
+                .await,
+            LocalProbeOutcome::Active { engine, .. } if engine == "llama-server"
+        ));
+
+        let llama_fallback = spawn_mock_http(&[
+            ("/health", 503, r#"{"status":"loading"}"#),
+            (
+                "/v1/models",
+                200,
+                r#"{"data":[{"id":"qwen-local","object":"model"}]}"#,
+            ),
+        ])
+        .await?;
+        assert!(matches!(
+            probe_local_endpoint_with_uid_guard(llama_fallback, "llama-server", budget, owner)
+                .await,
+            LocalProbeOutcome::Active { engine, .. } if engine == "llama-server"
+        ));
+
+        let llama_inactive = spawn_mock_http(&[
+            ("/health", 200, r#"{"status":"bad"}"#),
+            ("/v1/models", 404, "{}"),
+        ])
+        .await?;
+        assert!(matches!(
+            probe_local_endpoint_with_uid_guard(llama_inactive, "llama-server", budget, owner)
+                .await,
+            LocalProbeOutcome::Inactive
+        ));
+
+        let dmr = spawn_mock_http(&[
+            ("/engines/llama.cpp/v1/models", 404, "{}"),
+            (
+                "/engines/v1/models",
+                200,
+                r#"{"data":[{"id":"dmr-1","object":"model"}]}"#,
+            ),
+        ])
+        .await?;
+        assert!(matches!(
+            probe_local_endpoint_with_uid_guard(dmr, "docker-model-runner", budget, owner).await,
+            LocalProbeOutcome::Active { engine, .. } if engine == "docker-model-runner"
+        ));
+
+        let lms = spawn_mock_http(&[(
+            "/v1/models",
+            200,
+            r#"{"data":[{"id":"lms-1","object":"model"}]}"#,
+        )])
+        .await?;
+        assert!(matches!(
+            probe_local_endpoint_with_uid_guard(lms, "lm-studio", budget, owner).await,
+            LocalProbeOutcome::Active { engine, .. } if engine == "lm-studio"
+        ));
+
+        let _ = verify_loopback_peer_same_uid(lms);
+        let (mode, paths) = run_posix_shell_path_blocking(std::path::Path::new("/bin/sh"));
+        assert!(matches!(
+            mode,
+            PathHydrationMode::LoginShell
+                | PathHydrationMode::StaticOnly
+                | PathHydrationMode::TimedOut
+        ));
+        let _ = paths;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn phase1a_and_phase1b_runtime_paths_emit_events() -> Result<(), String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!("srxd-p1-cov-{nanos}"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("state")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(base.join("ws")).map_err(|e| e.to_string())?;
+        let cfg = crate::DaemonConfig::zero_config(base.join("state"), base.join("ws"));
+        let rt = Arc::new(DaemonRuntime::open_with_mdm(cfg, &NoopMdm).map_err(|e| e.to_string())?);
+        let mut rx = rt.subscribe_daemon_events(0, &[HOST_DISCOVERY_EVENT_TOPIC.to_owned()]);
+        run_phase1a_for_runtime(Arc::clone(&rt)).await;
+        let frame =
+            rx.1.try_recv()
+                .map_err(|e| format!("expected p1a event: {e}"))?;
+        assert_eq!(frame.topic, HOST_DISCOVERY_EVENT_TOPIC);
+        run_phase1b_for_runtime(Arc::clone(&rt)).await;
+        let snap = rt.host_discovery.current_snapshot();
+        assert!(snap.discovery_epoch >= 1);
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
     struct NoopMdm;
     impl srx_kernel::MdmPolicyLoader for NoopMdm {
         fn load_org_policy(&self) -> Result<Option<String>, srx_kernel::KernelError> {
