@@ -2,7 +2,7 @@
 
 use crate::{PtySysError, SpawnPtyRequest, validate_windows_batch_args};
 use std::fs::File;
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
@@ -31,8 +31,14 @@ pub struct SpawnedPty {
     pub input: File,
     pub output: File,
     hpc: HPCON,
-    job: HANDLE,
-    process: HANDLE,
+    job: OwnedHandle,
+    process: OwnedHandle,
+}
+
+#[test]
+fn spawned_pty_can_move_to_a_daemon_worker() {
+    fn assert_send<T: Send>() {}
+    assert_send::<SpawnedPty>();
 }
 
 impl SpawnedPty {
@@ -75,7 +81,7 @@ impl SpawnedPty {
             // SAFETY: `self.job` is a valid Job Object handle and `list` is initialized writable memory.
             unsafe {
                 QueryInformationJobObject(
-                    self.job,
+                    self.job.as_raw_handle(),
                     JobObjectBasicProcessIdList,
                     (&mut list as *mut JOBOBJECT_BASIC_PROCESS_ID_LIST).cast(),
                     std::mem::size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() as u32,
@@ -93,41 +99,27 @@ impl SpawnedPty {
     }
 
     /// Terminates the nested Job Object and closes the pseudoconsole on a worker thread.
-    pub fn terminate_and_close(mut self) -> Result<(), PtySysError> {
-        self.close_handles();
+    pub fn terminate_and_close(self) -> Result<(), PtySysError> {
+        drop(self);
         Ok(())
     }
 
     /// Returns the exit code if the child already exited.
     pub fn try_wait(&mut self) -> Result<Option<i32>, PtySysError> {
-        wait_process(self.process, 0)
+        wait_process(self.process.as_raw_handle(), 0)
     }
 
     /// Waits for the child to exit and returns the exit code.
     pub fn wait(&mut self) -> Result<i32, PtySysError> {
-        wait_process(self.process, u32::MAX)?
+        wait_process(self.process.as_raw_handle(), u32::MAX)?
             .ok_or_else(|| PtySysError::Io("ConPTY wait returned without an exit code".to_owned()))
     }
 
     fn close_handles(&mut self) {
-        if !self.process.is_null() && self.process != INVALID_HANDLE_VALUE {
-            let process = self.process;
-            self.process = std::ptr::null_mut();
-            #[allow(unsafe_code)]
-            // SAFETY: `process` is an owned valid process handle closed exactly once.
-            unsafe {
-                CloseHandle(process);
-            }
-        }
-        if !self.job.is_null() && self.job != INVALID_HANDLE_VALUE {
-            let job = self.job;
-            self.job = std::ptr::null_mut();
-            #[allow(unsafe_code)]
-            // SAFETY: `job` is an owned valid Job Object handle closed exactly once.
-            unsafe {
-                TerminateJobObject(job, 1);
-                CloseHandle(job);
-            }
+        #[allow(unsafe_code)]
+        // SAFETY: The job remains open through this call. OwnedHandle closes it on drop.
+        unsafe {
+            TerminateJobObject(self.job.as_raw_handle(), 1);
         }
         if self.hpc != 0 {
             let hpc = self.hpc;
@@ -511,6 +503,15 @@ pub fn spawn_pty(req: &SpawnPtyRequest) -> Result<SpawnedPty, PtySysError> {
     #[allow(unsafe_code)]
     // SAFETY: Parent pipe handles transfer into owned File wrappers.
     let output = unsafe { File::from_raw_handle(output_read as _) };
+    #[allow(unsafe_code)]
+    // SAFETY: Job creation and process assignment succeeded. No other owner
+    // closes either of these handles after this point.
+    let (job, process) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(job),
+            OwnedHandle::from_raw_handle(pi.hProcess),
+        )
+    };
 
     Ok(SpawnedPty {
         pid: pi.dwProcessId,
@@ -519,7 +520,7 @@ pub fn spawn_pty(req: &SpawnPtyRequest) -> Result<SpawnedPty, PtySysError> {
         output,
         hpc,
         job,
-        process: pi.hProcess,
+        process,
     })
 }
 
