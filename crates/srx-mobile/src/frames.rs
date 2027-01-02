@@ -681,10 +681,19 @@ impl MobileEditorFrameState {
                 }
                 if let Some((path_opt, line, col)) = parse_goto_location(&stripped) {
                     let matched_id = match path_opt {
+                        // An exact path wins. A shorter query matches only at a `/` boundary, so
+                        // `a.rs` does not pick `data.rs`.
                         Some(p) => self
                             .docs
                             .iter()
-                            .find(|(_, d)| d.path == p || d.path.ends_with(p))
+                            .find(|(_, d)| d.path == p)
+                            .or_else(|| {
+                                self.docs.iter().find(|(_, d)| {
+                                    d.path
+                                        .strip_suffix(p)
+                                        .is_some_and(|rest| rest.ends_with('/'))
+                                })
+                            })
                             .map(|(id, _)| id.clone()),
                         None => self.active_doc_id.clone(),
                     };
@@ -1459,6 +1468,42 @@ mod tests {
             EditorFrameResponse::Ack { rev: 1, .. }
         ));
         assert_eq!(state.open_doc_count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn goto_query_prefers_the_exact_path_over_a_longer_suffix_match()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = MobileEditorFrameState::new();
+        let mut open = |path: &str| -> Result<String, Box<dyn std::error::Error>> {
+            let (resp, _) = state.handle_request(EditorFrameRequest::Open {
+                path: path.to_owned(),
+            })?;
+            match resp {
+                EditorFrameResponse::Ack { doc_id, .. } => Ok(doc_id),
+                other => Err(format!("unexpected open resp for {path}: {other:?}").into()),
+            }
+        };
+        // `data.rs` opens first, so it sorts first and its path ends with `a.rs`.
+        let data_id = open("src/data.rs")?;
+        let a_id = open("src/a.rs")?;
+        let mut goto = |query: &str| -> Result<String, Box<dyn std::error::Error>> {
+            let (resp, _) = state.handle_request(EditorFrameRequest::GotoQuery {
+                query: query.to_owned(),
+            })?;
+            match resp {
+                EditorFrameResponse::Ack { doc_id, .. } => Ok(doc_id),
+                other => Err(format!("unexpected goto resp for {query}: {other:?}").into()),
+            }
+        };
+        assert_eq!(goto("src/a.rs:1")?, a_id, "exact path");
+        assert_eq!(goto("a.rs:1")?, a_id, "file name at a `/` boundary");
+        assert_eq!(goto("data.rs:1")?, data_id, "the other file name");
+        assert_eq!(
+            goto("ta.rs:1")?,
+            "",
+            "a suffix inside a name matches nothing"
+        );
         Ok(())
     }
 }
