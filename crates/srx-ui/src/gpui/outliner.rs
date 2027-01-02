@@ -8422,18 +8422,18 @@ favorites = ["Architecture", "../escape", "Roadmap"]
         st.load_document_from_disk("pages/markup.md", "- hello world\n", true);
         st.focus_block(0);
         st.cursor_byte_in_block = 5;
-        assert!(st.wrap_inline_markup_at_cursor("**", "**").unwrap());
+        assert_eq!(st.wrap_inline_markup_at_cursor("**", "**"), Ok(true));
         assert_eq!(st.focused_block_content(), Some("**hello** world"));
         assert_eq!(st.cursor_byte_in_block, 9);
 
         st.cursor_byte_in_block = 12;
-        assert!(st.wrap_inline_markup_at_cursor("`", "`").unwrap());
+        assert_eq!(st.wrap_inline_markup_at_cursor("`", "`"), Ok(true));
         assert_eq!(st.focused_block_content(), Some("**hello** `world`"));
 
         st.load_document_from_disk("pages/empty.md", "- \n", true);
         st.focus_block(0);
         st.cursor_byte_in_block = 0;
-        assert!(st.wrap_inline_markup_at_cursor("==", "==").unwrap());
+        assert_eq!(st.wrap_inline_markup_at_cursor("==", "=="), Ok(true));
         assert_eq!(st.focused_block_content(), Some("===="));
         assert_eq!(st.cursor_byte_in_block, 2);
 
