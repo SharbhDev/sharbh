@@ -25,6 +25,8 @@ use tokio::time::timeout;
 pub const MAX_HTML_RESPONSE_HEADER_BYTES: usize = 32 * 1024;
 const HTML_IO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_HTTP_LINE_BYTES: usize = 8 * 1024;
+/// Upper bound on 1xx interim responses before the final response.
+const MAX_HTTP_INTERIM_RESPONSES: usize = 8;
 
 /// One Html fetch request after allowlist routing.
 #[derive(Clone, Debug)]
@@ -437,53 +439,69 @@ async fn read_http_response<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
 ) -> Result<HttpResponse, WebviewError> {
     let mut reader = BufReader::new(stream);
-    let status_line = timeout(
-        HTML_IO_TIMEOUT,
-        read_line_bounded(&mut reader, MAX_HTTP_LINE_BYTES),
-    )
-    .await
-    .map_err(|_| WebviewError::HtmlRejected("HTTP status read timed out".to_owned()))??;
-    let mut parts = status_line.splitn(3, ' ');
-    let version = parts.next().unwrap_or("");
-    let status_raw = parts.next().unwrap_or("");
-    if !version.starts_with("HTTP/1.") {
-        return Err(WebviewError::HtmlRejected(
-            "HTTP response version is not HTTP/1.x".to_owned(),
-        ));
-    }
-    let status = status_raw
-        .parse::<u16>()
-        .map_err(|_| WebviewError::HtmlRejected("HTTP status code is invalid".to_owned()))?;
-    let mut headers = Vec::new();
-    let mut header_bytes = status_line.len();
-    loop {
-        let line = timeout(
+    let mut header_bytes = 0usize;
+    let mut interim_responses = 0usize;
+    let (status, headers) = loop {
+        let status_line = timeout(
             HTML_IO_TIMEOUT,
             read_line_bounded(&mut reader, MAX_HTTP_LINE_BYTES),
         )
         .await
-        .map_err(|_| WebviewError::HtmlRejected("HTTP header read timed out".to_owned()))??;
-        header_bytes = header_bytes.saturating_add(line.len());
-        if header_bytes > MAX_HTML_RESPONSE_HEADER_BYTES {
-            return Err(WebviewError::HtmlRejected(format!(
-                "HTTP headers exceed {MAX_HTML_RESPONSE_HEADER_BYTES} bytes"
-            )));
-        }
-        if line.is_empty() {
-            break;
-        }
-        if line.starts_with(' ') || line.starts_with('\t') {
+        .map_err(|_| WebviewError::HtmlRejected("HTTP status read timed out".to_owned()))??;
+        let mut parts = status_line.splitn(3, ' ');
+        let version = parts.next().unwrap_or("");
+        let status_raw = parts.next().unwrap_or("");
+        if !version.starts_with("HTTP/1.") {
             return Err(WebviewError::HtmlRejected(
-                "HTTP folded headers are rejected".to_owned(),
+                "HTTP response version is not HTTP/1.x".to_owned(),
             ));
         }
-        let Some((name, value)) = line.split_once(':') else {
-            return Err(WebviewError::HtmlRejected(
-                "HTTP header is missing a colon".to_owned(),
-            ));
-        };
-        headers.push((name.trim().to_owned(), value.trim().to_owned()));
-    }
+        let status = status_raw
+            .parse::<u16>()
+            .map_err(|_| WebviewError::HtmlRejected("HTTP status code is invalid".to_owned()))?;
+        let mut headers = Vec::new();
+        header_bytes = header_bytes.saturating_add(status_line.len());
+        loop {
+            let line = timeout(
+                HTML_IO_TIMEOUT,
+                read_line_bounded(&mut reader, MAX_HTTP_LINE_BYTES),
+            )
+            .await
+            .map_err(|_| WebviewError::HtmlRejected("HTTP header read timed out".to_owned()))??;
+            header_bytes = header_bytes.saturating_add(line.len());
+            if header_bytes > MAX_HTML_RESPONSE_HEADER_BYTES {
+                return Err(WebviewError::HtmlRejected(format!(
+                    "HTTP headers exceed {MAX_HTML_RESPONSE_HEADER_BYTES} bytes"
+                )));
+            }
+            if line.is_empty() {
+                break;
+            }
+            if line.starts_with(' ') || line.starts_with('\t') {
+                return Err(WebviewError::HtmlRejected(
+                    "HTTP folded headers are rejected".to_owned(),
+                ));
+            }
+            let Some((name, value)) = line.split_once(':') else {
+                return Err(WebviewError::HtmlRejected(
+                    "HTTP header is missing a colon".to_owned(),
+                ));
+            };
+            headers.push((name.trim().to_owned(), value.trim().to_owned()));
+        }
+        // RFC 9110 section 15.2: a client parses and skips 1xx interim responses, such as
+        // `103 Early Hints`, before the final response. `101` ends HTTP/1.1 and stays final.
+        if (100..200).contains(&status) && status != 101 {
+            interim_responses = interim_responses.saturating_add(1);
+            if interim_responses > MAX_HTTP_INTERIM_RESPONSES {
+                return Err(WebviewError::HtmlRejected(format!(
+                    "HTTP server sent more than {MAX_HTTP_INTERIM_RESPONSES} interim responses"
+                )));
+            }
+            continue;
+        }
+        break (status, headers);
+    };
     let body = if header_value(&headers, "transfer-encoding")
         .is_some_and(|v| v.eq_ignore_ascii_case("chunked"))
     {
@@ -790,6 +808,68 @@ mod tests {
                 .unwrap_or("")
                 .contains("Hello")
         );
+    }
+
+    #[test]
+    fn preview_fetch_skips_interim_1xx_responses() {
+        let now_ns = 1_000_000_000i64;
+        let fetch = |reply: Vec<u8>| {
+            let listener =
+                std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}"));
+            let port = listener
+                .local_addr()
+                .unwrap_or_else(|e| panic!("addr: {e}"))
+                .port();
+            std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let _ = std::io::Read::read(&mut stream, &mut buf);
+                    let _ = std::io::Write::write_all(&mut stream, &reply);
+                }
+            });
+            let (proxy, host) = preview_fixture(port, now_ns);
+            let origin = format!("http://{host}");
+            let router = OriginTierRouter::with_html_allowlist(&[&origin], &[], vec![])
+                .unwrap_or_else(|e| panic!("router: {e}"));
+            fetch_html_document(
+                &HtmlFetchRequest {
+                    url: format!("{origin}/"),
+                    resolved_ips: Vec::new(),
+                    egress_tier: EgressTier::AirgapLocal,
+                    allow_lan_rfc1918: false,
+                    cookie_header: None,
+                    user_agent: "SharbhHtml/0.0.1".to_owned(),
+                },
+                Some(&proxy),
+                &router,
+                now_ns,
+            )
+        };
+        let final_response: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\nConnection: close\r\n\r\nHello";
+
+        let mut reply = b"HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\n".to_vec();
+        reply.extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+        reply.extend_from_slice(final_response);
+        let out = fetch(reply).unwrap_or_else(|e| panic!("fetch: {e}"));
+        assert_eq!(out.status, 200);
+        assert_eq!(out.body, b"Hello");
+
+        let interim_run = |count: usize| {
+            let mut reply = Vec::new();
+            for _ in 0..count {
+                reply.extend_from_slice(b"HTTP/1.1 103 Early Hints\r\n\r\n");
+            }
+            reply.extend_from_slice(final_response);
+            reply
+        };
+        // Eight interim responses are within the cap of eight.
+        let out = fetch(interim_run(8)).unwrap_or_else(|e| panic!("fetch after 8: {e}"));
+        assert_eq!(out.status, 200);
+        // Nine interim responses exceed the cap.
+        match fetch(interim_run(9)) {
+            Ok(out) => panic!("nine interim responses must fail, got {}", out.status),
+            Err(e) => assert!(e.to_string().contains("interim responses"), "{e}"),
+        }
     }
 
     #[test]
