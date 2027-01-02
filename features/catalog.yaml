@@ -2352,6 +2352,9 @@ non_product_design_docs:
   - path: design/graphics-review.md
     category: meta
     reason: "Consolidated 5-stage EGM review report for design/graphics.md."
+  - path: design/moments.md
+    category: meta
+    reason: "Non-normative experiential product moments map and launch demo crosswalk across Phases 0-3."
   - path: design/sharbh.md
     category: meta
     reason: "High-level concept brief and strategic frameworks."
