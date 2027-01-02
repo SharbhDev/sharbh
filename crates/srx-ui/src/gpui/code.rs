@@ -2224,7 +2224,13 @@ pub fn render_code_pane(
                         let gutter_num_w = ((doc.line_count().max(1).ilog10() as f32 + 1.0) * 8.0
                             + 16.0)
                             .max(40.0);
-                        let left_rail_offset = if this.sidebar_collapsed {
+                        let left_rail_offset = if this.project_panel_on_right() {
+                            if this.inspector_open {
+                                this.inspector_width_px.max(0.0)
+                            } else {
+                                0.0
+                            }
+                        } else if this.sidebar_collapsed {
                             0.0
                         } else {
                             this.rail_width_px.max(0.0)

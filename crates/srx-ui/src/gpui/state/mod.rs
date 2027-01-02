@@ -983,6 +983,11 @@ impl SharbhDesktopView {
         }
     }
 
+    /// Returns `true` when the Zed / Zed-Delta file-tree project panel is docked on the right.
+    pub fn project_panel_on_right(&self) -> bool {
+        self.zed_delta.settings.project_panel_dock == srx_kit::ZedDockPosition::Right
+    }
+
     pub(crate) fn update_resize(&mut self, pos: gpui::Point<Pixels>) -> bool {
         use crate::gpui::splits::ResizeHandle;
         let Some(handle) = self.active_resize else {
@@ -996,12 +1001,20 @@ impl SharbhDesktopView {
         }
         match handle {
             ResizeHandle::Rail => {
-                let dx = f32::from(pos.x) - self.resize_origin_px;
+                let dx = if self.project_panel_on_right() {
+                    self.resize_origin_px - f32::from(pos.x)
+                } else {
+                    f32::from(pos.x) - self.resize_origin_px
+                };
                 self.rail_width_px =
                     (self.resize_start_val + dx).clamp(MIN_RAIL_WIDTH_PX, MAX_RAIL_WIDTH_PX);
             }
             ResizeHandle::Inspector => {
-                let dx = self.resize_origin_px - f32::from(pos.x);
+                let dx = if self.project_panel_on_right() {
+                    f32::from(pos.x) - self.resize_origin_px
+                } else {
+                    self.resize_origin_px - f32::from(pos.x)
+                };
                 self.inspector_width_px = (self.resize_start_val + dx)
                     .clamp(MIN_INSPECTOR_WIDTH_PX, MAX_INSPECTOR_WIDTH_PX);
             }

@@ -1375,7 +1375,13 @@ impl Render for SharbhDesktopView {
                             (f32::from(ev.position.y), 44.0)
                         }
                         srx_kit::TabStripOrientation::Vertical => {
-                            (f32::from(ev.position.x), this.rail_width_px + 8.0)
+                            let pos = if this.project_panel_on_right() {
+                                (f32::from(window.bounds().size.width) - f32::from(ev.position.x))
+                                    .max(0.0)
+                            } else {
+                                f32::from(ev.position.x)
+                            };
+                            (pos, this.rail_width_px + 8.0)
                         }
                     };
                     let now_ms = this.monotonic_origin.elapsed().as_millis() as u64;
@@ -1560,7 +1566,7 @@ impl Render for SharbhDesktopView {
             )
             .child(center);
         let _ = self.drain_chat_stream_into_timeline();
-        let show_left_rail = if self.shell.layout.mode == WorkspaceMode::ThreadFirst {
+        let show_rail = if self.shell.layout.mode == WorkspaceMode::ThreadFirst {
             match self.tab_strip.orientation {
                 srx_kit::TabStripOrientation::Vertical => {
                     !self.sidebar_collapsed
@@ -1576,6 +1582,8 @@ impl Render for SharbhDesktopView {
         } else {
             !self.sidebar_collapsed && !clamped_docks.rail_collapsed
         };
+        let dock_right = self.project_panel_on_right();
+        let show_inspector = self.inspector_open && !clamped_docks.inspector_collapsed;
         let mut middle = div()
             .relative()
             .flex()
@@ -1584,38 +1592,74 @@ impl Render for SharbhDesktopView {
             .min_h_0()
             .min_w_0()
             .when(!blur_active, |el| el.bg(rgba8_to_gpui(chrome.bg_recessed)));
-        if show_left_rail {
-            middle = middle
-                .child(crate::gpui::rail::render_rail(
-                    self,
-                    clamped_docks.rail_px as f32,
-                    cx,
-                ))
-                .child(crate::gpui::splits::render_vertical_sash(
-                    "sash-rail",
-                    crate::gpui::splits::ResizeHandle::Rail,
-                    self.active_resize == Some(crate::gpui::splits::ResizeHandle::Rail),
-                    chrome.accent_primary,
-                    sash_line,
-                    cx,
-                ));
-        }
-        middle = middle.child(center);
-        if self.inspector_open && !clamped_docks.inspector_collapsed {
-            middle = middle
-                .child(crate::gpui::splits::render_vertical_sash(
-                    "sash-inspector",
-                    crate::gpui::splits::ResizeHandle::Inspector,
-                    self.active_resize == Some(crate::gpui::splits::ResizeHandle::Inspector),
-                    chrome.accent_primary,
-                    sash_line,
-                    cx,
-                ))
-                .child(crate::gpui::inspector::render_inspector(
-                    self,
-                    clamped_docks.inspector_px as f32,
-                    cx,
-                ));
+        if dock_right {
+            if show_inspector {
+                middle = middle
+                    .child(crate::gpui::inspector::render_inspector(
+                        self,
+                        clamped_docks.inspector_px as f32,
+                        cx,
+                    ))
+                    .child(crate::gpui::splits::render_vertical_sash(
+                        "sash-inspector",
+                        crate::gpui::splits::ResizeHandle::Inspector,
+                        self.active_resize == Some(crate::gpui::splits::ResizeHandle::Inspector),
+                        chrome.accent_primary,
+                        sash_line,
+                        cx,
+                    ));
+            }
+            middle = middle.child(center);
+            if show_rail {
+                middle = middle
+                    .child(crate::gpui::splits::render_vertical_sash(
+                        "sash-rail",
+                        crate::gpui::splits::ResizeHandle::Rail,
+                        self.active_resize == Some(crate::gpui::splits::ResizeHandle::Rail),
+                        chrome.accent_primary,
+                        sash_line,
+                        cx,
+                    ))
+                    .child(crate::gpui::rail::render_rail(
+                        self,
+                        clamped_docks.rail_px as f32,
+                        cx,
+                    ));
+            }
+        } else {
+            if show_rail {
+                middle = middle
+                    .child(crate::gpui::rail::render_rail(
+                        self,
+                        clamped_docks.rail_px as f32,
+                        cx,
+                    ))
+                    .child(crate::gpui::splits::render_vertical_sash(
+                        "sash-rail",
+                        crate::gpui::splits::ResizeHandle::Rail,
+                        self.active_resize == Some(crate::gpui::splits::ResizeHandle::Rail),
+                        chrome.accent_primary,
+                        sash_line,
+                        cx,
+                    ));
+            }
+            middle = middle.child(center);
+            if show_inspector {
+                middle = middle
+                    .child(crate::gpui::splits::render_vertical_sash(
+                        "sash-inspector",
+                        crate::gpui::splits::ResizeHandle::Inspector,
+                        self.active_resize == Some(crate::gpui::splits::ResizeHandle::Inspector),
+                        chrome.accent_primary,
+                        sash_line,
+                        cx,
+                    ))
+                    .child(crate::gpui::inspector::render_inspector(
+                        self,
+                        clamped_docks.inspector_px as f32,
+                        cx,
+                    ));
+            }
         }
         for overlay in crate::gpui::stage::render_stage_floating_overlays(
             self,

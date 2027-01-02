@@ -549,6 +549,7 @@ fn render_vertical_autohide_rail(
             .max(srx_kit::DESKTOP_DEFAULT_RAIL_WIDTH_PX as f32)
     };
     let card_r = crate::gpui::tokens::morph_card_radius_px(view.shell.active_effect_intent());
+    let dock_right = view.project_panel_on_right();
     out.push(
         div()
             .id("workbench-autohide-rail-overlay")
@@ -556,7 +557,8 @@ fn render_vertical_autohide_rail(
             .absolute()
             .top_2()
             .bottom_2()
-            .left_2()
+            .when(dock_right, |el| el.right_2())
+            .when(!dock_right, |el| el.left_2())
             .flex()
             .flex_row()
             .overflow_hidden()

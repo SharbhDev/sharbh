@@ -326,6 +326,33 @@ pub enum ZedShowWhitespaces {
     All,
 }
 
+/// Dock side for side panels (`project_panel.dock`, `agent.dock`) matching Zed defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZedDockPosition {
+    Left,
+    #[default]
+    Right,
+}
+
+impl ZedDockPosition {
+    /// Short display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+
+    /// Toggles between `Left` and `Right`.
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
 /// Workbench layout posture bridging Classic Zed IDE and Agentic Delta thread-first mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ZedLayoutStyle {
@@ -391,6 +418,8 @@ pub struct ZedSettings {
     pub edit_prediction_mode: String,
     pub agent_default_profile: String,
     pub layout_style: ZedLayoutStyle,
+    pub project_panel_dock: ZedDockPosition,
+    pub agent_panel_dock: ZedDockPosition,
     pub languages: BTreeMap<String, ZedLanguageOverride>,
     pub context_servers: Vec<String>,
     pub custom_lsp_binaries: Vec<String>,
@@ -423,6 +452,8 @@ impl Default for ZedSettings {
             edit_prediction_mode: "subtle".to_owned(),
             agent_default_profile: "write".to_owned(),
             layout_style: ZedLayoutStyle::Classic,
+            project_panel_dock: ZedDockPosition::Right,
+            agent_panel_dock: ZedDockPosition::Left,
             languages: BTreeMap::new(),
             context_servers: Vec::new(),
             custom_lsp_binaries: Vec::new(),
@@ -717,10 +748,26 @@ pub fn import_zed_settings_jsonc(
                             settings.agent_default_profile = lower;
                         }
                     }
-                    if let Some(layout) = obj.get("dock").and_then(Value::as_str)
-                        && layout.eq_ignore_ascii_case("delta")
-                    {
-                        settings.layout_style = ZedLayoutStyle::AgenticDelta;
+                    if let Some(layout) = obj.get("dock").and_then(Value::as_str) {
+                        let lower = layout.trim().to_ascii_lowercase();
+                        match lower.as_str() {
+                            "left" => settings.agent_panel_dock = ZedDockPosition::Left,
+                            "right" => settings.agent_panel_dock = ZedDockPosition::Right,
+                            "delta" => settings.layout_style = ZedLayoutStyle::AgenticDelta,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            "project_panel" => {
+                if let Some(obj) = value.as_object()
+                    && let Some(dock) = obj.get("dock").and_then(Value::as_str)
+                {
+                    let lower = dock.trim().to_ascii_lowercase();
+                    match lower.as_str() {
+                        "left" => settings.project_panel_dock = ZedDockPosition::Left,
+                        "right" => settings.project_panel_dock = ZedDockPosition::Right,
+                        _ => {}
                     }
                 }
             }

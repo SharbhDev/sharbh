@@ -751,6 +751,32 @@ pub fn render_settings(
                             )
                             .child(
                                 div()
+                                    .id("set-zed-project-panel-dock")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(card_r))
+                                    .bg(rgba8(chrome.bg_canvas))
+                                    .when(hc, |el| el.border_1().border_color(rgba8(border)))
+                                    .text_xs()
+                                    .text_color(rgba8(chrome.fg_primary))
+                                    .when(!kiosk, |el| {
+                                        el.cursor_pointer().on_click(cx.listener(
+                                            |this, _, _, cx| {
+                                                let res = this.execute_palette_action(
+                                                    "zed: toggle project panel dock",
+                                                );
+                                                this.apply_action_status(res);
+                                                cx.notify();
+                                            },
+                                        ))
+                                    })
+                                    .child(format!(
+                                        "File Tree: {}",
+                                        view.zed_delta.settings.project_panel_dock.label()
+                                    )),
+                            )
+                            .child(
+                                div()
                                     .id("set-zed-tab-size")
                                     .px_2()
                                     .py_1()

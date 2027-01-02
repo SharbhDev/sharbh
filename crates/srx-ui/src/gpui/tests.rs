@@ -1009,13 +1009,13 @@ fn workbench_layout_persists_resizes_and_hides_legacy_aux_by_default() {
     assert_eq!(view.inspector_width_px, DEFAULT_INSPECTOR_WIDTH_PX);
     assert_eq!(view.split_ratio, DEFAULT_SPLIT_RATIO);
 
-    view.begin_resize(ResizeHandle::Rail, point(px(248.0), px(100.0)));
-    assert!(view.update_resize(point(px(900.0), px(100.0))));
+    view.begin_resize(ResizeHandle::Rail, point(px(1000.0), px(100.0)));
+    assert!(view.update_resize(point(px(300.0), px(100.0))));
     assert_eq!(view.rail_width_px, MAX_RAIL_WIDTH_PX);
     assert!(view.finish_resize());
 
-    view.begin_resize(ResizeHandle::Inspector, point(px(1000.0), px(100.0)));
-    assert!(view.update_resize(point(px(900.0), px(100.0))));
+    view.begin_resize(ResizeHandle::Inspector, point(px(300.0), px(100.0)));
+    assert!(view.update_resize(point(px(400.0), px(100.0))));
     assert_eq!(
         view.inspector_width_px,
         (DEFAULT_INSPECTOR_WIDTH_PX + 100.0).min(MAX_INSPECTOR_WIDTH_PX)
@@ -21305,5 +21305,84 @@ fn gpui_sublime_wave7d_workspace_search_seed_replace_in_files_and_clear()
     assert_eq!(kiosk.active_input, InputTarget::WorkspaceSearch);
 
     let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn zed_phase53_default_zed_delta_layout_places_file_tree_on_right()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::gpui::splits::ResizeHandle;
+
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    assert!(view.project_panel_on_right());
+    assert_eq!(
+        view.zed_delta.settings.project_panel_dock,
+        srx_kit::ZedDockPosition::Right
+    );
+    assert_eq!(
+        view.zed_delta.settings.agent_panel_dock,
+        srx_kit::ZedDockPosition::Left
+    );
+
+    // Right-docked file tree grows when dragging left; left-docked inspector grows dragging right.
+    let start_rail = view.rail_width_px;
+    view.begin_resize(ResizeHandle::Rail, point(px(900.0), px(100.0)));
+    assert!(view.update_resize(point(px(850.0), px(100.0))));
+    assert!((view.rail_width_px - (start_rail + 50.0)).abs() < 0.01);
+    assert!(view.finish_resize());
+
+    let start_insp = view.inspector_width_px;
+    view.begin_resize(ResizeHandle::Inspector, point(px(300.0), px(100.0)));
+    assert!(view.update_resize(point(px(360.0), px(100.0))));
+    assert!((view.inspector_width_px - (start_insp + 60.0)).abs() < 0.01);
+    assert!(view.finish_resize());
+
+    // Toggling dock flips file tree to Left and mirrors resize direction.
+    view.execute_palette_action("zed: toggle project panel dock")?;
+    assert!(!view.project_panel_on_right());
+    assert_eq!(
+        view.zed_delta.settings.project_panel_dock,
+        srx_kit::ZedDockPosition::Left
+    );
+    assert_eq!(
+        view.zed_delta.settings.agent_panel_dock,
+        srx_kit::ZedDockPosition::Right
+    );
+    let left_rail = view.rail_width_px;
+    view.begin_resize(ResizeHandle::Rail, point(px(300.0), px(100.0)));
+    assert!(view.update_resize(point(px(340.0), px(100.0))));
+    assert!((view.rail_width_px - (left_rail + 40.0)).abs() < 0.01);
+    assert!(view.finish_resize());
+
+    // Toggle back restores default Right dock.
+    view.execute_palette_action("zed: toggle project panel dock")?;
+    assert!(view.project_panel_on_right());
+
+    // Passive Zed JSONC settings honor project_panel.dock and agent.dock.
+    let imported = srx_kit::import_zed_settings_jsonc(
+        r#"{ "project_panel": { "dock": "left" }, "agent": { "dock": "right" } }"#,
+        srx_kit::SettingScope::UserGlobal,
+    )?;
+    assert_eq!(
+        imported.settings.project_panel_dock,
+        srx_kit::ZedDockPosition::Left
+    );
+    assert_eq!(
+        imported.settings.agent_panel_dock,
+        srx_kit::ZedDockPosition::Right
+    );
+    let imported_default =
+        srx_kit::import_zed_settings_jsonc("{}", srx_kit::SettingScope::UserGlobal)?;
+    assert_eq!(
+        imported_default.settings.project_panel_dock,
+        srx_kit::ZedDockPosition::Right
+    );
+
+    // TV kiosk refuses dock mutation.
+    let mut kiosk = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
+    assert_eq!(
+        kiosk.execute_palette_action("zed: toggle project panel dock"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
     Ok(())
 }

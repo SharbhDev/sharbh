@@ -781,6 +781,7 @@ impl SharbhDesktopView {
             ("Zed: Toggle Relative Line Numbers", "Style", "list"),
             ("Zed: Toggle Inline Blame", "Delta", "git-branch"),
             ("Zed: Toggle Layout (IDE / Thread)", "Layout", "layers"),
+            ("Zed: Toggle Project Panel Dock (Left / Right)", "Layout", "layers"),
             ("Zed: Cycle Base Keymap", "Keymap", "code"),
             ("Zed: Cycle Theme Mode", "Theme", "refresh"),
             ("Zed: Import Workspace Config (.zed)", "Config", "settings"),
@@ -3213,6 +3214,10 @@ impl SharbhDesktopView {
             }
             "Zed: Toggle Layout (IDE / Thread)" | "Zed: Toggle Layout (Classic / Delta)" => {
                 let res = self.execute_palette_action("zed: toggle layout style");
+                self.apply_action_status(res);
+            }
+            "Zed: Toggle Project Panel Dock (Left / Right)" => {
+                let res = self.execute_palette_action("zed: toggle project panel dock");
                 self.apply_action_status(res);
             }
             "Zed: Cycle Base Keymap" => {
@@ -6004,6 +6009,10 @@ impl SharbhDesktopView {
                 } else {
                     "Inline Agent Blame disabled.".to_owned()
                 };
+            }
+            "zed: toggle project panel dock" => {
+                let dock = self.zed_delta.toggle_project_panel_dock(kiosk)?;
+                self.status_message = format!("File tree docked on {}.", dock.label());
             }
             "zed: toggle layout style" => {
                 let style = self.zed_delta.toggle_layout_style();

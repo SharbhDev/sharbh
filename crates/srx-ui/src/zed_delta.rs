@@ -480,6 +480,19 @@ impl ZedDeltaWorkbench {
         self.settings.layout_style
     }
 
+    /// Toggles the Zed / Zed-Delta file-tree project panel between `Right` (default) and `Left`.
+    pub fn toggle_project_panel_dock(
+        &mut self,
+        kiosk_tv: bool,
+    ) -> Result<srx_kit::ZedDockPosition, SurfaceError> {
+        if kiosk_tv {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        self.settings.project_panel_dock = self.settings.project_panel_dock.toggle();
+        self.settings.agent_panel_dock = self.settings.project_panel_dock.toggle();
+        Ok(self.settings.project_panel_dock)
+    }
+
     /// Cycles the active Zed base keymap preset (blocked in TV kiosk mode).
     pub fn cycle_base_keymap(&mut self, kiosk_tv: bool) -> Result<ZedBaseKeymap, SurfaceError> {
         if kiosk_tv {

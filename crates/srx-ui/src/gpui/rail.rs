@@ -2474,6 +2474,7 @@ pub fn render_rail(
                 .bg(rgba8(health_col)),
         );
 
+    let dock_right = view.project_panel_on_right();
     let mut activity_bar = div()
         .id("activity-bar")
         .debug_selector(|| "activity-bar".to_owned())
@@ -2486,7 +2487,8 @@ pub fn render_rail(
         .py_1()
         .gap_0()
         .bg(rgba8(chrome.bg_recessed))
-        .border_r_1()
+        .when(dock_right, |el| el.border_l_1())
+        .when(!dock_right, |el| el.border_r_1())
         .border_color(rgba8(border));
     for item in ActivityBarView::ALL {
         let is_active = view.activity_bar_view == item;
@@ -2501,7 +2503,9 @@ pub fn render_rail(
                 .h(px(48.0))
                 .rounded_none()
                 .when(is_active, |el| {
-                    el.border_l_2().border_color(rgba8(chrome.accent_primary))
+                    el.when(dock_right, |el| el.border_r_2())
+                        .when(!dock_right, |el| el.border_l_2())
+                        .border_color(rgba8(chrome.accent_primary))
                 })
                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                 .cursor_pointer()
@@ -4832,7 +4836,16 @@ pub fn render_rail(
         }
     };
 
-    div()
+    let sidebar_col = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .child(active_sidebar_body)
+        .child(footer);
+
+    let root = div()
         .flex()
         .flex_row()
         .w(px(effective_width_px))
@@ -4843,18 +4856,12 @@ pub fn render_rail(
             spec,
             intent,
             view.shell.chrome_opacity_effective_pct,
-        ))
-        .child(activity_bar)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(active_sidebar_body)
-                .child(footer),
-        )
+        ));
+    if dock_right {
+        root.child(sidebar_col).child(activity_bar)
+    } else {
+        root.child(activity_bar).child(sidebar_col)
+    }
 }
 
 #[cfg(test)]
