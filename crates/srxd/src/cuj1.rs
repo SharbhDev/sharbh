@@ -3282,6 +3282,7 @@ impl DaemonRuntime {
         let cancel_path = dir.join("cancel");
         let stream_path = dir.join("stream.txt");
         let events_path = dir.join("events.jsonl");
+        let todos_path = dir.join("todos.json");
         let mut approval_bridge = Cuj1ApprovalBridge::new(dir.join("approvals"));
         approval_bridge.prepare_dir()?;
         let history_file = write_cuj1_history_file(&dir, history)?;
@@ -3313,6 +3314,10 @@ impl DaemonRuntime {
             "--approval-dir".to_owned(),
             approval_bridge.dir().to_string_lossy().into_owned(),
         ];
+        if !ephemeral_btw {
+            args.push("--todos-file".to_owned());
+            args.push(todos_path.to_string_lossy().into_owned());
+        }
         args.extend(srx_sys::parent_pid_args());
         if let Some(hp) = history_file.as_ref() {
             args.push("--history-file".to_owned());
