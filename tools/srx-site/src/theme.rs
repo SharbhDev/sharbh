@@ -750,6 +750,34 @@ fn emit_core_token_css(_bt: &BrandTokens) -> String {
   --srx-shadow-lg: var(--nx-shadow-lg);\n\
   --srx-shadow-md: var(--nx-shadow-md);\n\
   --srx-shadow-glow: var(--nx-shadow-glow);\n\
+  --srx-syn-kw: #F9A8D4;\n\
+  --srx-syn-ty: #FDE68A;\n\
+  --srx-syn-fn: #7DD3FC;\n\
+  --srx-syn-str: #86EFAC;\n\
+  --srx-syn-num: #FDBA74;\n\
+  --srx-syn-cmt: #A1A1AA;\n\
+  --srx-syn-mac: #FB923C;\n\
+  --srx-syn-prop: #93C5FD;\n\
+  --srx-syn-op: #D4D4D8;\n\
+  --srx-diff-add: #86EFAC;\n\
+  --srx-diff-del: #FCA5A5;\n\
+}\n\
+@media (prefers-color-scheme: light) {\n\
+  :root:not(:has(#theme-dark:checked)) {\n\
+    --srx-syn-kw: #9D174D;\n\
+    --srx-syn-ty: #92400E;\n\
+    --srx-syn-fn: #075985;\n\
+    --srx-syn-str: #166534;\n\
+    --srx-syn-num: #9A3412;\n\
+    --srx-syn-cmt: #52525B;\n\
+    --srx-syn-mac: #C2410C;\n\
+    --srx-syn-prop: #1E40AF;\n\
+    --srx-syn-op: #27272A;\n\
+    --srx-diff-add: #166534;\n\
+    --srx-diff-del: #991B1B;\n\
+  }\n\
+}\n\
+:root:has(#theme-light:checked) {\n\
   --srx-syn-kw: #9D174D;\n\
   --srx-syn-ty: #92400E;\n\
   --srx-syn-fn: #075985;\n\
@@ -761,21 +789,6 @@ fn emit_core_token_css(_bt: &BrandTokens) -> String {
   --srx-syn-op: #27272A;\n\
   --srx-diff-add: #166534;\n\
   --srx-diff-del: #991B1B;\n\
-}\n\
-@media (prefers-color-scheme: dark) {\n\
-  :root {\n\
-    --srx-syn-kw: #F9A8D4;\n\
-    --srx-syn-ty: #FDE68A;\n\
-    --srx-syn-fn: #7DD3FC;\n\
-    --srx-syn-str: #86EFAC;\n\
-    --srx-syn-num: #FDBA74;\n\
-    --srx-syn-cmt: #A1A1AA;\n\
-    --srx-syn-mac: #FB923C;\n\
-    --srx-syn-prop: #93C5FD;\n\
-    --srx-syn-op: #D4D4D8;\n\
-    --srx-diff-add: #86EFAC;\n\
-    --srx-diff-del: #FCA5A5;\n\
-  }\n\
 }\n",
     )
 }

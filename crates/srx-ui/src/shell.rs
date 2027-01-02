@@ -179,7 +179,22 @@ impl DesktopShell {
         let startup_profile = morph_engine.active_profile();
         let startup_hz = (host_snapshot.display_refresh_mhz / 1_000).max(1);
         let mut morph_slider = MorphSliderState::default();
-        let last_effect_intent = morph_engine.evaluate(&host_snapshot, &morph_slider, &[], 0);
+        let last_effect_intent = if cfg!(target_os = "macos")
+            && !kiosk_tv
+            && host_snapshot.supports_verified_backdrop_blur
+            && !host_snapshot.os_reduced_transparency
+            && !host_snapshot.high_contrast
+            && !host_snapshot.true_black_oled
+        {
+            let boot_slider = MorphSliderState {
+                auto: true,
+                preferred_profile: Some(srx_proto::FidelityProfile::Layered),
+                ..MorphSliderState::default()
+            };
+            morph_engine.apply_manual_slider_step(&host_snapshot, &boot_slider, &[], 0)
+        } else {
+            morph_engine.evaluate(&host_snapshot, &morph_slider, &[], 0)
+        };
         morph_slider.active_profile = last_effect_intent.profile;
         morph_slider.clamped_ceiling = morph_engine.last_clamped_ceiling();
         morph_slider.clamp_reason = morph_engine.last_clamp_reason();

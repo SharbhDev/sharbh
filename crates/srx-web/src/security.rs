@@ -417,6 +417,12 @@ pub fn validate_theme_slug(
     {
         return Err(WebError::BadRequest("Invalid theme slug.".to_owned()));
     }
+    if trimmed == "system" {
+        return Ok((
+            srx_icons::community::ThemeRef::Builtin(ThemeId::SharbhDark),
+            "system",
+        ));
+    }
     if let Some(theme_ref) = srx_icons::community::ThemeRef::from_slug(trimmed) {
         return Ok((theme_ref, theme_ref.slug()));
     }

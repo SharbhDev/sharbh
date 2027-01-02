@@ -313,6 +313,8 @@ pub struct SharbhDesktopView {
     pub approval_beacon_popover_open: bool,
     pub caption_zone_hovered: bool,
     pub window_controls_hovered: bool,
+    pub os_prefers_dark: bool,
+    pub theme_polarity_pinned: bool,
     pub(crate) last_native_titlebar_visible: Option<bool>,
     pub(crate) status_toast_last_seen: String,
     pub(crate) status_toast_shown_at_ms: Option<u64>,
@@ -1175,6 +1177,8 @@ impl SharbhDesktopView {
             approval_beacon_popover_open: false,
             caption_zone_hovered: false,
             window_controls_hovered: false,
+            os_prefers_dark: srx_kit::detect_terminal_prefers_dark().unwrap_or(true),
+            theme_polarity_pinned: false,
             last_native_titlebar_visible: None,
             win_chrome_fallback: srx_sys::hardware::detect_windows_chrome_fallback(),
             dynamic_type_scale: 1.0,
@@ -1275,6 +1279,13 @@ impl Render for SharbhDesktopView {
                 self.shell.font_profile().effective != DesktopFontProfile::SystemNative,
                 |el| el.font_family(SharedString::from(self.shell.font_profile().ui_family)),
             )
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered && (this.window_controls_hovered || this.caption_zone_hovered) {
+                    this.window_controls_hovered = false;
+                    this.caption_zone_hovered = false;
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseDownEvent, _, cx| {
@@ -1384,6 +1395,7 @@ impl Render for SharbhDesktopView {
                     if lk == "c" {
                         if let Some(text) = this.copy_terminal_selection() {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            cx.stop_propagation();
                             cx.notify();
                             return;
                         }
@@ -1392,9 +1404,17 @@ impl Render for SharbhDesktopView {
                     {
                         let res = this.paste_into_terminal(&raw);
                         this.apply_action_status(res);
+                        cx.stop_propagation();
                         cx.notify();
                         return;
                     }
+                }
+                if this.active_input == InputTarget::TerminalLive
+                    && this.consume_terminal_ime_dedup(ks.key_char.as_deref())
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
                 }
                 // Smart clipboard handling inside focused chat composer.
                 if this.active_input == InputTarget::ChatComposer
@@ -1460,7 +1480,14 @@ impl Render for SharbhDesktopView {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .bg(rgba8_to_gpui(chrome.bg_recessed))
+            .bg(if blur_active {
+                crate::gpui::tokens::morph_chrome_bg_palette(
+                    &self.shell.active_palette(),
+                    self.shell.active_effect_intent(),
+                )
+            } else {
+                rgba8_to_gpui(chrome.bg_recessed)
+            })
             .child(center);
         let _ = self.drain_chat_stream_into_timeline();
         let show_left_rail = if self.shell.layout.mode == WorkspaceMode::ThreadFirst {
@@ -1557,16 +1584,14 @@ impl Render for SharbhDesktopView {
         let raw_lock_active =
             (chrome_policy.pin_reasons & srx_kit::Zone0PinReason::PtyRawLockActive.bit()) != 0;
         let show_top_chrome = !self.distraction_free;
-        if show_top_chrome {
-            if resting_canvas_strip {
-                root = root.child(crate::gpui::chrome::render_canvas_drag_strip(
-                    self,
-                    win_chrome,
-                    viewport_w_f32,
-                    &chrome_policy,
-                    cx,
-                ));
-            } else if self.shell.layout.mode == WorkspaceMode::ThreadFirst {
+        let overlay_top_chrome = show_top_chrome
+            && chrome_policy.mask.hide_top_bar
+            && (resting_canvas_strip
+                || (self.shell.layout.mode == WorkspaceMode::ThreadFirst
+                    && self.tab_strip.visibility == srx_kit::TabStripVisibility::AutoHide
+                    && self.tab_strip.revealed));
+        if show_top_chrome && !overlay_top_chrome {
+            if self.shell.layout.mode == WorkspaceMode::ThreadFirst {
                 let (tabs, active_idx) = crate::gpui::tabs::build_top_bar_tabs(&self.oc);
                 root = root.child(crate::gpui::tabs::render_integrated_top_bar(
                     self,
@@ -1587,6 +1612,38 @@ impl Render for SharbhDesktopView {
             }
         }
         root = root.child(middle);
+        if overlay_top_chrome {
+            let top_overlay = if resting_canvas_strip {
+                crate::gpui::chrome::render_canvas_drag_strip(
+                    self,
+                    win_chrome,
+                    viewport_w_f32,
+                    &chrome_policy,
+                    cx,
+                )
+                .into_any_element()
+            } else {
+                let (tabs, active_idx) = crate::gpui::tabs::build_top_bar_tabs(&self.oc);
+                crate::gpui::tabs::render_integrated_top_bar(
+                    self,
+                    viewport_w_f32,
+                    win_chrome,
+                    self.tab_strip.orientation,
+                    &tabs,
+                    active_idx,
+                    cx,
+                )
+                .into_any_element()
+            };
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .child(top_overlay),
+            );
+        }
         if !self.distraction_free {
             if !chrome_policy.mask.hide_status_bar {
                 root = root.child(crate::gpui::chrome::render_status_bar(

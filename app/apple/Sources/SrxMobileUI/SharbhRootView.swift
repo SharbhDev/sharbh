@@ -149,6 +149,7 @@ public extension Color {
 /// Adaptive SwiftUI root shell for iPhone, iPad, macOS, and read-only TV kiosk.
 public struct SharbhRootView: View {
     @ObservedObject private var store: SharbhStore
+    @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: SharbhTab = .chat
@@ -214,7 +215,13 @@ public struct SharbhRootView: View {
                 }
             }
         }
-        .preferredColorScheme(palette.isDark ? .dark : .light)
+        .preferredColorScheme(store.themePolarity == .system ? nil : (palette.isDark ? .dark : .light))
+        .onAppear {
+            store.syncSystemColorScheme(isDark: systemColorScheme == .dark)
+        }
+        .onChange(of: systemColorScheme) { _, next in
+            store.syncSystemColorScheme(isDark: next == .dark)
+        }
         .tint(Color(srxHex: palette.primaryHex))
         .sheet(isPresented: $showSessionDrawer) {
             NavigationStack {

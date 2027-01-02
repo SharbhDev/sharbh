@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -292,6 +293,8 @@ fun SharbhApp(
         }
     }
 
+    val systemDark = isSystemInDarkTheme()
+    var themePolarity by remember { mutableStateOf(SrxThemePolarityMode.SYSTEM) }
     var themeId by remember {
         mutableStateOf(appearance?.let { SrxThemeId.fromSlug(it.themeSlug) } ?: SrxThemeId.SHARBH_DARK)
     }
@@ -322,6 +325,20 @@ fun SharbhApp(
             themeId = SrxThemeId.fromSlug(nextSlug)
             cvdSafe = nextCvd
             density = nextDensity
+        }
+    }
+
+    LaunchedEffect(systemDark, themePolarity, client.tvKiosk) {
+        if (client.tvKiosk) return@LaunchedEffect
+        val wantDark = when (themePolarity) {
+            SrxThemePolarityMode.SYSTEM -> systemDark
+            SrxThemePolarityMode.LIGHT -> false
+            SrxThemePolarityMode.DARK -> true
+        }
+        val currentSlug = appearance?.themeSlug ?: themeId.slug
+        val nextSlug = resolvePolarityCounterpartSlug(currentSlug, wantDark, themeCatalog)
+        if (nextSlug != currentSlug) {
+            applyAppearance(nextSlug = nextSlug)
         }
     }
 
@@ -407,6 +424,7 @@ fun SharbhApp(
                             modifier = pageMod,
                             client = client,
                             themeId = themeId,
+                            themePolarity = themePolarity,
                             cvdSafe = cvdSafe,
                             density = density,
                             appearance = appearance,
@@ -414,6 +432,7 @@ fun SharbhApp(
                             settings = settings,
                             morphMode = morphMode,
                             morphIntent = morphIntent,
+                            onThemePolarityChange = { if (!client.tvKiosk) themePolarity = it },
                             onThemeSlugChange = { applyAppearance(nextSlug = it) },
                             onCvdChange = { applyAppearance(nextCvd = it) },
                             onDensityChange = { applyAppearance(nextDensity = it) },
@@ -3576,12 +3595,35 @@ private fun ChatScreen(
     }
 }
 
+enum class SrxThemePolarityMode(val label: String) {
+    SYSTEM("System"),
+    LIGHT("Light"),
+    DARK("Dark"),
+}
+
+private fun resolvePolarityCounterpartSlug(
+    currentSlug: String,
+    wantDark: Boolean,
+    catalog: List<MobileThemeEntry>,
+): String {
+    if (currentSlug.endsWith("-dark") && !wantDark) {
+        val candidate = currentSlug.removeSuffix("-dark") + "-light"
+        return if (catalog.isEmpty() || catalog.any { it.slug == candidate }) candidate else SrxThemeId.SHARBH_LIGHT.slug
+    }
+    if (currentSlug.endsWith("-light") && wantDark) {
+        val candidate = currentSlug.removeSuffix("-light") + "-dark"
+        return if (catalog.isEmpty() || catalog.any { it.slug == candidate }) candidate else SrxThemeId.SHARBH_DARK.slug
+    }
+    return if (wantDark) SrxThemeId.SHARBH_DARK.slug else SrxThemeId.SHARBH_LIGHT.slug
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsScreen(
     modifier: Modifier,
     client: GatewayClient,
     themeId: SrxThemeId,
+    themePolarity: SrxThemePolarityMode,
     cvdSafe: Boolean,
     density: SrxUiDensity,
     appearance: MobileAppearanceDto?,
@@ -3589,6 +3631,7 @@ private fun SettingsScreen(
     settings: MobileSettingsState,
     morphMode: SrxMorphSliderMode,
     morphIntent: SrxMorphEffectIntent,
+    onThemePolarityChange: (SrxThemePolarityMode) -> Unit,
     onThemeSlugChange: (String) -> Unit,
     onCvdChange: (Boolean) -> Unit,
     onDensityChange: (SrxUiDensity) -> Unit,
@@ -3641,6 +3684,24 @@ private fun SettingsScreen(
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                    Text("Color Mode", style = MaterialTheme.typography.labelLarge)
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SrxThemePolarityMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                selected = themePolarity == mode,
+                                enabled = !client.tvKiosk,
+                                modifier = Modifier
+                                    .heightIn(min = minTouchDp.dp)
+                                    .minimumInteractiveComponentSize(),
+                                onClick = { onThemePolarityChange(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(
+                                    index = idx,
+                                    count = SrxThemePolarityMode.entries.size,
+                                ),
+                                label = { Text(mode.label) },
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

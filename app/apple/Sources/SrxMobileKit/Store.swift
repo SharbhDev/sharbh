@@ -2,6 +2,23 @@ import Combine
 import CryptoKit
 import Foundation
 
+/// Canonical color-mode preference matching `srx_kit::ThemePolarityMode` (`system` by default).
+public enum SrxThemePolarityMode: String, CaseIterable, Identifiable, Sendable {
+    case system
+    case light
+    case dark
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+}
+
 /// Observable application state binding `SrxMobileBridge`, `GatewayClient`, and Keychain.
 @MainActor
 public final class SharbhStore: ObservableObject {
@@ -9,6 +26,7 @@ public final class SharbhStore: ObservableObject {
     public let client: GatewayClient
     public let keychain: SrxKeychainStore
 
+    @Published public var themePolarity: SrxThemePolarityMode = .system
     @Published public var themeId: SrxThemeId = .sharbhDark
     @Published public var cvdSafe: Bool = false
     @Published public var density: SrxUiDensity = .normal
@@ -205,6 +223,52 @@ public final class SharbhStore: ObservableObject {
         if !initWarnings.isEmpty {
             self.statusBanner = initWarnings.joined(separator: " | ")
         }
+    }
+
+    public func setThemePolarity(_ mode: SrxThemePolarityMode, isSystemDark: Bool = true) {
+        if client.tvKiosk {
+            return
+        }
+        themePolarity = mode
+        let wantDark: Bool
+        switch mode {
+        case .system: wantDark = isSystemDark
+        case .light: wantDark = false
+        case .dark: wantDark = true
+        }
+        let nextSlug = counterpartSlug(for: appearance.themeSlug, wantDark: wantDark)
+        if nextSlug != appearance.themeSlug {
+            applyAppearance(themeSlug: nextSlug)
+        }
+    }
+
+    public func syncSystemColorScheme(isDark: Bool) {
+        guard !client.tvKiosk, themePolarity == .system else { return }
+        let nextSlug = counterpartSlug(for: appearance.themeSlug, wantDark: isDark)
+        if nextSlug != appearance.themeSlug {
+            applyAppearance(themeSlug: nextSlug)
+        }
+    }
+
+    private func counterpartSlug(for slug: String, wantDark: Bool) -> String {
+        if slug.hasSuffix("-dark") && !wantDark {
+            let candidate = String(slug.dropLast(5)) + "-light"
+            if themeCatalog.isEmpty || themeCatalog.contains(where: { $0.slug == candidate }) {
+                return candidate
+            }
+            return SrxThemeId.sharbhLight.slug
+        }
+        if slug.hasSuffix("-light") && wantDark {
+            let candidate = String(slug.dropLast(6)) + "-dark"
+            if themeCatalog.isEmpty || themeCatalog.contains(where: { $0.slug == candidate }) {
+                return candidate
+            }
+            return SrxThemeId.sharbhDark.slug
+        }
+        if slug.hasPrefix("hc-") {
+            return wantDark ? SrxThemeId.hcDark.slug : SrxThemeId.hcLight.slug
+        }
+        return wantDark ? SrxThemeId.sharbhDark.slug : SrxThemeId.sharbhLight.slug
     }
 
     public func applyAppearance(

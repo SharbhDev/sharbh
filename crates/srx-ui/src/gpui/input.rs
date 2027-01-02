@@ -16,6 +16,22 @@ use std::rc::Rc;
 
 const IME_DEFAULT_FONT_PX: f32 = 14.0;
 const IME_MULTILINE_LINE_HEIGHT_PX: f32 = IME_DEFAULT_FONT_PX * 1.4;
+const TERMINAL_IME_DEDUP_WINDOW: std::time::Duration = std::time::Duration::from_millis(30);
+
+impl SharbhDesktopView {
+    /// Returns `true` and consumes a recent IME commit when `on_key_down` repeats the same char.
+    pub fn consume_terminal_ime_dedup(&mut self, key_char: Option<&str>) -> bool {
+        let Some((committed, at)) = self.ime_state.terminal_ime_dedup.take() else {
+            return false;
+        };
+        at.elapsed() < TERMINAL_IME_DEDUP_WINDOW && key_char.is_some_and(|ch| ch == committed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_terminal_ime_dedup(&mut self, text: &str) {
+        self.ime_state.terminal_ime_dedup = Some((text.to_owned(), std::time::Instant::now()));
+    }
+}
 /// Maximum UTF-8 byte length accepted in the multiline chat composer (`256 KiB`).
 pub const COMPOSER_MAX_BUF_BYTES: usize = 256 * 1024;
 
@@ -25,6 +41,7 @@ pub struct TextInputImeState {
     pub preedit: Option<ImePreedit>,
     pub marked_utf16_range: Option<Range<usize>>,
     pub last_terminal_commit: Option<String>,
+    terminal_ime_dedup: Option<(String, std::time::Instant)>,
     last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     last_element_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     cached_text: String,
@@ -49,6 +66,7 @@ impl Default for TextInputImeState {
             preedit: None,
             marked_utf16_range: None,
             last_terminal_commit: None,
+            terminal_ime_dedup: None,
             last_bounds: Rc::new(Cell::new(None)),
             last_element_bounds: Rc::new(Cell::new(None)),
             cached_text: String::new(),
@@ -511,6 +529,8 @@ impl EntityInputHandler for SharbhDesktopView {
             }
             Some(ActiveInputAdapter::TerminalLive) => {
                 self.ime_state.last_terminal_commit = Some(clean.clone());
+                self.ime_state.terminal_ime_dedup =
+                    Some((clean.clone(), std::time::Instant::now()));
                 let res = self.send_session_input(clean);
                 self.apply_action_status(res);
                 cx.notify();

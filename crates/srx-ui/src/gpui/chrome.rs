@@ -2065,10 +2065,35 @@ pub fn render_canvas_drag_strip(
         .flex()
         .flex_row()
         .items_center()
-        .gap_1()
+        .gap_1p5()
         .flex_shrink_0();
+    let intent = view.shell.active_effect_intent();
+    let pill_bg = morph_chrome_bg_palette(&spec, intent);
+    let pill_border = surface_overlay_hairline_ref(theme_id, chrome);
     if !kiosk && view.window_controls_revealed() {
         anchors = anchors
+            .child(
+                div()
+                    .id("canvas-anchor-sidebar")
+                    .debug_selector(|| "canvas-anchor-sidebar".to_owned())
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(pill_bg)
+                    .border_1()
+                    .border_color(pill_border)
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sidebar_collapsed = !this.sidebar_collapsed;
+                        this.persist_workbench_layout();
+                        cx.notify();
+                    }))
+                    .child(icon("sidebar-left", 13.0, chrome.fg_secondary)),
+            )
             .child(
                 div()
                     .id("canvas-anchor-posture")
@@ -2078,7 +2103,10 @@ pub fn render_canvas_drag_strip(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.0))
+                    .rounded_full()
+                    .bg(pill_bg)
+                    .border_1()
+                    .border_color(pill_border)
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2096,7 +2124,10 @@ pub fn render_canvas_drag_strip(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.0))
+                    .rounded_full()
+                    .bg(pill_bg)
+                    .border_1()
+                    .border_color(pill_border)
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2104,34 +2135,60 @@ pub fn render_canvas_drag_strip(
                         cx.notify();
                     }))
                     .child(icon("search", 13.0, chrome.fg_secondary)),
+            )
+            .child(
+                div()
+                    .id("canvas-anchor-new-terminal")
+                    .debug_selector(|| "canvas-anchor-new-terminal".to_owned())
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(pill_bg)
+                    .border_1()
+                    .border_color(pill_border)
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.new_terminal_and_focus();
+                        cx.notify();
+                    }))
+                    .child(icon("plus", 13.0, chrome.fg_secondary)),
             );
     }
+
+    let strip_expanded =
+        view.window_controls_revealed() || policy.zone0_pierced || policy.restore_hc_hairlines;
 
     div()
         .id("canvas-drag-strip")
         .debug_selector(|| "canvas-drag-strip".to_owned())
         .w_full()
-        .h(px(28.0))
+        .h(if strip_expanded { px(36.0) } else { px(8.0) })
         .pl(px(left_pad))
         .when(platform_win_controls.is_none(), |el| el.pr_3())
         .flex()
         .flex_row()
         .items_center()
-        .bg(rgba8(chrome.bg_canvas))
         .when(policy.restore_hc_hairlines, |el| {
-            el.border_b_1().border_color(rgba8(border))
+            el.bg(rgba8(chrome.bg_canvas))
+                .border_b_1()
+                .border_color(rgba8(border))
         })
         .when_some(macos_fs_anchor, |el, anchor| el.child(anchor))
+        .child(anchors)
         .child(
             div()
                 .flex_1()
                 .min_w(px(80.0))
                 .flex_shrink_0()
-                .h_full()
+                .self_start()
+                .h(px(8.0))
                 .window_control_area(WindowControlArea::Drag),
         )
         .child(beacon_slot)
-        .child(anchors)
         .when_some(platform_win_controls, |el, ctrls| el.child(ctrls))
 }
 

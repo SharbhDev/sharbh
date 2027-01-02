@@ -69,7 +69,10 @@ impl SharbhDesktopView {
                                 .find(|s| s.worktree_id.as_deref() == Some(wt_id))
                         })
                         .map(|s| s.session_id.clone());
-                    self.selected_session = next_sid;
+                    self.selected_session = next_sid.clone();
+                    if let Some(sid) = next_sid {
+                        self.ensure_terminal_emulator(&sid);
+                    }
                 }
                 let keep_chat = self.oc.active_session_id.as_deref().is_some_and(|sid| {
                     self.oc
@@ -101,6 +104,9 @@ impl SharbhDesktopView {
                         .or_else(|| sessions.iter().find(|s| s.alive))
                         .or_else(|| sessions.first())
                         .map(|s| s.session_id.clone());
+                }
+                if let Some(sid) = self.selected_session.clone() {
+                    self.ensure_terminal_emulator(&sid);
                 }
             }
         }
@@ -381,6 +387,31 @@ impl SharbhDesktopView {
         Ok(())
     }
 
+    /// Ensures a live [`TerminalScreen`] emulator exists for `session_id`.
+    pub(crate) fn ensure_terminal_emulator(&mut self, session_id: &str) {
+        self.terminal_emulators
+            .entry(session_id.to_owned())
+            .or_insert_with(|| TerminalScreen::new(DEFAULT_TERM_COLS, DEFAULT_TERM_ROWS));
+    }
+
+    pub(crate) fn queue_session_read_v2(&mut self, session_id: &str) {
+        if self.daemon_worker.is_some() {
+            let (after_seq, expected_generation) = self.session_read_v2_params(session_id);
+            let _ = self.submit_daemon_action(
+                DesktopLiveAction::ReadSessionV2(srx_proto::SessionReadV2Req {
+                    session_id: session_id.to_owned(),
+                    after_seq,
+                    expected_generation,
+                    max_bytes: Some(16_384),
+                }),
+                Some(session_id.to_owned()),
+                false,
+            );
+        } else {
+            let _ = self.poll_selected_session_incremental();
+        }
+    }
+
     /// Spawns a shell PTY session via `srxd` (blocked in TV kiosk mode).
     pub fn spawn_shell_session(&mut self) -> Result<(), SurfaceError> {
         let result = self
@@ -394,8 +425,11 @@ impl SharbhDesktopView {
                 rows: Some(DEFAULT_TERM_ROWS as u16),
             }))?;
         if let DesktopLiveResult::Session(info) = result {
-            self.selected_session = Some(info.session_id.clone());
-            self.refresh_daemon_with_status(format!("Spawned session {}.", info.session_id));
+            let sid = info.session_id;
+            self.selected_session = Some(sid.clone());
+            self.ensure_terminal_emulator(&sid);
+            self.queue_session_read_v2(&sid);
+            self.refresh_daemon_with_status(format!("Spawned session {sid}."));
         } else {
             self.refresh_daemon();
         }
@@ -427,12 +461,12 @@ impl SharbhDesktopView {
         let prev_seq = *self.session_cursors.get(&session_id).unwrap_or(&0);
         self.session_cursors
             .insert(session_id.clone(), resp.next_seq);
-        if matches!(update, srx_kit::CursorUpdate::Reset(_))
-            && let Some(term) = self.terminal_emulators.get_mut(&session_id)
-        {
+        let is_reset = matches!(update, srx_kit::CursorUpdate::Reset(_));
+        if is_reset && let Some(term) = self.terminal_emulators.get_mut(&session_id) {
             term.clear();
         }
-        if !resp.data_utf8.is_empty() {
+        let should_feed = !resp.data_utf8.is_empty() && (is_reset || resp.next_seq > prev_seq);
+        if should_feed {
             self.terminal_emulators
                 .entry(session_id.clone())
                 .or_insert_with(|| TerminalScreen::new(DEFAULT_TERM_COLS, DEFAULT_TERM_ROWS))
@@ -518,13 +552,25 @@ impl SharbhDesktopView {
             self.status_message = "Select a session first.".to_owned();
             return Ok(());
         };
-        let _ = self
-            .shell
-            .dispatch_live_action(DesktopLiveAction::WriteSession(SessionWriteReq {
-                session_id,
-                data_utf8,
-            }))?;
-        let _ = self.poll_selected_session_incremental();
+        if self.daemon_worker.is_some() {
+            let _ = self.submit_daemon_action(
+                DesktopLiveAction::WriteSession(SessionWriteReq {
+                    session_id: session_id.clone(),
+                    data_utf8,
+                }),
+                Some(session_id.clone()),
+                false,
+            )?;
+            self.queue_session_read_v2(&session_id);
+        } else {
+            let _ = self
+                .shell
+                .dispatch_live_action(DesktopLiveAction::WriteSession(SessionWriteReq {
+                    session_id,
+                    data_utf8,
+                }))?;
+            let _ = self.poll_selected_session_incremental();
+        }
         self.mark_region_dirty(PartRegion::TerminalDock);
         Ok(())
     }
@@ -632,8 +678,10 @@ impl SharbhDesktopView {
 
     /// Selects a session and focuses the live terminal pane (read-only on TV kiosks).
     pub fn select_session_and_focus(&mut self, sid: String) {
-        self.selected_session = Some(sid);
+        self.ensure_terminal_emulator(&sid);
+        self.selected_session = Some(sid.clone());
         self.term_selection = None;
+        self.queue_session_read_v2(&sid);
         if !self.shell.is_kiosk_tv() {
             self.active_input = InputTarget::TerminalLive;
         }
@@ -1355,6 +1403,9 @@ impl SharbhDesktopView {
             self.terminal_drawer_open = true;
             if self.shell.live_state().connected && self.selected_session.is_none() {
                 let _ = self.spawn_shell_session();
+            } else if let Some(sid) = self.selected_session.clone() {
+                self.ensure_terminal_emulator(&sid);
+                self.queue_session_read_v2(&sid);
             }
             self.active_input = InputTarget::TerminalLive;
             self.status_message = "Terminal focused.".to_owned();

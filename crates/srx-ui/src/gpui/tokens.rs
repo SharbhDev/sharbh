@@ -77,6 +77,19 @@ pub fn resolve_mono_font(profile: &ResolvedFontProfile) -> SharedString {
     }
 }
 
+/// Resolves a strict single-cell monospace family for terminal grids.
+///
+/// Always selects `"Sharbh Mono Nerd Font Mono"` for both `SharbhNf` and `SharbhNfMono`
+/// so Nerd glyphs never widen cell columns beyond `1 ch`.
+pub fn resolve_terminal_mono_font(profile: &ResolvedFontProfile) -> SharedString {
+    match profile.effective {
+        DesktopFontProfile::SharbhNf | DesktopFontProfile::SharbhNfMono => {
+            SharedString::from("Sharbh Mono Nerd Font Mono")
+        }
+        _ => resolve_mono_font(profile),
+    }
+}
+
 /// Returns the sealed `Cedar` approval Safety Capsule style for the active theme.
 pub fn cedar_capsule(spec: &ThemeSpec) -> SafetyCapsuleStyle {
     spec.safety().cedar
@@ -319,6 +332,54 @@ pub fn morph_chrome_bg_palette(palette: &ThemePalette, intent: srx_kit::EffectIn
     let alpha_f = srx_icons::community::zone1_scrim_alpha_min_palette(palette, 4.5);
     let alpha_u8 = (alpha_f * 255.0).ceil().clamp(0.0, 255.0) as u8;
     with_alpha(base, alpha_u8)
+}
+
+fn translucent_surface_rgba(
+    base: Rgba8,
+    palette: &ThemePalette,
+    intent: srx_kit::EffectIntent,
+    chrome_opacity_effective_pct: u8,
+) -> Rgba {
+    if !intent.blur_enabled || palette.is_high_contrast || palette.theme_ref.true_black_canvas() {
+        return rgba8(base);
+    }
+    let min_alpha = srx_icons::community::zone1_scrim_alpha_min_palette(palette, 4.5);
+    let target = if chrome_opacity_effective_pct < 100 {
+        f64::from(chrome_opacity_effective_pct) / 100.0
+    } else {
+        0.84
+    };
+    let alpha_f = target.max(min_alpha).clamp(0.0, 1.0);
+    let alpha_u8 = (alpha_f * 255.0).ceil().clamp(0.0, 255.0) as u8;
+    with_alpha(base, alpha_u8)
+}
+
+/// Computes translucent canvas background fill when compositor vibrancy is active.
+pub fn morph_canvas_bg_palette(
+    palette: &ThemePalette,
+    intent: srx_kit::EffectIntent,
+    chrome_opacity_effective_pct: u8,
+) -> Rgba {
+    translucent_surface_rgba(
+        palette.chrome().bg_canvas,
+        palette,
+        intent,
+        chrome_opacity_effective_pct,
+    )
+}
+
+/// Computes translucent terminal background fill when compositor vibrancy is active.
+pub fn morph_terminal_bg_palette(
+    palette: &ThemePalette,
+    intent: srx_kit::EffectIntent,
+    chrome_opacity_effective_pct: u8,
+) -> Rgba {
+    translucent_surface_rgba(
+        palette.ansi().terminal_bg,
+        palette,
+        intent,
+        chrome_opacity_effective_pct,
+    )
 }
 
 #[must_use]
@@ -583,5 +644,42 @@ mod tests {
             surface_overlay_hairline_ref(ThemeRef::Builtin(ThemeId::HcDark), hc).a,
             1.0
         );
+    }
+
+    #[test]
+    fn terminal_mono_font_and_translucent_surfaces_follow_policy() {
+        let nf = ResolvedFontProfile {
+            effective: DesktopFontProfile::SharbhNf,
+            mono_family: "Sharbh Mono Nerd Font",
+            ..ResolvedFontProfile::default()
+        };
+        assert_eq!(
+            resolve_terminal_mono_font(&nf).as_ref(),
+            "Sharbh Mono Nerd Font Mono"
+        );
+        let nf_mono = ResolvedFontProfile {
+            effective: DesktopFontProfile::SharbhNfMono,
+            mono_family: "Sharbh Mono Nerd Font Mono",
+            ..ResolvedFontProfile::default()
+        };
+        assert_eq!(
+            resolve_terminal_mono_font(&nf_mono).as_ref(),
+            "Sharbh Mono Nerd Font Mono"
+        );
+
+        let dark = srx_icons::community::palette_for(ThemeRef::Builtin(ThemeId::SharbhDark), false);
+        let hc = srx_icons::community::palette_for(ThemeRef::Builtin(ThemeId::HcDark), false);
+        let oled = srx_icons::community::palette_for(ThemeRef::Builtin(ThemeId::ShunyaDark), false);
+        let blur = intent_for(FidelityProfile::Layered, true);
+        let solid = intent_for(FidelityProfile::Balanced, false);
+
+        assert!(morph_canvas_bg_palette(&dark, blur, 100).a < 1.0);
+        assert!(morph_terminal_bg_palette(&dark, blur, 100).a < 1.0);
+        assert_eq!(morph_canvas_bg_palette(&dark, solid, 100).a, 1.0);
+        assert_eq!(morph_terminal_bg_palette(&dark, solid, 100).a, 1.0);
+        assert_eq!(morph_canvas_bg_palette(&hc, blur, 80).a, 1.0);
+        assert_eq!(morph_terminal_bg_palette(&hc, blur, 80).a, 1.0);
+        assert_eq!(morph_canvas_bg_palette(&oled, blur, 80).a, 1.0);
+        assert_eq!(morph_terminal_bg_palette(&oled, blur, 80).a, 1.0);
     }
 }

@@ -115,12 +115,25 @@ pub(crate) fn build_approval_popover_sheet(
 }
 
 fn wrap_stage_surface_card(
+    view: &SharbhDesktopView,
     chrome: &ChromeTokens,
     card_r: f32,
     hc_border: Rgba8,
     inner_pad_px: f32,
     child: AnyElement,
 ) -> AnyElement {
+    let palette = view.shell.active_palette();
+    let intent = view.shell.active_effect_intent();
+    let stage_bg = if intent.blur_enabled {
+        crate::gpui::tokens::morph_chrome_bg_palette(&palette, intent)
+    } else {
+        crate::gpui::tokens::rgba8(chrome.bg_recessed)
+    };
+    let card_bg = crate::gpui::tokens::morph_canvas_bg_palette(
+        &palette,
+        intent,
+        view.shell.chrome_opacity_effective_pct,
+    );
     div()
         .flex()
         .flex_col()
@@ -128,7 +141,7 @@ fn wrap_stage_surface_card(
         .min_h_0()
         .flex_1()
         .p_2()
-        .bg(crate::gpui::tokens::rgba8(chrome.bg_recessed))
+        .bg(stage_bg)
         .child(
             div()
                 .flex()
@@ -138,7 +151,7 @@ fn wrap_stage_surface_card(
                 .flex_1()
                 .rounded(px(card_r))
                 .overflow_hidden()
-                .bg(crate::gpui::tokens::rgba8(chrome.bg_canvas))
+                .bg(card_bg)
                 .border_1()
                 .border_color(crate::gpui::tokens::rgba8(hc_border))
                 .when(inner_pad_px > 0.0, |el| el.p(px(inner_pad_px)))
@@ -154,6 +167,13 @@ fn render_split_stage_with_terminal(
     primary_pane: AnyElement,
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> AnyElement {
+    let palette = view.shell.active_palette();
+    let intent = view.shell.active_effect_intent();
+    let stage_bg = if intent.blur_enabled {
+        crate::gpui::tokens::morph_chrome_bg_palette(&palette, intent)
+    } else {
+        crate::gpui::tokens::rgba8(chrome.bg_recessed)
+    };
     let stacked = view.terminal_split_axis == srx_kit::PaneSplitAxis::Vertical;
     let ratio = view.split_ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
     let entity = cx.entity().downgrade();
@@ -178,7 +198,7 @@ fn render_split_stage_with_terminal(
         .min_h_0()
         .flex_1()
         .p_2()
-        .bg(crate::gpui::tokens::rgba8(chrome.bg_recessed));
+        .bg(stage_bg);
     stage = if stacked {
         stage.flex_col()
     } else {
@@ -266,14 +286,16 @@ pub(crate) fn render_center_stage(
     let card_r = crate::gpui::tokens::morph_card_radius_px(view.shell.active_effect_intent());
     let hc_border = crate::gpui::tokens::surface_divider_ref(view.shell.theme_ref(), chrome);
     match view.active_stage_overlay {
-        None if view.outliner.active => wrap_stage_surface_card(
-            chrome,
-            card_r,
-            hc_border,
-            0.0,
-            crate::gpui::outliner::render_outliner_stage(view, cx).into_any_element(),
-        ),
+        None if view.outliner.active => {
+            let child = crate::gpui::outliner::render_outliner_stage(view, cx).into_any_element();
+            wrap_stage_surface_card(view, chrome, card_r, hc_border, 0.0, child)
+        }
         None if view.shell.layout.mode == WorkspaceMode::ThreadFirst => {
+            let thread_bg = crate::gpui::tokens::morph_canvas_bg_palette(
+                &view.shell.active_palette(),
+                view.shell.active_effect_intent(),
+                view.shell.chrome_opacity_effective_pct,
+            );
             let thread_card = div()
                 .flex()
                 .flex_col()
@@ -282,7 +304,7 @@ pub(crate) fn render_center_stage(
                 .flex_1()
                 .rounded(px(card_r))
                 .overflow_hidden()
-                .bg(crate::gpui::tokens::rgba8(chrome.bg_canvas))
+                .bg(thread_bg)
                 .border_1()
                 .border_color(crate::gpui::tokens::rgba8(hc_border))
                 .p(px(12.0))
@@ -294,13 +316,10 @@ pub(crate) fn render_center_stage(
             let code_pane = crate::gpui::code::render_code_pane(view, cx).into_any_element();
             render_split_stage_with_terminal(view, chrome, sash_line, code_pane, cx)
         }
-        Some(other) => wrap_stage_surface_card(
-            chrome,
-            card_r,
-            hc_border,
-            0.0,
-            render_secondary_overlay_stage(view, other, chrome, sash_line, cx),
-        ),
+        Some(other) => {
+            let child = render_secondary_overlay_stage(view, other, chrome, sash_line, cx);
+            wrap_stage_surface_card(view, chrome, card_r, hc_border, 0.0, child)
+        }
     }
 }
 

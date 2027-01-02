@@ -391,7 +391,7 @@ pub fn detect_runtime_theme_with_options(
         env_srx_theme: env_srx_theme.as_deref(),
         user_global: style_cfg.user_global_theme.as_deref(),
         org_mdm_default: style_cfg.org_mdm_default.as_deref(),
-        os_prefers_dark: Some(true),
+        os_prefers_dark: srx_kit::detect_terminal_prefers_dark(),
         explicit_cvd_safe: cli_cvd_safe.or(style_cfg.user_cvd_safe),
         ..ResolveInput::default()
     });

@@ -6,7 +6,6 @@ use crate::gpui_app::{MainStageOverlay, ReviewSubTab, SettingsSection, SharbhDes
 use crate::zed_delta::UiDeltaAuthor;
 use crate::zed_runtime::DapStepAction;
 use srx_editor::{KeymapMode, TextBuffer};
-use srx_icons::theme::ThemeId;
 use srx_kit::{PartRegion, SurfaceError, WorkspaceMode};
 use srx_proto::{SessionSpawnReq, SessionWriteReq};
 
@@ -9321,21 +9320,15 @@ impl SharbhDesktopView {
     }
 
     fn apply_zed_theme_mode(&mut self, mode: srx_kit::ZedThemeMode) {
-        let cvd = self.shell.is_cvd_safe();
         let polarity = match mode {
             srx_kit::ZedThemeMode::Light => srx_kit::ThemePolarityMode::Light,
             srx_kit::ZedThemeMode::Dark => srx_kit::ThemePolarityMode::Dark,
             srx_kit::ZedThemeMode::System => srx_kit::CANONICAL_SURFACE_DEFAULTS.theme_mode,
         };
-        // Resolve `System` without overriding an explicit light/dark preference on headless hosts.
-        let current_is_light = !self.shell.active_palette().is_dark();
-        let target =
-            if srx_kit::resolve_sharbh_theme_slug(polarity, current_is_light) == "sharbh-light" {
-                ThemeId::SharbhLight
-            } else {
-                ThemeId::SharbhDark
-            };
-        self.shell.set_theme(target, cvd);
+        self.theme_polarity_pinned = mode != srx_kit::ZedThemeMode::System;
+        let _ = self
+            .shell
+            .set_theme_polarity(polarity, !self.os_prefers_dark);
     }
 
     fn apply_zed_base_keymap(&mut self, km: srx_kit::ZedBaseKeymap) {

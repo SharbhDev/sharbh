@@ -760,7 +760,19 @@ impl SharbhDesktopView {
                 }
                 return true;
             }
-            if let Some(bytes) = encode_keystroke_with_alt(key, key_char, ctrl, false, shift) {
+            let encoded = if alt && !ctrl && !platform {
+                if let Some(ch) = key_char
+                    && !ch.is_ascii()
+                    && ch != key
+                {
+                    encode_keystroke_with_alt(key, Some(ch), false, false, shift)
+                } else {
+                    encode_keystroke_with_alt(key, key_char, false, true, shift)
+                }
+            } else {
+                encode_keystroke_with_alt(key, key_char, ctrl, false, shift)
+            };
+            if let Some(bytes) = encoded {
                 if self.selected_session.is_none() && self.shell.live_state().connected {
                     let _ = self.spawn_shell_session();
                 }

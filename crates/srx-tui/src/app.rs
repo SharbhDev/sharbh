@@ -1430,10 +1430,11 @@ impl Default for TuiApp {
 impl TuiApp {
     /// Creates a default `srx-tui` state instance with clean sample placeholders.
     pub fn new() -> Self {
+        let probed_prefers_dark = srx_kit::detect_terminal_prefers_dark();
+        let os_prefers_dark = probed_prefers_dark.unwrap_or(true);
         let theme = ThemeResolver::resolve(ResolveInput {
             auto_hc: true,
-            cli_theme: Some("dark"),
-            os_prefers_dark: Some(true),
+            os_prefers_dark: probed_prefers_dark,
             explicit_cvd_safe: Some(false),
             ..ResolveInput::default()
         });
@@ -1502,7 +1503,7 @@ impl TuiApp {
             theme,
             theme_ref,
             theme_polarity: srx_kit::CANONICAL_SURFACE_DEFAULTS.theme_mode,
-            os_prefers_dark: true,
+            os_prefers_dark,
             output_cap: OutputCapability::TrueColor,
             icon_mode: IconMode::BmpUnicode,
             font_profile: ResolvedFontProfile::default(),

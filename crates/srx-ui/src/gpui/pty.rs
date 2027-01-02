@@ -7,8 +7,9 @@
 use crate::gpui::assets::icon;
 use crate::gpui::tokens::{
     TERM_CELL_W_APPROX, TERM_FONT_PX, TERM_LINE_H, hsla8, morph_card_radius_px,
-    morph_chip_radius_px, morph_chrome_bg_palette, pty_padding_insets_px, resolve_mono_font, rgba8,
-    surface_pane_border_ref, zone1_accent_border_ref,
+    morph_chip_radius_px, morph_chrome_bg_palette, morph_terminal_bg_palette,
+    pty_padding_insets_px, resolve_terminal_mono_font, rgba8, surface_pane_border_ref,
+    zone1_accent_border_ref,
 };
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
 use crate::terminal::{
@@ -278,6 +279,14 @@ impl<'a> RowRunBuilder<'a> {
     }
 }
 
+fn sanitize_term_cell_char(ch: char) -> char {
+    if ch == '\t' || (ch as u32) < 0x20 {
+        ' '
+    } else {
+        ch
+    }
+}
+
 fn build_row_runs_and_bg(
     row: &TerminalRenderRow,
     row_idx: usize,
@@ -296,14 +305,17 @@ fn build_row_runs_and_bg(
             continue;
         }
         if !boundary_row {
-            let span_cols: usize = span
-                .text
-                .chars()
-                .map(|ch| srx_kit::text::char_display_width(ch).max(1))
-                .sum();
+            let mut seg_bytes = 0usize;
+            let mut span_cols = 0usize;
+            for ch in span.text.chars() {
+                let safe_ch = sanitize_term_cell_char(ch);
+                line_text.push(safe_ch);
+                seg_bytes = seg_bytes.saturating_add(safe_ch.len_utf8());
+                span_cols =
+                    span_cols.saturating_add(srx_kit::text::char_display_width(safe_ch).max(1));
+            }
             let in_sel = is_col_selected(row_idx, col_cursor, sel_norm);
-            line_text.push_str(&span.text);
-            builder.push_segment(span, span.text.len(), col_cursor, span_cols, in_sel);
+            builder.push_segment(span, seg_bytes, col_cursor, span_cols, in_sel);
             col_cursor = col_cursor.saturating_add(span_cols);
             continue;
         }
@@ -314,6 +326,7 @@ fn build_row_runs_and_bg(
         let mut seg_cols = 0usize;
         let mut seg_sel: Option<bool> = None;
         for ch in span.text.chars() {
+            let safe_ch = sanitize_term_cell_char(ch);
             let in_sel = is_col_selected(row_idx, col_cursor, sel_norm);
             if let Some(prev_sel) = seg_sel
                 && prev_sel != in_sel
@@ -323,10 +336,10 @@ fn build_row_runs_and_bg(
                 seg_bytes = 0;
                 seg_cols = 0;
             }
-            let ch_w = srx_kit::text::char_display_width(ch).max(1);
+            let ch_w = srx_kit::text::char_display_width(safe_ch).max(1);
             seg_sel = Some(in_sel);
-            line_text.push(ch);
-            seg_bytes = seg_bytes.saturating_add(ch.len_utf8());
+            line_text.push(safe_ch);
+            seg_bytes = seg_bytes.saturating_add(safe_ch.len_utf8());
             seg_cols = seg_cols.saturating_add(ch_w);
             col_cursor = col_cursor.saturating_add(ch_w);
         }
@@ -350,6 +363,8 @@ struct TerminalGridElement {
     key: TerminalCacheKey,
     current_dims: Option<(u16, u16)>,
     pending_rows: Option<Vec<TerminalRenderRow>>,
+    needs_emulator_bootstrap: bool,
+    term_bg: gpui::Rgba,
     pad_x: f32,
     pad_y: f32,
     inset_w: f32,
@@ -445,6 +460,17 @@ impl Element for TerminalGridElement {
         let h: f32 = bounds.size.height.into();
         let (target_cols, target_rows) =
             terminal_grid_for_bounds(w, h, self.inset_w, self.inset_h, cell_w, line_h);
+        if self.needs_emulator_bootstrap {
+            let entity = self.entity.clone();
+            let sid = self.key.session_id.clone();
+            window.defer(cx, move |_window, cx| {
+                entity.update(cx, |this, cx| {
+                    this.ensure_terminal_emulator(&sid);
+                    this.queue_session_read_v2(&sid);
+                    cx.notify();
+                });
+            });
+        }
         if !self.kiosk && self.current_dims != Some((target_cols, target_rows)) {
             let entity = self.entity.clone();
             window.defer(cx, move |_window, cx| {
@@ -484,12 +510,16 @@ impl Element for TerminalGridElement {
                     self.key.sel_norm,
                     &base_font,
                 );
+                let has_wide = line_text
+                    .chars()
+                    .any(|ch| srx_kit::text::char_display_width(ch) > 1);
+                let force_w = (!has_wide).then_some(px(cell_w));
                 let shaped = (!line_text.is_empty() && !runs.is_empty()).then(|| {
                     window.text_system().shape_line(
                         SharedString::from(line_text),
                         px(TERM_FONT_PX),
                         &runs,
-                        None,
+                        force_w,
                     )
                 });
                 cached_rows.push(CachedTermRow { shaped, bg_quads });
@@ -512,9 +542,7 @@ impl Element for TerminalGridElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let spec = srx_icons::theme::spec_for(self.key.theme_id, self.key.cvd_safe);
-        let ansi = spec.ansi();
-        window.paint_quad(fill(bounds, rgba8(ansi.terminal_bg)));
+        window.paint_quad(fill(bounds, self.term_bg));
 
         let origin_x = bounds.origin.x + px(self.pad_x);
         let origin_y = bounds.origin.y + px(self.pad_y);
@@ -592,7 +620,8 @@ pub fn render_terminal_pane(
     let (scoped_sessions, hidden_other) =
         scoped_terminal_sessions(sessions, view.selected_worktree.as_deref());
     let selected = view.selected_session.clone();
-    let mono = resolve_mono_font(view.shell.font_profile());
+    let mono = resolve_terminal_mono_font(view.shell.font_profile());
+    let term_bg = morph_terminal_bg_palette(spec, intent, view.shell.chrome_opacity_effective_pct);
     let font_profile_epoch = view.shell.font_profile_epoch();
 
     let mut tabs = div()
@@ -807,54 +836,76 @@ pub fn render_terminal_pane(
         .map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
 
     let grid_body = if let Some(sid) = &view.selected_session {
-        if let Some(term) = view.terminal_emulators.get(sid) {
-            let key = TerminalCacheKey {
-                session_id: sid.clone(),
-                font_profile_epoch,
-                theme_id: view.shell.theme_id(),
-                theme_slug: view.shell.theme_ref().slug(),
-                cvd_safe,
-                is_focused,
-                sel_norm,
-                cols: term.cols(),
-                rows: term.rows(),
-                generation: term.generation(),
-            };
-            let pending_rows = if view.term_render_cache_handle().borrow().has_key(&key) {
-                None
+        let (cols, rows, generation, pending_rows, needs_emulator_bootstrap) =
+            if let Some(term) = view.terminal_emulators.get(sid) {
+                let key_preview = TerminalCacheKey {
+                    session_id: sid.clone(),
+                    font_profile_epoch,
+                    theme_id: view.shell.theme_id(),
+                    theme_slug: view.shell.theme_ref().slug(),
+                    cvd_safe,
+                    is_focused,
+                    sel_norm,
+                    cols: term.cols(),
+                    rows: term.rows(),
+                    generation: term.generation(),
+                };
+                let pending = if view
+                    .term_render_cache_handle()
+                    .borrow()
+                    .has_key(&key_preview)
+                {
+                    None
+                } else {
+                    Some(term.visible_rows(term.rows()))
+                };
+                (term.cols(), term.rows(), term.generation(), pending, false)
             } else {
-                Some(term.visible_rows(term.rows()))
+                (
+                    crate::terminal::DEFAULT_TERM_COLS,
+                    crate::terminal::DEFAULT_TERM_ROWS,
+                    0,
+                    Some(Vec::new()),
+                    true,
+                )
             };
-            let (pad_x, pad_y, inset_w, inset_h) =
-                pty_padding_insets_px(view.effective_density_metrics());
-            div()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .size_full()
-                .child(TerminalGridElement {
-                    id: ElementId::Name(SharedString::from(format!("pty-grid-{sid}"))),
-                    cache: view.term_render_cache_handle(),
-                    bounds_cell: view.term_bounds_cell(),
-                    metrics_cell: view.term_metrics_cell(),
-                    entity: cx.entity().clone(),
-                    kiosk,
-                    mono_family: mono.clone(),
-                    key,
-                    current_dims: view.recorded_term_dims(sid),
-                    pending_rows,
-                    pad_x,
-                    pad_y,
-                    inset_w,
-                    inset_h,
-                })
-        } else {
-            div()
-                .p_2()
-                .text_xs()
-                .text_color(rgba8(chrome.fg_muted))
-                .child("Shell connected. Type a command...")
-        }
+        let key = TerminalCacheKey {
+            session_id: sid.clone(),
+            font_profile_epoch,
+            theme_id: view.shell.theme_id(),
+            theme_slug: view.shell.theme_ref().slug(),
+            cvd_safe,
+            is_focused,
+            sel_norm,
+            cols,
+            rows,
+            generation,
+        };
+        let (pad_x, pad_y, inset_w, inset_h) =
+            pty_padding_insets_px(view.effective_density_metrics());
+        div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .size_full()
+            .child(TerminalGridElement {
+                id: ElementId::Name(SharedString::from(format!("pty-grid-{sid}"))),
+                cache: view.term_render_cache_handle(),
+                bounds_cell: view.term_bounds_cell(),
+                metrics_cell: view.term_metrics_cell(),
+                entity: cx.entity().clone(),
+                kiosk,
+                mono_family: mono.clone(),
+                key,
+                current_dims: view.recorded_term_dims(sid),
+                pending_rows,
+                needs_emulator_bootstrap,
+                term_bg,
+                pad_x,
+                pad_y,
+                inset_w,
+                inset_h,
+            })
     } else {
         div()
             .flex()
@@ -900,7 +951,7 @@ pub fn render_terminal_pane(
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .bg(rgba8(ansi.terminal_bg))
+        .bg(term_bg)
         .font_family(mono)
         .text_size(px(TERM_FONT_PX))
         .text_color(rgba8(ansi.terminal_fg))
@@ -1068,6 +1119,14 @@ pub fn render_terminal_pane(
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.bottom_drawer_tab = tab;
+                    if tab == BottomPanelTab::Terminal && !this.shell.is_kiosk_tv() {
+                        if this.shell.live_state().connected && this.selected_session.is_none() {
+                            let _ = this.spawn_shell_session();
+                        }
+                        if this.selected_session.is_some() {
+                            this.active_input = InputTarget::TerminalLive;
+                        }
+                    }
                     cx.notify();
                 }))
                 .child(label),
@@ -1658,5 +1717,29 @@ mod tests {
             terminal_grid_for_bounds(660.0, 372.0, 20.0, 12.0, 8.0, 18.0),
             (80, 20)
         );
+    }
+
+    #[test]
+    fn build_row_runs_and_bg_replaces_tabs_and_control_chars_with_spaces() {
+        let spec = srx_icons::theme::spec_for(ThemeId::SharbhDark, false);
+        let row = TerminalRenderRow {
+            spans: vec![TerminalSpan {
+                text: "App\tDocs\x07Lib".to_owned(),
+                fg: crate::terminal::TerminalColor::Default,
+                bg: crate::terminal::TerminalColor::Default,
+                bold: false,
+                dim: false,
+                italic: false,
+                underline: false,
+                inverse: false,
+                is_cursor: false,
+            }],
+        };
+        let (line_text, runs, _) =
+            build_row_runs_and_bg(&row, 0, spec.ansi(), true, None, &font("Menlo"));
+        assert_eq!(line_text, "App Docs Lib");
+        assert!(!line_text.contains('\t'));
+        assert!(!line_text.contains('\x07'));
+        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), line_text.len());
     }
 }

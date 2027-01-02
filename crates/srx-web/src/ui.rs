@@ -2726,13 +2726,20 @@ fn render_shell(
     };
     let cvd_chk = if appearance.cvd_safe { " checked" } else { "" };
     let (mode_auto_chk, mode_day_chk, mode_night_chk) = if kind == ShellKind::Workspace {
-        let (theme_ref, _) = validate_theme_slug(appearance.theme_slug).unwrap_or((
-            srx_icons::community::ThemeRef::Builtin(ThemeId::SharbhDark),
-            "sharbh-dark",
-        ));
-        match theme_ref.polarity() {
-            ThemePolarity::Light => ("", " checked", ""),
-            ThemePolarity::Dark => ("", "", " checked"),
+        let slug_norm = appearance.theme_slug.trim();
+        let is_auto_family = slug_norm.eq_ignore_ascii_case("system")
+            || srx_icons::theme::ThemeFamily::from_slug(slug_norm).is_some();
+        if is_auto_family {
+            (" checked", "", "")
+        } else {
+            let (theme_ref, _) = validate_theme_slug(appearance.theme_slug).unwrap_or((
+                srx_icons::community::ThemeRef::Builtin(ThemeId::SharbhDark),
+                "sharbh-dark",
+            ));
+            match theme_ref.polarity() {
+                ThemePolarity::Light => ("", " checked", ""),
+                ThemePolarity::Dark => ("", "", " checked"),
+            }
         }
     } else {
         (" checked", "", "")
@@ -5045,7 +5052,14 @@ pub fn render_workspace_page_for_view(view: &WorkspaceView<'_>, active_view: &st
     let v_chk = |name: &str| {
         if active_view == name { " checked" } else { "" }
     };
-    let mut theme_opts = String::from("<optgroup label=\"Sharbh Trinity\">");
+    let sys_sel = if view.session.theme_slug.eq_ignore_ascii_case("system") {
+        " selected"
+    } else {
+        ""
+    };
+    let mut theme_opts = format!(
+        "<option value=\"system\"{sys_sel}>System (Auto)</option><optgroup label=\"Sharbh Trinity\">"
+    );
     for id in ThemeId::ALL {
         let slug = id.slug();
         let sel = if slug == view.session.theme_slug {

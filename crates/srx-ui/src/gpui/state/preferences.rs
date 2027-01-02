@@ -662,6 +662,7 @@ impl SharbhDesktopView {
             kiosk_tv: self.shell.is_kiosk_tv(),
             theme_id: self.shell.theme_id(),
             cvd_safe: self.shell.is_cvd_safe(),
+            theme_polarity_pinned: self.theme_polarity_pinned,
             backdrop_mode: self.shell.host_snapshot.backdrop_mode,
             requested_profile: self.shell.morph_slider.preferred_profile,
             requested_level_pct: Some(self.shell.morph_slider.level_pct),

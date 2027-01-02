@@ -335,6 +335,9 @@ impl SharbhDesktopView {
         if self.selected_session.is_none() {
             self.selected_session = first_sess;
         }
+        if let Some(sid) = self.selected_session.clone() {
+            self.ensure_terminal_emulator(&sid);
+        }
         self.status_message = match (approval_count, gate_count) {
             (0, 0) => format!("Synced · {wt_count} worktrees · {sess_count} sessions"),
             (a, 0) => {
@@ -599,7 +602,7 @@ impl SharbhDesktopView {
                     if let Some(sid) = env.meta.session_id {
                         let after_seq = *self.session_cursors.get(&sid).unwrap_or(&0);
                         self.session_cursors.insert(sid.clone(), resp.next_seq);
-                        if !resp.data_utf8.is_empty() {
+                        if !resp.data_utf8.is_empty() && resp.next_seq > after_seq {
                             self.terminal_emulators
                                 .entry(sid)
                                 .or_insert_with(|| {

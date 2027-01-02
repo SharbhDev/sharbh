@@ -120,6 +120,40 @@ pub const fn resolve_sharbh_theme_slug(
     }
 }
 
+/// Parses `COLORFGBG` (`fg;bg` or `fg;extra;bg`) into `Some(prefers_dark)`.
+///
+/// Uses the final semicolon-separated ANSI color index: `7` or `15` indicates a light
+/// terminal background (`Some(false)`), `0..=6` or `8..=14` indicates dark (`Some(true)`),
+/// and missing or invalid values return `None`.
+#[must_use]
+pub fn detect_terminal_prefers_dark_from_colorfgbg(raw: Option<&str>) -> Option<bool> {
+    let value = raw?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let bg_token = value.rsplit(';').next()?.trim();
+    let idx = bg_token.parse::<u16>().ok()?;
+    match idx {
+        7 | 15 => Some(false),
+        0..=6 | 8..=14 => Some(true),
+        _ => None,
+    }
+}
+
+/// Probes the terminal background polarity from `COLORFGBG` without spawning subprocesses.
+#[must_use]
+pub fn detect_terminal_prefers_dark() -> Option<bool> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let raw = std::env::var("COLORFGBG").ok();
+        detect_terminal_prefers_dark_from_colorfgbg(raw.as_deref())
+    }
+}
+
 /// Antigravity pill, chip, and button padding metrics scaled by [`UiDensity`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PillPaddingMetrics {
@@ -1703,6 +1737,33 @@ mod tests {
         assert_eq!(
             resolve_sharbh_theme_slug(ThemePolarityMode::System, false),
             "sharbh-dark"
+        );
+
+        assert_eq!(
+            detect_terminal_prefers_dark_from_colorfgbg(Some("0;15")),
+            Some(false)
+        );
+        assert_eq!(
+            detect_terminal_prefers_dark_from_colorfgbg(Some("0;7")),
+            Some(false)
+        );
+        assert_eq!(
+            detect_terminal_prefers_dark_from_colorfgbg(Some("15;0")),
+            Some(true)
+        );
+        assert_eq!(
+            detect_terminal_prefers_dark_from_colorfgbg(Some("7;0")),
+            Some(true)
+        );
+        assert_eq!(
+            detect_terminal_prefers_dark_from_colorfgbg(Some("15;default;0")),
+            Some(true)
+        );
+        assert_eq!(detect_terminal_prefers_dark_from_colorfgbg(None), None);
+        assert_eq!(detect_terminal_prefers_dark_from_colorfgbg(Some("")), None);
+        assert_eq!(
+            detect_terminal_prefers_dark_from_colorfgbg(Some("bad")),
+            None
         );
 
         assert_eq!(morph_pill_radius_px(FidelityProfile::Plain), 0);

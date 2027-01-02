@@ -20122,3 +20122,79 @@ fn zed_phase50_interactive_breadcrumb_segment_navigation()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn os_window_appearance_follows_system_mode_and_respects_pins() {
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    assert_eq!(
+        view.zed_delta.settings.theme.mode,
+        srx_kit::ZedThemeMode::System
+    );
+    assert!(view.apply_os_window_appearance(false));
+    assert_eq!(view.shell.theme_ref().slug(), "sharbh-light");
+    assert!(!view.os_prefers_dark);
+
+    // Pinned mode ignores OS polarity flips.
+    view.theme_polarity_pinned = true;
+    assert!(!view.apply_os_window_appearance(true));
+    assert_eq!(view.shell.theme_ref().slug(), "sharbh-light");
+
+    // Unpinned switches back to dark.
+    view.theme_polarity_pinned = false;
+    assert!(view.apply_os_window_appearance(true));
+    assert_eq!(view.shell.theme_ref().slug(), "sharbh-dark");
+
+    // High-contrast themes are never overridden.
+    view.shell.set_theme(ThemeId::HcDark, false);
+    assert!(!view.apply_os_window_appearance(false));
+    assert_eq!(view.shell.theme_ref().slug(), "hc-dark");
+}
+
+#[test]
+fn session_read_v2_ignores_stale_duplicate_seq_and_ime_dedup_works() {
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    view.selected_session = Some("sess-dedup".to_owned());
+    let first = srx_proto::SessionReadV2Resp {
+        session_id: "sess-dedup".to_owned(),
+        generation: 1,
+        next_seq: 5,
+        oldest_available_seq: 0,
+        truncated: false,
+        data_utf8: "hello".to_owned(),
+        alive: true,
+        exit_code: None,
+    };
+    assert!(view.apply_session_read_v2_result("sess-dedup".to_owned(), first.clone()));
+    let after_first = view.active_session_text();
+    assert!(after_first.contains("hello"));
+
+    // Duplicate same-seq response must not re-feed "hello".
+    let _ = view.apply_session_read_v2_result("sess-dedup".to_owned(), first);
+    let after_dup = view.active_session_text();
+    assert_eq!(after_dup.matches("hello").count(), 1);
+
+    // IME dedup consumes matching char commit once within window.
+    view.record_terminal_ime_dedup("l");
+    assert!(view.consume_terminal_ime_dedup(Some("l")));
+    assert!(!view.consume_terminal_ime_dedup(Some("l")));
+}
+
+#[test]
+fn terminal_alt_keystroke_encodes_meta_sequences() {
+    assert_eq!(
+        crate::terminal::encode_keystroke_with_alt("b", None, false, true, false).as_deref(),
+        Some("\x1bb")
+    );
+    assert_eq!(
+        crate::terminal::encode_keystroke_with_alt("f", None, false, true, false).as_deref(),
+        Some("\x1bf")
+    );
+    assert_eq!(
+        crate::terminal::encode_keystroke_with_alt("left", None, false, true, false).as_deref(),
+        Some("\x1bb")
+    );
+    assert_eq!(
+        crate::terminal::encode_keystroke_with_alt("right", None, false, true, false).as_deref(),
+        Some("\x1bf")
+    );
+}

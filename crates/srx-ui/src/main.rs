@@ -443,16 +443,25 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
     }
 
     let env_theme = std::env::var("SRX_THEME").ok();
+    let os_prefers_dark = srx_kit::detect_terminal_prefers_dark();
     let resolve_input = ResolveInput {
         cli_theme: cli_theme.as_deref(),
         env_srx_theme: env_theme.as_deref(),
         explicit_cvd_safe: cvd_safe.then_some(true),
-        os_prefers_dark: Some(true),
+        os_prefers_dark,
         ..ResolveInput::default()
     };
+    let resolved_ref = srx_icons::community::resolve_ref(ResolveInput {
+        cli_theme: cli_theme.as_deref(),
+        env_srx_theme: env_theme.as_deref(),
+        explicit_cvd_safe: cvd_safe.then_some(true),
+        os_prefers_dark,
+        ..ResolveInput::default()
+    });
     let resolved = ThemeResolver::resolve(resolve_input);
     let theme_id = resolved.selection.id;
     let resolved_cvd_safe = resolved.selection.cvd_safe;
+    let theme_polarity_pinned = !resolved_ref.auto_polarity;
 
     let (requested_profile, requested_level_pct, backdrop_mode, surface_cfg) =
         resolve_fidelity_and_backdrop(
@@ -541,6 +550,7 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
                 surface_cfg.chrome_opacity_pct,
                 surface_cfg.org_mdm_min_opacity_pct,
                 surface_cfg.safe_graphics,
+                theme_polarity_pinned,
                 Some(mode),
                 session.posture,
             );
@@ -568,7 +578,7 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
         if let (Some(dir), Some(ws_path)) = (state_dir.as_deref(), ws.as_deref()) {
             let _ = srx_ui::ensure_desktop_daemon_running(dir, ws_path);
         }
-        return srx_ui::gpui_app::run_native_window_with_surface_config(
+        return srx_ui::gpui_app::run_native_window_with_app_mode(
             state_dir,
             ws,
             kiosk_tv,
@@ -581,6 +591,9 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
             surface_cfg.chrome_opacity_pct,
             surface_cfg.org_mdm_min_opacity_pct,
             surface_cfg.safe_graphics,
+            theme_polarity_pinned,
+            None,
+            srx_ui::app_mode::RuntimePosture::AdeCedarSandbox,
         );
     }
     #[cfg(not(feature = "gpui-native"))]

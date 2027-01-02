@@ -2120,7 +2120,7 @@ fn resolve_cli_theme(
         env_srx_theme: env_srx_theme.as_deref(),
         user_global: style_cfg.user_global_theme.as_deref(),
         org_mdm_default: style_cfg.org_mdm_default.as_deref(),
-        os_prefers_dark: Some(true),
+        os_prefers_dark: srx_kit::detect_terminal_prefers_dark(),
         explicit_cvd_safe,
         ..ResolveInput::default()
     });
@@ -4807,7 +4807,7 @@ fn cmd_theme(action: ThemeAction, ctx: &CliThemeContext) -> Result<ExitCode, Str
             }
             let resolved = resolve_ref(ResolveInput {
                 cli_theme: Some(&slug),
-                os_prefers_dark: Some(true),
+                os_prefers_dark: srx_kit::detect_terminal_prefers_dark(),
                 explicit_cvd_safe: Some(ctx.resolved_ref.cvd_safe),
                 ..ResolveInput::default()
             });

@@ -65,6 +65,15 @@ pub fn resolve_native_window_background(
     }
 }
 
+/// Maps a GPUI [`gpui::WindowAppearance`] value to `prefers_dark`.
+#[must_use]
+pub const fn window_appearance_prefers_dark(appearance: gpui::WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+    )
+}
+
 fn map_gpui_thermal(state: ThermalState) -> srx_kit::ThermalLevel {
     match state {
         ThermalState::Nominal => srx_kit::ThermalLevel::Nominal,
@@ -117,14 +126,31 @@ impl SharbhDesktopView {
                 cx.notify();
             });
         });
+        let initial_prefers_dark = window_appearance_prefers_dark(window.appearance());
+        let _ = self.apply_os_window_appearance(initial_prefers_dark);
+        let appearance_sub = cx.observe_window_appearance(window, |view, window, cx| {
+            let prefers_dark = window_appearance_prefers_dark(window.appearance());
+            if view.apply_os_window_appearance(prefers_dark) {
+                cx.notify();
+            }
+        });
         let activation_sub = cx.observe_window_activation(window, |view, window, cx| {
-            view.set_window_dormant(!window.is_window_active());
+            let active = window.is_window_active();
+            if !active {
+                view.window_controls_hovered = false;
+                view.caption_zone_hovered = false;
+            }
+            view.set_window_dormant(!active);
             cx.notify();
         });
         let visibility_sub =
             cx.observe_window_visibility(window, |view, visibility, window, cx| {
                 let dormant = matches!(visibility, gpui::WindowVisibility::Hidden)
                     || !window.is_window_active();
+                if dormant {
+                    view.window_controls_hovered = false;
+                    view.caption_zone_hovered = false;
+                }
                 view.set_window_dormant(dormant);
                 cx.notify();
             });
@@ -134,11 +160,31 @@ impl SharbhDesktopView {
             view.persist_hotexit_on_quit();
             async {}
         });
+        self.platform_subscriptions.push(appearance_sub);
         self.platform_subscriptions.push(display_sub);
         self.platform_subscriptions.push(thermal_sub);
         self.platform_subscriptions.push(activation_sub);
         self.platform_subscriptions.push(visibility_sub);
         self.platform_subscriptions.push(quit_sub);
+    }
+
+    /// Updates cached OS polarity and switches the active theme when in `System` mode.
+    ///
+    /// Preserves the active Vyuha or community family and `cvd_safe` state. Explicit CLI/env
+    /// theme pins, explicit `Light`/`Dark` modes, and high-contrast themes are never overridden.
+    pub fn apply_os_window_appearance(&mut self, prefers_dark: bool) -> bool {
+        self.os_prefers_dark = prefers_dark;
+        if self.theme_polarity_pinned
+            || self.zed_delta.settings.theme.mode != srx_kit::ZedThemeMode::System
+            || self.shell.theme_ref().is_high_contrast()
+        {
+            return false;
+        }
+        let prev = self.shell.theme_ref();
+        let next = self
+            .shell
+            .set_theme_polarity(srx_kit::ThemePolarityMode::System, !prefers_dark);
+        next != prev
     }
 }
 
@@ -154,6 +200,7 @@ pub struct WindowReopenSnapshot {
     pub kiosk_tv: bool,
     pub theme_id: ThemeId,
     pub cvd_safe: bool,
+    pub theme_polarity_pinned: bool,
     pub backdrop_mode: srx_kit::BackdropMode,
     pub requested_profile: Option<srx_proto::FidelityProfile>,
     pub requested_level_pct: Option<u8>,
@@ -259,6 +306,7 @@ pub fn reopen_native_window_preserving_sessions(
                 view.selected_run = snap.selected_run.clone();
                 view.selected_session = snap.selected_session.clone();
                 view.session_cursors = snap.session_cursors.clone();
+                view.theme_polarity_pinned = snap.theme_polarity_pinned;
                 view.attach_native_platform_probes(window, cx);
                 if !snap.kiosk_tv {
                     view.set_surface_config_path(srx_kit::user_global_surface_config_path());
@@ -436,6 +484,7 @@ pub fn run_native_window_with_surface_config(
         chrome_opacity_pct,
         org_mdm_min_opacity_pct,
         safe_graphics,
+        false,
         None,
         crate::app_mode::RuntimePosture::AdeCedarSandbox,
     )
@@ -456,6 +505,7 @@ pub fn run_native_window_with_app_mode(
     chrome_opacity_pct: Option<u8>,
     org_mdm_min_opacity_pct: Option<u8>,
     safe_graphics: bool,
+    theme_polarity_pinned: bool,
     app_mode: Option<crate::app_mode::StandaloneAppMode>,
     posture: crate::app_mode::RuntimePosture,
 ) -> Result<(), String> {
@@ -508,6 +558,7 @@ pub fn run_native_window_with_app_mode(
                 kiosk_tv,
                 theme_id,
                 cvd_safe,
+                theme_polarity_pinned,
                 backdrop_mode,
                 requested_profile,
                 requested_level_pct,
@@ -546,6 +597,7 @@ pub fn run_native_window_with_app_mode(
                             None,
                             &font_dirs,
                         );
+                        view.theme_polarity_pinned = theme_polarity_pinned;
                         view.restore_surface_preferences(srx_kit::read_user_global_surface_config());
                         view.attach_native_platform_probes(window, cx);
                         if !kiosk_tv {

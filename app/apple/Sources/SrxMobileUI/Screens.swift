@@ -1932,6 +1932,7 @@ struct SettingsScreen: View {
     @State private var newHostUrl = ""
     @State private var authProvider = "openai"
     @State private var authLabel = "default"
+    @Environment(\.colorScheme) private var systemColorScheme
     @State private var authKeyringRef = ""
 
     private let efforts = ["low", "medium", "high", "max"]
@@ -1942,6 +1943,22 @@ struct SettingsScreen: View {
         NavigationStack {
             Form {
                 Section("Appearance") {
+                    Picker(
+                        "Color Mode",
+                        selection: Binding(
+                            get: { store.themePolarity },
+                            set: { store.setThemePolarity($0, isSystemDark: systemColorScheme == .dark) }
+                        )
+                    ) {
+                        ForEach(SrxThemePolarityMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(minHeight: minTarget)
+                    .contentShape(Rectangle())
+                    .disabled(store.client.tvKiosk)
+
                     Button {
                         showThemePicker = true
                     } label: {
