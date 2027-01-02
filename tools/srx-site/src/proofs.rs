@@ -1910,6 +1910,20 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Wires direct Inbox, Plugin, Docs, and Chat Mode actions inside the srx-tui Roam overlay (198e55fa4), preserves stopped command output in srx-agent (78673758b), fixes srx-lint no. boundaries (ebbf4d7cd), srx-webview relative query redirects (12329b2df), srx-kernel repeated Codex token_count deduplication (931b399c0), and srx-ui native-window polarity pin (03fced270), and syncs Mandrh 14-commit security hardening (aecdcf252..6eaeee8c1) plus Shulni #424-#467 repo-map, formatting, bridge, and interval-evaluation fixes (1ad2a5341..f0f9a070d).",
         local_cmd: "cargo test -p srx-tui --lib",
     },
+    Act1ProofAnchor {
+        title: "Wave 49 Cyber Peg (220 Games), wasm32 LocalRpcClient Gate & Grounding Lint Hygiene",
+        commit_ref: "6b9b1b35b",
+        anchor_rel: "tools/srx-flagship/src/core/peg.rs",
+        boundary: "Ships Wave 49 Cyber Peg Kata 55 toward 220-game Vyuha parity (6b9b1b35b), gates LocalRpcClient in srx-proto to unix and windows targets for clean wasm32 builds (65f346247), removes clippy::expect_used in srx-index and srx-kit grounding and presentation tests (b054ddeb2), and updates hyper-util to 0.1.23 (18dd8f760).",
+        local_cmd: "cargo test -p srx-proto --lib",
+    },
+    Act1ProofAnchor {
+        title: "Mandrh K49 VirtIO-Balloon Stage-2 Reclaim, Rogue PFN Guard & K32/K46 Wait Bounds",
+        commit_ref: "030a0b156",
+        anchor_rel: "crates/srx-proto/src/ipc.rs",
+        boundary: "Bumps mandrh submodule for K49 virtio-balloon Stage-2 reclaim and rogue PFN guard (030a0b156, 171379294), measured K32 preemption wait before guest completion (#61, b24535fba), and bounded K46 SGI waits with per-event observations (#62, a29e17abd).",
+        local_cmd: "cargo test -p srx-proto --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1956,7 +1970,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 271);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 273);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -2290,6 +2304,8 @@ mod tests {
             "IEEE CRC32 LUT",
             "WASI 0.3 plugin gate to v0.4.0",
             "Roam overlay",
+            "Cyber Peg",
+            "K49 virtio-balloon",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
