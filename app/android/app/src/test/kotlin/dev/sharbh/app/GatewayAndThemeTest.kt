@@ -409,7 +409,8 @@ class GatewayAndThemeTest {
         val client = GatewayClient(baseUrl = gatewayUrl, token = gatewayToken)
         val kiosk = GatewayClient(baseUrl = gatewayUrl, token = gatewayToken, tvKiosk = true)
         val sseQueue = LinkedBlockingQueue<GatewaySnapshot>()
-        val sseCall = client.openSseCall()
+        // `event: snapshot` frames exist on the legacy stream only. SSE v2 sends incremental deltas.
+        val sseCall = client.openSseCall(protocolV2 = false)
         val sseThread = Thread {
             runCatching {
                 client.readSse(sseCall) { snap -> sseQueue.offer(snap) }
