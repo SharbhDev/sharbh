@@ -291,7 +291,7 @@ Sharbh ships standalone focus modes through existing multicall binaries instead 
 | `--app chat` | Offline `srx-kit::chat_dag` viewer and composer over local `.jsonl`/`.md` files | Zero network egress, zero LLM keys, zero SQLite write | `--attach-daemon` routes live turns through `srxd` |
 | `--app browser` | Ephemeral out-of-process `srx-webview::worker` (`browser_core` plus CDP/WebView) | Zero `TrustedChromeVault`, zero foreign cookies, `AirgapLocal` | `--allow-loopback-origin <http://127.0.0.1:PORT>` permits one local target |
 
-* **Safe `DirectSurfaceSlot` SHM semantics:** Raw `PROT_READ` shared memory reads during concurrent writer updates cause Rust UB and macOS `SIGBUS` truncation hazards. `srx-pty-sys` isolates SHM mapping behind a double-buffered atomic seqlock generation counter, explicit length verification, and bounded volatile copy-out (`copy_frame_into(&mut FrameBuf)`).
+* **Safe `DirectSurfaceSlot` SHM semantics**. Each reader copies a complete frame into its own buffer. Memory slots use atomic bytes and serialize publishers. Unix files use positional I/O and advisory locks. Each process must open the file independently.
 * **Live GPUI `0.3.0` wiring:** `SurfaceBackend` (`crates/srx-ui/src/backend.rs`) remains the software smoke raster seam. Live desktop windows in `crates/srx-ui/src/gpui_app.rs` paint `DirectSurfaceSlot` buffers inside a custom GPUI `Element` pass. Track A holds zero Cargo edge to `./prangri` until `M4` and `G14` pass ([ADR-0009](../adr/0009-shulini.md), `K-INV-15`).
 * **Posture disclosure:** Chrome renders `Standalone: LocalHost` (or `Standalone: PinnedLoopback` when `--allow-loopback-origin` applies) vs. `ADE: Cedar + Sandbox` when attached to `srxd`.
 

@@ -1,8 +1,7 @@
-//! Double-buffered atomic seqlock SHM slot with volatile copy-out (`design/apps.md` §4).
+//! Double-buffered frame slots with bounded, owned copies.
 //!
-//! Raw `PROT_READ` `&[u8]` references to shared memory cause Rust aliasing UB and macOS `SIGBUS`
-//! faults on concurrent truncation. All mapped reads and writes go through volatile byte loops
-//! and verify backing `fstat` length before and after every copy-out.
+//! Memory slots use atomic bytes and a single publisher at a time. Unix files use
+//! positional I/O so a concurrent truncation cannot fault a mapped page.
 
 use crate::PtySysError;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -63,6 +62,7 @@ impl FrameBuf {
 }
 
 struct InMemoryBacking {
+    publisher: std::sync::Mutex<()>,
     active_slot: AtomicU32,
     slot_capacity: usize,
     slot_gens: [AtomicU64; 2],
@@ -79,6 +79,7 @@ impl InMemoryBacking {
             v.into_boxed_slice()
         };
         Ok(Self {
+            publisher: std::sync::Mutex::new(()),
             active_slot: AtomicU32::new(0),
             slot_capacity,
             slot_gens: [AtomicU64::new(0), AtomicU64::new(0)],
@@ -95,10 +96,16 @@ impl InMemoryBacking {
                 self.slot_capacity
             )));
         }
+        let _publisher = self
+            .publisher
+            .lock()
+            .map_err(|_| PtySysError::Io("SHM publisher lock failed".into()))?;
         let next_idx = usize::from(self.active_slot.load(Ordering::Acquire) == 0);
         let gen_atom = &self.slot_gens[next_idx];
         let odd = gen_atom.load(Ordering::Acquire).wrapping_add(1) | 1;
-        gen_atom.store(odd, Ordering::Release);
+        gen_atom.store(odd, Ordering::Relaxed);
+        // A reader that sees a reused byte must also observe the new generation.
+        std::sync::atomic::fence(Ordering::Release);
         let slot = &self.slots[next_idx];
         for (dst, &byte) in slot.iter().zip(frame_bytes.iter()) {
             dst.store(byte, Ordering::Relaxed);
@@ -137,7 +144,8 @@ impl InMemoryBacking {
             for (out, src) in dst.data.iter_mut().zip(slot.iter().take(len)) {
                 *out = src.load(Ordering::Relaxed);
             }
-            let g2 = gen_atom.load(Ordering::Acquire);
+            std::sync::atomic::fence(Ordering::Acquire);
+            let g2 = gen_atom.load(Ordering::Relaxed);
             if g1 == g2 && (g2 & 1 == 0) {
                 dst.generation = g2;
                 return Ok(g2);
@@ -151,314 +159,207 @@ impl InMemoryBacking {
 }
 
 #[cfg(unix)]
-mod unix_mmap {
+mod unix_file {
     use super::*;
-    use std::fs::File;
+    use std::fs::{File, TryLockError};
+    use std::io;
     use std::os::fd::AsRawFd;
-    use std::ptr;
+    use std::os::unix::fs::{FileExt, MetadataExt};
+    use std::sync::Mutex;
 
-    pub struct MmapBacking {
-        ptr: *mut u8,
-        map_len: usize,
+    // Duplicated handles can share one OS lock. Serialize local access to the
+    // same inode before the file lock. A fixed table bounds the lock storage.
+    static LOCAL: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+
+    fn io_error(error: io::Error) -> PtySysError {
+        PtySysError::Io(error.to_string())
+    }
+
+    struct FileLock<'a>(&'a File);
+
+    impl Drop for FileLock<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.unlock();
+        }
+    }
+
+    pub struct FileBacking {
         slot_capacity: usize,
+        region_len: u64,
         writable: bool,
         file: File,
+        local: &'static Mutex<()>,
     }
 
-    // SAFETY: All reads and writes go through atomic header fields and volatile byte loops
-    // coordinated by the double-buffered seqlock generation counters.
-    #[allow(unsafe_code)]
-    unsafe impl Send for MmapBacking {}
-    // SAFETY: See `Send` invariant above; concurrent access never creates `&[u8]`/`&mut [u8]`
-    // references over the mapped region.
-    #[allow(unsafe_code)]
-    unsafe impl Sync for MmapBacking {}
-
-    impl Drop for MmapBacking {
-        fn drop(&mut self) {
-            // SAFETY: `self.ptr` and `self.map_len` come from a successful `libc::mmap` call and
-            // are unmapped exactly once when `MmapBacking` drops.
-            #[allow(unsafe_code)]
-            unsafe {
-                let _ = libc::munmap(self.ptr.cast::<libc::c_void>(), self.map_len);
-            }
-        }
-    }
-
-    fn verify_regular_file_len(file: &File, min_len: usize) -> Result<(), PtySysError> {
-        let mut st: libc::stat = {
-            // SAFETY: `libc::stat` is a plain C struct where all-zero bytes are valid.
-            #[allow(unsafe_code)]
-            unsafe {
-                std::mem::zeroed()
-            }
-        };
-        let rc = {
-            // SAFETY: `file.as_raw_fd()` is open for the duration of this call and `&mut st` is valid.
-            #[allow(unsafe_code)]
-            unsafe {
-                libc::fstat(file.as_raw_fd(), &mut st)
-            }
-        };
-        if rc != 0 {
-            return Err(PtySysError::Io("fstat on SHM file failed".to_owned()));
-        }
-        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
-            return Err(PtySysError::SymlinkRejected(
-                "SHM backing descriptor is not a regular file".to_owned(),
-            ));
-        }
-        let actual_len = u64::try_from(st.st_size)
-            .map_err(|_| PtySysError::Io("negative SHM file size".to_owned()))?;
-        if actual_len < min_len as u64 {
-            return Err(PtySysError::Io(format!(
-                "SHM backing file truncated: {actual_len} < {min_len}"
-            )));
-        }
-        Ok(())
-    }
-
-    impl MmapBacking {
+    impl FileBacking {
         pub fn open(file: File, slot_capacity: usize, writable: bool) -> Result<Self, PtySysError> {
-            validate_slot_capacity(slot_capacity)?;
-            let map_len = total_region_bytes(slot_capacity)?;
-            verify_regular_file_len(&file, map_len)?;
-            let prot = if writable {
-                libc::PROT_READ | libc::PROT_WRITE
-            } else {
-                libc::PROT_READ
-            };
-            let mapped = {
-                // SAFETY: `file` is a verified regular file with length >= `map_len`, and `prot`
-                // matches `writable`. The returned mapping is checked against `MAP_FAILED`.
-                #[allow(unsafe_code)]
-                unsafe {
-                    libc::mmap(
-                        ptr::null_mut(),
-                        map_len,
-                        prot,
-                        libc::MAP_SHARED,
-                        file.as_raw_fd(),
-                        0,
-                    )
-                }
-            };
-            if mapped == libc::MAP_FAILED || mapped.is_null() {
-                return Err(PtySysError::Io("mmap for SHM slot failed".to_owned()));
+            let region_len = total_region_bytes(slot_capacity)? as u64;
+            let meta = file.metadata().map_err(io_error)?;
+            if !meta.is_file() {
+                return Err(PtySysError::SymlinkRejected(
+                    "SHM requires a regular file".into(),
+                ));
             }
+            let local = &LOCAL[((meta.dev() ^ meta.ino()) as usize) % LOCAL.len()];
             let backing = Self {
-                ptr: mapped.cast::<u8>(),
-                map_len,
                 slot_capacity,
+                region_len,
                 writable,
                 file,
+                local,
             };
-            if writable {
-                backing.init_header()?;
-            } else {
-                backing.validate_header()?;
-            }
+            backing.with_lock(writable, || {
+                let mut header = [0; SHM_HEADER_BYTES];
+                backing
+                    .file
+                    .read_exact_at(&mut header, 0)
+                    .map_err(io_error)?;
+                if writable && header.iter().all(|&b| b == 0) {
+                    header[OFF_MAGIC..OFF_MAGIC + 4].copy_from_slice(&SHM_MAGIC.to_ne_bytes());
+                    header[OFF_VERSION..OFF_VERSION + 4]
+                        .copy_from_slice(&SHM_VERSION.to_ne_bytes());
+                    header[OFF_SLOT_CAPACITY..OFF_SLOT_CAPACITY + 4]
+                        .copy_from_slice(&(slot_capacity as u32).to_ne_bytes());
+                    backing.file.write_all_at(&header, 0).map_err(io_error)?;
+                }
+                backing.header()?;
+                Ok(())
+            })?;
             Ok(backing)
         }
 
-        fn init_header(&self) -> Result<(), PtySysError> {
-            verify_regular_file_len(&self.file, self.map_len)?;
-            // SAFETY: `self.writable` is true and `self.map_len >= SHM_HEADER_BYTES`, so all
-            // header offsets are aligned and within the mapped file.
-            #[allow(unsafe_code)]
-            unsafe {
-                ptr::write_volatile(self.ptr.add(OFF_MAGIC).cast::<u32>(), SHM_MAGIC);
-                ptr::write_volatile(self.ptr.add(OFF_VERSION).cast::<u32>(), SHM_VERSION);
-                AtomicU32::from_ptr(self.ptr.add(OFF_ACTIVE_SLOT).cast::<u32>())
-                    .store(0, Ordering::Release);
-                ptr::write_volatile(
-                    self.ptr.add(OFF_SLOT_CAPACITY).cast::<u32>(),
-                    self.slot_capacity as u32,
-                );
-                AtomicU64::from_ptr(self.ptr.add(OFF_SLOT0_GEN).cast::<u64>())
-                    .store(0, Ordering::Release);
-                AtomicU64::from_ptr(self.ptr.add(OFF_SLOT1_GEN).cast::<u64>())
-                    .store(0, Ordering::Release);
-                AtomicU32::from_ptr(self.ptr.add(OFF_SLOT0_LEN).cast::<u32>())
-                    .store(0, Ordering::Release);
-                AtomicU32::from_ptr(self.ptr.add(OFF_SLOT1_LEN).cast::<u32>())
-                    .store(0, Ordering::Release);
+        fn verify_len(&self) -> Result<(), PtySysError> {
+            if self.file.metadata().map_err(io_error)?.len() < self.region_len {
+                return Err(PtySysError::Io("SHM file is too short".into()));
             }
             Ok(())
         }
 
-        fn validate_header(&self) -> Result<(), PtySysError> {
-            verify_regular_file_len(&self.file, self.map_len)?;
-            let (magic, version, cap) = {
-                // SAFETY: `self.map_len >= SHM_HEADER_BYTES`, so reading aligned header scalars via
-                // `read_volatile` stays within bounds without forming a slice reference.
-                #[allow(unsafe_code)]
-                unsafe {
-                    (
-                        ptr::read_volatile(self.ptr.add(OFF_MAGIC).cast::<u32>()),
-                        ptr::read_volatile(self.ptr.add(OFF_VERSION).cast::<u32>()),
-                        ptr::read_volatile(self.ptr.add(OFF_SLOT_CAPACITY).cast::<u32>()),
-                    )
-                }
-            };
-            if magic != SHM_MAGIC {
-                return Err(PtySysError::Io(format!("invalid SHM magic: {magic:#010x}")));
-            }
-            if version != SHM_VERSION {
-                return Err(PtySysError::Io(format!(
-                    "unsupported SHM version: {version}"
-                )));
-            }
-            if cap as usize != self.slot_capacity {
-                return Err(PtySysError::Io(format!(
-                    "SHM slot capacity mismatch: {cap} != {}",
-                    self.slot_capacity
-                )));
-            }
-            Ok(())
-        }
-
-        fn slot_offset(&self, idx: usize) -> usize {
-            SHM_HEADER_BYTES + idx.saturating_mul(self.slot_capacity)
-        }
-
-        pub fn publish(&self, frame_bytes: &[u8]) -> Result<u64, PtySysError> {
-            if !self.writable {
-                return Err(PtySysError::Io("SHM slot opened read-only".to_owned()));
-            }
-            if frame_bytes.len() > self.slot_capacity {
-                return Err(PtySysError::Io(format!(
-                    "frame size {} exceeds SHM slot capacity {}",
-                    frame_bytes.len(),
-                    self.slot_capacity
-                )));
-            }
-            verify_regular_file_len(&self.file, self.map_len)?;
-            let active_off = OFF_ACTIVE_SLOT;
-            let cur_active = {
-                // SAFETY: `self.map_len >= SHM_HEADER_BYTES`, `OFF_ACTIVE_SLOT` is 4-byte aligned.
-                #[allow(unsafe_code)]
-                unsafe {
-                    AtomicU32::from_ptr(self.ptr.add(active_off).cast::<u32>())
-                        .load(Ordering::Acquire)
-                }
-            };
-            let next_idx = usize::from(cur_active == 0);
-            let gen_off = if next_idx == 0 {
-                OFF_SLOT0_GEN
-            } else {
-                OFF_SLOT1_GEN
-            };
-            let len_off = if next_idx == 0 {
-                OFF_SLOT0_LEN
-            } else {
-                OFF_SLOT1_LEN
-            };
-            let data_off = self.slot_offset(next_idx);
-            let len_u32 = u32::try_from(frame_bytes.len())
-                .map_err(|_| PtySysError::Io("frame length exceeds u32".to_owned()))?;
-            let even = {
-                // SAFETY: `gen_off`, `len_off`, and `data_off..data_off + frame_bytes.len()` are
-                // strictly inside `self.map_len` (verified by `verify_regular_file_len` above).
-                #[allow(unsafe_code)]
-                unsafe {
-                    let gen_atom = AtomicU64::from_ptr(self.ptr.add(gen_off).cast::<u64>());
-                    let odd = gen_atom.load(Ordering::Acquire).wrapping_add(1) | 1;
-                    gen_atom.store(odd, Ordering::Release);
-                    let slot_ptr = self.ptr.add(data_off);
-                    for (i, &b) in frame_bytes.iter().enumerate() {
-                        ptr::write_volatile(slot_ptr.add(i), b);
+        fn with_lock<T>(
+            &self,
+            exclusive: bool,
+            operation: impl FnOnce() -> Result<T, PtySysError>,
+        ) -> Result<T, PtySysError> {
+            let _local = self
+                .local
+                .lock()
+                .map_err(|_| PtySysError::Io("SHM local lock failed".into()))?;
+            for _ in 0..MAX_SEQLOCK_RETRIES {
+                let attempt = if exclusive {
+                    self.file.try_lock()
+                } else {
+                    self.file.try_lock_shared()
+                };
+                match attempt {
+                    Ok(()) => {
+                        let _lock = FileLock(&self.file);
+                        self.verify_len()?;
+                        if exclusive {
+                            // SAFETY: F_GETFL reads flags from the live descriptor.
+                            #[allow(unsafe_code)]
+                            let flags =
+                                unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETFL) };
+                            if flags < 0 {
+                                return Err(io_error(io::Error::last_os_error()));
+                            }
+                            // Linux pwrite can append despite the explicit offset.
+                            if flags & libc::O_APPEND != 0
+                                || flags & libc::O_ACCMODE != libc::O_RDWR
+                            {
+                                return Err(PtySysError::Io(
+                                    "Use a read-write SHM file without append mode".into(),
+                                ));
+                            }
+                        }
+                        let result = operation()?;
+                        self.verify_len()?;
+                        return Ok(result);
                     }
-                    AtomicU32::from_ptr(self.ptr.add(len_off).cast::<u32>())
-                        .store(len_u32, Ordering::Release);
-                    let even = odd.wrapping_add(1);
-                    gen_atom.store(even, Ordering::Release);
-                    AtomicU32::from_ptr(self.ptr.add(active_off).cast::<u32>())
-                        .store(next_idx as u32, Ordering::Release);
-                    even
+                    Err(TryLockError::WouldBlock) => std::thread::yield_now(),
+                    Err(TryLockError::Error(error)) => return Err(io_error(error)),
                 }
-            };
-            verify_regular_file_len(&self.file, self.map_len)?;
-            Ok(even)
+            }
+            Err(PtySysError::Io("SHM lock retry budget exceeded".into()))
+        }
+
+        fn header(&self) -> Result<[u8; SHM_HEADER_BYTES], PtySysError> {
+            let mut bytes = [0; SHM_HEADER_BYTES];
+            self.file.read_exact_at(&mut bytes, 0).map_err(io_error)?;
+            if Self::word(&bytes, OFF_MAGIC) != SHM_MAGIC
+                || Self::word(&bytes, OFF_VERSION) != SHM_VERSION
+                || Self::word(&bytes, OFF_SLOT_CAPACITY) as usize != self.slot_capacity
+                || Self::word(&bytes, OFF_ACTIVE_SLOT) > 1
+            {
+                return Err(PtySysError::Io("Invalid SHM header".into()));
+            }
+            Ok(bytes)
+        }
+
+        fn word(header: &[u8; SHM_HEADER_BYTES], offset: usize) -> u32 {
+            u32::from_ne_bytes(std::array::from_fn(|i| header[offset + i]))
+        }
+
+        fn offsets(&self, idx: usize) -> (usize, usize, u64) {
+            (
+                [OFF_SLOT0_GEN, OFF_SLOT1_GEN][idx],
+                [OFF_SLOT0_LEN, OFF_SLOT1_LEN][idx],
+                (SHM_HEADER_BYTES + idx * self.slot_capacity) as u64,
+            )
+        }
+
+        pub fn publish(&self, bytes: &[u8]) -> Result<u64, PtySysError> {
+            if !self.writable || bytes.len() > self.slot_capacity {
+                return Err(PtySysError::Io(
+                    "SHM slot is read-only or the frame exceeds capacity".into(),
+                ));
+            }
+            self.with_lock(true, || {
+                let header = self.header()?;
+                let idx = 1 - Self::word(&header, OFF_ACTIVE_SLOT) as usize;
+                let (gen_off, len_off, data_off) = self.offsets(idx);
+                let current = u64::from_ne_bytes(std::array::from_fn(|i| header[gen_off + i]));
+                let odd = current.wrapping_add(1) | 1;
+                let even = odd.wrapping_add(1);
+                let write = |offset: usize, value: &[u8]| {
+                    self.file
+                        .write_all_at(value, offset as u64)
+                        .map_err(io_error)
+                };
+                write(gen_off, &odd.to_ne_bytes())?;
+                self.file.write_all_at(bytes, data_off).map_err(io_error)?;
+                write(len_off, &(bytes.len() as u32).to_ne_bytes())?;
+                write(gen_off, &even.to_ne_bytes())?;
+                write(OFF_ACTIVE_SLOT, &(idx as u32).to_ne_bytes())?;
+                Ok(even)
+            })
         }
 
         pub fn copy_into(&self, dst: &mut FrameBuf) -> Result<u64, PtySysError> {
-            self.validate_header()?;
-            for _ in 0..MAX_SEQLOCK_RETRIES {
-                verify_regular_file_len(&self.file, self.map_len)?;
-                let idx = {
-                    // SAFETY: `self.map_len >= SHM_HEADER_BYTES`, offsets are properly aligned.
-                    #[allow(unsafe_code)]
-                    unsafe {
-                        (AtomicU32::from_ptr(self.ptr.add(OFF_ACTIVE_SLOT).cast::<u32>())
-                            .load(Ordering::Acquire)
-                            & 1) as usize
-                    }
-                };
-                let gen_off = if idx == 0 {
-                    OFF_SLOT0_GEN
-                } else {
-                    OFF_SLOT1_GEN
-                };
-                let len_off = if idx == 0 {
-                    OFF_SLOT0_LEN
-                } else {
-                    OFF_SLOT1_LEN
-                };
-                let (g1, len) = {
-                    // SAFETY: Aligned 64-bit and 32-bit atomic header reads inside `SHM_HEADER_BYTES`.
-                    #[allow(unsafe_code)]
-                    unsafe {
-                        let g1 = AtomicU64::from_ptr(self.ptr.add(gen_off).cast::<u64>())
-                            .load(Ordering::Acquire);
-                        let len = AtomicU32::from_ptr(self.ptr.add(len_off).cast::<u32>())
-                            .load(Ordering::Acquire) as usize;
-                        (g1, len)
-                    }
-                };
-                if g1 & 1 != 0 {
-                    continue;
-                }
-                if len > self.slot_capacity {
+            let result = self.with_lock(false, || {
+                let header = self.header()?;
+                let idx = Self::word(&header, OFF_ACTIVE_SLOT) as usize;
+                let (gen_off, len_off, data_off) = self.offsets(idx);
+                let generation = u64::from_ne_bytes(std::array::from_fn(|i| header[gen_off + i]));
+                let len = Self::word(&header, len_off) as usize;
+                if generation & 1 != 0 || len > self.slot_capacity || len > dst.max_bytes {
                     return Err(PtySysError::Io(
-                        "SHM slot length exceeds capacity".to_owned(),
+                        "Invalid SHM frame generation or length".into(),
                     ));
                 }
-                if len > dst.max_bytes {
-                    return Err(PtySysError::Io(format!(
-                        "SHM frame length {len} exceeds FrameBuf cap {}",
-                        dst.max_bytes
-                    )));
-                }
                 dst.data.resize(len, 0);
-                let data_off = self.slot_offset(idx);
-                // SAFETY: `verify_regular_file_len` confirmed `file_len >= map_len`, and
-                // `data_off + len <= map_len`. Reads use `read_volatile` without forming `&[u8]`.
-                #[allow(unsafe_code)]
-                unsafe {
-                    let slot_ptr = self.ptr.add(data_off);
-                    for (i, out) in dst.data.iter_mut().enumerate() {
-                        *out = ptr::read_volatile(slot_ptr.add(i));
-                    }
+                self.file
+                    .read_exact_at(&mut dst.data, data_off)
+                    .map_err(io_error)?;
+                if self.header()? != header {
+                    return Err(PtySysError::Io("SHM header changed during copy".into()));
                 }
-                verify_regular_file_len(&self.file, self.map_len)?;
-                let g2 = {
-                    // SAFETY: Aligned 64-bit atomic read of the slot generation counter.
-                    #[allow(unsafe_code)]
-                    unsafe {
-                        AtomicU64::from_ptr(self.ptr.add(gen_off).cast::<u64>())
-                            .load(Ordering::Acquire)
-                    }
-                };
-                if g1 == g2 && (g2 & 1 == 0) {
-                    dst.generation = g2;
-                    return Ok(g2);
-                }
+                dst.generation = generation;
+                Ok(generation)
+            });
+            if result.is_err() {
+                dst.clear();
             }
-            dst.data.clear();
-            Err(PtySysError::Io(
-                "SHM seqlock retry budget exceeded".to_owned(),
-            ))
+            result
         }
     }
 }
@@ -466,10 +367,10 @@ mod unix_mmap {
 enum SlotBacking {
     Memory(InMemoryBacking),
     #[cfg(unix)]
-    UnixMmap(unix_mmap::MmapBacking),
+    UnixFile(unix_file::FileBacking),
 }
 
-/// Double-buffered atomic seqlock SHM slot supporting safe volatile copy-out into [`FrameBuf`].
+/// Double-buffered SHM slot with owned copy-out into [`FrameBuf`].
 pub struct DirectSurfaceSlot {
     slot_capacity: usize,
     backing: SlotBacking,
@@ -514,17 +415,19 @@ impl DirectSurfaceSlot {
         })
     }
 
-    /// Maps a pre-sized regular Unix file as a double-buffered seqlock SHM region.
+    /// Opens a pre-sized regular Unix file as a double-buffered SHM region.
+    /// Each process must open the file independently. Do not share inherited
+    /// descriptors between processes or manipulate their advisory locks.
     #[cfg(unix)]
     pub fn open_unix_file(
         file: std::fs::File,
         slot_capacity: usize,
         writable: bool,
     ) -> Result<Self, PtySysError> {
-        let backing = unix_mmap::MmapBacking::open(file, slot_capacity, writable)?;
+        let backing = unix_file::FileBacking::open(file, slot_capacity, writable)?;
         Ok(Self {
             slot_capacity,
-            backing: SlotBacking::UnixMmap(backing),
+            backing: SlotBacking::UnixFile(backing),
         })
     }
 
@@ -538,7 +441,7 @@ impl DirectSurfaceSlot {
         match &self.backing {
             SlotBacking::Memory(mem) => mem.publish(frame_bytes),
             #[cfg(unix)]
-            SlotBacking::UnixMmap(mm) => mm.publish(frame_bytes),
+            SlotBacking::UnixFile(mm) => mm.publish(frame_bytes),
         }
     }
 
@@ -547,7 +450,7 @@ impl DirectSurfaceSlot {
         match &self.backing {
             SlotBacking::Memory(mem) => mem.copy_into(dst),
             #[cfg(unix)]
-            SlotBacking::UnixMmap(mm) => mm.copy_into(dst),
+            SlotBacking::UnixFile(mm) => mm.copy_into(dst),
         }
     }
 }
@@ -610,10 +513,86 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
-    #[cfg_attr(miri, ignore = "file-backed MAP_SHARED mmap is unsupported by Miri")]
+    fn exercise_publishers(
+        first: &DirectSurfaceSlot,
+        second: &DirectSurfaceSlot,
+        reader: &DirectSurfaceSlot,
+    ) -> Result<(), PtySysError> {
+        let start = std::sync::Barrier::new(3);
+        let publish = |slot: &DirectSurfaceSlot, base: u8| {
+            let mut data = vec![0; slot.slot_capacity()];
+            start.wait();
+            for i in 0..100 {
+                data.fill(base + i);
+                slot.publish_frame(&data)?;
+            }
+            Ok::<_, PtySysError>(())
+        };
+        let mut dst = FrameBuf::new(reader.slot_capacity());
+        thread::scope(|scope| {
+            let a = scope.spawn(|| publish(first, 1));
+            let b = scope.spawn(|| publish(second, 101));
+            start.wait();
+            while !a.is_finished() || !b.is_finished() {
+                if reader.copy_frame_into(&mut dst).is_ok() && !dst.as_slice().is_empty() {
+                    let frame = dst.as_slice();
+                    assert_eq!(frame.len(), reader.slot_capacity());
+                    assert!(frame.iter().all(|&byte| byte == frame[0]));
+                }
+            }
+            for writer in [a, b] {
+                writer
+                    .join()
+                    .map_err(|_| PtySysError::Io("Publisher failed".into()))??;
+            }
+            Ok::<_, PtySysError>(())
+        })?;
+        assert_eq!(reader.copy_frame_into(&mut dst)?, 200);
+        assert!(matches!(dst.as_slice()[0], 100 | 200));
+        assert!(dst.as_slice().iter().all(|&b| b == dst.as_slice()[0]));
+        Ok(())
+    }
+
     #[test]
-    fn unix_mmap_slot_roundtrips_and_rejects_truncation() -> Result<(), PtySysError> {
+    fn in_memory_publishers_share_slot() -> Result<(), PtySysError> {
+        let slot = DirectSurfaceSlot::new_in_memory(8192)?;
+        exercise_publishers(&slot, &slot, &slot)
+    }
+
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "requires Unix file locks")]
+    #[test]
+    fn unix_publishers_share_slot() -> Result<(), PtySysError> {
+        let cap = 8192;
+        let path = std::env::temp_dir().join(format!("srx-shm-writers-{}", std::process::id()));
+        let io = |e: std::io::Error| PtySysError::Io(e.to_string());
+        let file = std::fs::File::create_new(&path).map_err(io)?;
+        file.set_len(total_region_bytes(cap)? as u64).map_err(io)?;
+        let other = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(io)?;
+        let reader = std::fs::File::open(&path).map_err(io)?;
+        std::fs::remove_file(path).map_err(io)?;
+        let clone = file.try_clone().map_err(io)?;
+        let first = DirectSurfaceSlot::open_unix_file(file, cap, true)?;
+        let second = DirectSurfaceSlot::open_unix_file(other, cap, true)?;
+        let reader = DirectSurfaceSlot::open_unix_file(reader, cap, false)?;
+        exercise_publishers(&first, &second, &reader)?;
+        let mut dst = FrameBuf::new(cap);
+        let g = reader.copy_frame_into(&mut dst)?;
+        let last = dst.clone();
+        let third = DirectSurfaceSlot::open_unix_file(clone, cap, true)?;
+        assert_eq!(third.copy_frame_into(&mut dst)?, g);
+        assert_eq!(dst, last);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "requires Unix file locks")]
+    #[test]
+    fn unix_file_slot_roundtrips_and_rejects_truncation() -> Result<(), PtySysError> {
         let cap = 128;
         let region = total_region_bytes(cap)?;
         let dir = std::env::temp_dir().join(format!("srx-pty-shm-test-{}", std::process::id()));

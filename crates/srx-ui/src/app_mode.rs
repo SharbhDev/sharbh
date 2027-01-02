@@ -402,7 +402,7 @@ fn ingest_offline_chat_file(dag: &mut ConversationDag<()>, path: &Path) -> Resul
 
 /// Safe owned-buffer bridge over [`srx_pty_sys::shm::DirectSurfaceSlot`] (`design/apps.md` §4).
 ///
-/// Copies frames through the atomic seqlock and volatile copy-out API inside `srx-pty-sys`, so
+/// Copies frames through the owned buffer API inside `srx-pty-sys`, so
 /// GPUI element rendering never holds raw references into shared memory.
 pub struct DirectSurfaceBridge {
     slot: Arc<DirectSurfaceSlot>,
