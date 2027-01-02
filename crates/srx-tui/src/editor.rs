@@ -190,6 +190,8 @@ pub struct TuiEditorState {
     pub trim_trailing_whitespace_on_save: bool,
     pub ensure_newline_at_eof_on_save: bool,
     pub nav_history: srx_kit::NavHistory,
+    pub modal: srx_editor::DefaultModalEngine,
+    pub modal_undo_tree: srx_editor::UndoTree,
     pub scroll_line: usize,
     pub find_query: String,
     pub replace_text: String,
@@ -260,6 +262,8 @@ impl TuiEditorState {
             trim_trailing_whitespace_on_save: false,
             ensure_newline_at_eof_on_save: false,
             nav_history: srx_kit::NavHistory::default(),
+            modal: srx_editor::DefaultModalEngine::new(),
+            modal_undo_tree: srx_editor::UndoTree::new(),
             scroll_line: 0,
             find_query: String::new(),
             replace_text: String::new(),
@@ -348,10 +352,58 @@ impl TuiEditorState {
                 detail: format!("write '{}' failed: {e}", self.rel_path),
             })?;
         self.session.mark_saved();
+        self.modal_undo_tree.mark_saved();
         self.dirty = false;
         let len = text.len();
         self.status_message = format!("Saved {} ({len} bytes).", self.rel_path);
         Ok(len)
+    }
+
+    /// Returns the active modal keymap mode (`Cua`, `Vim`, or `Helix`).
+    pub fn keymap_mode(&self) -> srx_editor::KeymapMode {
+        use srx_editor::ModalEngine as _;
+        self.modal.mode()
+    }
+
+    /// Switches the modal keymap engine between CUA, Vim, and Helix.
+    pub fn set_keymap_mode(&mut self, mode: srx_editor::KeymapMode) {
+        use srx_editor::ModalEngine as _;
+        self.modal.set_mode(mode);
+        self.status_message = match mode {
+            srx_editor::KeymapMode::Vim => "Keymap set to Vim.".to_owned(),
+            srx_editor::KeymapMode::Helix => "Keymap set to Helix.".to_owned(),
+            srx_editor::KeymapMode::Cua => "Keymap set to CUA.".to_owned(),
+        };
+    }
+
+    /// Dispatches one modal keystroke when Vim or Helix mode is active.
+    pub fn apply_modal_key(
+        &mut self,
+        key: &srx_editor::ModalKey,
+    ) -> Result<srx_editor::ModalOutcome, TuiError> {
+        if self.is_large_file_mode() {
+            let msg = "Modal edit blocked in read-only LargeFileMode.".to_owned();
+            self.status_message = msg.clone();
+            return Err(TuiError::EditorError { detail: msg });
+        }
+        let out = self.modal.handle_key(
+            key,
+            &mut self.session.buffer,
+            &mut self.session.cursors,
+            &mut self.modal_undo_tree,
+        );
+        for edits in self.modal.take_last_key_edits() {
+            self.session.bookmarks.adjust_for_edits(&edits);
+        }
+        if out.handled {
+            if let Some(ref hint) = out.status_hint {
+                self.status_message = hint.clone();
+            }
+            if out.dirty {
+                self.dirty = !self.modal_undo_tree.is_at_saved_checkpoint();
+            }
+        }
+        Ok(out)
     }
 
     /// Returns the full buffer text for small/medium buffers.

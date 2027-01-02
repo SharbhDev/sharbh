@@ -64,6 +64,31 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Converts a crossterm [`KeyEvent`] into a [`srx_editor::ModalKey`] for Vim/Helix dispatch.
+fn crossterm_key_to_modal_key(key: &KeyEvent) -> Option<srx_editor::ModalKey> {
+    let key_text = match key.code {
+        KeyCode::Esc => "Escape".to_owned(),
+        KeyCode::Enter => "Enter".to_owned(),
+        KeyCode::Backspace => "Backspace".to_owned(),
+        KeyCode::Delete => "Delete".to_owned(),
+        KeyCode::Tab => "Tab".to_owned(),
+        KeyCode::Left => "ArrowLeft".to_owned(),
+        KeyCode::Right => "ArrowRight".to_owned(),
+        KeyCode::Up => "ArrowUp".to_owned(),
+        KeyCode::Down => "ArrowDown".to_owned(),
+        KeyCode::Home => "Home".to_owned(),
+        KeyCode::End => "End".to_owned(),
+        KeyCode::Char(c) if !c.is_control() && !crate::app::is_bidi_control(c) => c.to_string(),
+        _ => return None,
+    };
+    Some(srx_editor::ModalKey {
+        key: key_text,
+        ctrl: key.modifiers.contains(KeyModifiers::CONTROL),
+        alt: key.modifiers.contains(KeyModifiers::ALT),
+        shift: key.modifiers.contains(KeyModifiers::SHIFT),
+    })
+}
+
 /// Profile string for the per-workspace hot-exit journal of the TUI editor.
 fn tui_editor_hot_exit_profile(workspace_root: Option<&Path>) -> String {
     match canonical_tui_repo_id(workspace_root) {
@@ -2179,6 +2204,52 @@ pub fn handle_key_event(
                 crate::editor::TuiEditorInputMode::Normal => {}
             }
             return TuiLoopAction::Continue;
+        }
+        if matches!(
+            app.editor.keymap_mode(),
+            srx_editor::KeymapMode::Vim | srx_editor::KeymapMode::Helix
+        ) {
+            let shell_shortcut = matches!(
+                (key.code, key.modifiers),
+                (
+                    KeyCode::Char('q' | 'Q' | 's' | 'S' | 'f' | 'F' | 'h' | 'H' | 'g' | 'G' | 'p' | 'P'),
+                    mods
+                ) if mods.contains(KeyModifiers::CONTROL) && !mods.contains(KeyModifiers::ALT)
+            );
+            if !shell_shortcut && let Some(mk) = crossterm_key_to_modal_key(&key) {
+                match app.editor.apply_modal_key(&mk) {
+                    Ok(out) => {
+                        if out.ex_command.as_deref() == Some("w") {
+                            if let Some(root) = workspace_root {
+                                match app.editor.save_to_disk(root) {
+                                    Ok(bytes) => {
+                                        app.push_chat_line(&format!(
+                                            "[editor] saved {} ({bytes} bytes)",
+                                            app.editor.rel_path
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        app.editor.status_message = format!("Save failed: {e}");
+                                        app.push_chat_line(&format!("[editor] save failed: {e}"));
+                                    }
+                                }
+                            } else {
+                                app.editor.status_message =
+                                    "No workspace directory configured.".to_owned();
+                                app.push_chat_line("[editor] No workspace directory configured.");
+                            }
+                            return TuiLoopAction::Continue;
+                        }
+                        if out.handled {
+                            return TuiLoopAction::Continue;
+                        }
+                    }
+                    Err(e) => {
+                        app.editor.status_message = e.to_string();
+                        return TuiLoopAction::Continue;
+                    }
+                }
+            }
         }
         match (key.code, key.modifiers) {
             (KeyCode::Esc, KeyModifiers::NONE) => {

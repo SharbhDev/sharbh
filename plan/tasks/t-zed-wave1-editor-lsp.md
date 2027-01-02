@@ -23,9 +23,9 @@ spec = "features/editor.md"
 
 ## Status Evidence
 
-The [multibuffer code](../../crates/srx-editor/src/multibuffer.rs) and [LSP client](../../crates/srx-index/src/lsp_client.rs) pair with `UndoTree::restore_node` and editable search/diagnostics multibuffer actions in [workspace.rs](../../crates/srx-ui/src/workspace.rs). Closed gap: [#1542](https://github.com/Tantrh/sharbh/issues/1542).
+The [multibuffer code](../../crates/srx-editor/src/multibuffer.rs) and [LSP client](../../crates/srx-index/src/lsp_client.rs) pair with `UndoTree::restore_node` and editable search/diagnostics multibuffer actions in [workspace.rs](../../crates/srx-ui/src/workspace.rs). `TuiEditorState` routes Vim and Helix keys through `DefaultModalEngine` (`/keymap vim|helix`), and cross-surface suites in [srx-tui](../../crates/srx-tui/tests/modal_conformance.rs) and [srx-ui](../../crates/srx-ui/tests/modal_conformance.rs) verify motions, operators, text objects, registers, marks, macros, and Ex commands. Closed gaps: [#1542](https://github.com/Tantrh/sharbh/issues/1542), [#1543](https://github.com/Tantrh/sharbh/issues/1543).
 
-Open gaps: [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1533](https://github.com/Tantrh/sharbh/issues/1533), [#1535](https://github.com/Tantrh/sharbh/issues/1535), [#1543](https://github.com/Tantrh/sharbh/issues/1543).
+Open gaps: [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1533](https://github.com/Tantrh/sharbh/issues/1533), [#1535](https://github.com/Tantrh/sharbh/issues/1535).
 
 ## Scope
 

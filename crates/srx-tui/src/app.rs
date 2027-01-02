@@ -3252,14 +3252,30 @@ impl TuiApp {
                 let msg = match rest.trim().to_ascii_lowercase().as_str() {
                     "cua" => {
                         self.editor.keymap_preset = srx_kit::KeymapPreset::Cua;
+                        self.editor.set_keymap_mode(srx_editor::KeymapMode::Cua);
                         "[editor] keymap=cua".to_owned()
                     }
                     "sublime" => {
                         self.editor.keymap_preset = srx_kit::KeymapPreset::Sublime;
+                        self.editor.set_keymap_mode(srx_editor::KeymapMode::Cua);
                         "[editor] keymap=sublime".to_owned()
                     }
-                    "" => format!("[editor] keymap={:?}", self.editor.keymap_preset),
-                    _ => "[editor] usage: /keymap [cua|sublime]".to_owned(),
+                    "vim" => {
+                        self.editor.set_keymap_mode(srx_editor::KeymapMode::Vim);
+                        "[editor] keymap=vim".to_owned()
+                    }
+                    "helix" => {
+                        self.editor.set_keymap_mode(srx_editor::KeymapMode::Helix);
+                        "[editor] keymap=helix".to_owned()
+                    }
+                    "" => match self.editor.keymap_mode() {
+                        srx_editor::KeymapMode::Vim => "[editor] keymap=vim".to_owned(),
+                        srx_editor::KeymapMode::Helix => "[editor] keymap=helix".to_owned(),
+                        srx_editor::KeymapMode::Cua => {
+                            format!("[editor] keymap={:?}", self.editor.keymap_preset)
+                        }
+                    },
+                    _ => "[editor] usage: /keymap [cua|sublime|vim|helix]".to_owned(),
                 };
                 self.push_chat_line(&msg);
                 SlashCommandResult::EditorCmd(msg)

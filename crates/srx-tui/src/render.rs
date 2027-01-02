@@ -1739,9 +1739,13 @@ fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Paddi
     let ed = &app.editor;
     let dirty_mark = if ed.dirty { "*" } else { "" };
     let macro_badge = if ed.macro_recording { " [REC]" } else { "" };
-    let keymap_badge = match ed.keymap_preset {
-        srx_kit::KeymapPreset::Cua => " [CUA]",
-        srx_kit::KeymapPreset::Sublime => " [Sublime]",
+    let keymap_badge = match ed.keymap_mode() {
+        srx_editor::KeymapMode::Vim => " [Vim]",
+        srx_editor::KeymapMode::Helix => " [Helix]",
+        srx_editor::KeymapMode::Cua => match ed.keymap_preset {
+            srx_kit::KeymapPreset::Cua => " [CUA]",
+            srx_kit::KeymapPreset::Sublime => " [Sublime]",
+        },
     };
     let large_badge = if ed.is_large_file_mode() {
         " [LargeFileMode]"
