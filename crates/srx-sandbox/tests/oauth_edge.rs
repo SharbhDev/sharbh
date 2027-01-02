@@ -156,3 +156,61 @@ fn bin_locks_v1_loads_without_merkle_and_v2_round_trips_merkle() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn rfc9728_metadata_enforces_exact_resource_path_when_specified() {
+    let allowed = vec!["https://auth.example.test".to_owned()];
+    let meta = br#"{
+        "resource": "https://mcp.example.com/v1/mcp",
+        "authorization_servers": ["https://auth.example.test"]
+    }"#;
+
+    assert!(
+        parse_and_validate_rfc9728_metadata(
+            meta,
+            "https://mcp.example.com/v1/mcp",
+            &allowed,
+            EgressTier::InternetRelay,
+        )
+        .is_ok()
+    );
+    assert!(
+        parse_and_validate_rfc9728_metadata(
+            meta,
+            "https://mcp.example.com/v1/mcp/",
+            &allowed,
+            EgressTier::InternetRelay,
+        )
+        .is_ok()
+    );
+    // Origin-only callers continue to accept any valid resource path under that origin.
+    assert!(
+        parse_and_validate_rfc9728_metadata(
+            meta,
+            "https://mcp.example.com",
+            &allowed,
+            EgressTier::InternetRelay,
+        )
+        .is_ok()
+    );
+
+    for bad_resource in [
+        "https://mcp.example.com/v1/other",
+        "https://mcp.example.com/v1/mcp/extra",
+        "https://mcp.example.com",
+    ] {
+        let payload = format!(
+            "{{\"resource\":\"{bad_resource}\",\"authorization_servers\":[\"https://auth.example.test\"]}}"
+        );
+        assert!(
+            parse_and_validate_rfc9728_metadata(
+                payload.as_bytes(),
+                "https://mcp.example.com/v1/mcp",
+                &allowed,
+                EgressTier::InternetRelay,
+            )
+            .is_err(),
+            "expected path mismatch rejection for {bad_resource}"
+        );
+    }
+}

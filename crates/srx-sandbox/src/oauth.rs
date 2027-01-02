@@ -432,6 +432,17 @@ pub struct ProtectedResourceMetadata {
     pub bearer_methods_supported: Vec<String>,
 }
 
+fn extract_normalized_path(url: &str) -> &str {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    match rest.find('/') {
+        Some(idx) => rest[idx..].trim_end_matches('/'),
+        None => "",
+    }
+}
+
 /// Parses and validates an RFC 9728 Protected Resource Metadata JSON payload.
 pub fn parse_and_validate_rfc9728_metadata(
     raw_json: &[u8],
@@ -461,6 +472,15 @@ pub fn parse_and_validate_rfc9728_metadata(
             "RFC 9728 metadata contains control or invisible characters".to_owned(),
         ));
     }
+    if expected_resource_origin.contains("..")
+        || expected_resource_origin.contains('?')
+        || expected_resource_origin.contains('#')
+    {
+        return Err(SandboxError::PolicyDenied(
+            "expected RFC 9728 resource identifier contains disallowed path/query/fragment"
+                .to_owned(),
+        ));
+    }
     let expected_origin = normalize_origin(expected_resource_origin)?;
     let expected_is_loopback = is_loopback_http_url(&expected_origin);
     precheck_oauth_json_depth(raw_json, MAX_RFC9728_JSON_DEPTH)?;
@@ -487,6 +507,12 @@ pub fn parse_and_validate_rfc9728_metadata(
         return Err(SandboxError::PolicyDenied(format!(
             "RFC 9728 resource origin '{resource_origin}' does not match expected '{expected_origin}'"
         )));
+    }
+    let expected_path = extract_normalized_path(expected_resource_origin);
+    if !expected_path.is_empty() && extract_normalized_path(&meta.resource) != expected_path {
+        return Err(SandboxError::PolicyDenied(
+            "RFC 9728 resource path does not match expected resource path".to_owned(),
+        ));
     }
     if meta.authorization_servers.is_empty() {
         return Err(SandboxError::PolicyDenied(

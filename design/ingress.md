@@ -569,6 +569,13 @@ All four implementation phases landed on `main` inside the frozen `44`-crate Tra
   * Added OAuth refresh slot custody in `srx-mcp` and pinned `fexecve` execution helpers in `srx-sandbox-sys`.
   * Enqueued accepted gateway webhooks into `BlindMailbox` with signed arrival attestations, and added `srx-bots` drain verification.
   * Added `--trusted-relay-pubkey-hex` to `srx-bots webhook drain`, added `verify_managed_cli_tuf_bundle` in `srx-agent`, and expanded Tier 1 E2E coverage.
+* **Final parity and verification waves (`de4b52510`, `ddae24a97`, `6a28a932d`):**
+  * Restored timestamp and delivery headers for all nine webhook providers in `srx-relay`.
+  * Verified all nine providers end-to-end with Ed25519 arrival attestations in `srx-bots`.
+  * Added Unix `O_NOFOLLOW` identity checks to `spawn_piped_pinned` in `srx-sandbox`.
+  * Added deterministic `O_NOFOLLOW` BLAKE3 Merkle checks to `srx cli-catalog install --from-dir`.
+  * Enforced the `2-of-3` Release Root CVE advisory gate in `srx-agent` and strict Ed25519 trigger rule verification in `srx-bots`.
+  * Sent RFC 8707 `resource` indicators on OAuth refresh, zeroized HMAC stack buffers in `srx-proxy`, and enforced exact RFC 9728 resource paths.
 
 Named IANA timezone activation stays gated on the `v0.2.0` `jiff` binary-size audit.
 
