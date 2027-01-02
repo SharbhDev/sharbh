@@ -48352,3 +48352,992 @@ fn gqa_chameleon_grok_and_ricursive_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[derive(Clone)]
+struct QwenVlCfg {
+    arch: &'static str,
+    n_layers: usize,
+    embd: usize,
+    heads: usize,
+    kv_heads: usize,
+    head_dim: usize,
+    inter: usize,
+    vocab: usize,
+    rope_dim: usize,
+    rope_sections: Option<gguf_file::Value>,
+    n_deepstack_layers: Option<gguf_file::Value>,
+    explicit_output: bool,
+    with_qkv_bias: bool,
+    with_output_bias: bool,
+    with_qk_norm: bool,
+    omit_k_norm: bool,
+    expert_count: u32,
+    expert_used_count: u32,
+    expert_inter: Option<u32>,
+}
+
+fn write_synthetic_qwenvl_gguf(path: &std::path::Path, cfg: &QwenVlCfg) {
+    let prefix = cfg.arch;
+    let (tok_vals, tok_type_vals) = tiny_vocab_values(cfg.vocab);
+    let mut meta: Vec<(String, gguf_file::Value)> = vec![
+        (
+            "general.architecture".to_owned(),
+            gguf_file::Value::String(cfg.arch.to_owned()),
+        ),
+        (
+            "tokenizer.ggml.model".to_owned(),
+            gguf_file::Value::String("gpt2".to_owned()),
+        ),
+        (
+            "tokenizer.ggml.merges".to_owned(),
+            gguf_file::Value::Array(Vec::new()),
+        ),
+        (
+            "tokenizer.ggml.tokens".to_owned(),
+            gguf_file::Value::Array(tok_vals),
+        ),
+        (
+            "tokenizer.ggml.token_type".to_owned(),
+            gguf_file::Value::Array(tok_type_vals),
+        ),
+        (
+            "tokenizer.ggml.bos_token_id".to_owned(),
+            gguf_file::Value::U32(1),
+        ),
+        (
+            "tokenizer.ggml.eos_token_id".to_owned(),
+            gguf_file::Value::U32(2),
+        ),
+        (
+            format!("{prefix}.block_count"),
+            gguf_file::Value::U32(cfg.n_layers as u32),
+        ),
+        (
+            format!("{prefix}.embedding_length"),
+            gguf_file::Value::U32(cfg.embd as u32),
+        ),
+        (
+            format!("{prefix}.feed_forward_length"),
+            gguf_file::Value::U32(cfg.inter as u32),
+        ),
+        (
+            format!("{prefix}.attention.head_count"),
+            gguf_file::Value::U32(cfg.heads as u32),
+        ),
+        (
+            format!("{prefix}.attention.head_count_kv"),
+            gguf_file::Value::U32(cfg.kv_heads as u32),
+        ),
+        (
+            format!("{prefix}.attention.key_length"),
+            gguf_file::Value::U32(cfg.head_dim as u32),
+        ),
+        (
+            format!("{prefix}.attention.value_length"),
+            gguf_file::Value::U32(cfg.head_dim as u32),
+        ),
+        (
+            format!("{prefix}.attention.layer_norm_rms_epsilon"),
+            gguf_file::Value::F32(1e-5),
+        ),
+        (
+            format!("{prefix}.rope.dimension_count"),
+            gguf_file::Value::U32(cfg.rope_dim as u32),
+        ),
+        (
+            format!("{prefix}.rope.freq_base"),
+            gguf_file::Value::F32(10_000.0),
+        ),
+        (
+            format!("{prefix}.context_length"),
+            gguf_file::Value::U32(64),
+        ),
+    ];
+    if let Some(sec) = &cfg.rope_sections {
+        meta.push((format!("{prefix}.rope.dimension_sections"), sec.clone()));
+    }
+    if let Some(ds) = &cfg.n_deepstack_layers {
+        meta.push((format!("{prefix}.n_deepstack_layers"), ds.clone()));
+    }
+    if cfg.expert_count > 0 {
+        meta.push((
+            format!("{prefix}.expert_count"),
+            gguf_file::Value::U32(cfg.expert_count),
+        ));
+        meta.push((
+            format!("{prefix}.expert_used_count"),
+            gguf_file::Value::U32(cfg.expert_used_count),
+        ));
+        if let Some(ei) = cfg.expert_inter {
+            meta.push((
+                format!("{prefix}.expert_feed_forward_length"),
+                gguf_file::Value::U32(ei),
+            ));
+        }
+    }
+
+    let q_dim = cfg.heads * cfg.head_dim;
+    let kv_dim = cfg.kv_heads * cfg.head_dim;
+    let mut owned: Vec<(String, QTensor)> = Vec::new();
+    owned.push((
+        "token_embd.weight".to_owned(),
+        det_f32_fullrank(cfg.vocab, cfg.embd, 17_001, 0.25),
+    ));
+    owned.push((
+        "output_norm.weight".to_owned(),
+        det_f32_vec(cfg.embd, 17_002, 0.85, 1.2),
+    ));
+    if cfg.explicit_output {
+        owned.push((
+            "output.weight".to_owned(),
+            det_f32_fullrank(cfg.vocab, cfg.embd, 17_003, 0.22),
+        ));
+    }
+    if cfg.with_output_bias {
+        owned.push((
+            "output.bias".to_owned(),
+            det_f32_vec(cfg.vocab, 17_004, -0.75, 0.75),
+        ));
+    }
+    for l in 0..cfg.n_layers {
+        let base = 17_100 + (l as u64) * 61;
+        owned.push((
+            format!("blk.{l}.attn_norm.weight"),
+            det_f32_vec(cfg.embd, base + 1, 0.8, 1.25),
+        ));
+        owned.push((
+            format!("blk.{l}.attn_q.weight"),
+            det_f32_fullrank(q_dim, cfg.embd, base + 2, 0.18),
+        ));
+        owned.push((
+            format!("blk.{l}.attn_k.weight"),
+            det_f32_fullrank(kv_dim, cfg.embd, base + 3, 0.18),
+        ));
+        owned.push((
+            format!("blk.{l}.attn_v.weight"),
+            det_f32_fullrank(kv_dim, cfg.embd, base + 4, 0.18),
+        ));
+        if cfg.with_qkv_bias {
+            owned.push((
+                format!("blk.{l}.attn_q.bias"),
+                det_f32_vec(q_dim, base + 5, -0.35, 0.35),
+            ));
+            owned.push((
+                format!("blk.{l}.attn_k.bias"),
+                det_f32_vec(kv_dim, base + 6, -0.35, 0.35),
+            ));
+            owned.push((
+                format!("blk.{l}.attn_v.bias"),
+                det_f32_vec(kv_dim, base + 7, -0.35, 0.35),
+            ));
+        }
+        if cfg.with_qk_norm {
+            owned.push((
+                format!("blk.{l}.attn_q_norm.weight"),
+                det_f32_vec(cfg.head_dim, base + 8, 0.7, 1.5),
+            ));
+            if !cfg.omit_k_norm {
+                owned.push((
+                    format!("blk.{l}.attn_k_norm.weight"),
+                    det_f32_vec(cfg.head_dim, base + 9, 0.7, 1.5),
+                ));
+            }
+        }
+        owned.push((
+            format!("blk.{l}.attn_output.weight"),
+            det_f32_fullrank(cfg.embd, q_dim, base + 10, 0.14),
+        ));
+        owned.push((
+            format!("blk.{l}.ffn_norm.weight"),
+            det_f32_vec(cfg.embd, base + 11, 0.8, 1.25),
+        ));
+        if cfg.expert_count > 1 {
+            let experts = cfg.expert_count as usize;
+            let ei = cfg
+                .expert_inter
+                .map(|v| v as usize)
+                .unwrap_or(cfg.inter / cfg.expert_used_count as usize);
+            owned.push((
+                format!("blk.{l}.ffn_gate_inp.weight"),
+                det_f32_fullrank(experts, cfg.embd, base + 12, 0.3),
+            ));
+            owned.push((
+                format!("blk.{l}.ffn_gate_exps.weight"),
+                det_f32_3d_fullrank(experts, ei, cfg.embd, base + 13, 0.15),
+            ));
+            owned.push((
+                format!("blk.{l}.ffn_up_exps.weight"),
+                det_f32_3d_fullrank(experts, ei, cfg.embd, base + 14, 0.15),
+            ));
+            owned.push((
+                format!("blk.{l}.ffn_down_exps.weight"),
+                det_f32_3d_fullrank(experts, cfg.embd, ei, base + 15, 0.15),
+            ));
+        } else {
+            owned.push((
+                format!("blk.{l}.ffn_gate.weight"),
+                det_f32_fullrank(cfg.inter, cfg.embd, base + 16, 0.12),
+            ));
+            owned.push((
+                format!("blk.{l}.ffn_up.weight"),
+                det_f32_fullrank(cfg.inter, cfg.embd, base + 17, 0.12),
+            ));
+            owned.push((
+                format!("blk.{l}.ffn_down.weight"),
+                det_f32_fullrank(cfg.embd, cfg.inter, base + 18, 0.12),
+            ));
+        }
+    }
+
+    let meta_refs: Vec<(&str, &gguf_file::Value)> =
+        meta.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    let refs: Vec<(&str, &QTensor)> = owned.iter().map(|(k, t)| (k.as_str(), t)).collect();
+    let mut out = std::fs::File::create(path).unwrap_or_else(|e| panic!("{e}"));
+    gguf_file::write(&mut out, &meta_refs, &refs).unwrap_or_else(|e| panic!("{e}"));
+}
+
+fn reference_qwenvl_logits(
+    ct: &gguf_file::Content,
+    f: &mut std::fs::File,
+    tokens: &[u32],
+    cfg: &QwenVlCfg,
+) -> Vec<f32> {
+    let eps = 1e-5_f64;
+    let seq_len = tokens.len();
+    let q_dim = cfg.heads * cfg.head_dim;
+    let kv_dim = cfg.kv_heads * cfg.head_dim;
+    let emb = ct
+        .tensor(f, "token_embd.weight", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let idx =
+        Tensor::from_slice(tokens, (seq_len,), &Device::Cpu).unwrap_or_else(|e| panic!("{e}"));
+    let mut h = emb
+        .index_select(&idx, 0)
+        .and_then(|t| t.unsqueeze(0))
+        .unwrap_or_else(|e| panic!("{e}"));
+    for l in 0..cfg.n_layers {
+        let residual = h.clone();
+        let anw = ct
+            .tensor(f, &format!("blk.{l}.attn_norm.weight"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let xn = ref_rms_norm(&h, &anw, eps);
+        let mut q = ref_qlinear(ct, f, &format!("blk.{l}.attn_q.weight"), &xn);
+        let mut k = ref_qlinear(ct, f, &format!("blk.{l}.attn_k.weight"), &xn);
+        let mut v = ref_qlinear(ct, f, &format!("blk.{l}.attn_v.weight"), &xn);
+        if cfg.with_qkv_bias {
+            let qb = ct
+                .tensor(f, &format!("blk.{l}.attn_q.bias"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .and_then(|t| t.reshape((1, 1, q_dim)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let kb = ct
+                .tensor(f, &format!("blk.{l}.attn_k.bias"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .and_then(|t| t.reshape((1, 1, kv_dim)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let vb = ct
+                .tensor(f, &format!("blk.{l}.attn_v.bias"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .and_then(|t| t.reshape((1, 1, kv_dim)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            q = q.broadcast_add(&qb).unwrap_or_else(|e| panic!("{e}"));
+            k = k.broadcast_add(&kb).unwrap_or_else(|e| panic!("{e}"));
+            v = v.broadcast_add(&vb).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let mut q = q
+            .reshape((1, seq_len, cfg.heads, cfg.head_dim))
+            .and_then(|t| t.transpose(1, 2))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut k = k
+            .reshape((1, seq_len, cfg.kv_heads, cfg.head_dim))
+            .and_then(|t| t.transpose(1, 2))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let v = v
+            .reshape((1, seq_len, cfg.kv_heads, cfg.head_dim))
+            .and_then(|t| t.transpose(1, 2))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        if cfg.with_qk_norm {
+            let qnw = ct
+                .tensor(f, &format!("blk.{l}.attn_q_norm.weight"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let knw = ct
+                .tensor(f, &format!("blk.{l}.attn_k_norm.weight"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .unwrap_or_else(|e| panic!("{e}"));
+            q = ref_rms_norm(&q, &qnw, eps);
+            k = ref_rms_norm(&k, &knw, eps);
+        }
+        let q = ref_rope_partial_neox(&q, cfg.head_dim, 10_000.0);
+        let k = ref_rope_partial_neox(&k, cfg.head_dim, 10_000.0);
+        let rep = cfg.heads / cfg.kv_heads;
+        let k_rep = k
+            .unsqueeze(2)
+            .and_then(|t| t.expand((1, cfg.kv_heads, rep, seq_len, cfg.head_dim)))
+            .and_then(|t| t.reshape((1, cfg.heads, seq_len, cfg.head_dim)))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let v_rep = v
+            .unsqueeze(2)
+            .and_then(|t| t.expand((1, cfg.kv_heads, rep, seq_len, cfg.head_dim)))
+            .and_then(|t| t.reshape((1, cfg.heads, seq_len, cfg.head_dim)))
+            .and_then(|t| t.contiguous())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let scale = 1.0_f64 / (cfg.head_dim as f64).sqrt();
+        let mut att = (q
+            .matmul(&k_rep.t().unwrap_or_else(|e| panic!("{e}")))
+            .unwrap_or_else(|e| panic!("{e}"))
+            * scale)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut mask = vec![0.0_f32; seq_len * seq_len];
+        for r in 0..seq_len {
+            for c in (r + 1)..seq_len {
+                mask[r * seq_len + c] = f32::NEG_INFINITY;
+            }
+        }
+        let mask_t = Tensor::from_vec(mask, (1, 1, seq_len, seq_len), &Device::Cpu)
+            .unwrap_or_else(|e| panic!("{e}"));
+        att = att.broadcast_add(&mask_t).unwrap_or_else(|e| panic!("{e}"));
+        let probs = candle_nn::ops::softmax_last_dim(&att).unwrap_or_else(|e| panic!("{e}"));
+        let ao = probs
+            .matmul(&v_rep)
+            .and_then(|t| t.transpose(1, 2))
+            .and_then(|t| t.contiguous())
+            .and_then(|t| t.reshape((1, seq_len, q_dim)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let proj = ref_qlinear(ct, f, &format!("blk.{l}.attn_output.weight"), &ao);
+        let ffn_inp = (proj + residual).unwrap_or_else(|e| panic!("{e}"));
+        let fnw = ct
+            .tensor(f, &format!("blk.{l}.ffn_norm.weight"), &Device::Cpu)
+            .and_then(|qt| qt.dequantize(&Device::Cpu))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let fx = ref_rms_norm(&ffn_inp, &fnw, eps);
+        let ffn_out = if cfg.expert_count > 1 {
+            let experts = cfg.expert_count as usize;
+            let topk = cfg.expert_used_count as usize;
+            let router = ref_qlinear(ct, f, &format!("blk.{l}.ffn_gate_inp.weight"), &fx);
+            let r_probs =
+                candle_nn::ops::softmax_last_dim(&router).unwrap_or_else(|e| panic!("{e}"));
+            let r_vec = r_probs
+                .squeeze(0)
+                .and_then(|t| t.to_vec2::<f32>())
+                .unwrap_or_else(|e| panic!("{e}"));
+            let gate_exps = ct
+                .tensor(f, &format!("blk.{l}.ffn_gate_exps.weight"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let up_exps = ct
+                .tensor(f, &format!("blk.{l}.ffn_up_exps.weight"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let down_exps = ct
+                .tensor(f, &format!("blk.{l}.ffn_down_exps.weight"), &Device::Cpu)
+                .and_then(|qt| qt.dequantize(&Device::Cpu))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let mut acc_rows = Vec::with_capacity(seq_len);
+            for (t_idx, row_probs) in r_vec.iter().enumerate() {
+                let mut pairs: Vec<(usize, f32)> =
+                    (0..experts).map(|e| (e, row_probs[e])).collect();
+                pairs.sort_by(|a, b| b.1.total_cmp(&a.1));
+                pairs.truncate(topk);
+                let w_sum: f32 = pairs.iter().map(|(_, w)| *w).sum();
+                let x_tok = fx
+                    .narrow(1, t_idx, 1)
+                    .and_then(|t| t.squeeze(0))
+                    .unwrap_or_else(|e| panic!("{e}"));
+                let mut tok_acc = Tensor::zeros((1, cfg.embd), DType::F32, &Device::Cpu)
+                    .unwrap_or_else(|e| panic!("{e}"));
+                for (exp, raw_w) in pairs {
+                    let w = raw_w / w_sum;
+                    let g_w = gate_exps
+                        .narrow(0, exp, 1)
+                        .and_then(|t| t.squeeze(0))
+                        .unwrap_or_else(|e| panic!("{e}"));
+                    let u_w = up_exps
+                        .narrow(0, exp, 1)
+                        .and_then(|t| t.squeeze(0))
+                        .unwrap_or_else(|e| panic!("{e}"));
+                    let d_w = down_exps
+                        .narrow(0, exp, 1)
+                        .and_then(|t| t.squeeze(0))
+                        .unwrap_or_else(|e| panic!("{e}"));
+                    let g = x_tok
+                        .matmul(&g_w.t().unwrap_or_else(|e| panic!("{e}")))
+                        .and_then(|t| candle_nn::ops::silu(&t))
+                        .unwrap_or_else(|e| panic!("{e}"));
+                    let u = x_tok
+                        .matmul(&u_w.t().unwrap_or_else(|e| panic!("{e}")))
+                        .unwrap_or_else(|e| panic!("{e}"));
+                    let o = (g * u)
+                        .and_then(|t| t.matmul(&d_w.t().unwrap_or_else(|e| panic!("{e}"))))
+                        .unwrap_or_else(|e| panic!("{e}"));
+                    tok_acc = (tok_acc + (o * f64::from(w)).unwrap_or_else(|e| panic!("{e}")))
+                        .unwrap_or_else(|e| panic!("{e}"));
+                }
+                acc_rows.push(tok_acc);
+            }
+            Tensor::cat(&acc_rows, 0)
+                .and_then(|t| t.unsqueeze(0))
+                .unwrap_or_else(|e| panic!("{e}"))
+        } else {
+            let g = ref_qlinear(ct, f, &format!("blk.{l}.ffn_gate.weight"), &fx);
+            let u = ref_qlinear(ct, f, &format!("blk.{l}.ffn_up.weight"), &fx);
+            let act = (candle_nn::ops::silu(&g).unwrap_or_else(|e| panic!("{e}")) * u)
+                .unwrap_or_else(|e| panic!("{e}"));
+            ref_qlinear(ct, f, &format!("blk.{l}.ffn_down.weight"), &act)
+        };
+        h = (ffn_out + ffn_inp).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let out_nw = ct
+        .tensor(f, "output_norm.weight", &Device::Cpu)
+        .and_then(|qt| qt.dequantize(&Device::Cpu))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let last = h
+        .narrow(1, seq_len - 1, 1)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let last_norm = ref_rms_norm(&last, &out_nw, eps);
+    let head_name = if cfg.explicit_output {
+        "output.weight"
+    } else {
+        "token_embd.weight"
+    };
+    ref_qlinear(ct, f, head_name, &last_norm)
+        .squeeze(0)
+        .and_then(|t| t.squeeze(0))
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn gqa_qwen2vl_qwen3vl_and_qwen3vlmoe_parity() {
+    use srx_llm::kv::KvQuant;
+    use srx_llm::{GqaModel, GqaStage};
+    use srx_proto::PipelineStagePlan;
+
+    #[cfg(feature = "local-infer-metal")]
+    let device = Device::new_metal(0).unwrap_or_else(|e| panic!("metal init: {e}"));
+    #[cfg(not(feature = "local-infer-metal"))]
+    let device = Device::Cpu;
+    let tol = if device.is_metal() {
+        5e-2_f32
+    } else {
+        2e-3_f32
+    };
+    let stage_q8_tol = 1.5e-1_f32;
+    let dir = std::env::temp_dir().join(format!("srx-w7a-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let tokens = [1u32, 5, 9, 12];
+
+    let max_diff = |a: &[f32], b: &[f32]| -> f32 {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0_f32, f32::max)
+    };
+    let mrope_ok = gguf_file::Value::Array(vec![
+        gguf_file::Value::U32(2),
+        gguf_file::Value::U32(1),
+        gguf_file::Value::U32(1),
+        gguf_file::Value::U32(0),
+    ]);
+
+    // 1. qwen2vl: tied output, QKV bias, ignored output.bias, 2-stage Q8_0 KV, explicit output.
+    let q2vl_tied_cfg = QwenVlCfg {
+        arch: "qwen2vl",
+        n_layers: 2,
+        embd: 32,
+        heads: 4,
+        kv_heads: 2,
+        head_dim: 8,
+        inter: 48,
+        vocab: 64,
+        rope_dim: 8,
+        rope_sections: Some(mrope_ok.clone()),
+        n_deepstack_layers: None,
+        explicit_output: false,
+        with_qkv_bias: true,
+        with_output_bias: true,
+        with_qk_norm: false,
+        omit_k_norm: false,
+        expert_count: 0,
+        expert_used_count: 0,
+        expert_inter: None,
+    };
+    let q2vl_no_ob_cfg = QwenVlCfg {
+        with_output_bias: false,
+        ..q2vl_tied_cfg.clone()
+    };
+    let q2vl_exp_cfg = QwenVlCfg {
+        explicit_output: true,
+        with_output_bias: false,
+        ..q2vl_tied_cfg.clone()
+    };
+    let q2vl_no_bias_cfg = QwenVlCfg {
+        with_qkv_bias: false,
+        with_output_bias: false,
+        ..q2vl_tied_cfg.clone()
+    };
+
+    let q2_path = dir.join("qwen2vl-tied.gguf");
+    write_synthetic_qwenvl_gguf(&q2_path, &q2vl_tied_cfg);
+    let mut f = std::fs::File::open(&q2_path).unwrap_or_else(|e| panic!("{e}"));
+    let ct = gguf_file::Content::read(&mut f).unwrap_or_else(|e| panic!("{e}"));
+    let q2_model = GqaModel::from_gguf("qwen2vl", &ct, &mut f, &device)
+        .unwrap_or_else(|e| panic!("qwen2vl load: {e}"));
+    let q2_ref = reference_qwenvl_logits(&ct, &mut f, &tokens, &q2vl_tied_cfg);
+    let mut q2_kv = q2_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    let q2_prefill = q2_model
+        .forward_last_logits(&mut q2_kv, &tokens, 0)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&q2_prefill, &q2_ref) < tol,
+        "qwen2vl prefill diff={}",
+        max_diff(&q2_prefill, &q2_ref)
+    );
+    let mut q2_dec_kv = q2_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    q2_model
+        .forward_prefill_chunk(&mut q2_dec_kv, &tokens[..3], 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let q2_dec = q2_model
+        .forward_last_logits(&mut q2_dec_kv, &tokens[3..], 3)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&q2_dec, &q2_ref) < tol,
+        "qwen2vl decode diff={}",
+        max_diff(&q2_dec, &q2_ref)
+    );
+    let s0 = GqaStage::from_gguf_stage(
+        "qwen2vl",
+        &ct,
+        &mut f,
+        PipelineStagePlan {
+            stage_index: 0,
+            stage_count: 2,
+            start_layer: 0,
+            end_layer: 1,
+            owns_embedding: true,
+            owns_lm_head: false,
+        },
+        &device,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let s1 = GqaStage::from_gguf_stage(
+        "qwen2vl",
+        &ct,
+        &mut f,
+        PipelineStagePlan {
+            stage_index: 1,
+            stage_count: 2,
+            start_layer: 1,
+            end_layer: 2,
+            owns_embedding: false,
+            owns_lm_head: true,
+        },
+        &device,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut skv0 = s0.create_kv_slot_with_quant(16, KvQuant::Q8_0);
+    let mut skv1 = s1.create_kv_slot_with_quant(16, KvQuant::Q8_0);
+    let h0 = s0
+        .forward_tokens_to_hidden(&mut skv0, &tokens, 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let h1 = s1
+        .forward_hidden_to_hidden(&mut skv1, &h0, 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let q2_stage = s1
+        .project_last_logits(&h1)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&q2_stage, &q2_ref) < stage_q8_tol,
+        "qwen2vl stage Q8_0 diff={}",
+        max_diff(&q2_stage, &q2_ref)
+    );
+
+    // output.bias must be ignored identically to qwen2vl.cpp.
+    let q2_no_ob_path = dir.join("qwen2vl-no-ob.gguf");
+    write_synthetic_qwenvl_gguf(&q2_no_ob_path, &q2vl_no_ob_cfg);
+    let mut f = std::fs::File::open(&q2_no_ob_path).unwrap_or_else(|e| panic!("{e}"));
+    let ct = gguf_file::Content::read(&mut f).unwrap_or_else(|e| panic!("{e}"));
+    let q2_no_ob_model =
+        GqaModel::from_gguf("qwen2vl", &ct, &mut f, &device).unwrap_or_else(|e| panic!("{e}"));
+    let mut kv_no_ob = q2_no_ob_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    let q2_no_ob_out = q2_no_ob_model
+        .forward_last_logits(&mut kv_no_ob, &tokens, 0)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&q2_prefill, &q2_no_ob_out) < 1e-5,
+        "qwen2vl output.bias must be ignored, diff={}",
+        max_diff(&q2_prefill, &q2_no_ob_out)
+    );
+
+    // QKV bias sensitivity check.
+    let q2_nb_path = dir.join("qwen2vl-no-qkv-bias.gguf");
+    write_synthetic_qwenvl_gguf(&q2_nb_path, &q2vl_no_bias_cfg);
+    let mut f = std::fs::File::open(&q2_nb_path).unwrap_or_else(|e| panic!("{e}"));
+    let ct = gguf_file::Content::read(&mut f).unwrap_or_else(|e| panic!("{e}"));
+    let q2_nb_ref = reference_qwenvl_logits(&ct, &mut f, &tokens, &q2vl_no_bias_cfg);
+    assert!(
+        max_diff(&q2_ref, &q2_nb_ref) > 1e-2,
+        "qwen2vl QKV bias must affect logits"
+    );
+
+    // Explicit output.weight variant.
+    let q2_exp_path = dir.join("qwen2vl-explicit.gguf");
+    write_synthetic_qwenvl_gguf(&q2_exp_path, &q2vl_exp_cfg);
+    let mut f = std::fs::File::open(&q2_exp_path).unwrap_or_else(|e| panic!("{e}"));
+    let ct = gguf_file::Content::read(&mut f).unwrap_or_else(|e| panic!("{e}"));
+    let q2_exp_model =
+        GqaModel::from_gguf("qwen2vl", &ct, &mut f, &device).unwrap_or_else(|e| panic!("{e}"));
+    let q2_exp_ref = reference_qwenvl_logits(&ct, &mut f, &tokens, &q2vl_exp_cfg);
+    let mut kv_exp = q2_exp_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    let q2_exp_out = q2_exp_model
+        .forward_last_logits(&mut kv_exp, &tokens, 0)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&q2_exp_out, &q2_exp_ref) < tol,
+        "qwen2vl explicit output diff={}",
+        max_diff(&q2_exp_out, &q2_exp_ref)
+    );
+    assert!(
+        max_diff(&q2_exp_ref, &q2_ref) > 1e-2,
+        "explicit output.weight must differ from tied token_embd"
+    );
+
+    // 2. qwen3vl: key_length/value_length override (embd=24, n_head=4, head_dim=8), deepstack, QK-norm.
+    let q3vl_cfg = QwenVlCfg {
+        arch: "qwen3vl",
+        n_layers: 2,
+        embd: 24,
+        heads: 4,
+        kv_heads: 2,
+        head_dim: 8,
+        inter: 48,
+        vocab: 64,
+        rope_dim: 8,
+        rope_sections: Some(mrope_ok.clone()),
+        n_deepstack_layers: Some(gguf_file::Value::U32(2)),
+        explicit_output: false,
+        with_qkv_bias: false,
+        with_output_bias: false,
+        with_qk_norm: true,
+        omit_k_norm: false,
+        expert_count: 0,
+        expert_used_count: 0,
+        expert_inter: None,
+    };
+    let q3_path = dir.join("qwen3vl.gguf");
+    write_synthetic_qwenvl_gguf(&q3_path, &q3vl_cfg);
+    let mut f = std::fs::File::open(&q3_path).unwrap_or_else(|e| panic!("{e}"));
+    let ct = gguf_file::Content::read(&mut f).unwrap_or_else(|e| panic!("{e}"));
+    let q3_model = GqaModel::from_gguf("qwen3vl", &ct, &mut f, &device)
+        .unwrap_or_else(|e| panic!("qwen3vl load: {e}"));
+    assert_eq!(q3_model.spec().head_dim, 8);
+    let q3_ref = reference_qwenvl_logits(&ct, &mut f, &tokens, &q3vl_cfg);
+    let mut q3_kv = q3_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    let q3_prefill = q3_model
+        .forward_last_logits(&mut q3_kv, &tokens, 0)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&q3_prefill, &q3_ref) < tol,
+        "qwen3vl prefill diff={}",
+        max_diff(&q3_prefill, &q3_ref)
+    );
+    let mut q3_dec_kv = q3_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    q3_model
+        .forward_prefill_chunk(&mut q3_dec_kv, &tokens[..3], 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let q3_dec = q3_model
+        .forward_last_logits(&mut q3_dec_kv, &tokens[3..], 3)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&q3_dec, &q3_ref) < tol,
+        "qwen3vl decode diff={}",
+        max_diff(&q3_dec, &q3_ref)
+    );
+    let q3_no_qkn_ref = reference_qwenvl_logits(
+        &ct,
+        &mut f,
+        &tokens,
+        &QwenVlCfg {
+            with_qk_norm: false,
+            ..q3vl_cfg.clone()
+        },
+    );
+    assert!(
+        max_diff(&q3_ref, &q3_no_qkn_ref) > 1e-2,
+        "qwen3vl QK-norm must affect logits"
+    );
+    let s0 = GqaStage::from_gguf_stage(
+        "qwen3vl",
+        &ct,
+        &mut f,
+        PipelineStagePlan {
+            stage_index: 0,
+            stage_count: 2,
+            start_layer: 0,
+            end_layer: 1,
+            owns_embedding: true,
+            owns_lm_head: false,
+        },
+        &device,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let s1 = GqaStage::from_gguf_stage(
+        "qwen3vl",
+        &ct,
+        &mut f,
+        PipelineStagePlan {
+            stage_index: 1,
+            stage_count: 2,
+            start_layer: 1,
+            end_layer: 2,
+            owns_embedding: false,
+            owns_lm_head: true,
+        },
+        &device,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut skv0 = s0.create_kv_slot_with_quant(16, KvQuant::Q8_0);
+    let mut skv1 = s1.create_kv_slot_with_quant(16, KvQuant::Q8_0);
+    let h0 = s0
+        .forward_tokens_to_hidden(&mut skv0, &tokens, 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let h1 = s1
+        .forward_hidden_to_hidden(&mut skv1, &h0, 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let q3_stage = s1
+        .project_last_logits(&h1)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&q3_stage, &q3_ref) < stage_q8_tol,
+        "qwen3vl stage Q8_0 diff={}",
+        max_diff(&q3_stage, &q3_ref)
+    );
+
+    // 3. qwen3vlmoe: Softmax top-2 normalized SwiGLU MoE, QK-norm, head_dim override, deepstack.
+    let q3m_cfg = QwenVlCfg {
+        arch: "qwen3vlmoe",
+        n_layers: 2,
+        embd: 24,
+        heads: 4,
+        kv_heads: 2,
+        head_dim: 8,
+        inter: 32,
+        vocab: 64,
+        rope_dim: 8,
+        rope_sections: Some(mrope_ok),
+        n_deepstack_layers: Some(gguf_file::Value::U32(1)),
+        explicit_output: false,
+        with_qkv_bias: false,
+        with_output_bias: false,
+        with_qk_norm: true,
+        omit_k_norm: false,
+        expert_count: 4,
+        expert_used_count: 2,
+        expert_inter: Some(16),
+    };
+    let q3m_path = dir.join("qwen3vlmoe.gguf");
+    write_synthetic_qwenvl_gguf(&q3m_path, &q3m_cfg);
+    let mut f = std::fs::File::open(&q3m_path).unwrap_or_else(|e| panic!("{e}"));
+    let ct = gguf_file::Content::read(&mut f).unwrap_or_else(|e| panic!("{e}"));
+    let q3m_model = GqaModel::from_gguf("qwen3vlmoe", &ct, &mut f, &device)
+        .unwrap_or_else(|e| panic!("qwen3vlmoe load: {e}"));
+    assert!(q3m_model.spec().norm_topk_prob);
+    assert_eq!(q3m_model.spec().head_dim, 8);
+    let q3m_ref = reference_qwenvl_logits(&ct, &mut f, &tokens, &q3m_cfg);
+    let mut q3m_kv = q3m_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    let q3m_prefill = q3m_model
+        .forward_last_logits(&mut q3m_kv, &tokens, 0)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&q3m_prefill, &q3m_ref) < tol,
+        "qwen3vlmoe prefill diff={}",
+        max_diff(&q3m_prefill, &q3m_ref)
+    );
+    let mut q3m_dec_kv = q3m_model.create_kv_slot_with_quant(16, KvQuant::Uncompressed);
+    q3m_model
+        .forward_prefill_chunk(&mut q3m_dec_kv, &tokens[..3], 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let q3m_dec = q3m_model
+        .forward_last_logits(&mut q3m_dec_kv, &tokens[3..], 3)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&q3m_dec, &q3m_ref) < tol,
+        "qwen3vlmoe decode diff={}",
+        max_diff(&q3m_dec, &q3m_ref)
+    );
+    let s0 = GqaStage::from_gguf_stage(
+        "qwen3vlmoe",
+        &ct,
+        &mut f,
+        PipelineStagePlan {
+            stage_index: 0,
+            stage_count: 2,
+            start_layer: 0,
+            end_layer: 1,
+            owns_embedding: true,
+            owns_lm_head: false,
+        },
+        &device,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let s1 = GqaStage::from_gguf_stage(
+        "qwen3vlmoe",
+        &ct,
+        &mut f,
+        PipelineStagePlan {
+            stage_index: 1,
+            stage_count: 2,
+            start_layer: 1,
+            end_layer: 2,
+            owns_embedding: false,
+            owns_lm_head: true,
+        },
+        &device,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut skv0 = s0.create_kv_slot_with_quant(16, KvQuant::Q8_0);
+    let mut skv1 = s1.create_kv_slot_with_quant(16, KvQuant::Q8_0);
+    let h0 = s0
+        .forward_tokens_to_hidden(&mut skv0, &tokens, 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let h1 = s1
+        .forward_hidden_to_hidden(&mut skv1, &h0, 0)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let q3m_stage = s1
+        .project_last_logits(&h1)
+        .and_then(|t| t.to_vec1::<f32>())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        max_diff(&q3m_stage, &q3m_ref) < stage_q8_tol,
+        "qwen3vlmoe stage Q8_0 diff={}",
+        max_diff(&q3m_stage, &q3m_ref)
+    );
+
+    // 4. Fail-closed negative validation cases.
+    let bad_cases = [
+        (
+            "q2vl-missing-sections.gguf",
+            QwenVlCfg {
+                rope_sections: None,
+                ..q2vl_tied_cfg.clone()
+            },
+            "rope.dimension_sections",
+        ),
+        (
+            "q2vl-zero-sections.gguf",
+            QwenVlCfg {
+                rope_sections: Some(gguf_file::Value::Array(vec![
+                    gguf_file::Value::U32(0),
+                    gguf_file::Value::U32(0),
+                    gguf_file::Value::U32(0),
+                    gguf_file::Value::U32(0),
+                ])),
+                ..q2vl_tied_cfg.clone()
+            },
+            "rope.dimension_sections",
+        ),
+        (
+            "q2vl-overflow-sections.gguf",
+            QwenVlCfg {
+                rope_sections: Some(gguf_file::Value::Array(vec![
+                    gguf_file::Value::U32(4),
+                    gguf_file::Value::U32(4),
+                    gguf_file::Value::U32(4),
+                    gguf_file::Value::U32(0),
+                ])),
+                ..q2vl_tied_cfg.clone()
+            },
+            "exceeds head_dim",
+        ),
+        (
+            "q2vl-partial-rope.gguf",
+            QwenVlCfg {
+                rope_dim: 4,
+                ..q2vl_tied_cfg
+            },
+            "rope_dim == head_dim",
+        ),
+        (
+            "q3vl-missing-qnorm.gguf",
+            QwenVlCfg {
+                with_qk_norm: false,
+                ..q3vl_cfg.clone()
+            },
+            "attn_q_norm",
+        ),
+        (
+            "q3vl-neg-deepstack.gguf",
+            QwenVlCfg {
+                n_deepstack_layers: Some(gguf_file::Value::I32(-1)),
+                ..q3vl_cfg
+            },
+            "n_deepstack_layers",
+        ),
+        (
+            "q3m-zero-experts.gguf",
+            QwenVlCfg {
+                expert_count: 0,
+                ..q3m_cfg.clone()
+            },
+            "expert_count > 1",
+        ),
+        (
+            "q3m-one-expert.gguf",
+            QwenVlCfg {
+                expert_count: 1,
+                ..q3m_cfg.clone()
+            },
+            "expert_count > 1",
+        ),
+        (
+            "q3m-missing-knorm.gguf",
+            QwenVlCfg {
+                omit_k_norm: true,
+                ..q3m_cfg.clone()
+            },
+            "attn_k_norm",
+        ),
+        (
+            "q3m-zero-exp-inter.gguf",
+            QwenVlCfg {
+                expert_inter: Some(0),
+                ..q3m_cfg
+            },
+            "expert_feed_forward_length",
+        ),
+    ];
+    for (name, bad_cfg, expected_err) in bad_cases {
+        let p = dir.join(name);
+        write_synthetic_qwenvl_gguf(&p, &bad_cfg);
+        let mut f = std::fs::File::open(&p).unwrap_or_else(|e| panic!("{e}"));
+        let ct = gguf_file::Content::read(&mut f).unwrap_or_else(|e| panic!("{e}"));
+        let err = match GqaModel::from_gguf(bad_cfg.arch, &ct, &mut f, &device) {
+            Ok(_) => panic!("{name} must fail closed"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            err.contains(expected_err),
+            "{name}: expected error containing {expected_err:?}, got {err:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

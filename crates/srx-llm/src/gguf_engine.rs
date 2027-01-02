@@ -49,101 +49,7 @@ const INSTRUCT_EOT_TOKENS: &[&str] = &[
 ];
 
 fn is_supported_gguf_arch(arch: &str) -> bool {
-    matches!(
-        arch,
-        "llama"
-            | "mistral"
-            | "qwen2"
-            | "qwen3"
-            | "qwen2moe"
-            | "qwen3moe"
-            | "phi3"
-            | "gemma3"
-            | "granite"
-            | "granitemoe"
-            | "olmo2"
-            | "olmoe"
-            | "smollm3"
-            | "mistral3"
-            | "glm4"
-            | "glm4moe"
-            | "starcoder2"
-            | "exaone4"
-            | "gpt-oss"
-            | "seed_oss"
-            | "command-r"
-            | "cohere2"
-            | "phimoe"
-            | "arcee"
-            | "llama4"
-            | "nemotron"
-            | "internlm2"
-            | "minicpm"
-            | "deepseek"
-            | "gemma"
-            | "phi2"
-            | "stablelm"
-            | "exaone"
-            | "ernie4_5"
-            | "ernie4_5-moe"
-            | "exaone-moe"
-            | "dots1"
-            | "bailingmoe"
-            | "bailingmoe2"
-            | "hunyuan-dense"
-            | "hunyuan-moe"
-            | "minimax-m2"
-            | "pangu-embedded"
-            | "orion"
-            | "qwen"
-            | "plamo"
-            | "xverse"
-            | "mellum"
-            | "maincoder"
-            | "codeshell"
-            | "jais2"
-            | "gptneox"
-            | "olmo"
-            | "dbrx"
-            | "falcon"
-            | "apertus"
-            | "plamo3"
-            | "arctic"
-            | "chatglm"
-            | "afmoe"
-            | "smallthinker"
-            | "cohere2moe"
-            | "aion"
-            | "flint"
-            | "maion-coder"
-            | "granite_swa"
-            | "bienenelfe1"
-            | "nanbeige"
-            | "minicpm5_moe"
-            | "ergo"
-            | "beam"
-            | "bitnet"
-            | "maple"
-            | "grovemoe"
-            | "spark2_5"
-            | "hy_v3"
-            | "muse-glimmer"
-            | "domynedge"
-            | "muse-spark"
-            | "mimo2"
-            | "step35"
-            | "laguna"
-            | "gpt2"
-            | "starcoder"
-            | "bloom"
-            | "jais"
-            | "baichuan"
-            | "mpt"
-            | "refact"
-            | "chameleon"
-            | "grok"
-            | "ricursive"
-    )
+    crate::gqa::arch_meta_prefix(arch).is_some()
 }
 
 /// Returns `true` when `path` is missing or smaller than a real GGUF file (`< 64` bytes).
@@ -1638,193 +1544,13 @@ fn load_weights_on_device(
     quant: KvQuant,
     weight_bytes: u64,
 ) -> Result<QuantizedModel, LlmError> {
-    let prefix = match arch {
-        "llama" | "mistral" => Some("llama"),
-        "qwen2" => Some("qwen2"),
-        "qwen3" => Some("qwen3"),
-        "qwen2moe" => Some("qwen2moe"),
-        "qwen3moe" => Some("qwen3moe"),
-        "phi3" => Some("phi3"),
-        "gemma3" => Some("gemma3"),
-        "granite" => Some("granite"),
-        "granitemoe" => Some("granitemoe"),
-        "olmo2" => Some("olmo2"),
-        "olmoe" => Some("olmoe"),
-        "smollm3" => Some("smollm3"),
-        "mistral3" => Some("mistral3"),
-        "glm4" => Some("glm4"),
-        "glm4moe" => Some("glm4moe"),
-        "starcoder2" => Some("starcoder2"),
-        "exaone4" => Some("exaone4"),
-        "gpt-oss" => Some("gpt-oss"),
-        "seed_oss" => Some("seed_oss"),
-        "command-r" => Some("command-r"),
-        "cohere2" => Some("cohere2"),
-        "phimoe" => Some("phimoe"),
-        "arcee" => Some("arcee"),
-        "llama4" => Some("llama4"),
-        "nemotron" => Some("nemotron"),
-        "internlm2" => Some("internlm2"),
-        "minicpm" => Some("minicpm"),
-        "deepseek" => Some("deepseek"),
-        "gemma" => Some("gemma"),
-        "phi2" => Some("phi2"),
-        "stablelm" => Some("stablelm"),
-        "exaone" => Some("exaone"),
-        "ernie4_5" => Some("ernie4_5"),
-        "ernie4_5-moe" => Some("ernie4_5-moe"),
-        "exaone-moe" => Some("exaone-moe"),
-        "dots1" => Some("dots1"),
-        "bailingmoe" => Some("bailingmoe"),
-        "bailingmoe2" => Some("bailingmoe2"),
-        "hunyuan-dense" => Some("hunyuan-dense"),
-        "hunyuan-moe" => Some("hunyuan-moe"),
-        "minimax-m2" => Some("minimax-m2"),
-        "pangu-embedded" => Some("pangu-embedded"),
-        "orion" => Some("orion"),
-        "qwen" => Some("qwen"),
-        "plamo" => Some("plamo"),
-        "xverse" => Some("xverse"),
-        "mellum" => Some("mellum"),
-        "maincoder" => Some("maincoder"),
-        "codeshell" => Some("codeshell"),
-        "jais2" => Some("jais2"),
-        "gptneox" => Some("gptneox"),
-        "olmo" => Some("olmo"),
-        "dbrx" => Some("dbrx"),
-        "falcon" => Some("falcon"),
-        "apertus" => Some("apertus"),
-        "plamo3" => Some("plamo3"),
-        "arctic" => Some("arctic"),
-        "chatglm" => Some("chatglm"),
-        "afmoe" => Some("afmoe"),
-        "smallthinker" => Some("smallthinker"),
-        "cohere2moe" => Some("cohere2moe"),
-        "aion" => Some("aion"),
-        "flint" => Some("flint"),
-        "maion-coder" => Some("maion-coder"),
-        "granite_swa" => Some("granite_swa"),
-        "bienenelfe1" => Some("bienenelfe1"),
-        "nanbeige" => Some("nanbeige"),
-        "minicpm5_moe" => Some("minicpm5_moe"),
-        "ergo" => Some("ergo"),
-        "beam" => Some("beam"),
-        "bitnet" => Some("bitnet"),
-        "maple" => Some("maple"),
-        "grovemoe" => Some("grovemoe"),
-        "spark2_5" => Some("spark2_5"),
-        "hy_v3" => Some("hy_v3"),
-        "muse-glimmer" => Some("muse-glimmer"),
-        "domynedge" => Some("domynedge"),
-        "muse-spark" => Some("muse-spark"),
-        "mimo2" => Some("mimo2"),
-        "step35" => Some("step35"),
-        "laguna" => Some("laguna"),
-        "gpt2" => Some("gpt2"),
-        "starcoder" => Some("starcoder"),
-        "bloom" => Some("bloom"),
-        "jais" => Some("jais"),
-        "baichuan" => Some("baichuan"),
-        "mpt" => Some("mpt"),
-        "refact" => Some("refact"),
-        _ => None,
-    };
+    let prefix = crate::gqa::arch_meta_prefix(arch);
     let n_expert = prefix
         .and_then(|p| ct.metadata.get(&format!("{p}.expert_count")))
         .and_then(gguf_meta_to_u32)
         .unwrap_or(0);
-    if prefix.is_some()
-        && (backend == KvBackend::Native
-            || matches!(
-                arch,
-                "phi3"
-                    | "gemma3"
-                    | "qwen2moe"
-                    | "qwen3moe"
-                    | "granite"
-                    | "granitemoe"
-                    | "olmo2"
-                    | "olmoe"
-                    | "smollm3"
-                    | "mistral3"
-                    | "glm4"
-                    | "glm4moe"
-                    | "starcoder2"
-                    | "exaone4"
-                    | "gpt-oss"
-                    | "seed_oss"
-                    | "command-r"
-                    | "cohere2"
-                    | "phimoe"
-                    | "arcee"
-                    | "llama4"
-                    | "nemotron"
-                    | "internlm2"
-                    | "minicpm"
-                    | "deepseek"
-                    | "gemma"
-                    | "phi2"
-                    | "stablelm"
-                    | "exaone"
-                    | "ernie4_5"
-                    | "ernie4_5-moe"
-                    | "exaone-moe"
-                    | "dots1"
-                    | "bailingmoe"
-                    | "bailingmoe2"
-                    | "hunyuan-dense"
-                    | "hunyuan-moe"
-                    | "minimax-m2"
-                    | "pangu-embedded"
-                    | "orion"
-                    | "qwen"
-                    | "plamo"
-                    | "xverse"
-                    | "mellum"
-                    | "maincoder"
-                    | "codeshell"
-                    | "jais2"
-                    | "gptneox"
-                    | "olmo"
-                    | "dbrx"
-                    | "falcon"
-                    | "apertus"
-                    | "plamo3"
-                    | "arctic"
-                    | "chatglm"
-                    | "afmoe"
-                    | "smallthinker"
-                    | "cohere2moe"
-                    | "aion"
-                    | "flint"
-                    | "maion-coder"
-                    | "granite_swa"
-                    | "bienenelfe1"
-                    | "nanbeige"
-                    | "minicpm5_moe"
-                    | "ergo"
-                    | "beam"
-                    | "bitnet"
-                    | "maple"
-                    | "grovemoe"
-                    | "spark2_5"
-                    | "hy_v3"
-                    | "muse-glimmer"
-                    | "domynedge"
-                    | "muse-spark"
-                    | "mimo2"
-                    | "step35"
-                    | "laguna"
-                    | "gpt2"
-                    | "starcoder"
-                    | "bloom"
-                    | "jais"
-                    | "baichuan"
-                    | "mpt"
-                    | "refact"
-            )
-            || n_expert > 1)
-    {
+    let has_legacy_fallback = matches!(arch, "llama" | "mistral" | "qwen2" | "qwen3");
+    if prefix.is_some() && (backend == KvBackend::Native || !has_legacy_fallback || n_expert > 1) {
         let model = GqaModel::from_gguf(arch, &ct, file, device).map_err(|e| {
             LlmError::TransportFailed {
                 detail: format!("load native gqa weights ({arch}): {e}"),
@@ -3280,5 +3006,26 @@ mod tests {
                 "grammar should be rejected: {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn supported_gguf_arch_covers_wave_6z_and_7a_and_rejects_gemma2() {
+        for arch in [
+            "chameleon",
+            "grok",
+            "ricursive",
+            "qwen2vl",
+            "qwen3vl",
+            "qwen3vlmoe",
+        ] {
+            assert!(
+                super::is_supported_gguf_arch(arch),
+                "expected {arch} to be supported"
+            );
+        }
+        assert!(
+            !super::is_supported_gguf_arch("gemma2"),
+            "gemma2 must remain unsupported"
+        );
     }
 }

@@ -103,13 +103,16 @@ pub struct ArchSpec {
     pub interleave_moe_layer_step: Option<usize>,
 }
 
-fn arch_meta_prefix(arch: &str) -> Option<&'static str> {
+pub(crate) fn arch_meta_prefix(arch: &str) -> Option<&'static str> {
     match arch {
         "llama" | "mistral" => Some("llama"),
         "qwen2" => Some("qwen2"),
         "qwen3" => Some("qwen3"),
         "qwen2moe" => Some("qwen2moe"),
         "qwen3moe" => Some("qwen3moe"),
+        "qwen2vl" => Some("qwen2vl"),
+        "qwen3vl" => Some("qwen3vl"),
+        "qwen3vlmoe" => Some("qwen3vlmoe"),
         "phi3" => Some("phi3"),
         "gemma3" => Some("gemma3"),
         "granite" => Some("granite"),
@@ -201,7 +204,7 @@ fn arch_meta_prefix(arch: &str) -> Option<&'static str> {
 }
 
 impl ArchSpec {
-    /// Parses supported GGUF architecture metadata (`llama`, `mistral`, `qwen2`, `qwen3`, `qwen2moe`, `qwen3moe`, `phi3`, `gemma3`, `granite`, `granitemoe`, `olmo2`, `olmoe`, `smollm3`, `mistral3`, `glm4`, `glm4moe`, `starcoder2`, `exaone4`, `gpt-oss`, `seed_oss`, `command-r`, `cohere2`, `phimoe`, `arcee`, `llama4`, `nemotron`, `internlm2`, `minicpm`, `deepseek`, `gemma`, `phi2`, `stablelm`, `exaone`, `ernie4_5`, `ernie4_5-moe`, `exaone-moe`, `dots1`, `bailingmoe`, `bailingmoe2`, `hunyuan-dense`, `hunyuan-moe`, `minimax-m2`, `pangu-embedded`, `orion`, `qwen`, `plamo`, `xverse`, `mellum`, `maincoder`, `codeshell`, `jais2`, `gptneox`, `olmo`, `dbrx`, `falcon`, `apertus`, `plamo3`, `arctic`, `chatglm`, `afmoe`, `smallthinker`, `cohere2moe`, `aion`, `flint`, `maion-coder`, `granite_swa`, `bienenelfe1`, `nanbeige`, `minicpm5_moe`, `ergo`, `beam`, `bitnet`, `maple`, `grovemoe`, `spark2_5`, `hy_v3`, `muse-glimmer`, `domynedge`, `muse-spark`, `mimo2`, `step35`, `laguna`, `gpt2`, `starcoder`, `bloom`, `jais`, `baichuan`, `mpt`, `refact`, `chameleon`, `grok`, `ricursive`).
+    /// Parses supported GGUF architecture metadata (`llama`, `mistral`, `qwen2`, `qwen3`, `qwen2moe`, `qwen3moe`, `qwen2vl`, `qwen3vl`, `qwen3vlmoe`, `phi3`, `gemma3`, `granite`, `granitemoe`, `olmo2`, `olmoe`, `smollm3`, `mistral3`, `glm4`, `glm4moe`, `starcoder2`, `exaone4`, `gpt-oss`, `seed_oss`, `command-r`, `cohere2`, `phimoe`, `arcee`, `llama4`, `nemotron`, `internlm2`, `minicpm`, `deepseek`, `gemma`, `phi2`, `stablelm`, `exaone`, `ernie4_5`, `ernie4_5-moe`, `exaone-moe`, `dots1`, `bailingmoe`, `bailingmoe2`, `hunyuan-dense`, `hunyuan-moe`, `minimax-m2`, `pangu-embedded`, `orion`, `qwen`, `plamo`, `xverse`, `mellum`, `maincoder`, `codeshell`, `jais2`, `gptneox`, `olmo`, `dbrx`, `falcon`, `apertus`, `plamo3`, `arctic`, `chatglm`, `afmoe`, `smallthinker`, `cohere2moe`, `aion`, `flint`, `maion-coder`, `granite_swa`, `bienenelfe1`, `nanbeige`, `minicpm5_moe`, `ergo`, `beam`, `bitnet`, `maple`, `grovemoe`, `spark2_5`, `hy_v3`, `muse-glimmer`, `domynedge`, `muse-spark`, `mimo2`, `step35`, `laguna`, `gpt2`, `starcoder`, `bloom`, `jais`, `baichuan`, `mpt`, `refact`, `chameleon`, `grok`, `ricursive`).
     pub fn from_gguf(arch: &str, ct: &gguf_file::Content) -> candle_core::Result<Self> {
         let Some(prefix) = arch_meta_prefix(arch) else {
             candle_core::bail!("native gqa unsupported architecture: {arch}");
@@ -244,6 +247,7 @@ impl ArchSpec {
                 | "step35"
                 | "laguna"
                 | "grok"
+                | "qwen3vlmoe"
         ) && raw_expert_count <= 1
         {
             candle_core::bail!("{arch} requires expert_count > 1, got {raw_expert_count}");
@@ -277,6 +281,7 @@ impl ArchSpec {
                             | "mistral3"
                             | "qwen3"
                             | "qwen3moe"
+                            | "qwen3vlmoe"
                             | "granitemoe"
                             | "granite_swa"
                             | "phimoe"
@@ -409,6 +414,9 @@ impl ArchSpec {
                 | "hy_v3"
                 | "chameleon"
                 | "grok"
+                | "qwen2vl"
+                | "qwen3vl"
+                | "qwen3vlmoe"
         ) && rope_dim != head_dim
         {
             candle_core::bail!(
@@ -695,6 +703,16 @@ impl ArchSpec {
             validate_ricursive_uniform_tensor(ct, block_count, "attn_gate.weight")?;
             validate_ricursive_uniform_tensor(ct, block_count, "attn_vres_lambda.weight")?;
         }
+        if matches!(arch, "qwen3vl" | "qwen3vlmoe") {
+            let _ = validate_opt_nonneg_int(ct, &format!("{prefix}.n_deepstack_layers"))?;
+        }
+        if arch == "qwen3vlmoe"
+            && ct
+                .metadata
+                .contains_key("qwen3vlmoe.expert_feed_forward_length")
+        {
+            validate_pos_u32_or_array(ct, "qwen3vlmoe.expert_feed_forward_length")?;
+        }
         if arch == "laguna" {
             validate_pos_u32_or_array(ct, "laguna.expert_feed_forward_length")?;
             if let Some(n_rot_swa) = meta_u32(ct, "laguna.rope.dimension_count_swa") {
@@ -884,7 +902,9 @@ impl ArchSpec {
             None
         };
         let rope_scaling = parse_rope_scaling(ct, prefix, context_length)?;
-        if let Some(gguf_file::Value::Array(sections)) = ct
+        if matches!(arch, "qwen2vl" | "qwen3vl" | "qwen3vlmoe") {
+            validate_mrope_sections(ct, prefix, head_dim)?;
+        } else if let Some(gguf_file::Value::Array(sections)) = ct
             .metadata
             .get(&format!("{prefix}.rope.dimension_sections"))
             && sections.iter().any(|v| match v {
@@ -907,6 +927,9 @@ impl ArchSpec {
                 | "qwen3"
                 | "qwen2moe"
                 | "qwen3moe"
+                | "qwen2vl"
+                | "qwen3vl"
+                | "qwen3vlmoe"
                 | "phi3"
                 | "gemma3"
                 | "olmo2"
@@ -4989,6 +5012,8 @@ fn load_gqa_layers<R: Read + Seek>(
                     | "muse-spark"
                     | "laguna"
                     | "ricursive"
+                    | "qwen3vl"
+                    | "qwen3vlmoe"
             ) && (qn.is_none() || kn.is_none())
             {
                 candle_core::bail!("{} requires {q_norm_name} and {k_norm_name}", spec.arch);
@@ -7760,6 +7785,10 @@ fn load_opt_output_bias<R: Read + Seek>(
     device: &Device,
 ) -> candle_core::Result<Option<Tensor>> {
     let name = "output.bias";
+    if spec.arch == "qwen2vl" {
+        // qwen2vl.cpp loads output.bias as optional but does not add it in qwen2vl::graph.
+        return Ok(None);
+    }
     if !ct.tensor_infos.contains_key(name) {
         if matches!(spec.arch.as_str(), "phimoe" | "phi2") {
             candle_core::bail!("{} requires {name}", spec.arch);
@@ -8196,6 +8225,76 @@ fn validate_pos_u32_or_array(ct: &gguf_file::Content, key: &str) -> candle_core:
     };
     if !valid {
         candle_core::bail!("invalid {key}");
+    }
+    Ok(())
+}
+
+fn gguf_nonneg_usize(v: &gguf_file::Value) -> Option<usize> {
+    match v {
+        gguf_file::Value::U8(n) => Some(usize::from(*n)),
+        gguf_file::Value::U16(n) => Some(usize::from(*n)),
+        gguf_file::Value::U32(n) => usize::try_from(*n).ok(),
+        gguf_file::Value::U64(n) => usize::try_from(*n).ok(),
+        gguf_file::Value::I8(n) => usize::try_from(*n).ok(),
+        gguf_file::Value::I16(n) => usize::try_from(*n).ok(),
+        gguf_file::Value::I32(n) => usize::try_from(*n).ok(),
+        gguf_file::Value::I64(n) => usize::try_from(*n).ok(),
+        _ => None,
+    }
+}
+
+fn validate_opt_nonneg_int(
+    ct: &gguf_file::Content,
+    key: &str,
+) -> candle_core::Result<Option<usize>> {
+    let Some(val) = ct.metadata.get(key) else {
+        return Ok(None);
+    };
+    let Some(parsed) = gguf_nonneg_usize(val) else {
+        candle_core::bail!("invalid {key}");
+    };
+    Ok(Some(parsed))
+}
+
+fn validate_mrope_sections(
+    ct: &gguf_file::Content,
+    prefix: &str,
+    head_dim: usize,
+) -> candle_core::Result<()> {
+    let key = format!("{prefix}.rope.dimension_sections");
+    let val = ct
+        .metadata
+        .get(&key)
+        .ok_or_else(|| candle_core::Error::Msg(format!("{prefix} requires {key}")))?;
+    let mut sections = [0_usize; 4];
+    match val {
+        gguf_file::Value::Array(arr) => {
+            if arr.is_empty() || arr.len() > 4 {
+                candle_core::bail!("invalid {key}: expected 1..=4 elements, got {}", arr.len());
+            }
+            for (idx, item) in arr.iter().enumerate() {
+                let Some(v) = gguf_nonneg_usize(item) else {
+                    candle_core::bail!("invalid {key}[{idx}]");
+                };
+                sections[idx] = v;
+            }
+        }
+        other => {
+            let Some(v) = gguf_nonneg_usize(other) else {
+                candle_core::bail!("invalid {key}");
+            };
+            sections = [v; 4];
+        }
+    }
+    if sections[0] == 0 && sections[1] == 0 && sections[2] == 0 {
+        candle_core::bail!("invalid {key}: at least one of sections[0..3] must be positive");
+    }
+    let sect_dims = sections
+        .iter()
+        .try_fold(0_usize, |acc, &s| acc.checked_add(s))
+        .ok_or_else(|| candle_core::Error::Msg(format!("invalid {key}: section sum overflow")))?;
+    if sect_dims > head_dim {
+        candle_core::bail!("invalid {key}: sum {sect_dims} exceeds head_dim={head_dim}");
     }
     Ok(())
 }
