@@ -2,15 +2,119 @@
 
 use crate::gpui::assets::icon;
 use crate::gpui::tokens::{morph_card_radius_px, morph_chip_radius_px, rgba8, surface_divider_ref};
+use crate::gpui::widgets::{ControlStyle, render_alert_banner_div, render_empty_state_card_div};
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
+use srx_kit::{AlertBannerModel, EmptyStateCardModel, ToastSeverity, sanitize_presenter_text};
 use srx_proto::{PluginLifecycleState, UiSlotNode, UiSlotTree};
 
+const MAX_DISPLAY_PLUGINS: usize = 64;
+const MAX_DISPLAY_SLOTS: usize = 32;
+const MAX_DISPLAY_SLOT_NODES: usize = 64;
 const MAX_DISPLAY_TABLE_ROWS: usize = 32;
+const MAX_DISPLAY_TABLE_COLS: usize = 16;
+const MAX_PLUGIN_WARNINGS: usize = 8;
+const MAX_LOST_INHERITED_THINGS: usize = 16;
+const MAX_PLUGIN_ID_CHARS: usize = 96;
+const MAX_PLUGIN_LABEL_CHARS: usize = 128;
+const MAX_PLUGIN_TEXT_CHARS: usize = 256;
+const MAX_PLUGIN_BODY_CHARS: usize = 512;
+const MAX_DOC_PREVIEW_CHARS: usize = 600;
 const DIGEST_PREFIX_CHARS: usize = 18;
+
+pub(crate) fn sanitize_plugin_inline(raw: &str, max_chars: usize, fallback: &str) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let clean = sanitize_presenter_text(raw);
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return fallback.to_owned();
+    }
+    if trimmed.chars().count() > max_chars {
+        let prefix: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub(crate) fn sanitize_plugin_multiline(raw: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let joined = raw
+        .lines()
+        .map(sanitize_presenter_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if joined.chars().count() > max_chars {
+        let prefix: String = joined.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    } else {
+        joined
+    }
+}
+
+pub(crate) fn format_slot_table_row(cells: &[String]) -> String {
+    let mut parts: Vec<String> = cells
+        .iter()
+        .take(MAX_DISPLAY_TABLE_COLS)
+        .map(|c| sanitize_plugin_inline(c, MAX_PLUGIN_LABEL_CHARS, "-"))
+        .collect();
+    if cells.len() > MAX_DISPLAY_TABLE_COLS {
+        parts.push("…".to_owned());
+    }
+    parts.join(" · ")
+}
+
+pub(crate) fn build_plugins_empty_card() -> EmptyStateCardModel {
+    EmptyStateCardModel::new(
+        70,
+        ToastSeverity::Info,
+        "No live daemon plugins installed",
+        "Use srx plugin install to add WASI plugins.",
+    )
+}
+
+pub(crate) fn build_slots_empty_card() -> EmptyStateCardModel {
+    EmptyStateCardModel::new(
+        71,
+        ToastSeverity::Info,
+        "No active plugin UI slots",
+        "Active WASI plugins have not registered validated UI slots.",
+    )
+}
+
+pub(crate) fn build_wasi_extensions_empty_card() -> EmptyStateCardModel {
+    EmptyStateCardModel::new(
+        72,
+        ToastSeverity::Info,
+        "No WASI 0.3 extensions installed",
+        "Select Install to add a WASI 0.3 extension.",
+    )
+}
+
+pub(crate) fn build_safe_mode_banner() -> AlertBannerModel {
+    AlertBannerModel::new(
+        73,
+        ToastSeverity::Warn,
+        "Plugins safe mode active",
+        "Plugin approval and activation controls are paused while safe mode is enabled.",
+    )
+}
+
+pub(crate) fn build_rejected_slots_banner(rejected: usize) -> AlertBannerModel {
+    AlertBannerModel::new(
+        74,
+        ToastSeverity::Warn,
+        format!("{rejected} plugin UI slot(s) rejected"),
+        "Rejected slots failed fail-closed schema validation.",
+    )
+}
 
 fn spawn_plugin_rpc<T, F, A>(cx: &mut Context<'_, SharbhDesktopView>, work: F, apply: A)
 where
@@ -73,6 +177,8 @@ pub fn render_live_daemon_plugins_section(
     let chip_r = morph_chip_radius_px(intent);
     let live = view.shell.live_state();
     let kiosk = view.shell.is_kiosk_tv();
+    let widget_style =
+        ControlStyle::from_chrome(chrome, card_r, theme_id.is_high_contrast(), kiosk);
     let valid_slots = validated_plugin_slots(&live.plugin_slots);
     let rejected_slots = live.plugin_slots.len().saturating_sub(valid_slots.len());
 
@@ -141,24 +247,24 @@ pub fn render_live_daemon_plugins_section(
             ),
     );
 
+    if live.plugins_safe_mode {
+        col = col.child(render_alert_banner_div(
+            "plugins-safe-mode-banner",
+            &build_safe_mode_banner(),
+            &widget_style,
+        ));
+    }
+
     if live.plugins.is_empty() {
-        col = col.child(
-            div()
-                .p_2()
-                .rounded(px(card_r))
-                .bg(rgba8(chrome.bg_elevated))
-                .border_1()
-                .border_color(rgba8(border))
-                .text_xs()
-                .text_color(rgba8(chrome.fg_muted))
-                .child(
-                    "No live daemon plugins installed. Use srx plugin install to add WASI plugins.",
-                ),
-        );
+        col = col.child(render_empty_state_card_div(
+            "plugins-live-empty",
+            &build_plugins_empty_card(),
+            &widget_style,
+        ));
     } else {
         let has_daemon = view.shell.daemon_state_dir().is_some();
         let safe_mode = live.plugins_safe_mode;
-        for (idx, p) in live.plugins.iter().enumerate() {
+        for (idx, p) in live.plugins.iter().take(MAX_DISPLAY_PLUGINS).enumerate() {
             let state_col = match p.state {
                 PluginLifecycleState::Active => chrome.status_pass,
                 PluginLifecycleState::Quarantined | PluginLifecycleState::Revoked => {
@@ -169,8 +275,12 @@ pub fn render_live_daemon_plugins_section(
                 }
                 _ => chrome.fg_muted,
             };
-            let digest_short: String = p
-                .bundle_cas_digest
+            let display_plugin_id =
+                sanitize_plugin_inline(&p.plugin_id, MAX_PLUGIN_ID_CHARS, "plugin");
+            let display_license =
+                sanitize_plugin_inline(&p.license_spdx, MAX_PLUGIN_LABEL_CHARS, "unknown");
+            let display_scope = sanitize_plugin_inline(&p.scope, MAX_PLUGIN_LABEL_CHARS, "unknown");
+            let digest_short: String = sanitize_presenter_text(&p.bundle_cas_digest)
                 .chars()
                 .take(DIGEST_PREFIX_CHARS)
                 .collect();
@@ -195,7 +305,7 @@ pub fn render_live_daemon_plugins_section(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgba8(chrome.fg_primary))
-                                .child(p.plugin_id.clone()),
+                                .child(display_plugin_id),
                         )
                         .child(
                             div()
@@ -208,9 +318,7 @@ pub fn render_live_daemon_plugins_section(
                         ),
                 )
                 .child(div().text_color(rgba8(chrome.fg_secondary)).child(format!(
-                    "{} · {} · CRL: {}",
-                    p.license_spdx,
-                    p.scope,
+                    "{display_license} · {display_scope} · CRL: {}",
                     p.crl_state.as_cedar_str()
                 )))
                 .child(
@@ -249,11 +357,22 @@ pub fn render_live_daemon_plugins_section(
                                                 this.status_message = match res {
                                                     Ok(r) => format!(
                                                         "Disabled plugin {} ({})",
-                                                        r.plugin_id,
+                                                        sanitize_plugin_inline(
+                                                            &r.plugin_id,
+                                                            MAX_PLUGIN_ID_CHARS,
+                                                            "plugin"
+                                                        ),
                                                         r.state.as_str()
                                                     ),
                                                     Err(e) => {
-                                                        format!("Disable plugin failed: {e}")
+                                                        format!(
+                                                            "Disable plugin failed: {}",
+                                                            sanitize_plugin_inline(
+                                                                &e.to_string(),
+                                                                MAX_PLUGIN_TEXT_CHARS,
+                                                                "error"
+                                                            )
+                                                        )
                                                     }
                                                 };
                                             },
@@ -287,11 +406,22 @@ pub fn render_live_daemon_plugins_section(
                                                 this.status_message = match res {
                                                     Ok(r) => format!(
                                                         "Revoked plugin {} ({})",
-                                                        r.plugin_id,
+                                                        sanitize_plugin_inline(
+                                                            &r.plugin_id,
+                                                            MAX_PLUGIN_ID_CHARS,
+                                                            "plugin"
+                                                        ),
                                                         r.state.as_str()
                                                     ),
                                                     Err(e) => {
-                                                        format!("Revoke plugin failed: {e}")
+                                                        format!(
+                                                            "Revoke plugin failed: {}",
+                                                            sanitize_plugin_inline(
+                                                                &e.to_string(),
+                                                                MAX_PLUGIN_TEXT_CHARS,
+                                                                "error"
+                                                            )
+                                                        )
                                                     }
                                                 };
                                             },
@@ -360,11 +490,22 @@ pub fn render_live_daemon_plugins_section(
                                                 this.status_message = match res {
                                                     Ok(r) => format!(
                                                         "Approved plugin {} ({})",
-                                                        r.plugin_id,
+                                                        sanitize_plugin_inline(
+                                                            &r.plugin_id,
+                                                            MAX_PLUGIN_ID_CHARS,
+                                                            "plugin"
+                                                        ),
                                                         r.state.as_str()
                                                     ),
                                                     Err(e) => {
-                                                        format!("Approve plugin failed: {e}")
+                                                        format!(
+                                                            "Approve plugin failed: {}",
+                                                            sanitize_plugin_inline(
+                                                                &e.to_string(),
+                                                                MAX_PLUGIN_TEXT_CHARS,
+                                                                "error"
+                                                            )
+                                                        )
                                                     }
                                                 };
                                             },
@@ -401,11 +542,22 @@ pub fn render_live_daemon_plugins_section(
                                                 this.status_message = match res {
                                                     Ok(r) => format!(
                                                         "Enabled plugin {} ({})",
-                                                        r.plugin_id,
+                                                        sanitize_plugin_inline(
+                                                            &r.plugin_id,
+                                                            MAX_PLUGIN_ID_CHARS,
+                                                            "plugin"
+                                                        ),
                                                         r.state.as_str()
                                                     ),
                                                     Err(e) => {
-                                                        format!("Enable plugin failed: {e}")
+                                                        format!(
+                                                            "Enable plugin failed: {}",
+                                                            sanitize_plugin_inline(
+                                                                &e.to_string(),
+                                                                MAX_PLUGIN_TEXT_CHARS,
+                                                                "error"
+                                                            )
+                                                        )
                                                     }
                                                 };
                                             },
@@ -443,11 +595,22 @@ pub fn render_live_daemon_plugins_section(
                                                 this.status_message = match res {
                                                     Ok(r) => format!(
                                                         "Revoked plugin {} ({})",
-                                                        r.plugin_id,
+                                                        sanitize_plugin_inline(
+                                                            &r.plugin_id,
+                                                            MAX_PLUGIN_ID_CHARS,
+                                                            "plugin"
+                                                        ),
                                                         r.state.as_str()
                                                     ),
                                                     Err(e) => {
-                                                        format!("Revoke plugin failed: {e}")
+                                                        format!(
+                                                            "Revoke plugin failed: {}",
+                                                            sanitize_plugin_inline(
+                                                                &e.to_string(),
+                                                                MAX_PLUGIN_TEXT_CHARS,
+                                                                "error"
+                                                            )
+                                                        )
                                                     }
                                                 };
                                             },
@@ -481,11 +644,22 @@ pub fn render_live_daemon_plugins_section(
                                                 this.status_message = match res {
                                                     Ok(r) => format!(
                                                         "Removed plugin {} ({})",
-                                                        r.plugin_id,
+                                                        sanitize_plugin_inline(
+                                                            &r.plugin_id,
+                                                            MAX_PLUGIN_ID_CHARS,
+                                                            "plugin"
+                                                        ),
                                                         r.state.as_str()
                                                     ),
                                                     Err(e) => {
-                                                        format!("Remove plugin failed: {e}")
+                                                        format!(
+                                                            "Remove plugin failed: {}",
+                                                            sanitize_plugin_inline(
+                                                                &e.to_string(),
+                                                                MAX_PLUGIN_TEXT_CHARS,
+                                                                "error"
+                                                            )
+                                                        )
                                                     }
                                                 };
                                             },
@@ -524,11 +698,22 @@ pub fn render_live_daemon_plugins_section(
                                             this.status_message = match res {
                                                 Ok(r) => format!(
                                                     "Removed plugin {} ({})",
-                                                    r.plugin_id,
+                                                    sanitize_plugin_inline(
+                                                        &r.plugin_id,
+                                                        MAX_PLUGIN_ID_CHARS,
+                                                        "plugin"
+                                                    ),
                                                     r.state.as_str()
                                                 ),
                                                 Err(e) => {
-                                                    format!("Remove plugin failed: {e}")
+                                                    format!(
+                                                        "Remove plugin failed: {}",
+                                                        sanitize_plugin_inline(
+                                                            &e.to_string(),
+                                                            MAX_PLUGIN_TEXT_CHARS,
+                                                            "error"
+                                                        )
+                                                    )
                                                 }
                                             };
                                         },
@@ -541,6 +726,17 @@ pub fn render_live_daemon_plugins_section(
                 card = card.child(actions);
             }
             col = col.child(card);
+        }
+        if live.plugins.len() > MAX_DISPLAY_PLUGINS {
+            col = col.child(
+                div()
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child(format!(
+                        "... {} more plugin(s)",
+                        live.plugins.len().saturating_sub(MAX_DISPLAY_PLUGINS)
+                    )),
+            );
         }
     }
 
@@ -567,15 +763,28 @@ pub fn render_live_daemon_plugins_section(
             }),
     );
 
+    if rejected_slots > 0 {
+        col = col.child(render_alert_banner_div(
+            "plugins-rejected-slots-banner",
+            &build_rejected_slots_banner(rejected_slots),
+            &widget_style,
+        ));
+    }
+
     if valid_slots.is_empty() {
-        col = col.child(
-            div()
-                .text_xs()
-                .text_color(rgba8(chrome.fg_muted))
-                .child("No active plugin UI slots."),
-        );
+        col = col.child(render_empty_state_card_div(
+            "plugins-slots-empty",
+            &build_slots_empty_card(),
+            &widget_style,
+        ));
     } else {
-        for (slot_idx, slot) in valid_slots.iter().enumerate() {
+        for (slot_idx, slot) in valid_slots.iter().take(MAX_DISPLAY_SLOTS).enumerate() {
+            let display_title =
+                sanitize_plugin_inline(&slot.title, MAX_PLUGIN_LABEL_CHARS, "Plugin Slot");
+            let display_slot_id =
+                sanitize_plugin_inline(&slot.slot_id, MAX_PLUGIN_ID_CHARS, "slot");
+            let display_plugin_id =
+                sanitize_plugin_inline(&slot.plugin_id, MAX_PLUGIN_ID_CHARS, "plugin");
             let mut card = div()
                 .flex()
                 .flex_col()
@@ -597,21 +806,21 @@ pub fn render_live_daemon_plugins_section(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgba8(chrome.fg_primary))
-                                .child(slot.title.clone()),
+                                .child(display_title),
                         )
                         .child(
                             div()
                                 .text_color(rgba8(chrome.fg_muted))
-                                .child(slot.slot_id.clone()),
+                                .child(display_slot_id),
                         ),
                 )
                 .child(
                     div()
                         .text_color(rgba8(chrome.accent_primary))
-                        .child(format!("[{}]", slot.plugin_id)),
+                        .child(format!("[{display_plugin_id}]")),
                 );
 
-            for (node_idx, node) in slot.nodes.iter().enumerate() {
+            for (node_idx, node) in slot.nodes.iter().take(MAX_DISPLAY_SLOT_NODES).enumerate() {
                 card = card.child(render_slot_node(
                     slot.plugin_id.as_str(),
                     slot.slot_id.as_str(),
@@ -626,7 +835,24 @@ pub fn render_live_daemon_plugins_section(
                     cx,
                 ));
             }
+            if slot.nodes.len() > MAX_DISPLAY_SLOT_NODES {
+                card = card.child(div().text_color(rgba8(chrome.fg_muted)).child(format!(
+                    "... {} more node(s)",
+                    slot.nodes.len().saturating_sub(MAX_DISPLAY_SLOT_NODES)
+                )));
+            }
             col = col.child(card);
+        }
+        if valid_slots.len() > MAX_DISPLAY_SLOTS {
+            col = col.child(
+                div()
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child(format!(
+                        "... {} more slot(s)",
+                        valid_slots.len().saturating_sub(MAX_DISPLAY_SLOTS)
+                    )),
+            );
         }
     }
 
@@ -914,14 +1140,20 @@ pub fn render_live_daemon_plugins_section(
         };
         let mut notes = Vec::new();
         if let Some(reason) = p.reason.as_deref().filter(|r| !r.trim().is_empty()) {
-            notes.push(reason.to_owned());
+            notes.push(sanitize_plugin_inline(reason, MAX_PLUGIN_TEXT_CHARS, ""));
         }
-        for w in &p.warnings {
+        for w in p.warnings.iter().take(MAX_PLUGIN_WARNINGS) {
             if !w.trim().is_empty() {
-                notes.push(w.clone());
+                notes.push(sanitize_plugin_inline(w, MAX_PLUGIN_TEXT_CHARS, ""));
             }
         }
-        let note_str = notes.join("; ");
+        let note_str = notes
+            .into_iter()
+            .filter(|n| !n.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let display_name = sanitize_plugin_inline(&p.name, MAX_PLUGIN_ID_CHARS, "plugin");
+        let display_title = sanitize_plugin_inline(&p.title, MAX_PLUGIN_LABEL_CHARS, "Plugin");
         roam_card = roam_card.child(
             div()
                 .flex()
@@ -939,8 +1171,8 @@ pub fn render_live_daemon_plugins_section(
                                 .text_xs()
                                 .text_color(rgba8(chrome.fg_primary))
                                 .child(format!(
-                                    "{} — {} [{:?} · {:?}]",
-                                    p.name, p.title, p.source, p.verdict
+                                    "{display_name} — {display_title} [{:?} · {:?}]",
+                                    p.source, p.verdict
                                 )),
                         )
                         .child(
@@ -1056,8 +1288,9 @@ pub fn render_live_daemon_plugins_section(
             .clone()
             .unwrap_or_else(|| "index".to_owned());
         let doc_toggle_id = doc_label.clone();
+        let display_doc_label = sanitize_plugin_inline(&doc_label, MAX_PLUGIN_ID_CHARS, "index");
         let next_outline = !view.roam.active_doc_outline;
-        let preview: String = doc_resp.body.chars().take(600).collect();
+        let preview = sanitize_plugin_multiline(&doc_resp.body, MAX_DOC_PREVIEW_CHARS);
         let mut doc_card = div()
             .mt_1()
             .p_2()
@@ -1080,7 +1313,7 @@ pub fn render_live_daemon_plugins_section(
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgba8(chrome.fg_primary))
-                            .child(format!("Roam Doc Reader: {doc_label}")),
+                            .child(format!("Roam Doc Reader: {display_doc_label}")),
                     )
                     .child(
                         div()
@@ -1161,7 +1394,7 @@ pub fn render_live_daemon_plugins_section(
             let mut idx_row = div().flex().flex_row().flex_wrap().gap_1();
             for (d_idx, entry) in doc_resp.docs.iter().take(8).enumerate() {
                 let target_id = entry.id.clone();
-                let target_label = entry.id.clone();
+                let target_label = sanitize_plugin_inline(&entry.id, MAX_PLUGIN_ID_CHARS, "doc");
                 let is_active = view.roam.active_doc_id.as_deref() == Some(entry.id.as_str());
                 idx_row = idx_row.child(
                     div()
@@ -1259,7 +1492,7 @@ pub fn render_live_daemon_plugins_section(
                             );
                         }
                     }))
-                    .child(h.clone()),
+                    .child(sanitize_plugin_inline(h, MAX_PLUGIN_LABEL_CHARS, "Section")),
             );
         }
         if !preview.is_empty() {
@@ -1467,9 +1700,12 @@ pub fn render_live_daemon_plugins_section(
                     cx.notify();
                 }))
                 .child(if p.archived {
-                    format!("{} [archived]", p.title)
+                    format!(
+                        "{} [archived]",
+                        sanitize_plugin_inline(&p.title, MAX_PLUGIN_LABEL_CHARS, "Place")
+                    )
                 } else {
-                    p.title.clone()
+                    sanitize_plugin_inline(&p.title, MAX_PLUGIN_LABEL_CHARS, "Place")
                 }),
         );
     }
@@ -2043,10 +2279,21 @@ pub fn render_live_daemon_plugins_section(
     if let Some(preview) = &view.roam.move_preview {
         let p_id = preview.place_id.clone();
         let p_target = preview.target_parent_id.clone();
+        let display_p_id = sanitize_plugin_inline(&p_id, MAX_PLUGIN_ID_CHARS, "place");
+        let display_p_target = sanitize_plugin_inline(&p_target, MAX_PLUGIN_ID_CHARS, "target");
         let lost_lbl = if preview.lost_inherited_things.is_empty() {
             "none".to_owned()
         } else {
-            preview.lost_inherited_things.join(", ")
+            let mut items: Vec<String> = preview
+                .lost_inherited_things
+                .iter()
+                .take(MAX_LOST_INHERITED_THINGS)
+                .map(|t| sanitize_plugin_inline(t, MAX_PLUGIN_LABEL_CHARS, "-"))
+                .collect();
+            if preview.lost_inherited_things.len() > MAX_LOST_INHERITED_THINGS {
+                items.push("…".to_owned());
+            }
+            items.join(", ")
         };
         ws_card = ws_card.child(
             div()
@@ -2063,7 +2310,9 @@ pub fn render_live_daemon_plugins_section(
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgba8(chrome.fg_primary))
-                        .child(format!("Move Preview: {p_id} -> {p_target}")),
+                        .child(format!(
+                            "Move Preview: {display_p_id} -> {display_p_target}"
+                        )),
                 )
                 .child(
                     div()
@@ -2151,7 +2400,11 @@ pub fn render_live_daemon_plugins_section(
                 div()
                     .text_xs()
                     .text_color(rgba8(chrome.fg_secondary))
-                    .child(format!("[{}] {}", hit.sender_label, hit.snippet)),
+                    .child(format!(
+                        "[{}] {}",
+                        sanitize_plugin_inline(&hit.sender_label, MAX_PLUGIN_LABEL_CHARS, "sender"),
+                        sanitize_plugin_inline(&hit.snippet, MAX_PLUGIN_TEXT_CHARS, "")
+                    )),
             );
         }
         ws_card = ws_card.child(hits_col);
@@ -2180,7 +2433,13 @@ pub fn render_live_daemon_plugins_section(
                                     .presence
                                     .iter()
                                     .take(4)
-                                    .map(|m| m.display_name.as_str())
+                                    .map(|m| {
+                                        sanitize_plugin_inline(
+                                            &m.display_name,
+                                            MAX_PLUGIN_LABEL_CHARS,
+                                            "peer",
+                                        )
+                                    })
                                     .collect::<Vec<_>>()
                                     .join(", ")
                             )
@@ -2302,13 +2561,22 @@ pub fn render_live_daemon_plugins_section(
             let suffix = rt
                 .inherited_from
                 .as_deref()
-                .map(|pid| format!(" [inherited from {pid}]"))
+                .map(|pid| {
+                    format!(
+                        " [inherited from {}]",
+                        sanitize_plugin_inline(pid, MAX_PLUGIN_ID_CHARS, "place")
+                    )
+                })
                 .unwrap_or_default();
             things_col = things_col.child(
                 div()
                     .text_xs()
                     .text_color(rgba8(chrome.fg_secondary))
-                    .child(format!("{} ({:?}){suffix}", rt.thing.title, rt.thing.kind)),
+                    .child(format!(
+                        "{} ({:?}){suffix}",
+                        sanitize_plugin_inline(&rt.thing.title, MAX_PLUGIN_LABEL_CHARS, "Thing"),
+                        rt.thing.kind
+                    )),
             );
         }
         ws_card = ws_card.child(things_col);
@@ -2463,7 +2731,12 @@ pub fn render_live_daemon_plugins_section(
             div()
                 .text_xs()
                 .text_color(rgba8(chrome.fg_secondary))
-                .child(format!("{} ({:?}): {}", op.op_id, op.tool, op.payload_json)),
+                .child(format!(
+                    "{} ({:?}): {}",
+                    sanitize_plugin_inline(&op.op_id, MAX_PLUGIN_ID_CHARS, "op"),
+                    op.tool,
+                    sanitize_plugin_inline(&op.payload_json, MAX_PLUGIN_TEXT_CHARS, "")
+                )),
         );
     }
     if !kiosk {
@@ -2484,14 +2757,15 @@ pub fn render_live_daemon_plugins_section(
             let inv_slug = inv.slug.clone();
             let badge = roam_invite_status_badge(inv, now_ns);
             let redeemable = roam_invite_redeemable(inv, now_ns);
+            let display_slug = sanitize_plugin_inline(&inv.slug, MAX_PLUGIN_ID_CHARS, "invite");
             let label = match badge {
                 Some(b) => format!(
-                    "/r/{} · {:?} ({}/{}) {b}",
-                    inv.slug, inv.role, inv.used_count, inv.max_uses
+                    "/r/{display_slug} · {:?} ({}/{}) {b}",
+                    inv.role, inv.used_count, inv.max_uses
                 ),
                 None => format!(
-                    "/r/{} · {:?} ({}/{})",
-                    inv.slug, inv.role, inv.used_count, inv.max_uses
+                    "/r/{display_slug} · {:?} ({}/{})",
+                    inv.role, inv.used_count, inv.max_uses
                 ),
             };
             ws_card = ws_card.child(
@@ -2635,19 +2909,24 @@ pub fn render_live_daemon_plugins_section(
                 .child(tab.label()),
         );
     }
-    ws_card = ws_card.child(tabs_row).child(
-        div()
-            .text_xs()
-            .text_color(rgba8(chrome.fg_muted))
-            .child(view.roam.active_info_summary()),
-    );
+    ws_card =
+        ws_card
+            .child(tabs_row)
+            .child(div().text_xs().text_color(rgba8(chrome.fg_muted)).child(
+                sanitize_plugin_inline(&view.roam.active_info_summary(), MAX_PLUGIN_BODY_CHARS, ""),
+            ));
     if let Some(info) = &view.roam.steps_info {
         for s in info.steps.iter().take(6) {
             ws_card = ws_card.child(
                 div()
                     .text_xs()
                     .text_color(rgba8(chrome.fg_secondary))
-                    .child(format!("#{} {} ({})", s.step_index, s.label, s.status)),
+                    .child(format!(
+                        "#{} {} ({})",
+                        s.step_index,
+                        sanitize_plugin_inline(&s.label, MAX_PLUGIN_LABEL_CHARS, "Step"),
+                        sanitize_plugin_inline(&s.status, 64, "unknown")
+                    )),
             );
         }
     }
@@ -2665,7 +2944,11 @@ pub fn render_live_daemon_plugins_section(
                     .child(format!(
                         "Craft Your Sharbh: {}% — {}",
                         view.roam.workspace.onboarding_percent(),
-                        view.roam.onboarding_step_label()
+                        sanitize_plugin_inline(
+                            view.roam.onboarding_step_label(),
+                            MAX_PLUGIN_LABEL_CHARS,
+                            "Step"
+                        )
                     )),
             )
             .when(!kiosk, |el| {
@@ -2777,7 +3060,11 @@ pub fn render_live_daemon_plugins_section(
                     div()
                         .text_xs()
                         .text_color(rgba8(chrome.fg_primary))
-                        .child(format!("{} ({})", item.title, item.status)),
+                        .child(format!(
+                            "{} ({})",
+                            sanitize_plugin_inline(&item.title, MAX_PLUGIN_LABEL_CHARS, "Request"),
+                            sanitize_plugin_inline(&item.status, 64, "unknown")
+                        )),
                 )
                 .when(!kiosk && pending, |el| {
                     el.child(
@@ -2974,9 +3261,18 @@ pub fn render_live_daemon_plugins_section(
                     )
                 }),
         );
+    if wasi_exts.is_empty() {
+        wasi_card = wasi_card.child(render_empty_state_card_div(
+            "plugins-wasi-empty",
+            &build_wasi_extensions_empty_card(),
+            &widget_style,
+        ));
+    }
     for (idx, ext) in wasi_exts.iter().take(8).enumerate() {
         let toggle_id = ext.id.clone();
         let remove_id = ext.id.clone();
+        let display_ext_id = sanitize_plugin_inline(&ext.id, MAX_PLUGIN_ID_CHARS, "extension");
+        let display_ext_ver = sanitize_plugin_inline(&ext.version, 64, "0.0.0");
         let state_label = if ext.enabled { "enabled" } else { "disabled" };
         let toggle_label = if ext.enabled { "Disable" } else { "Enable" };
         wasi_card = wasi_card.child(
@@ -2990,7 +3286,9 @@ pub fn render_live_daemon_plugins_section(
                     div()
                         .text_xs()
                         .text_color(rgba8(chrome.fg_secondary))
-                        .child(format!("{} v{} ({state_label})", ext.id, ext.version)),
+                        .child(format!(
+                            "{display_ext_id} v{display_ext_ver} ({state_label})"
+                        )),
                 )
                 .when(!kiosk, |el| {
                     el.child(
@@ -3064,53 +3362,65 @@ fn render_slot_node(
             .pt_1()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgba8(chrome.fg_primary))
-            .child(text.clone())
+            .child(sanitize_plugin_inline(
+                text,
+                MAX_PLUGIN_TEXT_CHARS,
+                "Heading",
+            ))
             .into_any_element(),
         UiSlotNode::Text(text) => div()
             .text_color(rgba8(chrome.fg_secondary))
-            .child(text.clone())
+            .child(sanitize_plugin_inline(text, MAX_PLUGIN_BODY_CHARS, ""))
             .into_any_element(),
         UiSlotNode::StatusRow {
             icon_id,
             label,
             value,
-        } => div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .child(icon(icon_id, 12.0, chrome.accent_primary))
-                    .child(
-                        div()
-                            .text_color(rgba8(chrome.fg_muted))
-                            .child(label.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgba8(chrome.fg_primary))
-                    .child(value.clone()),
-            )
-            .into_any_element(),
+        } => {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(icon(
+                            &sanitize_plugin_inline(icon_id, 64, "info"),
+                            12.0,
+                            chrome.accent_primary,
+                        ))
+                        .child(div().text_color(rgba8(chrome.fg_muted)).child(
+                            sanitize_plugin_inline(label, MAX_PLUGIN_LABEL_CHARS, "Status"),
+                        )),
+                )
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgba8(chrome.fg_primary))
+                        .child(sanitize_plugin_inline(value, MAX_PLUGIN_TEXT_CHARS, "-")),
+                )
+                .into_any_element()
+        }
         UiSlotNode::KeyValue { key, value } => div()
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
             .gap_2()
-            .child(div().text_color(rgba8(chrome.fg_muted)).child(key.clone()))
+            .child(
+                div()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child(sanitize_plugin_inline(key, MAX_PLUGIN_LABEL_CHARS, "Key")),
+            )
             .child(
                 div()
                     .text_color(rgba8(chrome.fg_primary))
-                    .child(value.clone()),
+                    .child(sanitize_plugin_inline(value, MAX_PLUGIN_TEXT_CHARS, "-")),
             )
             .into_any_element(),
         UiSlotNode::Table { headers, rows } => {
@@ -3128,14 +3438,14 @@ fn render_slot_node(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgba8(chrome.fg_primary))
-                        .child(headers.join(" · ")),
+                        .child(format_slot_table_row(headers)),
                 );
             }
             for row in rows.iter().take(MAX_DISPLAY_TABLE_ROWS) {
                 tbl = tbl.child(
                     div()
                         .text_color(rgba8(chrome.fg_secondary))
-                        .child(row.join(" · ")),
+                        .child(format_slot_table_row(row)),
                 );
             }
             if rows.len() > MAX_DISPLAY_TABLE_ROWS {
@@ -3172,12 +3482,12 @@ fn render_slot_node(
                         .border_1()
                         .border_color(rgba8(sev_col))
                         .text_color(rgba8(sev_col))
-                        .child(format!("[{code}]")),
+                        .child(format!("[{}]", sanitize_plugin_inline(code, 64, "DIAG"))),
                 )
                 .child(
                     div()
                         .text_color(rgba8(chrome.fg_secondary))
-                        .child(message.clone()),
+                        .child(sanitize_plugin_inline(message, MAX_PLUGIN_BODY_CHARS, "")),
                 )
                 .into_any_element()
         }
@@ -3191,6 +3501,7 @@ fn render_slot_node(
             } else {
                 chrome.accent_primary
             };
+            let display_label = sanitize_plugin_inline(label, MAX_PLUGIN_LABEL_CHARS, "Action");
             if kiosk {
                 div()
                     .px_2()
@@ -3200,7 +3511,7 @@ fn render_slot_node(
                     .border_1()
                     .border_color(rgba8(border))
                     .text_color(rgba8(chrome.fg_muted))
-                    .child(format!("{label} (read-only)"))
+                    .child(format!("{display_label} (read-only)"))
                     .into_any_element()
             } else {
                 let pid = plugin_id.to_owned();
@@ -3222,8 +3533,11 @@ fn render_slot_node(
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let Some(dir) = this.shell.daemon_state_dir() else {
-                            this.status_message =
-                                format!("Plugin action failed: daemon disconnected ({pid}::{aid})");
+                            this.status_message = format!(
+                                "Plugin action failed: daemon disconnected ({}::{})",
+                                sanitize_plugin_inline(&pid, MAX_PLUGIN_ID_CHARS, "plugin"),
+                                sanitize_plugin_inline(&aid, MAX_PLUGIN_ID_CHARS, "action")
+                            );
                             cx.notify();
                             return;
                         };
@@ -3243,25 +3557,55 @@ fn render_slot_node(
                             move |this, res| {
                                 this.status_message = match res {
                                     Ok(resp) => {
-                                        if resp.message.is_empty() {
+                                        let clean_msg = sanitize_plugin_inline(
+                                            &resp.message,
+                                            MAX_PLUGIN_BODY_CHARS,
+                                            "",
+                                        );
+                                        if clean_msg.is_empty() {
                                             format!(
                                                 "Plugin action {}::{} ({})",
-                                                resp.plugin_id,
-                                                resp.action_id,
+                                                sanitize_plugin_inline(
+                                                    &resp.plugin_id,
+                                                    MAX_PLUGIN_ID_CHARS,
+                                                    "plugin"
+                                                ),
+                                                sanitize_plugin_inline(
+                                                    &resp.action_id,
+                                                    MAX_PLUGIN_ID_CHARS,
+                                                    "action"
+                                                ),
                                                 if resp.accepted { "ok" } else { "rejected" }
                                             )
                                         } else {
-                                            resp.message
+                                            clean_msg
                                         }
                                     }
                                     Err(e) => {
-                                        format!("Plugin action failed ({pid_err}::{aid_err}): {e}")
+                                        format!(
+                                            "Plugin action failed ({}::{}): {}",
+                                            sanitize_plugin_inline(
+                                                &pid_err,
+                                                MAX_PLUGIN_ID_CHARS,
+                                                "plugin"
+                                            ),
+                                            sanitize_plugin_inline(
+                                                &aid_err,
+                                                MAX_PLUGIN_ID_CHARS,
+                                                "action"
+                                            ),
+                                            sanitize_plugin_inline(
+                                                &e.to_string(),
+                                                MAX_PLUGIN_TEXT_CHARS,
+                                                "error"
+                                            )
+                                        )
                                     }
                                 };
                             },
                         );
                     }))
-                    .child(label.clone())
+                    .child(display_label)
                     .into_any_element()
             }
         }
@@ -3385,5 +3729,80 @@ mod tests {
         p.trust_rank = srx_proto::TrustRank::UntrustedExternal;
         let d_trust = canonical_plugin_capability_digest(&p);
         assert_ne!(d_scope, d_trust);
+    }
+
+    #[test]
+    fn sanitize_plugin_inline_scrubs_controls_applies_fallback_and_truncates() {
+        let dirty = "\x1b[31m\u{202E}evil\x1b]0;title\x07plugin\x1b[0m";
+        let clean = sanitize_plugin_inline(dirty, 32, "fallback");
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\u{202E}'));
+        assert!(clean.contains("evil"));
+        assert!(clean.contains("plugin"));
+
+        assert_eq!(
+            sanitize_plugin_inline("\x1b[31m\x1b[0m", 32, "fallback"),
+            "fallback"
+        );
+        assert_eq!(sanitize_plugin_inline("   ", 32, "fallback"), "fallback");
+        assert_eq!(sanitize_plugin_inline("abcdef", 0, "fallback"), "");
+
+        let long = "a".repeat(20);
+        let truncated = sanitize_plugin_inline(&long, 8, "fallback");
+        assert_eq!(truncated.chars().count(), 8);
+        assert!(truncated.ends_with('…'));
+    }
+
+    #[test]
+    fn sanitize_plugin_multiline_preserves_newlines_and_caps_total_chars() {
+        let raw = "\x1b[32mline1\x1b[0m\n\u{202E}line2\nline3";
+        let clean = sanitize_plugin_multiline(raw, 64);
+        assert_eq!(clean, "line1\nline2\nline3");
+
+        let capped = sanitize_plugin_multiline("12345\n67890\nabcde", 8);
+        assert_eq!(capped.chars().count(), 8);
+        assert!(capped.ends_with('…'));
+    }
+
+    #[test]
+    fn format_slot_table_row_sanitizes_cells_and_caps_columns() {
+        let mut cells: Vec<String> = (0..20).map(|i| format!("c{i}")).collect();
+        cells[0] = "\x1b[31mcol0\x1b[0m".to_owned();
+        cells[1] = String::new();
+        let row = format_slot_table_row(&cells);
+        assert!(row.starts_with("col0 · - · c2"));
+        assert!(!row.contains('\x1b'));
+        assert!(row.contains("c15"));
+        assert!(!row.contains("c16"));
+        assert!(row.ends_with(" · …"));
+    }
+
+    #[test]
+    fn plugin_empty_cards_and_alert_banners_render_via_prangri_presenters() {
+        let palette = srx_icons::community::palette_for(
+            srx_icons::community::ThemeRef::Builtin(srx_icons::theme::ThemeId::SharbhDark),
+            false,
+        );
+        let style = ControlStyle::from_chrome(palette.chrome(), 6.0, false, false);
+
+        let plugins_empty = build_plugins_empty_card();
+        assert_eq!(plugins_empty.title(), "No live daemon plugins installed");
+        let _ = render_empty_state_card_div("t-plugins-empty", &plugins_empty, &style);
+
+        let slots_empty = build_slots_empty_card();
+        assert_eq!(slots_empty.title(), "No active plugin UI slots");
+        let _ = render_empty_state_card_div("t-slots-empty", &slots_empty, &style);
+
+        let wasi_empty = build_wasi_extensions_empty_card();
+        assert_eq!(wasi_empty.title(), "No WASI 0.3 extensions installed");
+        let _ = render_empty_state_card_div("t-wasi-empty", &wasi_empty, &style);
+
+        let safe_mode = build_safe_mode_banner();
+        assert_eq!(safe_mode.title(), "Plugins safe mode active");
+        let _ = render_alert_banner_div("t-safe-mode", &safe_mode, &style);
+
+        let rejected = build_rejected_slots_banner(3);
+        assert_eq!(rejected.title(), "3 plugin UI slot(s) rejected");
+        let _ = render_alert_banner_div("t-rejected", &rejected, &style);
     }
 }
