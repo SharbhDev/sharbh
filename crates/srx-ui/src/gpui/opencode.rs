@@ -1197,6 +1197,42 @@ impl SharbhDesktopView {
                 _ => {}
             }
         }
+        // Expand custom slash commands from `.srx/commands/<slug>.md` or `.opencode/commands/<slug>.md`.
+        if is_command
+            && let Some(slug) = cmd_head.strip_prefix('/')
+            && !is_reserved_desktop_slash(cmd_head)
+            && is_valid_skill_slug(slug)
+            && let Some(tpl) = self
+                .workspace
+                .root
+                .as_deref()
+                .and_then(|root| resolve_desktop_workspace_command(root, slug))
+        {
+            if self.shell.is_kiosk_tv() {
+                self.status_message = "TV Kiosk is read-only.".to_owned();
+                return;
+            }
+            if self.shell.daemon_state_dir().is_none() {
+                self.status_message = format!("Offline: connect with --state-dir to run /{slug}.");
+                return;
+            }
+            let rest = raw.strip_prefix(cmd_head).unwrap_or("").trim();
+            let expanded = expand_desktop_command_template(&tpl.body, rest);
+            let prompt = crate::gpui::daemon_bridge::scrub_mcp_text_bounded(&expanded, 46_080);
+            if let Some(agent) = tpl.agent.as_deref() {
+                let _ = self.oc_set_agent_mode(agent);
+            }
+            self.oc.chat_composer.input.clear();
+            self.oc.chat_composer.slash_menu_open = false;
+            self.oc.chat_composer.mention_menu_open = false;
+            self.chat_composer_model.set_streaming(true);
+            if self.oc.active_session_id.is_none() {
+                self.oc_create_and_send_prompt(prompt, false);
+            } else {
+                self.oc_send_prompt(prompt, false);
+            }
+            return;
+        }
         // Forward unknown `/<skill> ...` invocations matching a safe workspace skill
         // under `.agents/skills/<slug>/SKILL.md` live to `srxd`.
         if is_command
@@ -2008,11 +2044,16 @@ impl SharbhDesktopView {
                         if let Some(d) = detail {
                             view.oc.nodes = d.nodes;
                             view.oc.inbox = d.inbox;
+                            view.chat_timeline.clear();
+                            view.chat_turn_streamed_delta = false;
                         }
                         view.status_message = format!(
                             "Revert {} {}: {} turns.",
                             resp.phase, resp.status, resp.affected_turns
                         );
+                        let saved_status = view.status_message.clone();
+                        let _ = view.load_active_session_diff();
+                        view.status_message = saved_status;
                     }
                     Err(e) => view.status_message = format!("Revert failed: {e}"),
                 })
@@ -3562,6 +3603,168 @@ pub(crate) fn build_desktop_init_agents_md_prompt(extra_guidance: &str) -> Strin
         prompt.push_str(trimmed);
     }
     prompt
+}
+
+pub(crate) struct DesktopCustomCommand {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub description: String,
+    pub agent: Option<String>,
+    pub body: String,
+}
+
+fn parse_desktop_command_frontmatter(raw: &str) -> (Option<String>, Option<String>, String) {
+    let after_open = if let Some(rest) = raw.strip_prefix("---\n") {
+        rest
+    } else if let Some(rest) = raw.strip_prefix("---\r\n") {
+        rest
+    } else {
+        return (None, None, raw.trim().to_owned());
+    };
+    let mut desc: Option<String> = None;
+    let mut agent: Option<String> = None;
+    let mut offset = 0usize;
+    let mut closed = false;
+    for chunk in after_open.split_inclusive('\n') {
+        let line = chunk.trim_end_matches(['\r', '\n']);
+        offset += chunk.len();
+        if line.trim() == "---" {
+            closed = true;
+            break;
+        }
+        if let Some(val) = line.strip_prefix("description:") {
+            let v = val.trim().trim_matches('"').trim_matches('\'').trim();
+            if !v.is_empty() {
+                desc = Some(v.chars().take(80).collect());
+            }
+        } else if let Some(val) = line.strip_prefix("agent:") {
+            let v = val
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim()
+                .to_ascii_lowercase();
+            let norm = match v.as_str() {
+                "build" => Some("Build"),
+                "plan" => Some("Plan"),
+                "general" => Some("General"),
+                "explore" => Some("Explore"),
+                _ => None,
+            };
+            if let Some(n) = norm {
+                agent = Some(n.to_owned());
+            }
+        }
+    }
+    if !closed {
+        return (None, None, raw.trim().to_owned());
+    }
+    (desc, agent, after_open[offset..].trim().to_owned())
+}
+
+pub(crate) fn expand_desktop_command_template(template: &str, raw_args: &str) -> String {
+    let trimmed = raw_args.trim();
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut used_placeholder = false;
+    let mut out = String::with_capacity(template.len() + trimmed.len());
+    let mut rest = template;
+    while let Some(idx) = rest.find('$') {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx..];
+        if let Some(tail) = after.strip_prefix("$ARGUMENTS") {
+            out.push_str(trimmed);
+            used_placeholder = true;
+            rest = tail;
+            continue;
+        }
+        let mut chars = after[1..].chars();
+        if let Some(ch) = chars.next()
+            && ('1'..='9').contains(&ch)
+        {
+            let pos = (ch as usize) - ('1' as usize);
+            if let Some(tok) = tokens.get(pos) {
+                out.push_str(tok);
+            }
+            used_placeholder = true;
+            rest = &after[2..];
+            continue;
+        }
+        out.push('$');
+        rest = &after[1..];
+    }
+    out.push_str(rest);
+    if !used_placeholder && !trimmed.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(trimmed);
+    }
+    out
+}
+
+pub(crate) fn resolve_desktop_workspace_command(
+    workspace_root: &std::path::Path,
+    slug: &str,
+) -> Option<DesktopCustomCommand> {
+    const MAX_DESKTOP_CMD_BYTES: u64 = 16 * 1024;
+    if !is_valid_skill_slug(slug) || is_reserved_desktop_slash(&format!("/{slug}")) {
+        return None;
+    }
+    let root_meta = std::fs::symlink_metadata(workspace_root).ok()?;
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return None;
+    }
+    let canon_root = std::fs::canonicalize(workspace_root).ok()?;
+    for parent_name in [".srx", ".opencode"] {
+        let parent = workspace_root.join(parent_name);
+        let Ok(p_meta) = std::fs::symlink_metadata(&parent) else {
+            continue;
+        };
+        if p_meta.file_type().is_symlink() || !p_meta.file_type().is_dir() {
+            continue;
+        }
+        let dir = parent.join("commands");
+        let Ok(d_meta) = std::fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if d_meta.file_type().is_symlink() || !d_meta.file_type().is_dir() {
+            continue;
+        }
+        let Ok(canon_dir) = std::fs::canonicalize(&dir) else {
+            continue;
+        };
+        if !canon_dir.starts_with(&canon_root) {
+            continue;
+        }
+        let file = canon_dir.join(format!("{slug}.md"));
+        let Ok(meta) = std::fs::symlink_metadata(&file) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            continue;
+        }
+        let Ok(canon_file) = std::fs::canonicalize(&file) else {
+            continue;
+        };
+        if !canon_file.starts_with(&canon_dir) {
+            continue;
+        }
+        let Ok(bytes) = srx_sys::read_regular_file_capped(
+            &canon_file,
+            MAX_DESKTOP_CMD_BYTES,
+            "workspace-command",
+        ) else {
+            continue;
+        };
+        let raw = String::from_utf8_lossy(&bytes);
+        let (desc, agent, body) = parse_desktop_command_frontmatter(&raw);
+        if body.is_empty() {
+            continue;
+        }
+        return Some(DesktopCustomCommand {
+            description: desc.unwrap_or_else(|| "Workspace command".to_owned()),
+            agent,
+            body,
+        });
+    }
+    None
 }
 
 /// Built-in slash commands that must never be shadowed by workspace skill discovery.

@@ -20510,7 +20510,11 @@ fn rscode_phase4_quick_access_commands_lsp_hover_and_live_git_scm()
     ));
     std::fs::create_dir_all(dir.join("src"))?;
     let init_git = |args: &[&str]| -> Result<(), Box<dyn std::error::Error>> {
-        let out = Command::new("git").arg("-C").arg(&dir).args(args).output()?;
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .output()?;
         if !out.status.success() {
             return Err(format!(
                 "git {:?} failed: {}",
@@ -20565,7 +20569,11 @@ fn rscode_phase4_quick_access_commands_lsp_hover_and_live_git_scm()
     assert_eq!(branch, "main");
     assert_eq!(staged.len(), 2);
     assert_eq!(unstaged.len(), 3);
-    assert!(unstaged.iter().any(|f| f.path == "my file.rs" && f.untracked));
+    assert!(
+        unstaged
+            .iter()
+            .any(|f| f.path == "my file.rs" && f.untracked)
+    );
     assert!(staged.iter().any(|f| f.path == "c.rs" && f.staged));
     assert!(unstaged.iter().any(|f| f.path == "c.rs" && !f.staged));
 
@@ -20655,7 +20663,6 @@ fn rscode_phase4_quick_access_commands_lsp_hover_and_live_git_scm()
     Ok(())
 }
 
-
 #[test]
 fn zed_phase51_matching_bracket_and_word_occurrence_highlights()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -20720,8 +20727,7 @@ fn zed_phase51_matching_bracket_and_word_occurrence_highlights()
 }
 
 #[test]
-fn zed_phase51_inline_git_hunk_diff_preview_and_toggle()
--> Result<(), Box<dyn std::error::Error>> {
+fn zed_phase51_inline_git_hunk_diff_preview_and_toggle() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("srx-zed-p51-hunk-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src"))?;
@@ -20794,4 +20800,72 @@ fn zed_phase51_inline_git_hunk_diff_preview_and_toggle()
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
+}
+
+#[test]
+fn desktop_custom_command_template_expands_respects_precedence_symlinks_kiosk_and_offline() {
+    let base = std::env::temp_dir().join(format!(
+        "srx-ui-cmds-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let srx_cmds = base.join(".srx").join("commands");
+    let oc_cmds = base.join(".opencode").join("commands");
+    std::fs::create_dir_all(&srx_cmds).expect("create .srx/commands");
+    std::fs::create_dir_all(&oc_cmds).expect("create .opencode/commands");
+
+    std::fs::write(
+        srx_cmds.join("review-pr.md"),
+        "---\ndescription: Review PR\nagent: plan\n---\nInspect $1 ($ARGUMENTS).",
+    )
+    .expect("write srx review-pr");
+    std::fs::write(oc_cmds.join("review-pr.md"), "Old body.").expect("write oc review-pr");
+    std::fs::write(srx_cmds.join("init.md"), "Must not shadow reserved.").expect("write init");
+
+    let escape = base.join("escape.md");
+    std::fs::write(&escape, "Escaped.").expect("write escape");
+    #[cfg(unix)]
+    let _ = std::os::unix::fs::symlink(&escape, srx_cmds.join("sym.md"));
+
+    let tpl = crate::gpui::opencode::resolve_desktop_workspace_command(&base, "review-pr")
+        .expect("resolve review-pr");
+    assert_eq!(tpl.description, "Review PR");
+    assert_eq!(tpl.agent.as_deref(), Some("Plan"));
+    assert_eq!(
+        crate::gpui::opencode::expand_desktop_command_template(&tpl.body, "foo bar"),
+        "Inspect foo (foo bar)."
+    );
+    assert!(crate::gpui::opencode::resolve_desktop_workspace_command(&base, "init").is_none());
+    #[cfg(unix)]
+    assert!(crate::gpui::opencode::resolve_desktop_workspace_command(&base, "sym").is_none());
+
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(base.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.oc.chat_composer.input = "/review-pr foo".to_owned();
+    kiosk.submit_chat_composer_live();
+    assert_eq!(kiosk.status_message, "TV Kiosk is read-only.");
+
+    let mut offline = SharbhDesktopView::with_workspace(
+        None,
+        Some(base.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    offline.oc.chat_composer.input = "/review-pr foo".to_owned();
+    offline.submit_chat_composer_live();
+    assert_eq!(
+        offline.status_message,
+        "Offline: connect with --state-dir to run /review-pr."
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
 }
