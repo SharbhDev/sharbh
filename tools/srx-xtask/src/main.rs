@@ -1,7 +1,7 @@
 use srx_xtask::{
     airgap, arcade, arch, backlog, bench, capture_cargo_stdout, claims, dispatch, enterprise,
-    flagship, gui, hook, island, journeys, learn, morph, package, pqc, release, site, sn, surface,
-    tdd, tree_contains_crate, validate, wall,
+    ffi_header, flagship, gui, hook, island, journeys, learn, morph, package, pqc, release, site,
+    sn, surface, tdd, tree_contains_crate, validate, wall,
 };
 use std::env;
 use std::process::ExitCode;
@@ -101,6 +101,9 @@ fn print_usage() {
     );
     println!(
         "  wall <check>           Run unified Layer0Pure, K-INV-12 parity, and K-INV-15 gui wall checks"
+    );
+    println!(
+        "  ffi-header <list|emit|check> [args...]  Emit or golden-check C11 headers and Swift/C codecs"
     );
     println!(
         "  ratchet <check|report|diff|dynamic> [--base <ref>] [--bootstrap] [--as-of YYYY-MM-DD] [--bin-dir <dir>] [--lane0-receipt <path>] [--compile-secs <n>] [--idle-rss-mib <n>] [--json]  Run Composite Surface Ratchet (.srx/ratchet.toml)"
@@ -257,6 +260,7 @@ fn run() -> Result<ExitCode, String> {
         "hook" => hook::run(&repo_root, rest),
         "validate" => validate::run_cli(&repo_root, rest),
         "wall" => wall::run(&repo_root, rest),
+        "ffi-header" => ffi_header::run(&repo_root, rest),
         "ratchet" => surface::run(&repo_root, rest),
         "install-hooks" => hook::install_hooks(&repo_root),
         "build-core" => dispatch::run_build_core(&repo_root, rest),
