@@ -5,7 +5,10 @@
 //! require an explicit, unexpired, digest-bound [`ApprovalReceipt`].
 
 use crate::{MAX_TRANSCRIPT_BYTES, VoiceError};
-use srx_proto::{ActionRisk, ApprovalDecision, ApprovalReceipt, ContentDigest, HardwareSig};
+use srx_proto::{
+    ActionRisk, ApprovalDecision, ApprovalReceipt, ContentDigest, HardwareSig, XrError,
+    XrIntentProposalV1,
+};
 
 const MAX_GRANT_SCOPE_BYTES: usize = 128;
 const MAX_SESSION_GRANT_TTL_S: u32 = 86_400;
@@ -172,6 +175,36 @@ pub fn evaluate_voice_action_barrier(
     }
 }
 
+/// Decodes an untrusted `xr_peer_v1` `PNXR` frame and enforces `P-03`,
+/// `inv-4-voice-only-mutation` (`Stage` only), and `inv-8-peer-biometric-required`.
+pub fn evaluate_xr_intent_proposal(
+    frame: &[u8],
+    risk: ActionRisk,
+    approval: Option<&ApprovalReceipt>,
+    expected_action_digest: ContentDigest,
+    now_ns: i64,
+) -> Result<(XrIntentProposalV1, VoiceActionVerdict), VoiceError> {
+    let proposal = XrIntentProposalV1::decode(frame).map_err(|err| match err {
+        XrError::VoiceMutationForbidden | XrError::BiometricStepUpRequired => {
+            VoiceError::ApprovalReceiptRequired
+        }
+        other => VoiceError::InvalidInput {
+            detail: format!("xr_peer_v1 frame rejected: {other}"),
+        },
+    })?;
+    let draft =
+        VoiceTranscriptDraft::from_transcript(proposal.prompt.clone(), 10_000, "xr_peer_v1");
+    let verdict = evaluate_voice_action_barrier(
+        &draft,
+        risk,
+        approval,
+        expected_action_digest,
+        now_ns,
+        false,
+    )?;
+    Ok((proposal, verdict))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,5 +276,87 @@ mod tests {
                 Err(VoiceError::ApprovalReceiptInvalid)
             );
         }
+    }
+
+    #[test]
+    fn xr_intent_proposal_enforces_inv4_inv8_and_scrubs_prompt()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use srx_proto::{XR_FRAME_HEADER_BYTES, XrProposalMode};
+
+        let digest = ContentDigest([9u8; 32]);
+        let valid_der =
+            HardwareSig::EcdsaP256Der(vec![0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01]);
+        let receipt = sample_receipt(digest, valid_der);
+
+        let frame = XrIntentProposalV1 {
+            proposal_id: 11,
+            target_node_id: 3,
+            mode: XrProposalMode::Stage,
+            biometric_step_up_required: true,
+            prompt: "\x1B[31mscale 10x\x1B[0m\u{202E}".to_owned(),
+        }
+        .sanitize_and_encode()?;
+
+        let (proposal, read_verdict) =
+            evaluate_xr_intent_proposal(&frame, ActionRisk::ReadOnly, None, digest, 10)?;
+        assert_eq!(proposal.prompt, "scale 10x");
+        assert_eq!(read_verdict, VoiceActionVerdict::StageDraftOnly);
+
+        let (_, local_verdict) =
+            evaluate_xr_intent_proposal(&frame, ActionRisk::LocalStateWrite, None, digest, 10)?;
+        assert_eq!(local_verdict, VoiceActionVerdict::StageDraftOnly);
+
+        for high_risk in [
+            ActionRisk::ExternalMutation,
+            ActionRisk::DestructiveOrPrivilege,
+        ] {
+            assert_eq!(
+                evaluate_xr_intent_proposal(&frame, high_risk, None, digest, 10),
+                Err(VoiceError::ApprovalReceiptRequired)
+            );
+            let (_, approved) =
+                evaluate_xr_intent_proposal(&frame, high_risk, Some(&receipt), digest, 10)?;
+            assert_eq!(
+                approved,
+                VoiceActionVerdict::ApprovedWithReceipt {
+                    receipt_id: receipt.receipt_id
+                }
+            );
+        }
+
+        let mode_offset = XR_FRAME_HEADER_BYTES + 8 + 4;
+        for raw_mode in [1u8, 2u8] {
+            let mut tampered = frame.clone();
+            tampered[mode_offset] = raw_mode;
+            assert_eq!(
+                evaluate_xr_intent_proposal(
+                    &tampered,
+                    ActionRisk::ExternalMutation,
+                    Some(&receipt),
+                    digest,
+                    10,
+                ),
+                Err(VoiceError::ApprovalReceiptRequired)
+            );
+        }
+
+        let mut no_bio = frame;
+        no_bio[mode_offset + 1] = 0;
+        assert_eq!(
+            evaluate_xr_intent_proposal(
+                &no_bio,
+                ActionRisk::ExternalMutation,
+                Some(&receipt),
+                digest,
+                10,
+            ),
+            Err(VoiceError::ApprovalReceiptRequired)
+        );
+
+        assert!(matches!(
+            evaluate_xr_intent_proposal(b"BAD!", ActionRisk::ReadOnly, None, digest, 10),
+            Err(VoiceError::InvalidInput { .. })
+        ));
+        Ok(())
     }
 }

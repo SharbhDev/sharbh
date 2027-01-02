@@ -19,7 +19,10 @@ pub use manifest::{
     MAX_VOICE_MANIFEST_ARTIFACTS, VoiceError, VoiceModelArtifact, VoiceModelManifest,
     ensure_offline_audio_boundary, validate_weight_license, verify_voice_manifest,
 };
-pub use safety::{VoiceActionVerdict, VoiceTranscriptDraft, evaluate_voice_action_barrier};
+pub use safety::{
+    VoiceActionVerdict, VoiceTranscriptDraft, evaluate_voice_action_barrier,
+    evaluate_xr_intent_proposal,
+};
 pub use speech::{
     HalfDuplexLeaseGuard, MAX_STT_AUDIO_SAMPLES, MAX_TRANSCRIPT_BYTES, MAX_TTS_PHONEMES,
     MAX_VOICE_VOCAB_TERMS, OfflineKokoroPipeline, OfflineParakeetPipeline, SttPipeline,

@@ -50,6 +50,7 @@ pub mod untrusted;
 pub mod verify;
 pub mod version;
 pub mod viewport;
+pub mod xr;
 
 pub use auth::*;
 pub use blob::*;
@@ -117,3 +118,4 @@ pub use untrusted::{
 pub use verify::*;
 pub use version::*;
 pub use viewport::*;
+pub use xr::*;

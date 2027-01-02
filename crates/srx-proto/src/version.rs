@@ -311,6 +311,9 @@ pub const EXT_CAP_A2A_CONTRACT_V1: &str = "a2a_contract_v1";
 /// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for off-box evolution and LoRA (`RFC-H3`).
 pub const EXT_CAP_EVOLUTION_V1: &str = "evolution_v1";
 
+/// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for quarantined external spatial XR peers (`Prangri ADR-0021`, `P-06 §4`).
+pub const EXT_CAP_XR_PEER_V1: &str = "xr_peer_v1";
+
 /// Maximum number of capability tokens inside one `EXT_TAG_CAP_EXT_V2` payload.
 pub const CAP_EXT_V2_MAX_TOKENS: usize = 64;
 
