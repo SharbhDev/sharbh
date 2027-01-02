@@ -846,6 +846,9 @@ impl MobileEditorFrameState {
                         None,
                     ));
                 }
+                // An edit can shrink the match list after the last step. Clamp first, so the
+                // step and `active_index` stay inside `1..=total`, as `GetStatus` reports.
+                doc.find_active_index = doc.find_active_index.min(total - 1);
                 doc.find_active_index = if forward {
                     (doc.find_active_index + 1) % total
                 } else if doc.find_active_index == 0 {
@@ -1459,6 +1462,71 @@ mod tests {
             EditorFrameResponse::Ack { rev: 1, .. }
         ));
         assert_eq!(state.open_doc_count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn find_step_stays_in_range_after_an_edit_shrinks_the_matches()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = MobileEditorFrameState::new();
+        let (open_resp, _) = state.handle_request(EditorFrameRequest::Open {
+            path: "src/lib.rs".to_owned(),
+        })?;
+        let doc_id = match open_resp {
+            EditorFrameResponse::Ack { doc_id, .. } => doc_id,
+            other => return Err(format!("unexpected open resp: {other:?}").into()),
+        };
+        state.handle_request(EditorFrameRequest::ApplyOp {
+            doc_id: doc_id.clone(),
+            base_rev: 0,
+            op_bytes: b"x1\nx2\nx3\nx4\nx5\n".to_vec(),
+        })?;
+        let (find_resp, _) = state.handle_request(EditorFrameRequest::Find {
+            doc_id: doc_id.clone(),
+            query: "x".to_owned(),
+            case_sensitive: true,
+            whole_word: false,
+        })?;
+        assert!(matches!(
+            find_resp,
+            EditorFrameResponse::FindResult {
+                total_matches: 5,
+                ..
+            }
+        ));
+        // Step to the last match (5 of 5).
+        for _ in 0..4 {
+            state.handle_request(EditorFrameRequest::FindStep {
+                doc_id: doc_id.clone(),
+                forward: true,
+            })?;
+        }
+        // An edit leaves one match. The stored index still points at the fifth.
+        state.handle_request(EditorFrameRequest::ApplyOp {
+            doc_id: doc_id.clone(),
+            base_rev: 1,
+            op_bytes: b"x1\n".to_vec(),
+        })?;
+        for forward in [false, true] {
+            let (step, vp) = state.handle_request(EditorFrameRequest::FindStep {
+                doc_id: doc_id.clone(),
+                forward,
+            })?;
+            match step {
+                EditorFrameResponse::FindResult {
+                    total_matches,
+                    active_index,
+                    ..
+                } => {
+                    assert_eq!((total_matches, active_index), (1, 1), "forward={forward}");
+                }
+                other => return Err(format!("unexpected step resp: {other:?}").into()),
+            }
+            assert!(
+                vp.is_some(),
+                "forward={forward}: the step must move the viewport"
+            );
+        }
         Ok(())
     }
 }
