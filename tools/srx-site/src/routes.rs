@@ -1686,6 +1686,7 @@ pub(crate) fn guide_eyebrow(slug: &str) -> Option<&'static str> {
         "opencode" => Some("Guide &middot; OpenCode Surfaces"),
         "review" => Some("Guide &middot; Proof-Carrying Review"),
         "websites" => Some("Guide &middot; Five-Website Polish"),
+        "catalog" => Some("Guide &middot; Five-Site Audit &amp; Apps Catalog"),
         "antigravity" => Some("Guide &middot; Antigravity Workbench"),
         "showcase" => Some("Guide &middot; Live Showcase"),
         "replay" => Some("Guide &middot; Receipt Replay RFC"),

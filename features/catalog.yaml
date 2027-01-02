@@ -2253,6 +2253,9 @@ non_product_design_docs:
   - path: design/business.md
     category: gtm
     reason: "Commercial model and Apache-2.0 revenue boundary."
+  - path: design/catalog.md
+    category: brand_web
+    reason: "Draft five-site audit, 3-lane doc visibility, and tantrh.com/apps/ showcase design."
   - path: design/diligence.md
     category: gtm
     reason: "Buyer discovery interview guide and diligence checklist."

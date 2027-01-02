@@ -127,6 +127,7 @@ This directory contains Sharbh architecture and technical design documents. Exte
 | [graphics.md](./graphics.md) | Implemented (`babb9f80e`, `a8e63bdb6`, [ADR-0055](../adr/0055-graphics.md), `FF-281`) Track A zero-fork `[surface]` opacity policy (`INV-SURF-02`, `K-INV-15` `gui.rs` wall, honest `0x032B` `UiEffectsYieldAck`, live `OrgMdm` wiring, confined `Gfx-M2` shader path guard) and HTTPS Active Pointers to Prangri and Shulni. |
 | [graphics-review.md](./graphics-review.md) | (Resolved) Consolidated 5-stage review report for [graphics.md](./graphics.md) (`8` Blockers, `6` Majors, `4` Nits resolved). |
 | [grounding.md](./grounding.md) | (Draft) Clean-room `Apache-2.0` RFC distilled from [LispM](../dossiers/lispm/README.md): zero-LLM reply grounding (`0x0384`), data-only `PresentationSpan` & `AgentInspectorSnapshot` (`0x0385`, `0x0389`), `TurnCondition`/`RestartOption` & memoized PTC replay (`0x0386..=0x0388`, `KERNEL_V28_DDL`), and mandatory scrubbed `ToolWhy` (`EXT_CAP_GROUNDING_V1`, proposed `adr/0058-grounding.md`). |
+| [catalog.md](./catalog.md) | (Draft) Five-site documentation and feature audit across `sharbh`, `prangri`, `shulni`, `mandrh`, and `tantrh`, 3-lane `* **Status:**` visibility classifier with GitHub-blob link rewriting, bounded `/docs/` IA, and offline `0 B JS` `tantrh.com/apps/` modular engines showcase (`ADR-0056`, `OQ-S3`). |
 
 ## Related Directories
 
