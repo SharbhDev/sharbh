@@ -422,6 +422,34 @@ fn http_rejects_rebinding_host_origin_and_bad_auth() {
 }
 
 #[test]
+fn http_accepts_bearer_scheme_in_any_letter_case() {
+    // RFC 9110 section 11.1: the auth-scheme token is case-insensitive.
+    let (addr, token) = start_server();
+    let status = |value: String| {
+        let mut h: Vec<(&str, String)> = good_headers(addr, &token)
+            .into_iter()
+            .filter(|(k, _)| *k != "Authorization")
+            .collect();
+        h.push(("Authorization", value));
+        post(addr, &h, INIT).status
+    };
+
+    for scheme in ["Bearer", "bearer", "BEARER", "bEaReR"] {
+        assert_eq!(
+            status(format!("{scheme} {token}")),
+            200,
+            "{scheme} must pass"
+        );
+    }
+    assert_eq!(status("bearer wrong".to_owned()), 401);
+    assert_eq!(status("BEARER wrong".to_owned()), 401);
+    assert_eq!(status(format!("Basic {token}")), 401);
+    assert_eq!(status(format!("Bearerx {token}")), 401);
+    assert_eq!(status(format!("bearer  {token}")), 401);
+    assert_eq!(status("bearer".to_owned()), 401);
+}
+
+#[test]
 fn http_bounds_method_path_type_and_size() {
     let (addr, token) = start_server();
     let headers = good_headers(addr, &token);

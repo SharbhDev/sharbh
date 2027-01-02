@@ -1040,7 +1040,9 @@ impl LoopbackHttpServer {
         let Some(raw_token) = head
             .headers
             .get("authorization")
-            .and_then(|v| v.strip_prefix("Bearer "))
+            .and_then(|v| v.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, token)| token)
             .filter(|t| {
                 !t.is_empty()
                     && t.len() <= MAX_TOKEN_BYTES
