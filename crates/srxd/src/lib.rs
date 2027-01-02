@@ -9408,6 +9408,23 @@ impl DaemonRuntime {
             .or_else(|| old_fname.strip_suffix(".org"))
             .unwrap_or(old_fname);
         let old_slug = old_stem.replace("___", "/");
+        let new_fname = req
+            .new_rel_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&req.new_rel_path);
+        let new_slug = new_fname
+            .strip_suffix(".md")
+            .or_else(|| new_fname.strip_suffix(".org"))
+            .unwrap_or(new_fname)
+            .replace("___", "/");
+        Self::replace_page_in_settings(
+            &confined,
+            root_path,
+            &old_slug,
+            Some(old_title),
+            Some(&new_slug),
+        );
 
         let mut candidates = Vec::new();
         Self::collect_vault_note_paths(root_path, &mut candidates, "", 0);
@@ -9591,11 +9608,14 @@ impl DaemonRuntime {
         false
     }
 
-    fn cleanup_deleted_page_settings(
+    /// Removes a deleted page from `favorites` and `default_home`, or puts `new_slug` in its place
+    /// after a rename.
+    fn replace_page_in_settings(
         confined: &ConfinedDir,
         root_path: &Path,
         slug: &str,
         title: Option<&str>,
+        new_slug: Option<&str>,
     ) {
         let cfg_path = root_path.join(".srx").join("logseq.toml");
         let Ok(meta) = std::fs::symlink_metadata(&cfg_path) else {
@@ -9610,11 +9630,11 @@ impl DaemonRuntime {
         let Ok(text) = String::from_utf8(raw) else {
             return;
         };
-        let is_deleted = |name: &str| {
+        let new_item = new_slug.map(toml_basic_string);
+        let is_old = |name: &str| {
             name.eq_ignore_ascii_case(slug) || title.is_some_and(|t| name.eq_ignore_ascii_case(t))
         };
-        let matches_deleted =
-            |item: &str| is_deleted(item.trim().trim_matches('"').trim_matches('\''));
+        let matches_old = |item: &str| is_old(item.trim().trim_matches('"').trim_matches('\''));
         let mut changed = false;
         let mut out_lines: Vec<String> = Vec::new();
         let mut in_outliner = false;
@@ -9627,8 +9647,11 @@ impl DaemonRuntime {
             }
             if in_outliner && let Some((k, v)) = line.split_once('=') {
                 let kt = k.trim();
-                if kt == "default_home" && matches_deleted(v) {
+                if kt == "default_home" && matches_old(v) {
                     changed = true;
+                    if let Some(item) = &new_item {
+                        out_lines.push(format!("default_home = {item}"));
+                    }
                     continue;
                 }
                 if kt == "favorites" {
@@ -9641,22 +9664,27 @@ impl DaemonRuntime {
                         let items: Vec<(bool, &str)> = match &names {
                             Ok(names) => names
                                 .iter()
-                                .map(|name| (is_deleted(name.get_ref()), &vt[name.span()]))
+                                .map(|name| (is_old(name.get_ref()), &vt[name.span()]))
                                 .collect(),
                             // TOML refuses names without quotes. Split such a list at each comma.
                             Err(_) => inner
                                 .split(',')
                                 .map(str::trim)
                                 .filter(|item| !item.is_empty())
-                                .map(|item| (matches_deleted(item), item))
+                                .map(|item| (matches_old(item), item))
                                 .collect(),
                         };
-                        if items.iter().any(|(deleted, _)| *deleted) {
+                        if items.iter().any(|(old, _)| *old) {
                             changed = true;
                             let kept: Vec<&str> = items
                                 .iter()
-                                .filter(|(deleted, _)| !deleted)
-                                .map(|(_, text)| *text)
+                                .filter_map(|(old, text)| {
+                                    if *old {
+                                        new_item.as_deref()
+                                    } else {
+                                        Some(*text)
+                                    }
+                                })
                                 .collect();
                             out_lines.push(format!("favorites = [{}]", kept.join(", ")));
                             continue;
@@ -9842,7 +9870,7 @@ impl DaemonRuntime {
 
         std::fs::remove_file(&target)
             .map_err(|e| DaemonError::Io(format!("remove page failed: {e}")))?;
-        Self::cleanup_deleted_page_settings(&confined, root_path, &slug, title.as_deref());
+        Self::replace_page_in_settings(&confined, root_path, &slug, title.as_deref(), None);
 
         if let Ok(mut worker) = self.index_worker.lock()
             && worker.is_active()
@@ -15665,6 +15693,48 @@ mod editor_broker_tests {
         assert!(!cfg.contains("default_home"));
         assert!(!cfg.contains("old_topic"));
         assert!(cfg.contains("arch"));
+
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn outliner_rename_page_keeps_it_in_favorites_and_default_home() {
+        let root = std::env::temp_dir().join(format!(
+            "srxd-rename-favorite-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        let vault = root.join("vault");
+        for dir in ["pages", ".srx"] {
+            std::fs::create_dir_all(vault.join(dir)).unwrap_or_else(|e| panic!("mkdir {dir}: {e}"));
+        }
+        let cfg = vault.join(".srx/logseq.toml");
+        std::fs::write(
+            &cfg,
+            "[outliner]\ndefault_home = \"Old Topic\"\nfavorites = [\"a, b\", \"old_topic\", \"arch\"]\npages_directory = \"pages\"\n",
+        )
+        .unwrap_or_else(|e| panic!("write logseq.toml: {e}"));
+        let src = "title:: Old Topic\n- Body\n";
+        std::fs::write(vault.join("pages/old_topic.md"), src)
+            .unwrap_or_else(|e| panic!("write src: {e}"));
+        let rt = DaemonRuntime::open(DaemonConfig::zero_config(root.join("state"), vault.clone()))
+            .unwrap_or_else(|e| panic!("open daemon: {e}"));
+        let resp = rt
+            .handle_outliner_rename_page(srx_proto::OutlinerRenamePageReq {
+                vault_root: vault.to_string_lossy().into_owned(),
+                old_rel_path: "pages/old_topic.md".to_owned(),
+                new_rel_path: "pages/project___new topic.md".to_owned(),
+                old_title: "Old Topic".to_owned(),
+                new_title: "Project/New Topic".to_owned(),
+                expected_blake3: *blake3::hash(src.as_bytes()).as_bytes(),
+            })
+            .unwrap_or_else(|e| panic!("rename: {e}"));
+        assert!(!resp.conflict);
+        assert_eq!(
+            std::fs::read_to_string(&cfg).unwrap_or_default(),
+            "[outliner]\ndefault_home = \"project/new topic\"\nfavorites = [\"a, b\", \"project/new topic\", \"arch\"]\npages_directory = \"pages\"\n"
+        );
 
         drop(rt);
         let _ = std::fs::remove_dir_all(&root);

@@ -3371,6 +3371,7 @@ pub fn dispatch_submitted_line(
                             if let Some(root) = workspace_root {
                                 let _ =
                                     app.outliner.open_page_by_rel_path(root, &resp.new_rel_path);
+                                app.outliner.sync_vault_settings(root);
                             }
                             app.push_chat_line(&format!(
                                 "[rename-page] renamed to {} (updated {} backlink file(s))",
