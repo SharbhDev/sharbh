@@ -3884,7 +3884,7 @@ fn validate_patch_path(raw: &str, allow_dev_null: bool) -> Result<(), DaemonErro
 /// Returns the old and new line counts of a hunk header, such as `@@ -1,3 +1,2 @@`.
 ///
 /// It is as strict as `git apply`, which ignores a hunk header that it cannot read.
-fn hunk_line_counts(line: &str) -> Option<(u64, u64)> {
+pub(crate) fn hunk_line_counts(line: &str) -> Option<(u64, u64)> {
     let number = |raw: &str| {
         raw.bytes()
             .all(|b| b.is_ascii_digit())

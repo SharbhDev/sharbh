@@ -2165,7 +2165,19 @@ fn turn_applied_diff(
     // One place reads the diff as bytes, so a non-UTF-8 diff is not lost in
     // decoding. `None` means git failed, which the caller treats as a turn error,
     // not "no change".
-    let diff_cached = |base: &str| git_output_bytes(run_root, &["diff", "--cached", base, "--"]);
+    let diff_cached = |base: &str| {
+        git_output_bytes(
+            run_root,
+            &[
+                "diff",
+                "--cached",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                base,
+                "--",
+            ],
+        )
+    };
     let historical = || {
         git_output(run_root, &["add", "-A"])?;
         diff_cached(base)
@@ -4034,7 +4046,12 @@ impl DaemonRuntime {
         let head =
             git_output(workspace, &["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
         let now_ns = SystemClock.now_ns();
-        let rel_paths = diff_paths(diff);
+        let (rel_paths, complete) = parse_diff_paths(diff);
+        if !complete || (!diff.is_empty() && rel_paths.is_empty()) {
+            return Err(DaemonError::BadRequest(
+                "Cannot save a Restore Point. Git reported an unsupported file name.".to_owned(),
+            ));
+        }
         crate::restore::save_encrypted_restore_point(
             &self.config.state_dir,
             workspace,
@@ -4116,32 +4133,114 @@ impl DaemonRuntime {
 }
 
 fn diff_paths(diff: &[u8]) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw_line in diff.split(|&b| b == b'\n') {
-        let cow = String::from_utf8_lossy(raw_line);
-        let line = cow.trim_end_matches('\r');
-        let Some(rest) = line
-            .strip_prefix("+++ b/")
-            .or_else(|| line.strip_prefix("--- a/"))
-        else {
-            continue;
-        };
-        let rel = rest.trim();
-        if rel.is_empty()
-            || rel == "/dev/null"
-            || rel.contains("..")
-            || rel.starts_with('/')
-            || rel
-                .chars()
-                .any(|c| c.is_control() || srx_proto::is_invisible_format(c))
-        {
+    parse_diff_paths(diff).0
+}
+
+/// Git quotes UTF-8 names as octal bytes. Decode before UTF-8 validation.
+fn git_header_path(raw: &str) -> Option<String> {
+    if !raw.starts_with('"') {
+        return Some(raw.to_owned());
+    }
+    let mut bytes = raw.strip_prefix('"')?.strip_suffix('"')?.bytes();
+    let mut decoded = Vec::new();
+    while let Some(byte) = bytes.next() {
+        if byte != b'\\' {
+            decoded.push(byte);
             continue;
         }
-        if !out.iter().any(|seen| seen == rel) {
+        let escaped = match bytes.next()? {
+            b'"' => b'"',
+            b'\\' => b'\\',
+            first @ b'0'..=b'3' => {
+                let second = bytes.next()?.checked_sub(b'0')?;
+                let third = bytes.next()?.checked_sub(b'0')?;
+                if second > 7 || third > 7 {
+                    return None;
+                }
+                ((first - b'0') << 6) | (second << 3) | third
+            }
+            _ => return None,
+        };
+        decoded.push(escaped);
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn parse_diff_paths(diff: &[u8]) -> (Vec<String>, bool) {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut complete = true;
+    let (mut old, mut new) = (0u64, 0u64);
+    for raw_line in diff.split(|&b| b == b'\n') {
+        if old > 0 || new > 0 {
+            match raw_line.first() {
+                Some(b'-') => old = old.saturating_sub(1),
+                Some(b'+') => new = new.saturating_sub(1),
+                Some(b'\\') => {}
+                _ => {
+                    old = old.saturating_sub(1);
+                    new = new.saturating_sub(1);
+                }
+            }
+            continue;
+        }
+        let Ok(line) = std::str::from_utf8(raw_line) else {
+            complete = false;
+            continue;
+        };
+        let line = line.trim_end_matches('\r');
+        if let Some(counts) = crate::orchestration::hunk_line_counts(line) {
+            (old, new) = counts;
+            continue;
+        }
+        let (raw, prefix) = if let Some(path) = line.strip_prefix("--- ") {
+            (path.split('\t').next().unwrap_or_default(), "a/")
+        } else if let Some(path) = line.strip_prefix("+++ ") {
+            (path.split('\t').next().unwrap_or_default(), "b/")
+        } else if let Some(path) = line
+            .strip_prefix("rename from ")
+            .or_else(|| line.strip_prefix("rename to "))
+            .or_else(|| line.strip_prefix("copy to "))
+        {
+            (path, "")
+        } else if let Some(pair) = line.strip_prefix("diff --git ") {
+            // Mode-only changes lack --- and +++ lines. Equal paths have equal
+            // encoded lengths even when the name contains " b/".
+            let Some((left, rest)) = pair.split_at_checked(pair.len() / 2) else {
+                continue;
+            };
+            let Some(right) = rest.strip_prefix(' ') else {
+                continue;
+            };
+            if !left
+                .strip_prefix("a/")
+                .zip(right.strip_prefix("b/"))
+                .or_else(|| left.strip_prefix("\"a/").zip(right.strip_prefix("\"b/")))
+                .is_some_and(|(a, b)| a == b)
+            {
+                continue;
+            }
+            (left, "a/")
+        } else {
+            continue;
+        };
+        if raw == "/dev/null" {
+            continue;
+        }
+        let path = git_header_path(raw);
+        let Some(rel) = path.as_deref().and_then(|p| p.strip_prefix(prefix)) else {
+            complete = false;
+            continue;
+        };
+        if is_unsafe_rel(rel) || rel.contains('\\') {
+            complete = false;
+            continue;
+        }
+        if seen.insert(rel.to_owned()) {
             out.push(rel.to_owned());
         }
     }
-    out
+    (out, complete)
 }
 
 /// Returns a string safe to pass as one POSIX shell argument.
@@ -6544,6 +6643,54 @@ mod tests {
             }
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undo_records_both_rename_paths_and_ignores_hunk_text() -> std::io::Result<()> {
+        let diff = br#"diff --git "a/caf\303\251.txt" b/new name.txt
+similarity index 100%
+rename from "caf\303\251.txt"
+rename to new name.txt
+diff --git a/my b/script b/my b/script
+old mode 100644
+new mode 100755
+diff --git a/note b/note
+--- a/note
++++ b/note
+@@ -1 +1 @@
+--- a/unrelated
++++ b/Cargo.toml
+"#;
+        let (paths, complete) = super::parse_diff_paths(diff);
+        assert!(complete);
+        assert_eq!(paths, ["café.txt", "new name.txt", "my b/script", "note"]);
+        assert!(super::deny_protected_diff(diff).is_ok());
+        assert!(super::deny_protected_diff(b"rename to Cargo.toml\n").is_err());
+        assert!(!super::parse_diff_paths(b"+++ \"b/invalid\\377\"\n").1);
+
+        let base = std::env::temp_dir().join(format!("srxd-rename-{}", uuid::Uuid::now_v7()));
+        let state = base.join("state");
+        let ws = base.join("ws");
+        fs::create_dir_all(&ws)?;
+        fs::write(ws.join("café.txt"), "original")?;
+        let keys = test_restore_keys();
+        crate::restore::save_encrypted_restore_point(
+            &state,
+            &ws,
+            "rename",
+            "abc",
+            42,
+            &paths[..2],
+            diff,
+            &keys,
+        )
+        .unwrap_or_else(|e| panic!("save: {e}"));
+        fs::rename(ws.join("café.txt"), ws.join("new name.txt"))?;
+        super::undo_restore_point(&state, &ws, "rename-42", &keys)
+            .unwrap_or_else(|e| panic!("undo: {e}"));
+        assert_eq!(fs::read_to_string(ws.join("café.txt"))?, "original");
+        assert!(!ws.join("new name.txt").exists());
+        fs::remove_dir_all(base)
     }
 
     #[test]
