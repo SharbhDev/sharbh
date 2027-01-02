@@ -11484,6 +11484,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: purple
+    name: purple
+    track: "Section 1. Agentic Terminals, Multiplexers & Persistent Session Daemons"
+    verdict: Supersede
+    license: "Open-source, MIT (zero telemetry, no account required)"
+    dossier_path: dossiers/purple/README.md
+    local_checkout: null
+    upstream_repo: erickochen/purple
+    poll_tier: tier2-supersede
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: pushgateway
     name: Prometheus Pushgateway
     track: "Section 16B. CNCF, Kubernetes & Open-Source Cloud-Native Infrastructure Continuum"
@@ -12345,6 +12357,18 @@ sources:
     local_checkout: null
     upstream_repo: imbue-ai/sculptor
     poll_tier: tier2-supersede
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: sculta
+    name: Sculta
+    track: "Section 11. Design-to-Code, Frontend, Mobile & Game-Engine Surfaces (Domain C)"
+    verdict: Interop
+    license: "Open-source, MIT from v0.6.0 (2026-12-28, relicensed from GPL-3.0-or-later via #362 rewrite; v0.4.2–v0.5.1 remain GPL..."
+    dossier_path: dossiers/sculta/README.md
+    local_checkout: null
+    upstream_repo: wrong-nebula/sculta
+    poll_tier: tier4-interop
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -289989,6 +290013,266 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 09a3e87b74e25e22
+  - id: FEAT-PURPLE-001
+    kind: feature
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: In-place SSH config editor (src/ssh_config/)
+    summary: "Parses and updates ~/.ssh/config while preserving user comments, indentation, quoted host aliases, and ProxyJump chains; stores extra metadata in structured comments."
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L42
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ce1c5135a302b5e8
+  - id: FEAT-PURPLE-002
+    kind: feature
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: 18-provider cloud sync (src/providers/)
+    summary: "Syncs host inventory from AWS EC2, Azure, DigitalOcean, Google Cloud, Hetzner, i3D.net, Leaseweb, Linode, NetBox, Oracle Cloud, OVHcloud, Proxmox VE, Scaleway, Tailscale, Telepo..."
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L43
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8f1833a90c583f25
+  - id: FEAT-PURPLE-003
+    kind: feature
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: "Live tunnel throughput (src/tcp_diag.rs, src/tunnel_live.rs)"
+    summary: "On Linux, queries NETLINK_SOCK_DIAG byte counters directly via netlink-packet-sock-diag, netlink-packet-core, and netlink-sys without spawning ss."
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L44
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 916f9d331453f02f
+  - id: FEAT-PURPLE-004
+    kind: feature
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Agentless container control (src/containers.rs)
+    summary: Lists and controls Docker and Podman containers across hosts over SSH without installing remote agents; keeps fixed container ordering and state markers across screens.
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L45
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 580d4343d02f5ebe
+  - id: FEAT-PURPLE-005
+    kind: feature
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Dual-pane file browser (src/file_browser.rs)
+    summary: Copies files side by side between local storage and remote hosts over SCP.
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L46
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 86b0a188e11ba09e
+  - id: FEAT-PURPLE-006
+    kind: feature
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: "Snippets and key inventory (src/snippet.rs, src/snippet_runs.rs, src/ssh_keys.rs, src/k..."
+    summary: "Runs parameterized commands (--param) across multiple hosts (exit 1 on failed host), audits key strength in ~/.ssh, and pushes public keys."
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L47
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 83ac5d284a1961fd
+  - id: FEAT-PURPLE-007
+    kind: feature
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: "Secret and certificate plumbing (src/askpass.rs, src/secret.rs, src/vault_ssh.rs)"
+    summary: "Reads passwords from the OS keychain, 1Password, Bitwarden, pass, Proton Pass, or Vault KV (vault: prefix). Signs short-lived OpenSSH certificates via HashiCorp Vault into ~/.pu..."
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L48
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 97a550d8b5ac328c
+  - id: FEAT-PURPLE-008
+    kind: feature
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Token Optimization
+    title: "Guarded stdio MCP server (src/mcp.rs, src/mcp_protocol.rs, src/mcp_policy.rs, src/mcp_a..."
+    summary: "Exposes list_hosts, inspect, inspect_hosts (up to 100 hosts grouped by matching output), run_command, and container_action with per-tag policy limits, one-shot approval tokens, ..."
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L49
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c8c595a8f2ded033
+  - id: FEAT-PURPLE-009
+    kind: feature
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Prompt-injection boundary (src/mcp_protocol.rs)
+    summary: "Embeds an explicit ABOUT_OUTPUT instruction telling models to treat remote stdout, file contents, logs, and container names as untrusted data rather than commands."
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L50
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ea409ff09b75acab
+  - id: FEAT-PURPLE-010
+    kind: feature
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: "Audit log and memory hygiene (src/logging.rs, zeroize)"
+    summary: "Appends MCP calls as JSON Lines to ~/.purple/mcp-audit.log (rotates at 5 MB), restricts purple.log permissions to the owning user, wipes session passwords from memory on drop wi..."
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L51
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 866d08ad471d9853
+  - id: FEAT-PURPLE-011
+    kind: feature
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Fast fuzzy filtering (src/fuzzy.rs)
+    summary: "Uses nucleo-matcher 0.3 for keyboard search over aliases, addresses, tags, and provider metadata."
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L52
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c0e9f0f9de37fd1c
+  - id: FEAT-PURPLE-012
+    kind: feature
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: "Preserves ~/.ssh/config formatting, comments, and ProxyJump topology while adding 18-pr..."
+    summary: "Preserves ~/.ssh/config formatting, comments, and ProxyJump topology while adding 18-provider cloud sync and agentless Docker/Podman control."
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L234
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b6e3d67ca17a8676
+  - id: FEAT-PURPLE-013
+    kind: feature
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Ships thoughtful MCP ergonomics
+    summary: "output-grouped inspect_hosts (up to 100 hosts), one-shot approvals, cancel-kills-SSH propagation, and explicit ABOUT_OUTPUT prompt-injection framing."
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L235
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0553092a7531db8c
   - id: FEAT-PUSHGATEWAY-001
     kind: feature
     source_slug: pushgateway
@@ -311209,6 +311493,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 27ea45a4ce0b53fe
+  - id: FEAT-SCULTA-001
+    kind: feature
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: 10-crate split workspace
+    summary: "Default members hold sculta-core, sculta-lang, sculta-cli, and sculta-mcp; opt-in members hold sculta-wasm, sculta-server, sculta-print, sculta-cad, sculta-sheet, and sculta-fem."
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L42
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2cfe73d2170a491e
+  - id: FEAT-SCULTA-002
+    kind: feature
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: Double-precision polyhedral kernel (sculta-core)
+    summary: "Stores f64 PolyMesh geometry, BVH4 SIMD-friendly tolerance-guided CSG booleans with coplanar tie-breaking, subdivision, bevel, shell, deform, curve, UV, and remesh modifiers."
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L43
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cf25b151e5cb3524
+  - id: FEAT-SCULTA-003
+    kind: feature
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: Semantic selectors
+    summary: "Replaces fragile numeric vertex/face IDs with readable labels (top_rim, vertical, bottom_rim, sides) suited to LLM patch edits."
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L44
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2f5bf226346e476f
+  - id: FEAT-SCULTA-004
+    kind: feature
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: Watertight invariant checks (MeshInvariants)
+    summary: "Validates manifoldness (NM=0), watertightness (WT=ok), finite coordinates, and non-degenerate volume on every strict run."
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L45
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0db4027d08231ebb
+  - id: FEAT-SCULTA-005
+    kind: feature
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: Dual modeling dialects (sculta-lang)
+    summary: Implements Sculta-Pipe (pipe) and line-oriented Sculta-DSL (compact) plus compiled topic specs and grammar/sculta_pipe.gbnf.
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L46
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b8eb1645b29eea85
+  - id: FEAT-SCULTA-006
+    kind: feature
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: Transactional scene state (tx)
+    summary: "Uses O(1) Arc<PolyMesh> snapshots for checkpoint, rollback, undo, and reset; automatically rolls back failed booleans or strict violations while preserving scalar variables and ..."
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L47
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e20cf58fa891e7f9
+  - id: FEAT-SCULTA-007
+    kind: feature
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: Zero-GPU software renderer (sculta-core/src/render.rs)
+    summary: "Implements Cook-Torrance GGX specular PBR, procedural softbox reflections, ground contact shadows, and ACES filmic tone mapping within a 192-byte TriShade cache budget."
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L48
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: bb4f7f214271e477
+  - id: FEAT-SCULTA-008
+    kind: feature
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: "Technical drawings and lint (draw, lint)"
+    summary: Emits 3-view dimensioned orthographic SVG blueprints and runs deterministic Layer A craftsmanship checks plus pairwise assembly contact graphs.
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L49
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 00112702916e8f18
+  - id: FEAT-SCULTA-009
+    kind: feature
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: 4-tool stdio MCP server (sculta-mcp)
+    summary: "Speaks JSON-RPC 2.0 (\"2024-11-05\", 16 MiB frame cap) with eval, inspect, tx, and export, strict schema type checking, and symlink/dot-dot resolution under --root."
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L50
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2540efaee99b1e43
+  - id: FEAT-SCULTA-010
+    kind: feature
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: 20-format I/O pipeline
+    summary: "Supports .glb, .gltf, .3mf, .stl, .obj, .step, .dxf, .svg, .usda, .usdz, .ply, .off, .amf, .dae, .vox, .x3d, and .wrl; .step import requires source-built sculta-cad, while .blen..."
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L51
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 56aca05da320761a
+  - id: FEAT-SCULTA-011
+    kind: feature
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: Replaces multi-gigabyte headless Blender pipelines with a <9 MB pure-Rust binary (and ~...
+    summary: "Replaces multi-gigabyte headless Blender pipelines with a <9 MB pure-Rust binary (and ~3 MB WASM module) delivering deterministic f64 polyhedral CSG, watertight checks, and zero..."
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L226
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 225a98537eec5984
+  - id: FEAT-SCULTA-012
+    kind: feature
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: "Exposes a concise 4-tool stdio MCP contract (eval, inspect, tx, export) with O(1) rollb..."
+    summary: "Exposes a concise 4-tool stdio MCP contract (eval, inspect, tx, export) with O(1) rollback, semantic edge selectors, and GBNF grammar support."
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L227
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4ce4cc87b668770b
   - id: FEAT-SCYLLADB-001
     kind: feature
     source_slug: scylladb
@@ -526069,6 +526593,186 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 887b40b8464d7891
+  - id: PAIN-PURPLE-001
+    kind: pain-point
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: System OpenSSH dependency
+    summary: "Spawning host ssh and scp preserves full ~/.ssh/config compatibility (including ProxyCommand and hardware keys) yet prevents persistent multiplexed P2P sessions, structured sess..."
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L137
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 640cfa6b60744c7c
+  - id: PAIN-PURPLE-002
+    kind: pain-point
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Security and Sandboxing
+    title: Command-level MCP guardrails
+    summary: "Per-tag limits, secret-file grep/jq checks, and one-shot approvals raise safety over raw SSH access, yet shell-string policies remain weaker than formal Cedar policy evaluation ..."
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L138
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: dd04bacf2e47333b
+  - id: PAIN-PURPLE-003
+    kind: pain-point
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: No native Windows runtime
+    summary: Native builds target macOS and Linux only; Windows users rely on WSL.
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L139
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 80ee6f52a05382af
+  - id: PAIN-PURPLE-004
+    kind: pain-point
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Single-maintainer velocity
+    summary: Rapid daily releases (v4.1.1 through v4.8.1 in 7 days) show strong responsiveness yet carry bus-factor risk.
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L140
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6b51733233087571
+  - id: PAIN-PURPLE-005
+    kind: pain-point
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: Local-only collaboration
+    summary: Zero P2P NAT traversal (iroh) or E2EE multi-device session sharing beyond SSH/Tailscale.
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L141
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ab031a48f9e3e94a
+  - id: PAIN-PURPLE-006
+    kind: pain-point
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: No reliance on child ssh and scp subprocesses for core session lifecycle or tunneling.
+    summary: No reliance on child ssh and scp subprocesses for core session lifecycle or tunneling.
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L245
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: aff1389e52557df8
+  - id: PAIN-PURPLE-007
+    kind: pain-point
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: No WSL-only story on Windows.
+    summary: No WSL-only story on Windows.
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L246
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 83416bd5f524a7fc
+  - id: PAIN-PURPLE-008
+    kind: pain-point
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: No unsigned local JSONL files as the sole audit record for AI-initiated infrastructure ...
+    summary: No unsigned local JSONL files as the sole audit record for AI-initiated infrastructure changes.
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L247
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e864e3e5951e310d
+  - id: PAIN-PURPLE-009
+    kind: pain-point
+    source_slug: purple
+    source_name: purple
+    verdict: Supersede
+    domain: Terminal and Multiplexer
+    title: No heuristic grep/jq command string matching as the primary secret-protection boundary.
+    summary: No heuristic grep/jq command string matching as the primary secret-protection boundary.
+    origin: dossier
+    origin_ref: dossiers/purple/README.md#L248
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d71534593fece79f
   - id: PAIN-PUSHGATEWAY-001
     kind: pain-point
     source_slug: pushgateway
@@ -536829,6 +537533,166 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 32292db6ea159f06
+  - id: PAIN-SCULTA-001
+    kind: pain-point
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: Polyhedral vs analytic B-rep
+    summary: "Double-precision polyhedral CSG runs fast and deterministically with zero GPU, yet complex NURBS/fillet CAD workflows still favor OpenCASCADE-grade kernels."
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L130
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b310fc5e4cbecb7f
+  - id: PAIN-SCULTA-002
+    kind: pain-point
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: Optional heavy bridges
+    summary: Reading .step requires building sculta-cad from source; .blend I/O and .fbx export depend on local Blender.
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L131
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 09fcc05be8cea35b
+  - id: PAIN-SCULTA-003
+    kind: pain-point
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Token Optimization
+    title: Token-budget drift
+    summary: "Issue #1010 shows documentation can lag actual MCP schema token count (1,297 vs <800)."
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L132
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 52e28a2f9c5583e7
+  - id: PAIN-SCULTA-004
+    kind: pain-point
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: Single-org PR lockout
+    summary: Closed pull requests speed maintainer iteration yet slow community security or format fixes.
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L133
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 80b4f07ce4f1c767
+  - id: PAIN-SCULTA-005
+    kind: pain-point
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: No unconfined default filesystem access when callers forget --root or --fs-root.
+    summary: No unconfined default filesystem access when callers forget --root or --fs-root.
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L237
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a0056d02f422de3f
+  - id: PAIN-SCULTA-006
+    kind: pain-point
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: No dependency on versions below v0.6.0 (GPL-3.0-or-later).
+    summary: No dependency on versions below v0.6.0 (GPL-3.0-or-later).
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L238
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6c1f5d8cfa5dc79a
+  - id: PAIN-SCULTA-007
+    kind: pain-point
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: No silent fallback to unverified third-party mirrors such as sculta.cc.
+    summary: No silent fallback to unverified third-party mirrors such as sculta.cc.
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L239
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6839a8f5f44098d6
+  - id: PAIN-SCULTA-008
+    kind: pain-point
+    source_slug: sculta
+    source_name: Sculta
+    verdict: Interop
+    domain: Surfaces and Packaging
+    title: No hidden external Blender execution inside air-gapped or policy-restricted workspaces.
+    summary: No hidden external Blender execution inside air-gapped or policy-restricted workspaces.
+    origin: dossier
+    origin_ref: dossiers/sculta/README.md#L240
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 25ecda902b6e678d
   - id: PAIN-SCYLLADB-001
     kind: pain-point
     source_slug: scylladb

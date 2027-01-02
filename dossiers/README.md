@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1264 (7 manual source-level audits + 1257 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 281 | `Foundation`: 67 | `Interop`: 777 | `Disqualified`: 139
+* **Total Tool Dossiers:** 1266 (7 manual source-level audits + 1259 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 282 | `Foundation`: 67 | `Interop`: 778 | `Disqualified`: 139
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 57 ADRs | 38 feature docs (34 subsystem) | 668 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -154,6 +154,7 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | Yazi | [yazi](./yazi/README.md) | Open-source, **MIT** | **Supersede** |
 | zoxide | [zoxide](./zoxide/README.md) | Open-source, **MIT** | **Supersede** |
 | eza | [eza](./eza/README.md) | Open-source copyleft, **`EUPL-1.2`** | **Disqualified** |
+| purple | [purple](./purple/README.md) | Open-source, **MIT** *(v4.8.1 Rust SSH TUI, 18-provider sync, MCP server)* | **Supersede** |
 
 ### 2. Multi-Agent Orchestrators & Worktree Control Planes
 
@@ -843,6 +844,7 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | screenshot-to-code | [screenshot-to-code](./screenshot-to-code/README.md) | Open-source, **MIT** | **Supersede** |
 | Dyad | [dyad](./dyad/README.md) | Split: **Apache-2.0** + `src/pro/` **FSL-1.1-Apache-2.0** | **Disqualified** |
 | Chef by Convex | [convex-chef](./convex-chef/README.md) | Open-source, **Apache-2.0** *(root `LICENSE`; `package.json` `MIT`)* | **Supersede** |
+| Sculta | [sculta](./sculta/README.md) | Open-source, **MIT** *(from v0.6.0; v0.4.2–v0.5.1 GPL-3.0-or-later)* | **Interop** |
 
 ### 12. CI/CD, Build, Monorepo & Release Automation (Domain D)
 
