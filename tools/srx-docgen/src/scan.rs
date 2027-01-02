@@ -22,12 +22,46 @@ pub struct RoadmapStats {
     pub self_host_checkpoint: usize,
 }
 
+/// One graduated crate entry read from optional `.srx/graduated.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraduatedCrate {
+    pub crate_name: String,
+    pub ring: Option<String>,
+}
+
 impl RoadmapStats {
     pub fn partition_label(&self) -> String {
         format!(
             "{} + {} + {} + {} = {}",
             self.v010, self.v020, self.v030, self.v040, self.total
         )
+    }
+
+    /// Computes the expected post-`M3` partition after subtracting graduated crates
+    /// listed in `.srx/graduated.toml`. Returns `None` when no crate has graduated.
+    pub fn graduated_partition(&self, graduated: &[GraduatedCrate]) -> Option<(usize, String)> {
+        if graduated.is_empty() {
+            return None;
+        }
+        let mut v010 = self.v010;
+        let mut v020 = self.v020;
+        let mut v030 = self.v030;
+        let mut v040 = self.v040;
+        for entry in graduated {
+            match entry.ring.as_deref() {
+                Some("L1") | Some("v0.2.0") | Some("v020") => v020 = v020.saturating_sub(1),
+                Some("L2") | Some("L3") | Some("v0.3.0") | Some("v030") => {
+                    v030 = v030.saturating_sub(1);
+                }
+                Some("L4") | Some("v0.4.0") | Some("v040") => v040 = v040.saturating_sub(1),
+                _ => v010 = v010.saturating_sub(1),
+            }
+        }
+        let new_total = v010 + v020 + v030 + v040;
+        Some((
+            new_total,
+            format!("{v010} + {v020} + {v030} + {v040} = {new_total}"),
+        ))
     }
 }
 
@@ -92,6 +126,7 @@ pub struct RepoFacts {
     pub features_catalog:
         Option<Result<crate::features::FeatureCatalog, Vec<crate::features::CatalogError>>>,
     pub pitch_release: Option<PitchReleaseFacts>,
+    pub graduated_crates: Vec<GraduatedCrate>,
 }
 
 fn is_regular_file(path: &Path) -> bool {
@@ -171,6 +206,7 @@ pub fn scan_repo(root: &Path) -> io::Result<RepoFacts> {
     };
 
     let pitch_release = scan_pitch_release(root)?;
+    let graduated_crates = scan_graduated_crates(root)?;
 
     Ok(RepoFacts {
         version,
@@ -190,7 +226,53 @@ pub fn scan_repo(root: &Path) -> io::Result<RepoFacts> {
         narrative,
         features_catalog,
         pitch_release,
+        graduated_crates,
     })
+}
+
+fn scan_graduated_crates(root: &Path) -> io::Result<Vec<GraduatedCrate>> {
+    let path = root.join(".srx/graduated.toml");
+    if !is_regular_file(&path) {
+        return Ok(Vec::new());
+    }
+    let raw = crate::read_regular_utf8_capped(&path, crate::MAX_DOC_FILE_BYTES)?;
+    let mut out = Vec::new();
+    let mut current: Option<GraduatedCrate> = None;
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or(line).trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "[[graduated]]" {
+            if let Some(entry) = current.take()
+                && !entry.crate_name.is_empty()
+            {
+                out.push(entry);
+            }
+            current = Some(GraduatedCrate {
+                crate_name: String::new(),
+                ring: None,
+            });
+            continue;
+        }
+        if let Some(ref mut entry) = current
+            && let Some((k, v)) = trimmed.split_once('=')
+        {
+            let key = k.trim();
+            let val = v.trim().trim_matches('"').trim_matches('\'').trim();
+            match key {
+                "crate_name" | "name" => entry.crate_name = val.to_owned(),
+                "ring" if !val.is_empty() => entry.ring = Some(val.to_owned()),
+                _ => {}
+            }
+        }
+    }
+    if let Some(entry) = current.take()
+        && !entry.crate_name.is_empty()
+    {
+        out.push(entry);
+    }
+    Ok(out)
 }
 
 fn scan_pitch_release(root: &Path) -> io::Result<Option<PitchReleaseFacts>> {

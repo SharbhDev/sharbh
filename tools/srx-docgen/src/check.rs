@@ -1456,6 +1456,7 @@ fn check_roadmap_partition_drift(
         return;
     }
     let expected = facts.roadmap.partition_label();
+    let graduated = facts.roadmap.graduated_partition(&facts.graduated_crates);
     let (skipped, body_text) = strip_frontmatter(text);
     let mut in_fence = false;
     let mut fence_marker = String::new();
@@ -1491,15 +1492,27 @@ fn check_roadmap_partition_drift(
                 Some((n1, n2, n3, n4, rhs, consumed))
             })();
             if let Some((a, b, c, d, rhs, consumed)) = matched {
-                if rhs == total && a + b + c + d == total {
+                if a + b + c + d == rhs {
                     let found = &line[pos..pos + consumed];
-                    if found != expected {
+                    if rhs == total && found != expected {
                         out.push(Violation::error(
                             rel.to_owned(),
                             line_no,
                             "ROADMAP_PARTITION_DRIFT",
                             format!(
                                 "Stale crate partition '{found}' does not match canonical roadmap partition '{expected}' (design/roadmap.md)."
+                            ),
+                        ));
+                    } else if let Some((grad_total, ref grad_expected)) = graduated
+                        && rhs == grad_total
+                        && found != grad_expected.as_str()
+                    {
+                        out.push(Violation::error(
+                            rel.to_owned(),
+                            line_no,
+                            "ROADMAP_PARTITION_DRIFT",
+                            format!(
+                                "Stale post-graduation crate partition '{found}' does not match expected '{grad_expected}' (.srx/graduated.toml)."
                             ),
                         ));
                     }
@@ -2576,5 +2589,71 @@ mod tests {
         assert!(slugs.contains("overview-2"));
         assert!(!slugs.contains("overview-3"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn roadmap_partition_drift_supports_post_m3_graduated_crates() {
+        let mut facts = RepoFacts {
+            version: "0.1.0".to_owned(),
+            workspace_members: Vec::new(),
+            dossiers: crate::scan::DossierStats {
+                total: 0,
+                supersede: 0,
+                foundation: 0,
+                interop: 0,
+                disqualified: 0,
+                missing_verdict_paths: Vec::new(),
+            },
+            roadmap: crate::scan::RoadmapStats {
+                v010: 21,
+                v020: 8,
+                v030: 5,
+                v040: 10,
+                total: 44,
+                self_host_checkpoint: 21,
+            },
+            spec_count: 0,
+            adrs: Vec::new(),
+            principles: Vec::new(),
+            doors: Vec::new(),
+            feature_doc_count: 0,
+            subsystem_spec_count: 0,
+            paper_count: 0,
+            topic_brief_count: 0,
+            scripts: Vec::new(),
+            tokens: None,
+            narrative: None,
+            features_catalog: None,
+            pitch_release: None,
+            graduated_crates: Vec::new(),
+        };
+
+        let mut out = Vec::new();
+        check_roadmap_partition_drift("design/apps.md", "21 + 8 + 5 + 10 = 44\n", &facts, &mut out);
+        assert!(out.is_empty());
+        check_roadmap_partition_drift("design/apps.md", "20 + 9 + 5 + 10 = 44\n", &facts, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].code, "ROADMAP_PARTITION_DRIFT");
+
+        facts.graduated_crates.push(crate::scan::GraduatedCrate {
+            crate_name: "srx-editor".to_owned(),
+            ring: Some("L0".to_owned()),
+        });
+        let mut grad_out = Vec::new();
+        check_roadmap_partition_drift(
+            "design/apps.md",
+            "20 + 8 + 5 + 10 = 43\n",
+            &facts,
+            &mut grad_out,
+        );
+        assert!(grad_out.is_empty());
+        check_roadmap_partition_drift(
+            "design/apps.md",
+            "19 + 9 + 5 + 10 = 43\n",
+            &facts,
+            &mut grad_out,
+        );
+        assert_eq!(grad_out.len(), 1);
+        assert_eq!(grad_out[0].code, "ROADMAP_PARTITION_DRIFT");
     }
 }

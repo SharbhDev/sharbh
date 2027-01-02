@@ -1011,6 +1011,7 @@ mod tests {
             narrative: None,
             features_catalog: None,
             pitch_release: None,
+            graduated_crates: Vec::new(),
         }
     }
 
