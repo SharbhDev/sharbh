@@ -2228,6 +2228,19 @@ fn is_turn_worktree(worktrees_dir: &Path, path: &Path) -> bool {
             })
 }
 
+/// Keep the selected folder as the scope. Do not extend a session to its parent.
+fn turn_mode_for_workspace<'a>(workspace: &Path, requested: &'a str) -> (&'a str, bool) {
+    if is_read_only_agent_mode(requested)
+        || (workspace.join(".git").exists()
+            && is_turn_git_worktree(workspace)
+            && git_output(workspace, &["rev-parse", "--verify", "HEAD^{commit}"]).is_some())
+    {
+        (requested, false)
+    } else {
+        ("Explore", true)
+    }
+}
+
 /// Planned chat-turn worktree. `srxd` creates it only after the agent asks.
 struct LazyTurnPlan {
     slug: String,
@@ -3266,6 +3279,11 @@ impl DaemonRuntime {
         }
 
         let workspace = self.resolve_session_workspace_strict(session_id)?;
+        let (agent_mode, restricted) = turn_mode_for_workspace(&workspace, agent_mode);
+        let warning = "Read-only mode. This folder cannot provide an isolated turn or undo. Open a Git repository root with a commit to edit files.\n";
+        if restricted {
+            emit_cuj1_text_delta(self, session_id, turn_id, warning);
+        }
         let same_primary =
             fs::canonicalize(&workspace).ok() == fs::canonicalize(&self.config.workspace_root).ok();
         let mut run_root = workspace.clone();
@@ -3278,10 +3296,7 @@ impl DaemonRuntime {
         let mut turn_worktree_disposable = false;
         // Plan the isolated worktree, but do not create it until the agent
         // emits a mutating tool call. Read-only turns stay on the workspace.
-        let lazy_plan = if workspace.join(".git").exists()
-            && !is_read_only_agent_mode(agent_mode)
-            && !ephemeral_btw
-        {
+        let lazy_plan = if !is_read_only_agent_mode(agent_mode) && !ephemeral_btw {
             let nonce = uuid::Uuid::now_v7().simple().to_string();
             let nonce = &nonce[..TURN_WORKTREE_NONCE_LEN.min(nonce.len())];
             let slug = format!("{TURN_WORKTREE_PREFIX}{nonce}");
@@ -3621,6 +3636,9 @@ impl DaemonRuntime {
         let mut assistant = parsed.final_text;
         if assistant.trim().is_empty() && model_note.is_none() {
             assistant = empty_turn_summary(agent_mode, &parsed.events);
+        }
+        if restricted {
+            assistant.insert_str(0, warning);
         }
         let streamed_live = shown > 0;
         let ttft_ms = first_token_ms.unwrap_or(0);
@@ -6869,6 +6887,26 @@ diff --git a/note b/note
             "the applied bytes must match exactly"
         );
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn turn_mode_requires_a_committed_workspace_root_for_edits() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("srxd-scope-{}", uuid::Uuid::now_v7()));
+        let sub = root.join("src");
+        fs::create_dir_all(&sub)?;
+        let mode = super::turn_mode_for_workspace;
+        assert_eq!(mode(&root, "Build"), ("Explore", true));
+        assert_eq!(mode(&root, "Plan"), ("Plan", false));
+        assert_eq!(mode(&root, "Explore"), ("Explore", false));
+        assert!(rgit(&root, &["init", "-q"]).0);
+        assert_eq!(mode(&root, "Build"), ("Explore", true));
+        assert!(rgit(&root, &["config", "user.name", "Test"]).0);
+        assert!(rgit(&root, &["config", "user.email", "test@example.com"]).0);
+        assert!(rgit(&root, &["commit", "--allow-empty", "-qm", "base"]).0);
+        assert_eq!(mode(&root, "Build"), ("Build", false));
+        assert_eq!(mode(&sub, "Build"), ("Explore", true));
+        assert_eq!(mode(&sub, "General"), ("Explore", true));
+        fs::remove_dir_all(root)
     }
 
     #[test]
