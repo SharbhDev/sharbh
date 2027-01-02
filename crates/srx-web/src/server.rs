@@ -2491,9 +2491,11 @@ fn dispatch(
                 )
                 .ok();
                 let settings = crate::outliner::read_web_vault_settings(workspace_dir);
+                let sidebar_pages = crate::outliner::list_web_sidebar_pages(workspace_dir);
+                let pinned_ref = resolve_web_pinned_ref(workspace_dir, req);
                 HttpResponse::html(
                     200,
-                    crate::outliner::render_notes_page_full(
+                    crate::outliner::render_notes_page_full_with_sidebar(
                         &pages,
                         status.as_ref(),
                         &filter_q,
@@ -2502,6 +2504,9 @@ fn dispatch(
                         settings.default_home.as_deref(),
                         Some(&token),
                         role == "Operator",
+                        &sidebar_pages,
+                        &settings.macros,
+                        pinned_ref.as_ref().map(|r| (r, "/notes")),
                     ),
                 )
             } else {
@@ -2570,9 +2575,10 @@ fn dispatch(
                 }
                 let web_settings = crate::outliner::read_web_vault_settings(workspace_dir);
                 let sidebar_pages = crate::outliner::list_web_sidebar_pages(workspace_dir);
+                let pinned_ref = resolve_web_pinned_ref(workspace_dir, req);
                 HttpResponse::html(
                     200,
-                    crate::outliner::render_journals_stream_page(
+                    crate::outliner::render_journals_stream_page_with_ref(
                         &days,
                         &today_rel,
                         Some(&token),
@@ -2580,6 +2586,7 @@ fn dispatch(
                         &web_settings.macros,
                         &web_settings.favorites,
                         &sidebar_pages,
+                        pinned_ref.as_ref().map(|r| (r, "/journals")),
                     ),
                 )
             } else {

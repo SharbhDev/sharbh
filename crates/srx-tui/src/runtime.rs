@@ -1483,6 +1483,42 @@ pub fn handle_key_event(
                     return TuiLoopAction::Continue;
                 }
             }
+        } else if app.outliner.view_mode == crate::outliner::TuiOutlinerViewMode::Journals {
+            match key.code {
+                KeyCode::Char('/') => {
+                    // Allow slash-command entry in the composer.
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    app.outliner.select_next_journal();
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.outliner.select_prev_journal();
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Enter => {
+                    if let (Some(rel), Some(root)) =
+                        (app.outliner.selected_journal_rel_path(), workspace_root)
+                    {
+                        match app.outliner.open_rel_path_or_starter(root, &rel) {
+                            Ok(_) => {
+                                app.outliner.view_mode =
+                                    crate::outliner::TuiOutlinerViewMode::Outliner;
+                                refresh_tui_outliner_context(app, workspace_root, bridge);
+                            }
+                            Err(err) => {
+                                app.outliner.status_banner = Some(format!("Open failed: {err}"));
+                            }
+                        }
+                    }
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Esc => {
+                    app.outliner.view_mode = crate::outliner::TuiOutlinerViewMode::Outliner;
+                    return TuiLoopAction::Continue;
+                }
+                _ => return TuiLoopAction::Continue,
+            }
         } else if app.outliner.view_mode == crate::outliner::TuiOutlinerViewMode::Pages {
             match key.code {
                 KeyCode::Char('/') => {
@@ -1849,6 +1885,11 @@ pub fn handle_key_event(
                                 Some(crate::outliner::scrub_tui_text(&err));
                         }
                     }
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Char('m') => {
+                    app.outliner.journals_selected_idx = 0;
+                    app.outliner.view_mode = crate::outliner::TuiOutlinerViewMode::Journals;
                     return TuiLoopAction::Continue;
                 }
                 KeyCode::Char('l') => {

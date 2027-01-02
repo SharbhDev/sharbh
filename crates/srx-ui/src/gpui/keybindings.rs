@@ -1414,6 +1414,16 @@ impl SharbhDesktopView {
                     self.mark_region_dirty(srx_kit::PartRegion::MainStage);
                     return true;
                 }
+                "up" if mod_primary && shift && !alt => {
+                    self.outliner.collapse_all_blocks();
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
+                "down" if mod_primary && shift && !alt => {
+                    self.outliner.expand_all_blocks();
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
                 "up" if mod_primary && !alt && !shift => {
                     let _ = self.outliner.collapse_focused_block();
                     self.mark_region_dirty(srx_kit::PartRegion::MainStage);

@@ -41,6 +41,7 @@ pub const MAX_OUTLINER_FILE_BYTES: u64 = 600 * 1024;
 pub enum DesktopOutlinerTab {
     #[default]
     Notes,
+    Journals,
     AllPages,
     Srs,
     Graph,
@@ -1932,6 +1933,84 @@ impl DesktopOutlinerState {
             b.3.cmp(&a.3)
                 .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
         });
+        out
+    }
+
+    /// Returns up to `limit.min(14)` descending journal `(date_label, rel_path, previews)` entries.
+    pub fn recent_journals_stream(&self, limit: usize) -> Vec<(String, String, Vec<String>)> {
+        let cap = limit.min(14);
+        let Some(root) = self.vault_root.as_deref() else {
+            return Vec::new();
+        };
+        if cap == 0 {
+            return Vec::new();
+        }
+        let settings = read_configured_vault_settings(Some(root));
+        let j_dir_rel = settings.journals_dir.trim_matches('/');
+        if j_dir_rel.is_empty() {
+            return Vec::new();
+        }
+        let j_dir = root.join(j_dir_rel);
+        if !std::fs::symlink_metadata(&j_dir).is_ok_and(|m| m.file_type().is_dir()) {
+            return Vec::new();
+        }
+        let Ok(entries) = std::fs::read_dir(&j_dir) else {
+            return Vec::new();
+        };
+        let mut dated: Vec<((i32, u32, u32), String, String)> = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let Some(stem) = name_str
+                .strip_suffix(".md")
+                .or_else(|| name_str.strip_suffix(".org"))
+            else {
+                continue;
+            };
+            let rel = format!("{j_dir_rel}/{name_str}");
+            if let Some(ymd) = Self::parse_journal_ymd(&rel) {
+                dated.push((ymd, rel, stem.to_owned()));
+            }
+        }
+        dated.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let matcher = LinearSecretMatcher::default();
+        let mut out = Vec::with_capacity(dated.len().min(cap));
+        for (_ymd, rel, label) in dated.into_iter().take(cap) {
+            let Ok(Some(text)) = Self::safe_read_vault_file(root, &rel) else {
+                continue;
+            };
+            let tree = parse_outliner(&rel, true, &text);
+            let mut previews = Vec::new();
+            for blk in tree.blocks.iter().take(8) {
+                let s = (blk.content_range.start.0 as usize).min(text.len());
+                let e = (blk.content_range.end.0 as usize).min(text.len());
+                let raw = text
+                    .get(s..e)
+                    .and_then(|sl| sl.lines().next())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if raw.is_empty() {
+                    continue;
+                }
+                if matches!(
+                    matcher.scan(raw.as_bytes()),
+                    ScrubStatus::SecretFound { .. }
+                ) {
+                    previews.push("[redacted secret]".to_owned());
+                } else {
+                    previews.push(raw.chars().take(120).collect());
+                }
+            }
+            out.push((label, rel, previews));
+        }
         out
     }
 
@@ -4248,6 +4327,28 @@ pub fn render_outliner_stage(
                 )
                 .child(
                     div()
+                        .id("outliner-tab-journals")
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(if state.active_tab == DesktopOutlinerTab::Journals {
+                            chrome.bg_selection
+                        } else {
+                            chrome.bg_canvas
+                        }))
+                        .border_1()
+                        .border_color(rgba8(border))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.outliner.select_tab(DesktopOutlinerTab::Journals);
+                            cx.notify();
+                        }))
+                        .child("Journals"),
+                )
+                .child(
+                    div()
                         .id("outliner-tab-pages")
                         .px_2()
                         .py_1()
@@ -4466,6 +4567,138 @@ pub fn render_outliner_stage(
             }
         }
         body = body.child(ns_bar);
+    }
+
+    if state.active_tab == DesktopOutlinerTab::Journals {
+        let days = state.recent_journals_stream(7);
+        let mut panel = div()
+            .id("outliner-journals-panel")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("outliner-journals-today")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.accent_primary))
+                            .text_xs()
+                            .text_color(rgba8(chrome.bg_canvas))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let rel = DesktopOutlinerState::today_journal_rel_path(
+                                    this.outliner.vault_root.as_deref(),
+                                );
+                                this.open_outliner_page_by_rel_path(rel, None);
+                                cx.notify();
+                            }))
+                            .child("Today"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgba8(chrome.fg_muted))
+                            .child(format!("{} days", days.len())),
+                    ),
+            );
+        for (idx, (label, rel, previews)) in days.into_iter().enumerate() {
+            let open_rel = rel.clone();
+            let pin_slug = page_slug_from_rel_path(&rel);
+            let mut card = div()
+                .id(SharedString::from(format!("outliner-journal-day-{idx}")))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded(px(chip_r))
+                .bg(rgba8(chrome.bg_recessed))
+                .border_1()
+                .border_color(rgba8(border))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgba8(chrome.fg_primary))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "outliner-journal-open-{idx}"
+                                        )))
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded(px(chip_r))
+                                        .bg(rgba8(chrome.bg_canvas))
+                                        .border_1()
+                                        .border_color(rgba8(border))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.fg_primary))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_outliner_page_by_rel_path(
+                                                open_rel.clone(),
+                                                None,
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .child("Open"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "outliner-journal-pin-{idx}"
+                                        )))
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded(px(chip_r))
+                                        .bg(rgba8(chrome.bg_canvas))
+                                        .border_1()
+                                        .border_color(rgba8(border))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.accent_primary))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.outliner.pin_slug_to_block_stack(&pin_slug);
+                                            this.inspector_open = true;
+                                            this.active_drawer_tool = srx_kit::ToolId::BlockStack;
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }))
+                                        .child("Pin"),
+                                ),
+                        ),
+                );
+            for line in previews {
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(format!("• {line}")),
+                );
+            }
+            panel = panel.child(card);
+        }
+        return body.child(panel);
     }
 
     if state.active_tab == DesktopOutlinerTab::AllPages {
@@ -8208,5 +8441,38 @@ favorites = ["Architecture", "../escape", "Roadmap"]
         let resolved = st.resolve_slug_rel_path(&st.all_pages_filter);
         assert!(resolved.ends_with(".md"));
         assert!(resolved.contains("new"));
+    }
+
+    #[test]
+    fn gpui_journals_stream_sorts_descending_and_redacts_secrets() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-gpui-w48-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let jdir = dir.join("journals");
+        let _ = std::fs::create_dir_all(&jdir);
+        let tok = format!("{}{}", "sk_live_", "123456789012345678901234567890");
+        let _ = std::fs::write(jdir.join("2027_01_01.md"), "- Earlier entry\n");
+        let _ = std::fs::write(
+            jdir.join("2027_01_03.md"),
+            format!("- Secret {tok}\n- Safe entry\n"),
+        );
+        let _ = std::fs::write(jdir.join("2027_01_02.md"), "- Middle entry\n");
+
+        let st = DesktopOutlinerState {
+            vault_root: Some(dir.clone()),
+            ..Default::default()
+        };
+        let stream = st.recent_journals_stream(7);
+        assert_eq!(stream.len(), 3);
+        assert_eq!(stream[0].0, "2027_01_03");
+        assert_eq!(stream[1].0, "2027_01_02");
+        assert_eq!(stream[2].0, "2027_01_01");
+        assert_eq!(stream[0].2[0], "[redacted secret]");
+        assert_eq!(stream[0].2[1], "Safe entry");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

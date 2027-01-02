@@ -3262,6 +3262,43 @@ mod unix_web_outliner_live_e2e {
         assert!(!split_unauth.body.contains("logseq-right-sidebar"));
         assert!(!split_unauth.body.contains("logseq-sb-sec"));
         assert!(!split_unauth.body.contains("class=\"ref-pin\""));
+
+        let jsplit_auth = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/journals?ref=arch",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        assert_strict_zero_js_csp(&jsplit_auth, "GET /journals?ref=arch auth");
+        assert!(jsplit_auth.body.contains("logseq-right-sidebar"));
+        assert!(jsplit_auth.body.contains("logseq-sb-sec"));
+        let jsplit_unauth = call_one_shot(&server, addr, "GET", "/journals?ref=arch", &[], "");
+        assert_strict_zero_js_csp(&jsplit_unauth, "GET /journals?ref=arch unauth");
+        assert!(!jsplit_unauth.body.contains("logseq-right-sidebar"));
+        assert!(!jsplit_unauth.body.contains("logseq-sb-sec"));
+        assert!(!jsplit_unauth.body.contains("ref-pin"));
+        assert!(!jsplit_unauth.body.contains("arch"));
+
+        let nsplit_auth = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/notes?ref=arch",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        assert_strict_zero_js_csp(&nsplit_auth, "GET /notes?ref=arch auth");
+        assert!(nsplit_auth.body.contains("logseq-right-sidebar"));
+        assert!(nsplit_auth.body.contains("logseq-sb-sec"));
+        assert!(nsplit_auth.body.contains("class=\"ref-pin\""));
+        let nsplit_unauth = call_one_shot(&server, addr, "GET", "/notes?ref=arch", &[], "");
+        assert_strict_zero_js_csp(&nsplit_unauth, "GET /notes?ref=arch unauth");
+        assert!(!nsplit_unauth.body.contains("logseq-right-sidebar"));
+        assert!(!nsplit_unauth.body.contains("logseq-sb-sec"));
+        assert!(!nsplit_unauth.body.contains("class=\"ref-pin\""));
+        assert!(!nsplit_unauth.body.contains("arch"));
     }
 
     // ---- Wave 9: a save after a refused save must not mix note versions ----

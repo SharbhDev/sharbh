@@ -1021,6 +1021,7 @@ fn ssr_shell(title: &str, body: &str) -> String {
     ssr_shell_with_sidebars(title, body, &[], &[], None)
 }
 
+#[cfg(test)]
 fn ssr_shell_with_sidebar(
     title: &str,
     body: &str,
@@ -1198,6 +1199,37 @@ pub fn render_notes_page_full(
     session_token: Option<&str>,
     is_operator: bool,
 ) -> String {
+    let empty_macros = std::collections::BTreeMap::new();
+    render_notes_page_full_with_sidebar(
+        pages,
+        status,
+        query,
+        namespace,
+        favorites,
+        default_home,
+        session_token,
+        is_operator,
+        &[],
+        &empty_macros,
+        None,
+    )
+}
+
+/// Renders the `0 B JS` SSR `/notes` index with optional authenticated sidebar and right-sidebar pin.
+#[allow(clippy::too_many_arguments)]
+pub fn render_notes_page_full_with_sidebar(
+    pages: &GraphPageListResp,
+    status: Option<&GraphStatusResp>,
+    query: &str,
+    namespace: &str,
+    favorites: &[String],
+    default_home: Option<&str>,
+    session_token: Option<&str>,
+    is_operator: bool,
+    sidebar_pages: &[String],
+    macros: &std::collections::BTreeMap<String, String>,
+    pinned_ref: Option<(&WebPinnedRef, &str)>,
+) -> String {
     let mut body = String::from("<h1>Notes</h1>");
     if let Some(st) = status {
         body.push_str(&format!(
@@ -1270,12 +1302,20 @@ pub fn render_notes_page_full(
         shown += 1;
         let grammar = if page.grammar == 0 { "bullet" } else { "prose" };
         body.push_str(&format!(
-            "<li><a href=\"{}\">{}</a> <small>({})</small> · <a href=\"/journal?path={}\">View</a> · <a href=\"/outliner?path={}\">Edit</a></li>",
+            "<li><a href=\"{}\">{}</a> <small>({})</small> · <a href=\"/journal?path={}\">View</a> · <a href=\"/outliner?path={}\">Edit</a>{}</li>",
             note_href(&page.slug),
             html_escape(&page.title),
             grammar,
             percent_encode_query_value(&page.rel_path),
-            percent_encode_query_value(&page.rel_path)
+            percent_encode_query_value(&page.rel_path),
+            if session_token.is_some() {
+                format!(
+                    " · <a class=\"ref-pin\" href=\"/notes?ref={}\" title=\"Open in right sidebar\">⊞</a>",
+                    escape_attr_value(&percent_encode_query_value(&page.slug))
+                )
+            } else {
+                String::new()
+            }
         ));
     }
     if shown == 0 {
@@ -1286,7 +1326,17 @@ pub fn render_notes_page_full(
         }
     }
     body.push_str("</ul>");
-    ssr_shell("Notes", &body)
+    if session_token.is_some() {
+        ssr_shell_with_sidebars(
+            "Notes",
+            &body,
+            favorites,
+            sidebar_pages,
+            pinned_ref.map(|(r, close)| (r, close, macros)),
+        )
+    } else {
+        ssr_shell("Notes", &body)
+    }
 }
 
 /// Renders the `0 B JS` SSR `/journal` view with optional linked/unlinked backlinks.
@@ -2771,6 +2821,30 @@ pub fn render_journals_stream_page(
     sidebar_favorites: &[String],
     sidebar_pages: &[String],
 ) -> String {
+    render_journals_stream_page_with_ref(
+        days,
+        today_rel,
+        session_token,
+        is_operator,
+        macros,
+        sidebar_favorites,
+        sidebar_pages,
+        None,
+    )
+}
+
+/// Renders the `0 B JS` SSR `/journals` multi-day stream with an optional split right sidebar.
+#[allow(clippy::too_many_arguments)]
+pub fn render_journals_stream_page_with_ref(
+    days: &[(String, String)],
+    today_rel: &str,
+    session_token: Option<&str>,
+    is_operator: bool,
+    macros: &std::collections::BTreeMap<String, String>,
+    sidebar_favorites: &[String],
+    sidebar_pages: &[String],
+    pinned_ref: Option<(&WebPinnedRef, &str)>,
+) -> String {
     let mut body = "<h1>Journals Stream</h1>".to_owned();
     if is_operator && let Some(tok) = session_token {
         let today_md = days
@@ -2834,7 +2908,13 @@ pub fn render_journals_stream_page(
             body.push_str("</article>");
         }
     }
-    ssr_shell_with_sidebar("Journals", &body, sidebar_favorites, sidebar_pages)
+    ssr_shell_with_sidebars(
+        "Journals",
+        &body,
+        sidebar_favorites,
+        sidebar_pages,
+        pinned_ref.map(|(r, close)| (r, close, macros)),
+    )
 }
 
 /// Renders the `0 B JS` SSR `/agenda` flat query view (`DOCUMENT_CSP`).
@@ -5301,5 +5381,95 @@ mod tests {
         assert!(j_html.contains("<a href=\"/journals\">Stream</a>"));
         assert!(j_html.contains("class=\"ref-pin\""));
         assert_zero_js_zero_storage(&j_html);
+    }
+
+    #[test]
+    fn web_journals_and_notes_split_sidebar_render_zero_js_and_omit_when_unauth() {
+        let macros = std::collections::BTreeMap::new();
+        let pinned = WebPinnedRef {
+            slug: "arch".to_owned(),
+            rel_path: "pages/arch.md".to_owned(),
+            markdown: "- Arch ref\n".to_owned(),
+        };
+        let pages = GraphPageListResp {
+            graph_rev: 1,
+            pages: vec![srx_proto::GraphPageSummary {
+                slug: "alpha".to_owned(),
+                title: "Alpha".to_owned(),
+                namespace: None,
+                grammar: 0,
+                rel_path: "pages/alpha.md".to_owned(),
+                trust_rank: srx_proto::TrustRank::RepoUnverified,
+                blake3: [0u8; 32],
+            }],
+            next_cursor: None,
+            has_more: false,
+            cas_overflow_digest: None,
+        };
+        let notes_auth = render_notes_page_full_with_sidebar(
+            &pages,
+            None,
+            "",
+            "",
+            &["alpha".to_owned()],
+            None,
+            Some("op-tok"),
+            true,
+            &["alpha".to_owned()],
+            &macros,
+            Some((&pinned, "/notes")),
+        );
+        assert!(notes_auth.contains("class=\"logseq-shell logseq-shell-split\""));
+        assert!(notes_auth.contains("<aside class=\"logseq-right-sidebar\""));
+        assert!(notes_auth.contains("class=\"ref-pin\""));
+        assert!(notes_auth.contains("logseq-sb-sec"));
+        assert_zero_js_zero_storage(&notes_auth);
+
+        let notes_unauth = render_notes_page_full_with_sidebar(
+            &pages,
+            None,
+            "",
+            "",
+            &[],
+            None,
+            None,
+            false,
+            &[],
+            &macros,
+            None,
+        );
+        assert!(!notes_unauth.contains("logseq-right-sidebar"));
+        assert!(!notes_unauth.contains("logseq-sb-sec"));
+        assert!(!notes_unauth.contains("class=\"ref-pin\""));
+        assert_zero_js_zero_storage(&notes_unauth);
+
+        let j_auth = render_journals_stream_page_with_ref(
+            &[("journals/2027_01_02.md".to_owned(), "- Today\n".to_owned())],
+            "journals/2027_01_02.md",
+            Some("op-tok"),
+            true,
+            &macros,
+            &["alpha".to_owned()],
+            &["alpha".to_owned()],
+            Some((&pinned, "/journals")),
+        );
+        assert!(j_auth.contains("<aside class=\"logseq-right-sidebar\""));
+        assert!(j_auth.contains("logseq-sb-sec"));
+        assert_zero_js_zero_storage(&j_auth);
+
+        let j_unauth = render_journals_stream_page_with_ref(
+            &[],
+            "journals/2027_01_02.md",
+            None,
+            false,
+            &macros,
+            &[],
+            &[],
+            None,
+        );
+        assert!(!j_unauth.contains("logseq-right-sidebar"));
+        assert!(!j_unauth.contains("logseq-sb-sec"));
+        assert!(!j_unauth.contains("ref-pin"));
+        assert_zero_js_zero_storage(&j_unauth);
     }
 }

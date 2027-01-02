@@ -246,6 +246,7 @@ fn page_slug_from_rel_path(rel: &str) -> String {
 pub enum TuiOutlinerViewMode {
     #[default]
     Outliner,
+    Journals,
     Pages,
     Srs,
     Graph,
@@ -312,6 +313,7 @@ pub struct TuiOutlinerState {
     pub completion_dismissed_at: Option<(usize, usize)>,
     pub pages_selected_idx: usize,
     pub pages_only_favorites: bool,
+    pub journals_selected_idx: usize,
     pub status_banner: Option<String>,
 }
 
@@ -368,6 +370,7 @@ impl Default for TuiOutlinerState {
             completion_dismissed_at: None,
             pages_selected_idx: 0,
             pages_only_favorites: false,
+            journals_selected_idx: 0,
             status_banner: None,
         }
     }
@@ -1262,6 +1265,104 @@ impl TuiOutlinerState {
         Some(list[idx].1.clone())
     }
 
+    /// Returns up to `limit.min(14)` descending journal `(date_label, rel_path, preview)` entries.
+    pub fn recent_journals_stream(&self, limit: usize) -> Vec<(String, String, String)> {
+        let cap = limit.min(14);
+        let Some(root) = self.vault_root.as_deref() else {
+            return Vec::new();
+        };
+        if cap == 0 {
+            return Vec::new();
+        }
+        let settings = read_configured_vault_settings(Some(root));
+        let j_dir_rel = settings.journals_dir.trim_matches('/');
+        if j_dir_rel.is_empty() {
+            return Vec::new();
+        }
+        let j_dir = root.join(j_dir_rel);
+        if !std::fs::symlink_metadata(&j_dir).is_ok_and(|m| m.file_type().is_dir()) {
+            return Vec::new();
+        }
+        let Ok(entries) = std::fs::read_dir(&j_dir) else {
+            return Vec::new();
+        };
+        let mut dated: Vec<((i32, u32, u32), String, String)> = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let Some(stem) = name_str
+                .strip_suffix(".md")
+                .or_else(|| name_str.strip_suffix(".org"))
+            else {
+                continue;
+            };
+            let rel = format!("{j_dir_rel}/{name_str}");
+            if let Some(ymd) = Self::parse_journal_ymd(&rel) {
+                dated.push((ymd, rel, stem.to_owned()));
+            }
+        }
+        dated.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let matcher = srx_policy::LinearSecretMatcher::default();
+        let mut out = Vec::with_capacity(dated.len().min(cap));
+        for (_ymd, rel, label) in dated.into_iter().take(cap) {
+            let Ok(Some(text)) = Self::safe_read_vault_file(root, &rel) else {
+                continue;
+            };
+            let tree = parse_outliner(&rel, true, &text);
+            let mut preview = String::new();
+            for blk in &tree.blocks {
+                let s = (blk.content_range.start.0 as usize).min(text.len());
+                let e = (blk.content_range.end.0 as usize).min(text.len());
+                let raw = text
+                    .get(s..e)
+                    .and_then(|sl| sl.lines().next())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if !raw.is_empty() {
+                    preview = if matches!(
+                        srx_policy::SecretMatcher::scan(&matcher, raw.as_bytes()),
+                        srx_policy::ScrubStatus::SecretFound { .. }
+                    ) {
+                        "[redacted secret]".to_owned()
+                    } else {
+                        scrub_tui_text(raw).chars().take(60).collect()
+                    };
+                    break;
+                }
+            }
+            out.push((label, rel, preview));
+        }
+        out
+    }
+
+    pub fn select_next_journal(&mut self) {
+        let len = self.recent_journals_stream(14).len();
+        if len > 0 {
+            self.journals_selected_idx = (self.journals_selected_idx + 1).min(len - 1);
+        }
+    }
+
+    pub fn select_prev_journal(&mut self) {
+        self.journals_selected_idx = self.journals_selected_idx.saturating_sub(1);
+    }
+
+    pub fn selected_journal_rel_path(&self) -> Option<String> {
+        let list = self.recent_journals_stream(14);
+        if list.is_empty() {
+            return None;
+        }
+        let idx = self.journals_selected_idx.min(list.len() - 1);
+        Some(list[idx].1.clone())
+    }
+
     /// Builds a CAS `OutlinerPatchFileReq` wrapping an unlinked mention inside `src_rel_path`.
     pub fn build_link_mention_patch(
         vault_root: &Path,
@@ -2067,6 +2168,95 @@ impl TuiOutlinerState {
         Ok(false)
     }
 
+    /// Returns `(open_byte_offset, query, candidates)` for an active `((...` block ref before caret.
+    #[allow(clippy::type_complexity)]
+    pub fn active_block_ref_suggestions(&self) -> Option<(usize, String, Vec<(String, String)>)> {
+        let (start, end) = self.focused_body_bounds()?;
+        let body = self.source_text.get(start..end)?;
+        let mut cur = self.edit_cursor_byte.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let prefix = &body[..cur];
+        let open_pos = prefix.rfind("((")?;
+        let query = &prefix[open_pos + 2..];
+        if query.contains("))") || query.contains('\n') {
+            return None;
+        }
+        let needle = query.to_ascii_lowercase();
+        let matcher = srx_policy::LinearSecretMatcher::default();
+        let mut out = Vec::new();
+        for blk in &self.block_tree.blocks {
+            let Some(uuid) = blk.explicit_uuid.as_deref() else {
+                continue;
+            };
+            let s = (blk.content_range.start.0 as usize).min(self.source_text.len());
+            let e = (blk.content_range.end.0 as usize).min(self.source_text.len());
+            let raw = self
+                .source_text
+                .get(s..e)
+                .and_then(|sl| sl.lines().next())
+                .map(str::trim)
+                .unwrap_or("");
+            let is_secret = matches!(
+                srx_policy::SecretMatcher::scan(&matcher, raw.as_bytes()),
+                srx_policy::ScrubStatus::SecretFound { .. }
+            );
+            let preview = if is_secret {
+                "[redacted secret]".to_owned()
+            } else {
+                scrub_tui_text(raw).chars().take(48).collect()
+            };
+            let matches = needle.is_empty()
+                || uuid.to_ascii_lowercase().contains(&needle)
+                || (!is_secret && preview.to_ascii_lowercase().contains(&needle));
+            if matches {
+                out.push((uuid.to_owned(), preview));
+                if out.len() >= 8 {
+                    break;
+                }
+            }
+        }
+        if out.is_empty() {
+            None
+        } else {
+            Some((open_pos, query.to_owned(), out))
+        }
+    }
+
+    /// Replaces the active `((<query>` token with `(({uuid}))`.
+    pub fn apply_block_ref_completion(&mut self, uuid: &str) -> Result<bool, String> {
+        let Some((open_pos, _, _)) = self.active_block_ref_suggestions() else {
+            return Ok(false);
+        };
+        let Some((start, end)) = self.focused_body_bounds() else {
+            return Ok(false);
+        };
+        let body = self.source_text.get(start..end).unwrap_or("");
+        let mut cur = self.edit_cursor_byte.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let clean = uuid.trim().trim_matches(|c| c == '(' || c == ')');
+        let inserted = format!("(({clean}))");
+        let mut updated = String::with_capacity(body.len() + inserted.len());
+        updated.push_str(&body[..open_pos]);
+        updated.push_str(&inserted);
+        updated.push_str(&body[cur..]);
+        let new_cur = open_pos + inserted.len();
+        if let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+            &self.block_tree,
+            self.focused_block,
+            &updated,
+        ) {
+            self.apply_text_edit(edit)?;
+            self.edit_cursor_byte = new_cur;
+            self.reset_completion();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn active_completion_trigger(&self) -> Option<(usize, usize)> {
         if let Some((pos, _, cmds)) = self.active_slash_suggestions()
             && !cmds.is_empty()
@@ -2075,6 +2265,11 @@ impl TuiOutlinerState {
         }
         if let Some((pos, _, cands)) = self.active_wikilink_suggestions()
             && !cands.is_empty()
+        {
+            return Some((self.focused_block, pos));
+        }
+        if let Some((pos, _, refs)) = self.active_block_ref_suggestions()
+            && !refs.is_empty()
         {
             return Some((self.focused_block, pos));
         }
@@ -2103,6 +2298,8 @@ impl TuiOutlinerState {
             cmds.len()
         } else if let Some((_, _, cands)) = self.active_wikilink_suggestions() {
             cands.len()
+        } else if let Some((_, _, refs)) = self.active_block_ref_suggestions() {
+            refs.len()
         } else if let Some((_, _, tags)) = self.active_tag_suggestions() {
             tags.len()
         } else {
@@ -2231,6 +2428,13 @@ impl TuiOutlinerState {
             let idx = self.completion_idx.min(cands.len() - 1);
             let slug = cands[idx].clone();
             return self.apply_wikilink_completion(&slug);
+        }
+        if let Some((_, _, refs)) = self.active_block_ref_suggestions()
+            && !refs.is_empty()
+        {
+            let idx = self.completion_idx.min(refs.len() - 1);
+            let uuid = refs[idx].0.clone();
+            return self.apply_block_ref_completion(&uuid);
         }
         if let Some((_, _, tags)) = self.active_tag_suggestions()
             && !tags.is_empty()
@@ -3522,6 +3726,50 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let state = &app.outliner;
     let ascii_only = app.output_cap == OutputCapability::NoColor;
     match state.view_mode {
+        TuiOutlinerViewMode::Journals => {
+            let days = state.recent_journals_stream(14);
+            let mut lines = Vec::new();
+            if let Some(banner) = &state.status_banner {
+                lines.push(Line::from(Span::styled(
+                    scrub_tui_text(banner),
+                    Style::default().add_modifier(Modifier::BOLD),
+                )));
+            }
+            if days.is_empty() {
+                lines.push(Line::from("No journal entries found in this vault."));
+            } else {
+                let sel = state.journals_selected_idx.min(days.len() - 1);
+                for (i, (label, _rel, preview)) in days.iter().enumerate() {
+                    let marker = if i == sel { ">" } else { " " };
+                    let style = if i == sel {
+                        Style::default().add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                    };
+                    lines.push(Line::from(Span::styled(
+                        format!("{marker} {}  {preview}", scrub_tui_text(label)),
+                        style,
+                    )));
+                }
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from("j/k:Move Enter:Open Esc:Back"));
+            let title = format!(" Journals Stream ({}) ", days.len());
+            let widget = Paragraph::new(lines)
+                .block(
+                    Block::default()
+                        .title(title)
+                        .borders(Borders::ALL)
+                        .border_type(crate::render::tui_border_type_for_morph(
+                            app.morph_slider.active_profile,
+                            true,
+                            ascii_only,
+                        )),
+                )
+                .wrap(Wrap { trim: false });
+            frame.render_widget(widget, area);
+            return;
+        }
         TuiOutlinerViewMode::Pages => {
             let catalog = state.all_pages_catalog();
             let mut lines = Vec::new();
@@ -3902,6 +4150,24 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
                         "    {indent}[{}]",
                         scrub_tui_text(&items.join("  "))
                     )));
+                } else if let Some((_, _, refs)) = state.active_block_ref_suggestions() {
+                    let sel = state.completion_idx.min(refs.len().saturating_sub(1));
+                    let items: Vec<String> = refs
+                        .iter()
+                        .take(5)
+                        .enumerate()
+                        .map(|(i, (uuid, prev))| {
+                            if i == sel {
+                                format!(">(({uuid})) {prev}")
+                            } else {
+                                format!("(({uuid}))")
+                            }
+                        })
+                        .collect();
+                    lines.push(Line::from(format!(
+                        "    {indent}[{}]",
+                        scrub_tui_text(&items.join("  "))
+                    )));
                 } else if let Some((_, _, tags)) = state.active_tag_suggestions() {
                     let sel = state.completion_idx.min(tags.len().saturating_sub(1));
                     let items: Vec<String> = tags
@@ -3970,7 +4236,7 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let footer = if state.editing_mode {
         "EDIT: type text | /:Slash [[:Link Enter:Accept/Split Bksp:Del/Merge Tab/S-Tab:Indent Esc:Dismiss/Save"
     } else {
-        "j/k:Move i:Edit o:New a:Sub w:Save Space:Task p:Prio K/J:Move u/U:Undo z:Zoom l:Pages C/E:Fold [/]:Day </>:Hist H:Up f:Fav c:Clock y:Ref g:Follow P:Pin n:Unlinked b:Stack Esc:Back"
+        "j/k:Move i:Edit o:New a:Sub w:Save Space:Task p:Prio K/J:Move u/U:Undo z:Zoom m:Journals l:Pages C/E:Fold [/]:Day </>:Hist H:Up f:Fav c:Clock y:Ref g:Follow P:Pin n:Unlinked b:Stack Esc:Back"
     };
     lines.push(Line::from(footer));
 
@@ -5727,6 +5993,65 @@ favorites = ["Arch", "Roadmap"]
         assert!(st.is_completion_visible());
         assert_eq!(st.accept_completion().ok(), Some(true));
         assert!(st.source_text.contains("#rust "));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tui_journals_stream_and_block_ref_completion_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-tui-w48-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let jdir = dir.join("journals");
+        let _ = std::fs::create_dir_all(&jdir);
+        let tok = format!("{}{}", "sk_live_", "123456789012345678901234567890");
+        let _ = std::fs::write(jdir.join("2027_01_01.md"), "- Day one\n");
+        let _ = std::fs::write(jdir.join("2027_01_03.md"), format!("- Secret {tok}\n"));
+        let _ = std::fs::write(jdir.join("2027_01_02.md"), "- Day two\n");
+
+        let mut st = TuiOutlinerState {
+            vault_root: Some(dir.clone()),
+            ..Default::default()
+        };
+        let stream = st.recent_journals_stream(7);
+        assert_eq!(stream.len(), 3);
+        assert_eq!(stream[0].0, "2027_01_03");
+        assert_eq!(stream[0].2, "[redacted secret]");
+        assert_eq!(stream[1].0, "2027_01_02");
+        st.select_next_journal();
+        assert_eq!(
+            st.selected_journal_rel_path().as_deref(),
+            Some("journals/2027_01_02.md")
+        );
+
+        let doc = "- Ref ((abc\n- Target note\n  id:: abcdef12-3456-4789-8012-abcdef123456\n";
+        st.load_document("pages/refs.md", doc);
+        st.enter_edit_mode();
+        st.focused_block = 0;
+        st.edit_cursor_byte = 9;
+        let (_pos, q, refs) = st
+            .active_block_ref_suggestions()
+            .unwrap_or_else(|| panic!("expected block ref suggestions"));
+        assert_eq!(q, "abc");
+        assert_eq!(refs[0].0, "abcdef12-3456-4789-8012-abcdef123456");
+        assert!(st.is_completion_visible());
+        assert_eq!(st.accept_completion().ok(), Some(true));
+        assert!(
+            st.source_text
+                .contains("((abcdef12-3456-4789-8012-abcdef123456))")
+        );
+
+        st.source_text =
+            format!("- Ref ((\n- Secret {tok}\n  id:: ffffffff-3456-4789-8012-ffffffffffff\n");
+        st.block_tree = parse_outliner("pages/refs.md", true, &st.source_text);
+        st.edit_cursor_byte = 6;
+        let (_, _, sec_refs) = st
+            .active_block_ref_suggestions()
+            .unwrap_or_else(|| panic!("expected redacted ref"));
+        assert_eq!(sec_refs[0].1, "[redacted secret]");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

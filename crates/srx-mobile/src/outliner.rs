@@ -502,6 +502,144 @@ impl MobileOutlinerStore {
         matches
     }
 
+    /// Returns up to `limit.min(32)` unique `#tag` completions across cached pages and favorites.
+    pub fn tag_suggestions(&self, prefix: &str, limit: usize) -> Vec<String> {
+        let cap = limit.min(32);
+        if cap == 0 {
+            return Vec::new();
+        }
+        let needle = prefix.trim().trim_start_matches('#').to_ascii_lowercase();
+        let mut tags: BTreeSet<String> = BTreeSet::new();
+        for fav in &self.favorites {
+            let clean = fav.trim().trim_start_matches('#').to_ascii_lowercase();
+            if !clean.is_empty() {
+                tags.insert(clean);
+            }
+        }
+        for page in self.pages.values() {
+            for block in &page.blocks {
+                let bytes = block.as_bytes();
+                for (idx, ch) in block.char_indices() {
+                    if ch != '#' {
+                        continue;
+                    }
+                    let prev_ok = idx == 0
+                        || block[..idx]
+                            .chars()
+                            .next_back()
+                            .is_some_and(char::is_whitespace);
+                    if !prev_ok {
+                        continue;
+                    }
+                    let rest = &block[idx + 1..];
+                    let tag_len = rest
+                        .bytes()
+                        .take_while(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/')
+                        })
+                        .count();
+                    let _ = bytes;
+                    if tag_len > 0 {
+                        tags.insert(rest[..tag_len].to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        let mut matches: Vec<String> = tags
+            .into_iter()
+            .filter(|t| needle.is_empty() || t.contains(&needle))
+            .collect();
+        matches.sort_by(|a, b| {
+            let a_pre = !needle.is_empty() && a.starts_with(&needle);
+            let b_pre = !needle.is_empty() && b.starts_with(&needle);
+            b_pre.cmp(&a_pre).then_with(|| a.cmp(b))
+        });
+        matches.truncate(cap);
+        matches
+    }
+
+    /// Returns up to `limit.min(32)` `(uuid, slug, preview)` block-ref completions.
+    pub fn block_ref_suggestions(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Vec<(String, String, String)> {
+        let cap = limit.min(32);
+        if cap == 0 {
+            return Vec::new();
+        }
+        let needle = query.trim().to_ascii_lowercase();
+        let mut out = Vec::new();
+        for (slug, page) in &self.pages {
+            for block in &page.blocks {
+                let mut uuid: Option<String> = None;
+                let mut preview_raw = "";
+                for line in block.lines() {
+                    let trimmed = line.trim();
+                    if let Some(rest) = trimmed.strip_prefix("id::") {
+                        let cand = rest.trim();
+                        if !cand.is_empty() {
+                            uuid = Some(cand.to_owned());
+                        }
+                    } else if let Some((_, rest)) = trimmed.split_once("id::") {
+                        let cand = rest.split_whitespace().next().unwrap_or("");
+                        if !cand.is_empty() {
+                            uuid = Some(cand.to_owned());
+                        }
+                        if preview_raw.is_empty() {
+                            preview_raw = trimmed;
+                        }
+                    } else if preview_raw.is_empty() && !trimmed.is_empty() {
+                        preview_raw = trimmed.trim_start_matches(['-', '*', ' ']);
+                    }
+                }
+                let Some(id) = uuid else {
+                    continue;
+                };
+                let is_secret = matches!(
+                    self.secrets.scan(preview_raw.as_bytes()),
+                    ScrubStatus::SecretFound { .. }
+                );
+                let preview = if is_secret {
+                    "[redacted secret]".to_owned()
+                } else {
+                    preview_raw.chars().take(64).collect()
+                };
+                let matched = needle.is_empty()
+                    || id.to_ascii_lowercase().contains(&needle)
+                    || (!is_secret && preview.to_ascii_lowercase().contains(&needle));
+                if matched {
+                    out.push((id, slug.clone(), preview));
+                    if out.len() >= cap {
+                        return out;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns up to `limit.min(32)` cached journal `(slug, rel_path, block_count)` entries descending.
+    pub fn journals_stream(&self, limit: usize) -> Vec<(String, String, usize)> {
+        let cap = limit.min(32);
+        if cap == 0 {
+            return Vec::new();
+        }
+        let configured = format!("{}/", self.settings.journals_dir.trim_matches('/'));
+        let mut out: Vec<(String, String, usize)> = self
+            .pages
+            .iter()
+            .filter_map(|(slug, page)| {
+                let is_journal = page.rel_path.starts_with("journals/")
+                    || (configured != "/" && page.rel_path.starts_with(&configured));
+                is_journal.then(|| (slug.clone(), page.rel_path.clone(), page.blocks.len()))
+            })
+            .collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1));
+        out.truncate(cap);
+        out
+    }
+
     /// Records a page visit in bounded back/forward history (`<= 64`) and MRU recent list (`<= 16`).
     pub fn record_visit(&mut self, slug: &str) {
         let norm = slug.trim().to_ascii_lowercase();
@@ -3667,5 +3805,61 @@ mod tests {
         let sugg = store.wikilink_suggestions("alpha", 8);
         assert_eq!(sugg.first().map(String::as_str), Some("alpha"));
         assert!(sugg.iter().any(|s| s == "beta_alpha"));
+    }
+
+    #[test]
+    fn mobile_tag_block_ref_suggestions_and_journals_stream_work() {
+        let mut store = MobileOutlinerStore::new();
+        let tok = format!("{}{}", "sk_live_", "123456789012345678901234567890");
+        for (rel, blocks) in [
+            (
+                "journals/2027_01_01.md",
+                vec!["- Earlier #rust #logseq".to_owned()],
+            ),
+            (
+                "journals/2027_01_03.md",
+                vec![format!(
+                    "- Secret {tok}\n  id:: ffffffff-1111-4111-8111-ffffffffffff"
+                )],
+            ),
+            (
+                "pages/guide.md",
+                vec![
+                    "- Guide note #rust-lang\n  id:: abcdef12-1111-4111-8111-abcdef123456"
+                        .to_owned(),
+                ],
+            ),
+        ] {
+            let slug = rel
+                .rsplit('/')
+                .next()
+                .unwrap_or(rel)
+                .trim_end_matches(".md")
+                .to_owned();
+            let mut page = MobileOutlinerPage::new(rel.to_owned());
+            page.blocks = blocks;
+            page.rebuild_links();
+            store.pages.insert(slug, page);
+        }
+        assert!(store.toggle_favorite("rust"));
+
+        let tags = store.tag_suggestions("rust", 8);
+        assert_eq!(tags.first().map(String::as_str), Some("rust"));
+        assert!(tags.iter().any(|t| t == "rust-lang"));
+
+        let refs = store.block_ref_suggestions("abc", 8);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].0, "abcdef12-1111-4111-8111-abcdef123456");
+        assert_eq!(refs[0].1, "guide");
+
+        let sec_refs = store.block_ref_suggestions("ffff", 8);
+        assert_eq!(sec_refs.len(), 1);
+        assert_eq!(sec_refs[0].2, "[redacted secret]");
+        assert!(store.block_ref_suggestions("sk_live", 8).is_empty());
+
+        let stream = store.journals_stream(7);
+        assert_eq!(stream.len(), 2);
+        assert_eq!(stream[0].1, "journals/2027_01_03.md");
+        assert_eq!(stream[1].1, "journals/2027_01_01.md");
     }
 }
