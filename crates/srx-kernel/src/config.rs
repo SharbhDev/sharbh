@@ -1707,6 +1707,25 @@ pub fn set_llm_kv_quant_in_toml(
     Ok(doc.to_string())
 }
 
+/// Updates `[host_discovery].allow_session_usage_scan` in a TOML document using `toml_edit`, preserving formatting.
+pub fn set_host_discovery_usage_scan_in_toml(
+    raw_toml: &str,
+    enabled: bool,
+) -> Result<String, KernelError> {
+    let mut doc = raw_toml
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| KernelError::ConfigWeakenDenied(format!("malformed TOML: {e}")))?;
+    if !doc.contains_key("host_discovery") {
+        doc["host_discovery"] = toml_edit::table();
+    } else if !doc["host_discovery"].is_table() {
+        return Err(KernelError::ConfigWeakenDenied(
+            "host_discovery must be a TOML table".into(),
+        ));
+    }
+    doc["host_discovery"]["allow_session_usage_scan"] = toml_edit::value(enabled);
+    Ok(doc.to_string())
+}
+
 /// Parses a user-facing `[network].egress_tier` slug into its canonical slug and [`EgressTier`].
 pub fn parse_user_egress_slug(raw: &str) -> Result<(&'static str, EgressTier), KernelError> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -5917,6 +5936,36 @@ favorites = ["Dashboard"]
             repo_config_toml_to_jcs("[host_discovery.nested]\nallow_session_usage_scan = true\n")
                 .is_err()
         );
+
+        // `set_host_discovery_usage_scan_in_toml` preserves comments/tables and round-trips.
+        let base_toml =
+            "# keep comment\n[surface]\ndensity = \"compact\"\n[llm]\nkv_quant = \"q8_0\"\n";
+        let toggled_on = set_host_discovery_usage_scan_in_toml(base_toml, true)?;
+        assert!(toggled_on.contains("# keep comment"));
+        assert!(toggled_on.contains("density = \"compact\""));
+        assert!(toggled_on.contains("kv_quant = \"q8_0\""));
+        let on_jcs = toml_to_jcs(&toggled_on)?;
+        let on_cfg = DefaultConfigResolver::resolve_host_discovery_config(
+            Some(&on_jcs),
+            None,
+            false,
+            None,
+            None,
+        )?;
+        assert!(on_cfg.allow_session_usage_scan);
+
+        let toggled_off = set_host_discovery_usage_scan_in_toml(&toggled_on, false)?;
+        let off_jcs = toml_to_jcs(&toggled_off)?;
+        let off_cfg = DefaultConfigResolver::resolve_host_discovery_config(
+            Some(&off_jcs),
+            None,
+            false,
+            None,
+            None,
+        )?;
+        assert!(!off_cfg.allow_session_usage_scan);
+        assert!(set_host_discovery_usage_scan_in_toml("host_discovery = true\n", true).is_err());
+        assert!(set_host_discovery_usage_scan_in_toml("[broken", true).is_err());
         Ok(())
     }
 

@@ -264,6 +264,15 @@ pub enum AuthAction {
     },
     /// Show opt-in offline session usage rollups (Estimated; zero outbound traffic).
     Usage {
+        /// Opt in by writing `[host_discovery].allow_session_usage_scan = true` to user `config.toml`.
+        #[arg(long, conflicts_with = "disable")]
+        enable: bool,
+        /// Opt out by writing `[host_discovery].allow_session_usage_scan = false` to user `config.toml`.
+        #[arg(long, conflicts_with = "enable")]
+        disable: bool,
+        /// Override path to user `config.toml` (used with `--enable` or `--disable`).
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Trigger a debounced incremental session-log rescan before printing.
         #[arg(long)]
         rescan: bool,
@@ -2171,12 +2180,35 @@ fn local_shell_env_present(key: &str) -> bool {
 /// Dispatches `srx auth`.
 pub fn run_auth(action: AuthAction) -> Result<(), String> {
     if let AuthAction::Usage {
+        enable,
+        disable,
+        config,
         rescan,
         models,
         state_dir,
         json,
     } = action
     {
+        if enable || disable {
+            let path = update_host_discovery_usage_scan_config(config, enable)?;
+            if json {
+                let payload = serde_json::json!({
+                    "allow_session_usage_scan": enable,
+                    "path": path.to_string_lossy(),
+                    "restart_required": true,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "allow_session_usage_scan={enable} path={} (restart srxd to apply)",
+                    path.display()
+                );
+            }
+            return Ok(());
+        }
         let dir = default_state_dir(state_dir);
         let rollup = client::fetch_host_usage_rollup(&dir, rescan, Some("cli"))
             .map_err(|e| e.to_string())?
@@ -2508,12 +2540,81 @@ pub fn run_auth(action: AuthAction) -> Result<(), String> {
     Ok(())
 }
 
+fn default_user_config_path() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(xdg).join("srx/config.toml"));
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(home).join(".config/srx/config.toml"));
+    }
+    None
+}
+
+pub(crate) fn update_host_discovery_usage_scan_config(
+    config: Option<PathBuf>,
+    enabled: bool,
+) -> Result<PathBuf, String> {
+    use srx_sys::OsFs;
+
+    const MAX_USER_CONFIG_BYTES: u64 = 256 * 1024;
+    let Some(config_path) = config.or_else(default_user_config_path) else {
+        return Err("cannot resolve user config.toml path; pass --config".to_owned());
+    };
+    let parent = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = config_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("invalid config file name: {}", config_path.display()))?;
+    if let Ok(meta) = std::fs::symlink_metadata(parent)
+        && (meta.file_type().is_symlink() || !meta.is_dir())
+    {
+        return Err(format!(
+            "refusing symlink or non-directory config parent: {}",
+            parent.display()
+        ));
+    }
+    let root = srx_sys::ensure_clean_dir(parent, "config-parent")
+        .map_err(|ce| format!("create {}: {ce}", parent.display()))?;
+    let raw = match std::fs::symlink_metadata(&config_path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            return Err(format!(
+                "refusing symlink or non-regular config file: {}",
+                config_path.display()
+            ));
+        }
+        Ok(_) => {
+            let bytes = srx_sys::NativeFs
+                .read_capped_under(&root, file_name, MAX_USER_CONFIG_BYTES)
+                .map_err(|e| format!("read {}: {e}", config_path.display()))?;
+            String::from_utf8(bytes)
+                .map_err(|e| format!("invalid UTF-8 in {}: {e}", config_path.display()))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "schema_version = 1\n".to_owned(),
+        Err(e) => return Err(format!("stat {}: {e}", config_path.display())),
+    };
+    let updated = srx_kernel::set_host_discovery_usage_scan_in_toml(&raw, enabled)
+        .map_err(|e| e.to_string())?;
+    srx_sys::NativeFs
+        .write_atomic_under(&root, file_name, updated.as_bytes())
+        .map_err(|e| format!("write {}: {e}", config_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod {}: {e}", config_path.display()))?;
+    }
+    Ok(config_path)
+}
+
 pub(crate) fn format_host_usage_rollup_lines(
     rollup: &srx_proto::HostUsageRollupResp,
 ) -> Vec<String> {
     if !rollup.enabled {
         return vec![
-            "Offline session usage rollups disabled (opt in via [host_discovery].allow_session_usage_scan = true).".to_owned(),
+            "Offline session usage rollups disabled (run `srx auth usage --enable` or set [host_discovery].allow_session_usage_scan = true).".to_owned(),
         ];
     }
     let mut lines = vec![format!(
@@ -2522,7 +2623,7 @@ pub(crate) fn format_host_usage_rollup_lines(
     )];
     if rollup.providers.is_empty() {
         lines.push(
-            "  (no local Claude Code, Codex CLI, Gemini CLI, or OpenCode usage found)".to_owned(),
+            "  (no local Claude Code, Codex CLI, Gemini CLI, OpenCode, Kimi CLI, or Copilot CLI usage found)".to_owned(),
         );
         return lines;
     }
@@ -6678,6 +6779,50 @@ mod tests {
             super::format_host_usage_model_lines(&srx_proto::HostUsageRollupResp::disabled())
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn host_usage_config_toggle_updates_atomically_and_rejects_symlink() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-usage-toggle-{nanos}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let cfg = dir.join("config.toml");
+
+        let written = super::update_host_discovery_usage_scan_config(Some(cfg.clone()), true)
+            .unwrap_or_else(|e| panic!("enable: {e}"));
+        assert_eq!(written, cfg);
+        let raw_on = std::fs::read_to_string(&cfg).unwrap_or_else(|e| panic!("read: {e}"));
+        assert!(raw_on.contains("allow_session_usage_scan = true"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&cfg)
+                .unwrap_or_else(|e| panic!("meta: {e}"))
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let with_comment = format!("# keep this\n{raw_on}");
+        std::fs::write(&cfg, with_comment).unwrap_or_else(|e| panic!("write: {e}"));
+        super::update_host_discovery_usage_scan_config(Some(cfg.clone()), false)
+            .unwrap_or_else(|e| panic!("disable: {e}"));
+        let raw_off = std::fs::read_to_string(&cfg).unwrap_or_else(|e| panic!("read: {e}"));
+        assert!(raw_off.contains("# keep this"));
+        assert!(raw_off.contains("allow_session_usage_scan = false"));
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.toml");
+            std::os::unix::fs::symlink(&cfg, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+            assert!(super::update_host_discovery_usage_scan_config(Some(link), true).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
