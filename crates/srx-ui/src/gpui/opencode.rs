@@ -1370,6 +1370,25 @@ impl SharbhDesktopView {
             self.handle_spaces_slash_input(arg);
             return;
         }
+        if raw == "/init" || raw.starts_with("/init ") {
+            if self.shell.is_kiosk_tv() {
+                self.status_message = "TV Kiosk is read-only.".to_owned();
+                return;
+            }
+            if self.shell.daemon_state_dir().is_none() {
+                self.status_message = "Offline: connect with --state-dir to run /init.".to_owned();
+                return;
+            }
+            let extra = raw.strip_prefix("/init").unwrap_or("").trim();
+            let prompt = build_desktop_init_agents_md_prompt(extra);
+            self.chat_composer_model.set_streaming(true);
+            if self.oc.active_session_id.is_none() {
+                self.oc_create_and_send_prompt(prompt, false);
+            } else {
+                self.oc_send_prompt(prompt, false);
+            }
+            return;
+        }
         if raw == "/viewport" || raw.starts_with("/viewport ") {
             if self.shell.is_kiosk_tv() {
                 self.status_message =
@@ -3484,6 +3503,16 @@ pub(crate) fn is_valid_skill_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
+pub(crate) fn build_desktop_init_agents_md_prompt(extra_guidance: &str) -> String {
+    let mut prompt = "Inspect this repository root, build manifests, directory layout, test and lint commands, and existing docs (AGENTS.md, CLAUDE.md, README.md). Create or update a concise AGENTS.md at the repository root with build, test, lint, and architecture rules for agents.".to_owned();
+    let trimmed = extra_guidance.trim();
+    if !trimmed.is_empty() {
+        prompt.push_str("\nAdditional focus: ");
+        prompt.push_str(trimmed);
+    }
+    prompt
+}
+
 /// Built-in slash commands that must never be shadowed by workspace skill discovery.
 fn is_reserved_desktop_slash(cmd: &str) -> bool {
     matches!(
@@ -3494,6 +3523,7 @@ fn is_reserved_desktop_slash(cmd: &str) -> bool {
             | "/btw"
             | "/clear"
             | "/new"
+            | "/init"
             | "/compact"
             | "/help"
             | "/attach"

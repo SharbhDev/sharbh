@@ -20256,3 +20256,27 @@ fn settings_sync_scope_badges_and_tv_kiosk_surface_guard() {
     assert!(!tv.can_sync_config_key_on_current_surface("sandbox.tier", false));
     assert!(!tv.can_sync_config_key_on_current_surface("secrets.token", false));
 }
+
+#[test]
+fn desktop_init_slash_command_builds_prompt_and_respects_kiosk_and_offline() {
+    let base = crate::gpui::opencode::build_desktop_init_agents_md_prompt("");
+    assert!(base.contains("AGENTS.md"));
+    assert!(!base.contains("Additional focus:"));
+
+    let focused = crate::gpui::opencode::build_desktop_init_agents_md_prompt("focus on gpui");
+    assert!(focused.contains("AGENTS.md"));
+    assert!(focused.contains("Additional focus: focus on gpui"));
+
+    let mut kiosk = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
+    kiosk.oc.chat_composer.input = "/init".to_owned();
+    kiosk.submit_chat_composer_live();
+    assert_eq!(kiosk.status_message, "TV Kiosk is read-only.");
+
+    let mut offline = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    offline.oc.chat_composer.input = "/init".to_owned();
+    offline.submit_chat_composer_live();
+    assert_eq!(
+        offline.status_message,
+        "Offline: connect with --state-dir to run /init."
+    );
+}
