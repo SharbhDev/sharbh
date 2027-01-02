@@ -661,7 +661,8 @@ pub fn verify_site_all(
                 || rel_out == "learn/play/push/index.html"
                 || rel_out == "learn/play/flip/index.html"
                 || rel_out == "learn/play/lock/index.html"
-                || rel_out == "learn/play/beam/index.html")
+                || rel_out == "learn/play/beam/index.html"
+                || rel_out == "learn/play/sort/index.html")
         {
             if lower.contains("<noscript") {
                 return Err(SiteError::SecurityViolation(format!(
@@ -1485,7 +1486,9 @@ fn verify_flagship_script_tag(
             )));
         }
     }
-    let want_gid = if rel_out.contains("/beam/") {
+    let want_gid = if rel_out.contains("/sort/") {
+        "data-game-id=\"54\""
+    } else if rel_out.contains("/beam/") {
         "data-game-id=\"53\""
     } else if rel_out.contains("/lock/") {
         "data-game-id=\"52\""
@@ -3880,6 +3883,21 @@ mod tests {
             verify_flagship_script_tag(
                 "learn/play/beam/index.html",
                 &beam_html,
+                Some(boot_rel),
+                Some(boot_sri),
+                Some(wasm_rel),
+                Some(wasm_sri),
+            )
+            .is_ok()
+        );
+
+        let sort_html = format!(
+            r#"<!doctype html><html><head><script type="application/ld+json">{{"@context":"https://schema.org","@type":"WebPage"}}</script></head><body><script type="module" src="/{boot_rel}?v=012345abcdef" integrity="{boot_sri}" crossorigin="anonymous" data-game-id="54" data-wasm="/{wasm_rel}?v=fedcba987654" data-wasm-sri="{wasm_sri}"></script></body></html>"#
+        );
+        assert!(
+            verify_flagship_script_tag(
+                "learn/play/sort/index.html",
+                &sort_html,
                 Some(boot_rel),
                 Some(boot_sri),
                 Some(wasm_rel),

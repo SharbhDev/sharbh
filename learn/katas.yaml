@@ -106,3 +106,5 @@ kata: 52-tumbler-ring-step|developer|beginner|rustc_test|main.rs|rotates_coupled
 hint: 52-tumbler-ring-step|Guard ring >= 4 first and use (i32::from(v) + i32::from(d)).rem_euclid(8) for wraparound.
 kata: 53-mirror-reflect-dir|developer|beginner|rustc_test|main.rs|reflects_beam_off_slash_and_backslash_mirrors_fail_closed|Reflect Beam Off Mirror|Return Some(dir ^ 3) for '/' (1), Some(dir ^ 1) for '\\' (2), Some(dir) for empty (0), else None.
 hint: 53-mirror-reflect-dir|Guard dir > 3 first and match mirror 0..=2 with XOR reflection.
+kata: 54-hanoi-min-moves|developer|beginner|rustc_test|main.rs|computes_minimum_hanoi_moves_without_overflow|Compute Minimum Hanoi Moves|Return 0 if disks == 0, else (1u64 << disks) - 1 saturating at u64::MAX when disks >= 64.
+hint: 54-hanoi-min-moves|Guard disks == 0 and subtract 1 from checked_shl(disks), defaulting to u64::MAX.

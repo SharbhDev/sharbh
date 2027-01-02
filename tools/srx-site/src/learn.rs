@@ -854,6 +854,8 @@ pub fn render_play_hub(
 <p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Lock (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slaglock/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Lock (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismlock/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Lock (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/lock/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Lock (Mandrh) {}</a></p>\n\
 <div class=\"eyebrow\">TANTRH 3D NEON BEAM QUARTET</div>\n\
 <p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Beam (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagbeam/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Beam (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismbeam/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Beam (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/beam/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Beam (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D NEON SORT QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Sort (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagsort/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Sort (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismsort/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Sort (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/sort/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Sort (Mandrh) {}</a></p>\n\
 </section>\n",
         href("/learn/play/metro/"),
         icon("arrow-right"),
@@ -1111,6 +1113,11 @@ pub fn render_play_hub(
         icon("arrow-right"),
         icon("arrow-right"),
         href("/learn/play/beam/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/sort/"),
         icon("arrow-right"),
         icon("arrow-right"),
         icon("arrow-right"),
@@ -2320,6 +2327,29 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
                 ("lock", "Cyber Lock"),
             ],
         ),
+        "sort" => (
+            "Cyber Sort",
+            "3D 3-pillar Tower of Hanoi disk sort puzzle with optimal cycle hint and Cedar Lift.",
+            "Neon Sort (3D)",
+            "Stack Tower",
+            "A/D select pillar, Space/E pick or drop disk, B triggers Cedar Lift.",
+            "Target",
+            "Disks",
+            [
+                ("metro", "Metro Rail"),
+                ("vault", "Obsidian Vault"),
+                ("breaker", "Vault Breaker"),
+                ("bastion", "Cyber Bastion"),
+                ("pinball", "Cyber Pinball"),
+                ("drift", "Cyber Drift"),
+                ("vanguard", "Cyber Vanguard"),
+                ("green", "Cyber Green"),
+                ("billiards", "Cyber Cue"),
+                ("bowling", "Cyber Bowl"),
+                ("hockey", "Cyber Rink"),
+                ("beam", "Cyber Beam"),
+            ],
+        ),
         _ => (
             "Metro Rail",
             "Rain-soaked 3-lane Endless Runner with 12-bone exo-courier rig, Verlet scarf, hoverboard, and magnet.",
@@ -2436,6 +2466,7 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
         "flip" => ("51-relay-cross-flip", "Toggle Relay Cross Bitmask"),
         "lock" => ("52-tumbler-ring-step", "Rotate Coupled Tumbler Rings"),
         "beam" => ("53-mirror-reflect-dir", "Reflect Beam Off Mirror"),
+        "sort" => ("54-hanoi-min-moves", "Compute Minimum Hanoi Moves"),
         _ => ("01-policy-tighten", "Enforce Tighten-Only Policy Merge"),
     };
     let uth_links = format!(

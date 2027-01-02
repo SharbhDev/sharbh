@@ -50,6 +50,7 @@ pub mod serve;
 pub mod sim;
 pub mod slice;
 pub mod slide;
+pub mod sort;
 pub mod stack;
 pub mod star;
 pub mod sweep;

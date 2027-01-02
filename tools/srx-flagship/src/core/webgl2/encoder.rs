@@ -19,9 +19,9 @@ use crate::core::protocol::{
     GAME_ID_JOUST, GAME_ID_LANDER, GAME_ID_LIFT, GAME_ID_LOCK, GAME_ID_LODE, GAME_ID_MAZE,
     GAME_ID_METEOR, GAME_ID_METRO, GAME_ID_MISSILE, GAME_ID_PINBALL, GAME_ID_PIPE, GAME_ID_POOL,
     GAME_ID_PUSH, GAME_ID_RAID, GAME_ID_RALLY, GAME_ID_ROLL, GAME_ID_ROVER, GAME_ID_SERVE,
-    GAME_ID_SLICE, GAME_ID_SLIDE, GAME_ID_STACK, GAME_ID_STAR, GAME_ID_SWEEP, GAME_ID_TANK,
-    GAME_ID_TOWER, GAME_ID_VAULT, GAME_ID_VIAL, GAME_ID_VIPER, GAME_ID_VORTEX, HEADER_SIZE,
-    InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
+    GAME_ID_SLICE, GAME_ID_SLIDE, GAME_ID_SORT, GAME_ID_STACK, GAME_ID_STAR, GAME_ID_SWEEP,
+    GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT, GAME_ID_VIAL, GAME_ID_VIPER, GAME_ID_VORTEX,
+    HEADER_SIZE, InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
     OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4,
     push_u32,
 };
@@ -66,6 +66,7 @@ use crate::core::serve::ServeGame;
 use crate::core::sim::{FlagshipGame, WorldPack};
 use crate::core::slice::SliceGame;
 use crate::core::slide::SlideGame;
+use crate::core::sort::SortGame;
 use crate::core::stack::StackGame;
 use crate::core::star::StarGame;
 use crate::core::sweep::SweepGame;
@@ -133,6 +134,7 @@ enum ActiveGame<W: WorldPack> {
     Flip(Box<FlipGame<W>>),
     Lock(Box<LockGame<W>>),
     Beam(Box<BeamGame<W>>),
+    Sort(Box<SortGame<W>>),
 }
 
 macro_rules! dispatch_game {
@@ -191,6 +193,7 @@ macro_rules! dispatch_game {
             Self::Flip($g) => $body,
             Self::Lock($g) => $body,
             Self::Beam($g) => $body,
+            Self::Sort($g) => $body,
         }
     };
 }
@@ -382,6 +385,9 @@ impl<W: WorldPack> FlagshipEngine<W> {
             }
             GAME_ID_BEAM => {
                 ActiveGame::Beam(Box::new(BeamGame::new(world, utc_day, 0, safe_flags)))
+            }
+            GAME_ID_SORT => {
+                ActiveGame::Sort(Box::new(SortGame::new(world, utc_day, 0, safe_flags)))
             }
             _ => return Err(RC_INVALID_GAME),
         };
@@ -786,8 +792,8 @@ mod tests {
         LanderMutator, LiftMutator, LockMutator, LodeMutator, Match3Mutator, MazeMutator,
         MeteorMutator, MissileMutator, PinballMutator, PipeMutator, PoolMutator, PushMutator,
         RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator,
-        SliceMutator, SlideMutator, StackMutator, StarMutator, SweepMutator, TankMutator,
-        TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
+        SliceMutator, SlideMutator, SortMutator, StackMutator, StarMutator, SweepMutator,
+        TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
     };
 
     #[derive(Clone, Copy)]
@@ -953,6 +959,9 @@ mod tests {
         fn beam_title(self) -> &'static str {
             "TEST"
         }
+        fn sort_title(self) -> &'static str {
+            "TEST"
+        }
         fn runner_mutator(self) -> RunnerMutator {
             RunnerMutator::SwitchTracks
         }
@@ -1111,6 +1120,9 @@ mod tests {
         }
         fn beam_mutator(self) -> BeamMutator {
             BeamMutator::CedarAlign
+        }
+        fn sort_mutator(self) -> SortMutator {
+            SortMutator::CedarLift
         }
         fn runner_bg_fog(self) -> [f32; 3] {
             [0.1; 3]
@@ -1308,6 +1320,9 @@ mod tests {
             "start"
         }
         fn beam_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn sort_caption_start(self) -> &'static str {
             "start"
         }
         fn runner_easter_egg_label(self) -> &'static str {

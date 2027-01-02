@@ -8,8 +8,8 @@ use crate::core::sim::{
     LiftMutator, LockMutator, LodeMutator, Match3Mutator, MazeMutator, MeteorMutator,
     MissileMutator, PinballMutator, PipeMutator, PoolMutator, PushMutator, RaidMutator,
     RallyMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator, SliceMutator,
-    SlideMutator, StackMutator, StarMutator, SweepMutator, TankMutator, TowerMutator, VialMutator,
-    ViperMutator, VortexMutator, WorldPack,
+    SlideMutator, SortMutator, StackMutator, StarMutator, SweepMutator, TankMutator, TowerMutator,
+    VialMutator, ViperMutator, VortexMutator, WorldPack,
 };
 
 /// Clean-room Sharbh biome definitions for `metro` and `vault`.
@@ -229,6 +229,10 @@ impl WorldPack for SharbhWorld {
         "CYBER BEAM"
     }
 
+    fn sort_title(self) -> &'static str {
+        "CYBER SORT"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::SwitchTracks
     }
@@ -439,6 +443,10 @@ impl WorldPack for SharbhWorld {
 
     fn beam_mutator(self) -> BeamMutator {
         BeamMutator::CedarAlign
+    }
+
+    fn sort_mutator(self) -> SortMutator {
+        SortMutator::CedarLift
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -722,6 +730,10 @@ impl WorldPack for SharbhWorld {
 
     fn beam_caption_start(self) -> &'static str {
         "WASD/Arrows cursor, Space/E flip mirror, B triggers Cedar Align."
+    }
+
+    fn sort_caption_start(self) -> &'static str {
+        "A/D select pillar, Space/E pick or drop disk, B triggers Cedar Lift."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

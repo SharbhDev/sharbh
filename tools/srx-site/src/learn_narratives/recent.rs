@@ -693,4 +693,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Open Proof Studio",
         "srx verify"
     ),
+    rec!(
+        "sort",
+        Flagship,
+        "Tower of Hanoi Disk Sort",
+        "Policy and Invariants",
+        "Enforces strict disk ordering across three neon pillars with checked move counts and Cedar Lift.",
+        "P-02",
+        "principles/confinement.md",
+        "specs/sandbox.md",
+        "adr/0042-bootstrap.md",
+        "crates/srx-policy/src/lib.rs",
+        "security",
+        "10.1145/3649835",
+        "Cedar (2024)",
+        [
+            ("Order guard", "Rejects wider disk on narrower"),
+            ("Saturating math", "Checked shift prevents move overflow"),
+            ("Cedar Lift", "Advances smallest disk one step")
+        ],
+        "/learn/studio/",
+        "Open Proof Studio",
+        "srx verify"
+    ),
 ];

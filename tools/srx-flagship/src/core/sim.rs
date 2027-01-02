@@ -586,6 +586,17 @@ pub enum BeamMutator {
     PrismSplit,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Sort disk tower.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortMutator {
+    /// Sharbh `sort`: `B` moves the smallest disk along its optimal cycle.
+    CedarLift,
+    /// Shulni `slagsort`: `B` runs the legal non-smallest disk move.
+    SlagStack,
+    /// Prangri `prismsort`: `B` runs two optimal Hanoi steps.
+    PrismPivot,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -641,6 +652,7 @@ pub trait WorldPack: Copy {
     fn flip_title(self) -> &'static str;
     fn lock_title(self) -> &'static str;
     fn beam_title(self) -> &'static str;
+    fn sort_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -694,6 +706,7 @@ pub trait WorldPack: Copy {
     fn flip_mutator(self) -> FlipMutator;
     fn lock_mutator(self) -> LockMutator;
     fn beam_mutator(self) -> BeamMutator;
+    fn sort_mutator(self) -> SortMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -760,6 +773,7 @@ pub trait WorldPack: Copy {
     fn flip_caption_start(self) -> &'static str;
     fn lock_caption_start(self) -> &'static str;
     fn beam_caption_start(self) -> &'static str;
+    fn sort_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

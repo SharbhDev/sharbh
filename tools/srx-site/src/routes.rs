@@ -700,6 +700,7 @@ fn page_shell_with_meta(
         "/learn/play/flip/" => Some(51u32),
         "/learn/play/lock/" => Some(52u32),
         "/learn/play/beam/" => Some(53u32),
+        "/learn/play/sort/" => Some(54u32),
         _ => None,
     };
     let (flagship_css_link, flagship_script_tag) = if target == SiteTarget::Website
@@ -2224,6 +2225,10 @@ fn build_llms_txt(data: &SiteData, p: &DocPrefix, resolver: &UrlResolver) -> Str
         (
             "/learn/play/beam/",
             "Cyber Beam — Optical Mirror Beam Router Trainer (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/sort/",
+            "Cyber Sort — Tower of Hanoi Disk Sort Trainer (WebGL2 PBR)",
         ),
     ] {
         llms.push_str(&format!("- [{label}]({})\n", resolver.canonical(route)));
@@ -4711,6 +4716,12 @@ srx acp --state-dir ~/.srx</code></pre>\n\
         "Cyber Beam (Flagship Neon Beam)",
         "Tier-2 WebGL2 PBR 3D 6x6 laser-mirror optical routing puzzle with live tracing and Cedar Align.",
         &render_flagship_page("beam", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/sort/",
+        "Cyber Sort (Flagship Neon Sort)",
+        "Tier-2 WebGL2 PBR 3D 3-pillar Tower of Hanoi disk sort puzzle with optimal cycle hint and Cedar Lift.",
+        &render_flagship_page("sort", &href_fn, flagship_on),
     );
 
     let zed_body = render_zed_delta_page(resolver, &p, mode);
