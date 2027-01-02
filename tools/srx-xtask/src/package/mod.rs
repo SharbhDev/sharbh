@@ -1145,7 +1145,7 @@ pub fn run_three_pass_build(
         PASS3_CLI_CRATES
     };
     for pkg in pass3_crates {
-        if build_native_ui && *pkg == "srx-ui" {
+        if (build_native_ui && *pkg == "srx-ui") || (desktop_build && *pkg == "srx-webview") {
             continue;
         }
         pass3.push("-p");
@@ -1156,6 +1156,15 @@ pub fn run_three_pass_build(
         pass3.push("srx-relay");
     }
     run_cargo_build_profile(repo_root, builder, profile, Some(triple), &pass3)?;
+    if desktop_build && repo_root.join("crates/srx-webview").is_dir() {
+        run_cargo_build_profile(
+            repo_root,
+            builder,
+            profile,
+            Some(triple),
+            &["-p", "srx-webview", "--features", "html"],
+        )?;
+    }
     if build_native_ui {
         run_cargo_build_profile(
             repo_root,

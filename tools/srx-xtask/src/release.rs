@@ -2172,7 +2172,15 @@ pub fn check_working_code_readiness(
         let mut smoke_webview = Command::new(&cargo);
         smoke_webview
             .env("PATH", &path_env)
-            .args(["run", "-p", "srx-webview", "--", "--self-test"])
+            .args([
+                "run",
+                "-p",
+                "srx-webview",
+                "--features",
+                "html",
+                "--",
+                "--self-test",
+            ])
             .current_dir(repo_root);
         package::run_cmd(smoke_webview, "srx-webview --self-test")?;
     }

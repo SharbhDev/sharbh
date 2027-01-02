@@ -33,7 +33,7 @@ name = "webview"
 required-features = ["worker"]
 
 [features]
-default = ["worker", "html"]
+default = []
 # Layer 1 out-of-process browser worker, CDP transport, rasterizers, and ADE bridges.
 worker = [
     "dep:srx-proto",

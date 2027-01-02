@@ -648,7 +648,7 @@ pub fn run_k_inv_15(repo_root: &Path) -> Result<(), String> {
             errors.len()
         ));
     }
-    println!("OK: K-INV-15 44-crate dependency, feature, and environment walls passed.");
+    println!("OK: K-INV-15 46-crate dependency, feature, and environment walls passed.");
     Ok(())
 }
 
@@ -734,6 +734,8 @@ const K_INV_15_PACKAGES: &[&str] = &[
     "srx-index-sys",
     "srx-onnx",
     "srx-index",
+    "srx-lsp",
+    "srx-pair",
 ];
 
 const K_INV_15_TRACK_B_BANNED: &[&str] = &[

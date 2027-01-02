@@ -90,6 +90,11 @@ jobs:
       - name: Run clippy on optional FF-172 Wasmtime 48 LTS AOT backend
         run: cargo clippy -p srx-wasm --all-targets --features aot-wasmtime -- -D warnings
 
+      - name: Run clippy on optional srx-index grammars and srx-webview html features
+        run: |
+          cargo clippy -p srx-index --all-targets --features grammars -- -D warnings
+          cargo clippy -p srx-webview --all-targets --features html -- -D warnings
+
       - name: Check srx-proto no_std + alloc build
         run: cargo check --no-default-features -p srx-proto
 
@@ -124,7 +129,9 @@ jobs:
         run: cargo build -p srx-sandbox --bins --features proxy,jail
 
       - name: Build remaining v0.1.0 runtime binaries (Pass 3 of 14-binary bundle)
-        run: cargo build -p srx-ui -p srx-pty -p srx -p srx-agent -p srx-llm -p srx-index -p srx-verify -p srx-oracle -p srx-lint -p srx-relay -p srx-webview
+        run: |
+          cargo build -p srx-ui -p srx-pty -p srx -p srx-agent -p srx-llm -p srx-index -p srx-verify -p srx-oracle -p srx-lint -p srx-relay
+          cargo build -p srx-webview --features html
 
       - name: Smoke-test unified srx headless TUI render
         run: |
@@ -196,6 +203,11 @@ jobs:
 
       - name: Run optional FF-172 Wasmtime 48 LTS AOT and WASM-01 tests
         run: cargo test -p srx-wasm --features aot-wasmtime
+
+      - name: Run optional srx-index grammars and srx-webview html tests
+        run: |
+          cargo test -p srx-index --features grammars --test grammars
+          cargo test -p srx-webview --features html
 
       - name: Run ADR-0016 srx-collab blob-iroh and blob-bt tests
         run: |
@@ -560,14 +572,30 @@ jobs:
           git show "$BASE_SHA:.srx/allowed_signers" > "$GATE_BIN/allowed_signers"
           git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$GATE_BIN/allowed_signers" verify-commit "$MERGE_BASE"
           git --git-dir="$(git rev-parse --git-dir)" --work-tree="$GATE_SRC" checkout "$MERGE_BASE" -- .
-          for sub in apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi; do
-            sub_sha="$(git ls-tree "$MERGE_BASE" "$sub" | awk '$2 == "commit" {print $3}')"
-            if [ -n "$sub_sha" ] && [ -e "$sub/.git" ]; then
-              if ! git -C "$sub" rev-parse --verify "${sub_sha}^{commit}" >/dev/null 2>&1; then
-                git -C "$sub" fetch --depth=1 origin "$sub_sha"
+          for name in granth shankh netrh sutrh shakh shodh suchi; do
+            head_sub="suite/$name"
+            if [ ! -e "$head_sub/.git" ]; then
+              head_sub="apps/$name"
+            fi
+            if [ ! -e "$head_sub/.git" ]; then
+              continue
+            fi
+            base_sub=""
+            sub_sha=""
+            for candidate in "suite/$name" "apps/$name"; do
+              cand_sha="$(git ls-tree "$MERGE_BASE" "$candidate" | awk '$2 == "commit" {print $3}')"
+              if [ -n "$cand_sha" ]; then
+                base_sub="$candidate"
+                sub_sha="$cand_sha"
+                break
               fi
-              mkdir -p "$GATE_SRC/$sub"
-              git -C "$sub" archive "$sub_sha" | tar -x -C "$GATE_SRC/$sub"
+            done
+            if [ -n "$base_sub" ]; then
+              if ! git -C "$head_sub" rev-parse --verify "${sub_sha}^{commit}" >/dev/null 2>&1; then
+                git -C "$head_sub" fetch --depth=1 origin "$sub_sha"
+              fi
+              mkdir -p "$GATE_SRC/$base_sub"
+              git -C "$head_sub" archive "$sub_sha" | tar -x -C "$GATE_SRC/$base_sub"
             fi
           done
           cargo build --manifest-path "$GATE_SRC/tools/srx-xtask/Cargo.toml" --target-dir "$GATE_TARGET"
@@ -961,7 +989,8 @@ jobs:
       - name: Build live daemon and worker binaries
         run: |
           cargo build -p srxd --no-default-features
-          cargo build -p srx-relay -p srx-index -p srx-agent -p srx-mcp -p srx-webview -p srx
+          cargo build -p srx-relay -p srx-index -p srx-agent -p srx-mcp -p srx
+          cargo build -p srx-webview --features html
 
       - name: Run srxd live IPC E2E tests
         run: cargo test -p srxd --test live_ipc -- --nocapture
