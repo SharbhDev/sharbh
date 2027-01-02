@@ -140,6 +140,7 @@ Sharbh treats every `Foundation` crate as a replaceable dependency behind an int
 | [ADR-0054](./0054-rewrite.md) | First-Party Clean-Room Rewrite Boundary and Composite Surface Ratchet | **Accepted** | Bans net-new `Zone 2` code, defines five `ExitClass` lanes, adds `.srx/ratchet.toml`, updates `REUSE.toml` and `6`-submodule allowlist | `Apache-2.0` | [design/rewrite.md](../design/rewrite.md) |
 | [ADR-0055](./0055-graphics.md) | Track A Graphics Policy, Live OrgMdm Surface Wiring, and Confined Shader Path Guard | **Accepted** | Track A `Gfx-M1` opacity policy, `INV-SURF-02` lockdown, live `FsMdmPolicyLoader` wiring, `K-INV-15` wall, confined `Gfx-M2` shader path guard | `Apache-2.0` | [design/graphics.md](../design/graphics.md) |
 | [ADR-0056](./0056-apps.md) | Modular Headless Application Engine Architecture | **Accepted** | Three-layer `Core 4` seams (`srx-editor`, `srx-pty`, `srx-webview`, `srx-kit`), `44`-crate freeze, multicall `--app` modes, post-`M3` `Tantrh` graduation | `Apache-2.0` | [design/apps.md](../design/apps.md) |
+| [ADR-0057](./0057-html.md) | First-Party Agent HTML Engine | **Accepted** | First-party `Html` engine inside `srx-webview`, license-clean CSS subset, Layer 0 parse and layout, optional loopback Kitesurf `Interop`, `Cedar` `inv-19c` | `Apache-2.0` | [design/html.md](../design/html.md) |
 
 ## Trade-offs and Future Enhancements Matrix
 
@@ -201,6 +202,7 @@ Sharbh treats every `Foundation` crate as a replaceable dependency behind an int
 | [ADR-0054](./0054-rewrite.md) | Strict `Zone 2` ban and ratchet ceilings require explicit review on deliberate dependency growth | Auto-passes neutral swaps, isolates `ExitClass::OsAbi` and frozen `DisposableShim` crates, locks `.srx/ratchet.toml` | `srx-xtask`, `REUSE.toml`, `.srx/ratchet.toml`, `Cargo.toml` | Retire frozen `vendor/` shims as Prangri native leaves land |
 | [ADR-0055](./0055-graphics.md) | Stock GPUI has no custom shaders, HDR, or offscreen targets; Track B stays excluded | Live `FsMdmPolicyLoader` fail-closed wiring, `INV-SURF-02`, `load_confined_user_shader`, `K-INV-15` wall | `srx-sys`, `srx-kernel`, `srx-ui`, `srx`, `srx-xtask` | Track B `Gfx-M2`/`Gfx-M3` `SrxShaderPack` and `Shulni-FX` integration |
 | [ADR-0056](./0056-apps.md) | In-workspace extraction keeps `default = [Layer1]`; `*-ffi` waits for `M3` and `OQ-S3` | `Core 4` `--no-default-features` purity wall, `K-INV-12` parity, fail-closed hooks | `srx-editor`, `srx-pty`, `srx-webview`, `srx-kit`, `srx-xtask` | Wave 1–2 seams and `--app` modes; Wave 3 `*-ffi` and `Tantrh` graduation |
+| [ADR-0057](./0057-html.md) | Minimal CSS subset and optional JS skip full general-web compatibility in `Html` mode | Keep `cdp` tier for complex web apps, enforce `Cedar` `inv-19c`, keep Kitesurf `Interop` loopback-only | `srx-webview`, `srx-policy`, `srxd`, `srx-ui`, `srx-tui` | Incremental CSS layout parity and bounded `Html` canvas snapshots |
 
 ## Dependency Map to Normative Specs
 
@@ -262,6 +264,7 @@ flowchart LR
     ADR54["ADR-0054: Clean-Room Rewrite & Surface Ratchet"] --> S54["Zone 2 Ban + 5 ExitClass Lanes + .srx/ratchet.toml"]
     ADR55["ADR-0055: Track A Graphics Policy & Shader Guard"] --> S55["OrgMdm surface wiring + shader_path + K-INV-15"]
     ADR56["ADR-0056: Modular Headless App Engines"] --> S56["Core 4 Layer 0/1/2 + wall check + --app modes"]
+    ADR57["ADR-0057: First-Party Agent HTML Engine"] --> S57["srx-webview Html + CSS + Cedar inv-19c"]
 ```
 
 ## Cross-References
