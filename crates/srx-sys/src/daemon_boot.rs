@@ -228,6 +228,12 @@ fn ensure_private_state_dir(dir: &Path) -> Result<(), SysError> {
     Ok(())
 }
 
+fn daemon_lock_is_free(path: &Path) -> bool {
+    AdvisoryFileLock::new()
+        .try_lock_exclusive(&path.to_string_lossy())
+        .unwrap_or(false)
+}
+
 /// Ensures `srxd` is running and ready using an advisory boot lock and stale-socket reaping.
 pub fn ensure_daemon_ready<FProbe, FSpawn>(
     opts: &DaemonBootOptions,
@@ -245,7 +251,7 @@ where
 
     let boot_lock_path = opts.state_dir.join("srxd-boot.lock");
     let boot_lock = AdvisoryFileLock::new();
-    let deadline = Instant::now() + opts.startup_timeout;
+    let mut deadline = Instant::now() + opts.startup_timeout;
     let mut backoff = opts.initial_backoff.max(Duration::from_millis(5));
     let max_backoff = opts.max_backoff.max(backoff);
 
@@ -274,30 +280,28 @@ where
         return Ok(DaemonBootOutcome::AlreadyRunning);
     }
 
-    // Reap stale sockets only when srxd.lock is not held by a live daemon.
     let daemon_lock_path = opts.state_dir.join("srxd.lock");
-    let daemon_lock = AdvisoryFileLock::new();
     let mut reaped = false;
-    let daemon_unlocked = daemon_lock
-        .try_lock_exclusive(&daemon_lock_path.to_string_lossy())
-        .unwrap_or(false);
-    if daemon_unlocked {
-        drop(daemon_lock);
-        for name in ["client.sock", "worker.sock", "admin.sock"] {
-            if reap_stale_socket_if_refused(&opts.state_dir.join(name))? {
-                reaped = true;
-            }
-        }
-        if let Err(err) = spawn_daemon(&opts.state_dir) {
-            // Concurrent launcher races may surface as AlreadyRunning; keep polling probe_ready.
-            if !err.to_string().to_ascii_lowercase().contains("already") {
-                return Err(err);
-            }
-        }
-    }
-
+    let mut spawned = false;
     let mut wait = opts.initial_backoff.max(Duration::from_millis(5));
-    while Instant::now() < deadline {
+    loop {
+        // Reap stale sockets only when srxd.lock is not held by a live daemon. A daemon that
+        // stops releases the lock last, so look at the lock again until it is free.
+        if !spawned && daemon_lock_is_free(&daemon_lock_path) {
+            spawned = true;
+            deadline = Instant::now() + opts.startup_timeout;
+            for name in ["client.sock", "worker.sock", "admin.sock"] {
+                if reap_stale_socket_if_refused(&opts.state_dir.join(name))? {
+                    reaped = true;
+                }
+            }
+            if let Err(err) = spawn_daemon(&opts.state_dir) {
+                // Concurrent launcher races may surface as AlreadyRunning; keep polling probe_ready.
+                if !err.to_string().to_ascii_lowercase().contains("already") {
+                    return Err(err);
+                }
+            }
+        }
         if probe_ready(&opts.state_dir) {
             return Ok(if reaped {
                 DaemonBootOutcome::ReapedStaleAndStarted
@@ -305,15 +309,11 @@ where
                 DaemonBootOutcome::Started
             });
         }
+        if Instant::now() >= deadline {
+            break;
+        }
         std::thread::sleep(wait);
         wait = wait.saturating_mul(2).min(max_backoff);
-    }
-    if probe_ready(&opts.state_dir) {
-        return Ok(if reaped {
-            DaemonBootOutcome::ReapedStaleAndStarted
-        } else {
-            DaemonBootOutcome::Started
-        });
     }
     Err(SysError::Io(format!(
         "srxd did not become ready in {} within {:?}",

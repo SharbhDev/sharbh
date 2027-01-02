@@ -211,6 +211,53 @@ fn concurrent_processes_create_fresh_lock_with_single_holder() {
 }
 
 #[test]
+fn ensure_daemon_ready_starts_srxd_after_the_old_one_releases_its_lock() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let dir = temp_dir("bootwait");
+    let lock_path = dir.join("srxd.lock").to_string_lossy().into_owned();
+    let ready = AtomicBool::new(false);
+    let spawns = AtomicUsize::new(0);
+    let start = |timeout_ms| {
+        ensure_daemon_ready(
+            &DaemonBootOptions {
+                state_dir: dir.clone(),
+                startup_timeout: Duration::from_millis(timeout_ms),
+                initial_backoff: Duration::from_millis(5),
+                max_backoff: Duration::from_millis(20),
+            },
+            |_| ready.load(Ordering::SeqCst),
+            |_| {
+                spawns.fetch_add(1, Ordering::SeqCst);
+                ready.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+    };
+
+    // A daemon that keeps its lock and does not answer: no second daemon starts.
+    let old = AdvisoryFileLock::new();
+    assert!(matches!(old.try_lock_exclusive(&lock_path), Ok(true)));
+    assert!(start(200).is_err());
+    assert_eq!(spawns.load(Ordering::SeqCst), 0);
+
+    // A daemon that stops releases its lock during the wait: one new daemon starts.
+    let outcome = std::thread::scope(|scope| {
+        let stopping = scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(old);
+        });
+        let outcome = start(5_000);
+        assert!(stopping.join().is_ok());
+        outcome
+    });
+    assert!(matches!(outcome, Ok(DaemonBootOutcome::Started)));
+    assert_eq!(spawns.load(Ordering::SeqCst), 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn deterministic_tar_archive_is_reproducible_and_rejects_symlinks() {
     let src = temp_dir("tar-src");
     let out = temp_dir("tar-out");
