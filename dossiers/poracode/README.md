@@ -206,7 +206,7 @@ flowchart LR
 
 * **Pure-Rust unified stack (`srx-kit`, `srx-ui`, `srx-pty`, `srxd`):** Eliminates Electron, Monaco, Bun/Node.js, and helper sprawl under `Apache-2.0` (`ADR-0006`).
 * **True E2EE remote access (`srx-collab`, `iroh`):** Removes the relay TLS-termination trust gap (`T7`).
-* **Policy-gated app-control MCP (`srx-mcp::app_control`, `srx mcp app-control`):** Connects to live `srxd` RPC with `plan` and `airgap` defaults. Exposes threads, schedules, subagents, diffs, comments, workspaces, forks, tasks, approvals, pairing, machines, customizations, and diagnostics.
+* **Policy-gated app-control MCP (`srx-mcp::app_control`, `srx mcp app-control`):** Connects to live `srxd` RPC with `plan` and `airgap` defaults. Exposes threads, chats, backends, schedules, subagents, diffs, comments, workspaces, forks, tasks, approvals, pairing, machines, customizations, and diagnostics.
 * **Fail-closed remote leases (`srx-remote::forward`, `srx-relay::sni`):** Persists redacted `0600` `FF-003` leases via `forward-check`, `forward-list`, and `forward-revoke`. Validates via `srx relay preview-check`; `srx-relay serve --preview-state-dir --preview-reload-ms` updates routes live.
 * **Transactional SSH env sync (`srx-remote::env_sync`):** Persists `0600` snapshots, diffs, and validates SSH environment changes via `srx machine env-sync`. Operators audit or remove targets via `env-list` and `env-clear`.
 * **Verified WSL and remote layouts (`srx-remote::wsl`, `srx-remote::layout`):** Enforces `vsock`-only SHA-256 WSL checks via `srx machine wsl-check` and declarative layout validation via `srx machine layout-check`.
