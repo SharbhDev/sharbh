@@ -3375,36 +3375,13 @@ impl TuiEditorState {
         profile_path: &str,
         now_unix_ms: u64,
     ) -> Result<bool, TuiError> {
-        if !self.dirty {
+        let Some(entry) = self.hot_exit_entry(now_unix_ms)? else {
             return Ok(false);
-        }
-        validate_editor_rel_path(&self.rel_path)?;
-        let bytes = self.session.buffer.to_bytes();
-        let matcher = LinearSecretMatcher::default();
-        if let ScrubStatus::SecretFound { .. } = matcher.scan(&bytes) {
-            return Ok(false);
-        }
-        if let Ok(text) = std::str::from_utf8(&bytes) {
-            let cleaned = strip_ansi_and_invisible(text);
-            if let ScrubStatus::SecretFound { .. } = matcher.scan(cleaned.as_bytes()) {
-                return Ok(false);
-            }
-        }
-        let mut base_blake3_hex = String::with_capacity(64);
-        for b in self.session.expected_blake3 {
-            use std::fmt::Write;
-            let _ = write!(&mut base_blake3_hex, "{b:02x}");
-        }
+        };
         let manifest = HotExitManifest {
             schema_version: HOT_EXIT_SCHEMA_VERSION,
             profile_hash: profile_hash_8hex(profile_path),
-            entries: vec![HotExitDeltaEntry {
-                doc_id: self.rel_path.clone(),
-                path: Some(self.rel_path.clone()),
-                base_blake3_hex,
-                delta_bytes: bytes,
-                updated_unix_ms: now_unix_ms,
-            }],
+            entries: vec![entry],
         };
         write_manifest_atomic(hot_exit_dir, &manifest, HOT_EXIT_MAX_BUFFER_COMPACT_BYTES).map_err(
             |e| TuiError::EditorError {
@@ -3412,6 +3389,39 @@ impl TuiEditorState {
             },
         )?;
         Ok(true)
+    }
+
+    pub(crate) fn hot_exit_entry(
+        &self,
+        now_unix_ms: u64,
+    ) -> Result<Option<HotExitDeltaEntry>, TuiError> {
+        if !self.dirty {
+            return Ok(None);
+        }
+        validate_editor_rel_path(&self.rel_path)?;
+        let bytes = self.session.buffer.to_bytes();
+        let matcher = LinearSecretMatcher::default();
+        if let ScrubStatus::SecretFound { .. } = matcher.scan(&bytes) {
+            return Ok(None);
+        }
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            let cleaned = strip_ansi_and_invisible(text);
+            if let ScrubStatus::SecretFound { .. } = matcher.scan(cleaned.as_bytes()) {
+                return Ok(None);
+            }
+        }
+        let mut base_blake3_hex = String::with_capacity(64);
+        for b in self.session.expected_blake3 {
+            use std::fmt::Write;
+            let _ = write!(&mut base_blake3_hex, "{b:02x}");
+        }
+        Ok(Some(HotExitDeltaEntry {
+            doc_id: self.rel_path.clone(),
+            path: Some(self.rel_path.clone()),
+            base_blake3_hex,
+            delta_bytes: bytes,
+            updated_unix_ms: now_unix_ms,
+        }))
     }
 
     /// Restores a dirty buffer from `hot_exit_dir`, quarantining corrupt manifests cleanly.

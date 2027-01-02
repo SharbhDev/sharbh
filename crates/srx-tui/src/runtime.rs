@@ -107,12 +107,22 @@ fn tui_editor_hot_exit_dir(state_dir: &Path, workspace_root: Option<&Path>) -> P
     state_dir.join("hotexit").join("tui-editor").join(bucket)
 }
 
-/// Persists a dirty TUI editor buffer to its hot-exit journal on quit.
-///
-/// A clean buffer, or a buffer that holds a secret, writes nothing. It drops the
-/// journal only when the bytes are still those that this app read at start
-/// (`seen_at_start`), because a second app in the same project can have saved its
-/// own draft in the meantime. Returns `true` only when a draft is written.
+fn lock_tui_journal(dir: &Path) -> Option<srx_sys::AdvisoryFileLock> {
+    use srx_sys::FileLock as _;
+    srx_sys::ensure_private_dir(dir, "TUI hot exit").ok()?;
+    let lock = srx_sys::AdvisoryFileLock::new();
+    let path = dir.join("manifest.lock");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !lock.try_lock_exclusive(path.to_str()?).ok()? {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Some(lock)
+}
+
+/// Return true when the editor can quit without a journal error.
 fn persist_tui_editor_hot_exit(
     editor: &crate::editor::TuiEditorState,
     hot_exit_dir: &Path,
@@ -120,24 +130,61 @@ fn persist_tui_editor_hot_exit(
     now_unix_ms: u64,
     seen_at_start: Option<&[u8]>,
 ) -> bool {
-    match editor.save_hot_exit(hot_exit_dir, profile, now_unix_ms) {
-        Ok(true) => return true,
-        Ok(false) => {}
-        // A failed write keeps the last good journal.
-        Err(_) => return false,
+    let Ok(new) = editor.hot_exit_entry(now_unix_ms) else {
+        return false;
+    };
+    let seen = seen_at_start
+        .and_then(|raw| srx_kit::decode_manifest(raw).ok())
+        .and_then(|manifest| manifest.entries.into_iter().next());
+    if new.is_none() && seen.is_none() {
+        return true;
     }
-    if seen_at_start.is_some() && read_tui_editor_journal(hot_exit_dir).as_deref() == seen_at_start
+    let Some(_lock) = lock_tui_journal(hot_exit_dir) else {
+        return false;
+    };
+    let Ok(current) = srx_kit::read_manifest_or_quarantine(hot_exit_dir, now_unix_ms / 1000) else {
+        return false;
+    };
+    let hash = srx_kit::profile_hash_8hex(profile);
+    let mut manifest = current.unwrap_or_else(|| srx_kit::HotExitManifest {
+        schema_version: srx_kit::HOT_EXIT_SCHEMA_VERSION,
+        profile_hash: hash.clone(),
+        entries: Vec::new(),
+    });
+    if manifest.profile_hash != hash {
+        return false;
+    }
+    // Restore opens the first entry. Only release the exact version we read.
+    if let Some(old) = seen
+        && let Some(index) = manifest.entries.iter().position(|entry| *entry == old)
     {
-        let _ = srx_sys::remove_dir_all_nofollow(hot_exit_dir, "tui hot exit");
+        manifest.entries.remove(index);
+    } else if new.is_none() {
+        return true;
     }
-    false
+    if let Some(entry) = new {
+        manifest.entries.push(entry);
+    }
+    if manifest.entries.is_empty() {
+        return srx_sys::remove_regular_file_nofollow(
+            &hot_exit_dir.join("manifest.bin"),
+            "TUI hot exit",
+        )
+        .is_ok();
+    }
+    srx_kit::write_manifest_atomic(
+        hot_exit_dir,
+        &manifest,
+        srx_kit::HOT_EXIT_MAX_BUFFER_COMPACT_BYTES,
+    )
+    .is_ok()
 }
 
 /// Reads the raw hot-exit journal, to see later whether another app replaced it.
 fn read_tui_editor_journal(hot_exit_dir: &Path) -> Option<Vec<u8>> {
     srx_sys::read_regular_file_capped(
         &hot_exit_dir.join("manifest.bin"),
-        16 * 1024 * 1024,
+        srx_kit::HOT_EXIT_MAX_TOTAL_BYTES as u64 + 1024 * 1024,
         "tui hot exit journal",
     )
     .ok()
@@ -10861,8 +10908,10 @@ pub fn run_interactive(opts: &TuiRunOptions) -> io::Result<()> {
     let mut editor_journal_at_start = None;
     if let Some(b) = bridge.as_ref() {
         let dir = tui_editor_hot_exit_dir(b.state_dir(), workspace_root.as_deref());
-        editor_journal_at_start = read_tui_editor_journal(&dir);
-        if let Ok(true) = app.editor.restore_hot_exit(&dir, now_unix_secs()) {
+        if let Some(_lock) = lock_tui_journal(&dir)
+            && let Ok(true) = app.editor.restore_hot_exit(&dir, now_unix_secs())
+        {
+            editor_journal_at_start = read_tui_editor_journal(&dir);
             app.push_chat_line(&format!(
                 "[editor] recovered unsaved draft {} from hot-exit",
                 app.editor.rel_path
@@ -10923,13 +10972,18 @@ pub fn run_interactive(opts: &TuiRunOptions) -> io::Result<()> {
                             let dir =
                                 tui_editor_hot_exit_dir(b.state_dir(), workspace_root.as_deref());
                             let profile = tui_editor_hot_exit_profile(workspace_root.as_deref());
-                            let _ = persist_tui_editor_hot_exit(
+                            if !persist_tui_editor_hot_exit(
                                 &app.editor,
                                 &dir,
                                 &profile,
                                 now_unix_ms(),
                                 editor_journal_at_start.as_deref(),
-                            );
+                            ) {
+                                app.push_chat_line(
+                                    "[editor] Cannot save the draft. Save the file or retry.",
+                                );
+                                continue;
+                            }
                         }
                         break;
                     }
@@ -12792,7 +12846,7 @@ mod sublime_runtime_tests {
         let seen = read_tui_editor_journal(&dir);
         // An app that did not see this journal at start must not delete it.
         for other in [None, Some(b"older draft".as_slice())] {
-            assert!(!persist_tui_editor_hot_exit(
+            assert!(persist_tui_editor_hot_exit(
                 &clean,
                 &dir,
                 "tui-editor:test",
@@ -12801,7 +12855,7 @@ mod sublime_runtime_tests {
             ));
             assert!(dir.join("manifest.bin").exists());
         }
-        assert!(!persist_tui_editor_hot_exit(
+        assert!(persist_tui_editor_hot_exit(
             &clean,
             &dir,
             "tui-editor:test",
@@ -12809,6 +12863,40 @@ mod sublime_runtime_tests {
             seen.as_deref()
         ));
         assert!(!dir.join("manifest.bin").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tui_editor_hot_exit_preserves_other_sessions_in_both_quit_orders() {
+        use crate::editor::TuiEditorState;
+        let dir = std::env::temp_dir().join(format!("srx-tui-drafts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let profile = "tui-editor:test";
+        for names in [["a.txt", "b.txt"], ["b.txt", "a.txt"]] {
+            for name in names {
+                let mut editor = TuiEditorState::open_text(name, name);
+                assert!(editor.insert_char('!').is_ok());
+                assert!(persist_tui_editor_hot_exit(
+                    &editor, &dir, profile, 1000, None
+                ));
+            }
+            for name in names {
+                let seen = read_tui_editor_journal(&dir);
+                let mut restored = TuiEditorState::new_scratch();
+                assert!(restored.restore_hot_exit(&dir, 2).unwrap_or(false));
+                assert_eq!(restored.rel_path, name);
+                assert_eq!(restored.text(), format!("!{name}"));
+                restored.dirty = false;
+                assert!(persist_tui_editor_hot_exit(
+                    &restored,
+                    &dir,
+                    profile,
+                    2000,
+                    seen.as_deref()
+                ));
+            }
+            assert!(!dir.join("manifest.bin").exists());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
