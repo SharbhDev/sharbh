@@ -1,9 +1,39 @@
 //! Normative `srx-debug` types, `DebugController` trait, and workflow scope (`specs/agent.md` §2.5).
 
+#[cfg(feature = "worker")]
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "worker")]
 use srx_proto::{ContentDigest, SessionId};
 use thiserror::Error;
+
+/// Deterministic nanosecond clock injected by host runtimes (zero direct `SystemTime::now()`).
+pub trait EngineClock: Send + Sync {
+    fn now_ns(&self) -> i64;
+}
+
+/// Fixed nanosecond clock for deterministic tests and pure headless hosts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FixedClock(pub i64);
+
+impl EngineClock for FixedClock {
+    fn now_ns(&self) -> i64 {
+        self.0
+    }
+}
+
+/// Wall-clock [`EngineClock`] backed by `srx_sys::SystemClock`.
+#[cfg(feature = "worker")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemDebugClock;
+
+#[cfg(feature = "worker")]
+impl EngineClock for SystemDebugClock {
+    fn now_ns(&self) -> i64 {
+        use srx_sys::OsClock;
+        srx_sys::SystemClock.now_ns()
+    }
+}
 
 /// Lifecycle state for a ranked root-cause hypothesis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +75,7 @@ pub struct DebugHypothesis {
 }
 
 /// Temporary DAP logpoint or reversible source marker tracked for guaranteed cleanup.
+#[cfg(feature = "worker")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeRecord {
     pub probe_id: [u8; 16],
@@ -57,6 +88,7 @@ pub struct ProbeRecord {
 }
 
 /// Continuous profiler and flamegraph artifact stored in CAS (`W-12`, `V-DBG-03`).
+#[cfg(feature = "worker")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfilerCapture {
     pub capture_id: ContentDigest,
@@ -68,11 +100,13 @@ pub struct ProfilerCapture {
     pub captured_ns: i64,
 }
 
+#[cfg(feature = "worker")]
 impl ProfilerCapture {
     pub const COLLAPSED_STACKS: &'static str = "collapsed-stacks";
 }
 
 /// DAP temporary log-probe controller with guaranteed crash-recovery cleanup.
+#[cfg(feature = "worker")]
 #[async_trait]
 pub trait DebugController: Send + Sync + 'static {
     async fn register_hypotheses(

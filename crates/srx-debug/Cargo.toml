@@ -11,29 +11,56 @@ description = "Sandboxed DAP debugger, disassembly view, ANSI console scrubber, 
 [[bin]]
 name = "srx-debug-worker"
 path = "src/bin/srx-debug-worker.rs"
+required-features = ["worker"]
 
 [[example]]
 name = "mock_dap_adapter"
 path = "examples/mock_dap_adapter.rs"
+required-features = ["worker"]
+
+[[test]]
+name = "debug"
+required-features = ["worker"]
+
+[[test]]
+name = "hardening"
+required-features = ["worker"]
+
+[features]
+default = ["worker"]
+worker = [
+    "dep:srx-proto",
+    "dep:srx-policy",
+    "dep:srx-kernel",
+    "dep:srx-store",
+    "dep:srx-sys",
+    "dep:srx-sandbox",
+    "dep:async-trait",
+    "dep:blake3",
+    "dep:sha2",
+    "dep:subtle",
+    "dep:uuid",
+    "dep:libc",
+]
 
 [lints]
 workspace = true
 
 [dependencies]
-srx-proto = { workspace = true, features = ["std"] }
-srx-policy.workspace = true
-srx-kernel.workspace = true
-srx-store.workspace = true
-srx-sys.workspace = true
-srx-sandbox.workspace = true
-async-trait.workspace = true
-blake3.workspace = true
+srx-proto = { workspace = true, features = ["std"], optional = true }
+srx-policy = { workspace = true, optional = true }
+srx-kernel = { workspace = true, optional = true }
+srx-store = { workspace = true, optional = true }
+srx-sys = { workspace = true, optional = true }
+srx-sandbox = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
+blake3 = { workspace = true, optional = true }
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
-sha2 = { workspace = true, features = ["std"] }
-subtle.workspace = true
+sha2 = { workspace = true, features = ["std"], optional = true }
+subtle = { workspace = true, optional = true }
 thiserror = { workspace = true, features = ["std"] }
-uuid.workspace = true
+uuid = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
-libc.workspace = true
+libc = { workspace = true, optional = true }

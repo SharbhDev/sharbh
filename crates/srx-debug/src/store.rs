@@ -2,7 +2,10 @@
 //! and `collapsed-stacks` profiler CAS (`V-DBG-01`, `V-DBG-02`, `V-DBG-03`, `W-12`).
 
 use crate::disasm::{scrub_debug_secrets, strip_all_escapes_and_controls};
-use crate::types::{DebugController, DebugError, DebugHypothesis, ProbeRecord, ProfilerCapture};
+use crate::types::{
+    DebugController, DebugError, DebugHypothesis, EngineClock, ProbeRecord, ProfilerCapture,
+    SystemDebugClock,
+};
 use async_trait::async_trait;
 use srx_policy::LinearSecretMatcher;
 use srx_proto::{ContentDigest, SessionId};
@@ -56,13 +59,6 @@ fn hex_encode(bytes: &[u8]) -> String {
         out.push_str(&format!("{b:02x}"));
     }
     out
-}
-
-fn system_now_ns() -> i64 {
-    let dur = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    i64::try_from(dur.as_nanos()).unwrap_or(i64::MAX)
 }
 
 fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
@@ -223,6 +219,7 @@ pub struct StoredDebugController {
     workspace_root: PathBuf,
     cas_dir: PathBuf,
     matcher: LinearSecretMatcher,
+    clock: Arc<dyn EngineClock>,
 }
 
 impl StoredDebugController {
@@ -299,7 +296,14 @@ impl StoredDebugController {
             workspace_root: canon_ws,
             cas_dir: canon_cas,
             matcher: LinearSecretMatcher::new(),
+            clock: Arc::new(SystemDebugClock),
         })
+    }
+
+    /// Overrides the clock used for persisted hypothesis and probe timestamps.
+    pub fn with_clock(mut self, clock: Arc<dyn EngineClock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Confines a workspace-relative path, rejecting traversal and symlink escapes.
@@ -551,7 +555,7 @@ impl DebugController for StoredDebugController {
             )));
         }
         let sid = session_to_uuid(session);
-        let now_ns = system_now_ns();
+        let now_ns = self.clock.now_ns();
         for item in items {
             if item.id.trim().is_empty() || item.id.len() > MAX_HYPOTHESIS_ID_BYTES {
                 return Err(DebugError::Storage(format!(
@@ -599,7 +603,7 @@ impl DebugController for StoredDebugController {
             is_source_marker: probe.is_source_marker,
             marker_digest,
             removed: false,
-            created_ns: system_now_ns(),
+            created_ns: self.clock.now_ns(),
         };
         if let Err(e) = self.store.insert_debug_probe(&rec) {
             if probe.is_source_marker {

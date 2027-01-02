@@ -677,7 +677,8 @@ impl DapSessionState {
     }
 }
 
-/// Exchanges one DAP request over buffered duplex streams, draining interleaved events.
+/// Exchanges one DAP request over buffered duplex streams using `SystemDebugClock`.
+#[cfg(feature = "worker")]
 pub fn exchange_dap_request<R: std::io::BufRead, W: std::io::Write>(
     reader: &mut R,
     writer: &mut W,
@@ -685,6 +686,27 @@ pub fn exchange_dap_request<R: std::io::BufRead, W: std::io::Write>(
     console: &mut crate::disasm::AnsiDebugConsole,
     drained_events: &mut Vec<DapMessage>,
     req: &DapMessage,
+) -> Result<DapMessage, DebugError> {
+    exchange_dap_request_with_clock(
+        reader,
+        writer,
+        state,
+        console,
+        drained_events,
+        req,
+        &crate::types::SystemDebugClock,
+    )
+}
+
+/// Exchanges one DAP request over buffered duplex streams with an injected [`crate::types::EngineClock`].
+pub fn exchange_dap_request_with_clock<R: std::io::BufRead, W: std::io::Write>(
+    reader: &mut R,
+    writer: &mut W,
+    state: &mut DapSessionState,
+    console: &mut crate::disasm::AnsiDebugConsole,
+    drained_events: &mut Vec<DapMessage>,
+    req: &DapMessage,
+    clock: &dyn crate::types::EngineClock,
 ) -> Result<DapMessage, DebugError> {
     let DapMessage::Request { seq: req_seq, .. } = req else {
         return Err(DebugError::InvalidFrame(
@@ -724,12 +746,7 @@ pub fn exchange_dap_request<R: std::io::BufRead, W: std::io::Write>(
                         Some("console") => crate::disasm::ConsoleCategory::Console,
                         _ => crate::disasm::ConsoleCategory::Stdout,
                     };
-                    let now_ns = i64::try_from(
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map_or(0, |d| d.as_nanos()),
-                    )
-                    .unwrap_or(i64::MAX);
+                    let now_ns = clock.now_ns();
                     console.push(category, text, now_ns);
                 }
                 if drained_events.len() < MAX_DAP_DRAINED_EVENTS {
@@ -753,6 +770,7 @@ pub fn exchange_dap_request<R: std::io::BufRead, W: std::io::Write>(
 }
 
 /// Live sandboxed DAP client backed by [`srx_sandbox::LocalSandboxProvider::spawn_piped`].
+#[cfg(feature = "worker")]
 pub struct SandboxedDapClient {
     provider: std::sync::Arc<srx_sandbox::LocalSandboxProvider>,
     handle: srx_sandbox::SandboxHandle,
@@ -763,6 +781,7 @@ pub struct SandboxedDapClient {
     drained_events: Vec<DapMessage>,
 }
 
+#[cfg(feature = "worker")]
 impl SandboxedDapClient {
     fn build_dap_sandbox_spec(
         plan: &crate::sandbox::ConfinedAdapterPlan,
@@ -950,6 +969,7 @@ impl SandboxedDapClient {
     }
 }
 
+#[cfg(feature = "worker")]
 impl Drop for SandboxedDapClient {
     fn drop(&mut self) {
         use srx_sandbox::SandboxProvider;
@@ -1038,13 +1058,14 @@ mod tests {
         let mut writer = Vec::new();
         let mut console = crate::disasm::AnsiDebugConsole::new();
         let mut events = Vec::new();
-        let resp = exchange_dap_request(
+        let resp = exchange_dap_request_with_clock(
             &mut reader,
             &mut writer,
             state,
             &mut console,
             &mut events,
             &req,
+            &crate::types::FixedClock(100_000),
         )?;
         let DapMessage::Response { success: got, .. } = resp else {
             return Err("expected continue response".into());
@@ -1223,13 +1244,14 @@ mod tests {
         let mut events = Vec::new();
 
         let init_req = state.build_initialize_request("lldb-dap");
-        let init_resp = exchange_dap_request(
+        let init_resp = exchange_dap_request_with_clock(
             &mut reader,
             &mut writer,
             &mut state,
             &mut console,
             &mut events,
             &init_req,
+            &crate::types::FixedClock(123_456),
         )?;
         assert!(state.initialized);
         assert!(matches!(
@@ -1238,6 +1260,7 @@ mod tests {
         ));
         assert_eq!(events.len(), 1);
         let entry = console.entries().front().ok_or("missing console entry")?;
+        assert_eq!(entry.timestamp_ns, 123_456);
         assert!(!entry.plain_text.contains(&secret));
 
         let bp_req = state.build_set_breakpoints_request(
@@ -1249,25 +1272,27 @@ mod tests {
                 log_message: None,
             }],
         );
-        let _ = exchange_dap_request(
+        let _ = exchange_dap_request_with_clock(
             &mut reader,
             &mut writer,
             &mut state,
             &mut console,
             &mut events,
             &bp_req,
+            &crate::types::FixedClock(123_457),
         )?;
         assert!(state.breakpoints["src/lib.rs"][0].verified);
         assert_eq!(state.breakpoints["src/lib.rs"][0].id, 7);
 
         let detach_req = state.build_safe_detach_request();
-        let _ = exchange_dap_request(
+        let _ = exchange_dap_request_with_clock(
             &mut reader,
             &mut writer,
             &mut state,
             &mut console,
             &mut events,
             &detach_req,
+            &crate::types::FixedClock(123_458),
         )?;
         assert!(state.terminated);
         Ok(())
@@ -1303,13 +1328,14 @@ mod tests {
         let mut writer = Vec::new();
         let mut console = crate::disasm::AnsiDebugConsole::new();
         let mut events = Vec::new();
-        let resp = exchange_dap_request(
+        let resp = exchange_dap_request_with_clock(
             &mut reader,
             &mut writer,
             &mut state,
             &mut console,
             &mut events,
             &req,
+            &crate::types::FixedClock(200_000),
         )
         .unwrap_or_else(|e| panic!("pause response after {event_count} output events: {e}"));
         assert!(matches!(
@@ -1355,13 +1381,14 @@ mod tests {
         let mut writer = Vec::new();
         let mut console = crate::disasm::AnsiDebugConsole::new();
         let mut events = Vec::new();
-        let result = exchange_dap_request(
+        let result = exchange_dap_request_with_clock(
             &mut reader,
             &mut writer,
             &mut state,
             &mut console,
             &mut events,
             &req,
+            &crate::types::FixedClock(300_000),
         );
         assert!(matches!(
             result,
@@ -1370,7 +1397,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "worker"))]
     #[test]
     fn sandboxed_dap_client_spawns_via_spawn_piped_and_terminates_on_drop()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1406,7 +1433,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "worker"))]
     #[test]
     fn sandboxed_dap_client_spawn_piped_spec_pinned_tofu_and_blocks_drift()
     -> Result<(), Box<dyn std::error::Error>> {

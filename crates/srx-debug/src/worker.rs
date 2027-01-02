@@ -5,7 +5,7 @@ use crate::disasm::{scrub_debug_secrets, strip_all_escapes_and_controls};
 use crate::sandbox::{
     AdapterAllowlist, build_confined_adapter_plan, evaluate_dap_expression_policy,
 };
-use crate::types::DebugError;
+use crate::types::{DebugError, EngineClock, SystemDebugClock};
 use serde::Serialize;
 use serde_json::json;
 use srx_policy::{CedarPolicyEngine, LinearSecretMatcher, PolicyContext};
@@ -24,7 +24,6 @@ use srx_sandbox::LocalSandboxProvider;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 /// Maximum permitted `WorkerPipe` frame length for `srx-debug-worker` (`1 MiB`).
@@ -93,6 +92,7 @@ struct DapWorkerState {
     default_workspace: PathBuf,
     active: Option<ActiveDapSession>,
     matcher: LinearSecretMatcher,
+    clock: Arc<dyn EngineClock>,
 }
 
 impl DapWorkerState {
@@ -101,6 +101,7 @@ impl DapWorkerState {
             default_workspace,
             active: None,
             matcher: LinearSecretMatcher::new(),
+            clock: Arc::new(SystemDebugClock),
         }
     }
 
@@ -539,12 +540,7 @@ impl DapWorkerState {
     }
 
     fn handle_evaluate(&mut self, req: DapEvaluateReq) -> Result<DapEvaluateResp, DapWorkerError> {
-        let now_ns = i64::try_from(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-        )
-        .unwrap_or(i64::MAX);
+        let now_ns = self.clock.now_ns();
         let context = req.context.as_deref().unwrap_or("watch");
         let (raw_result, raw_ty, variables_reference) = {
             let session = self.require_session_mut(&req.session_id)?;

@@ -1,5 +1,6 @@
 //! Disassembly formatter and secret-scrubbing ANSI debug console (`FF-056`).
 
+#[cfg(feature = "worker")]
 use srx_policy::{LinearSecretMatcher, SecretMatcher};
 use std::collections::VecDeque;
 
@@ -42,7 +43,19 @@ impl DisassemblyView {
 
     /// Formats instructions into aligned, escape-stripped, secret-scrubbed plain text lines.
     pub fn format_lines(&self) -> Vec<String> {
+        #[cfg(feature = "worker")]
         let matcher = LinearSecretMatcher::new();
+        let scrub = |raw: &str| {
+            let stripped = strip_all_escapes_and_controls(raw);
+            #[cfg(feature = "worker")]
+            {
+                scrub_debug_secrets(&matcher, &stripped).0
+            }
+            #[cfg(not(feature = "worker"))]
+            {
+                scrub_debug_secrets_pure(&stripped).0
+            }
+        };
         self.instructions
             .iter()
             .take(MAX_DISASM_INSTRUCTIONS)
@@ -56,10 +69,8 @@ impl DisassemblyView {
                     }
                     bytes_hex.push_str(&format!("{b:02x}"));
                 }
-                let (mnemonic, _) =
-                    scrub_debug_secrets(&matcher, &strip_all_escapes_and_controls(&ins.mnemonic));
-                let (operands, _) =
-                    scrub_debug_secrets(&matcher, &strip_all_escapes_and_controls(&ins.operands));
+                let mnemonic = scrub(&ins.mnemonic);
+                let operands = scrub(&ins.operands);
                 let mut line = if operands.is_empty() {
                     format!(
                         "{pc}{bp} 0x{:016x}  {bytes_hex:<23}  {mnemonic}",
@@ -73,20 +84,16 @@ impl DisassemblyView {
                 };
                 match (&ins.symbol, &ins.source_file, ins.source_line) {
                     (Some(sym), Some(file), Some(ln)) => {
-                        let (s, _) =
-                            scrub_debug_secrets(&matcher, &strip_all_escapes_and_controls(sym));
-                        let (f, _) =
-                            scrub_debug_secrets(&matcher, &strip_all_escapes_and_controls(file));
+                        let s = scrub(sym);
+                        let f = scrub(file);
                         line.push_str(&format!("  ; {s} @ {f}:{ln}"));
                     }
                     (Some(sym), _, _) => {
-                        let (s, _) =
-                            scrub_debug_secrets(&matcher, &strip_all_escapes_and_controls(sym));
+                        let s = scrub(sym);
                         line.push_str(&format!("  ; {s}"));
                     }
                     (None, Some(file), Some(ln)) => {
-                        let (f, _) =
-                            scrub_debug_secrets(&matcher, &strip_all_escapes_and_controls(file));
+                        let f = scrub(file);
                         line.push_str(&format!("  ; {f}:{ln}"));
                     }
                     _ => {}
@@ -122,6 +129,7 @@ pub struct ConsoleEntry {
 pub struct AnsiDebugConsole {
     entries: VecDeque<ConsoleEntry>,
     next_seq: u64,
+    #[cfg(feature = "worker")]
     matcher: LinearSecretMatcher,
 }
 
@@ -136,6 +144,7 @@ impl AnsiDebugConsole {
         Self {
             entries: VecDeque::new(),
             next_seq: 1,
+            #[cfg(feature = "worker")]
             matcher: LinearSecretMatcher::new(),
         }
     }
@@ -171,8 +180,14 @@ impl AnsiDebugConsole {
 
         let sgr_only = sanitize_preserve_sgr(bounded);
         let plain_raw = strip_all_escapes_and_controls(bounded);
+        #[cfg(feature = "worker")]
         let (mut display_text, disp_redacted) = scrub_debug_secrets(&self.matcher, &sgr_only);
+        #[cfg(not(feature = "worker"))]
+        let (mut display_text, disp_redacted) = scrub_debug_secrets_pure(&sgr_only);
+        #[cfg(feature = "worker")]
         let (plain_text, plain_redacted) = scrub_debug_secrets(&self.matcher, &plain_raw);
+        #[cfg(not(feature = "worker"))]
+        let (plain_text, plain_redacted) = scrub_debug_secrets_pure(&plain_raw);
         // Prevent SGR escape splitting from leaking secrets (or secret tails) in `display_text`.
         if plain_redacted > disp_redacted
             || (plain_redacted > 0 && strip_all_escapes_and_controls(&display_text) != plain_text)
@@ -208,7 +223,38 @@ impl AnsiDebugConsole {
     }
 }
 
+#[cfg(feature = "worker")]
 pub(crate) use srx_proto::is_invisible_format;
+
+#[cfg(not(feature = "worker"))]
+pub(crate) const fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
 
 /// Strips OSC, DCS, APC, C1, non-SGR CSI, Bidi overrides, and control characters,
 /// preserving safe SGR color sequences (`\x1b[...m`).
@@ -407,10 +453,76 @@ fn find_jwt_span(text: &str, from: usize) -> Option<(usize, usize)> {
 
 /// Redacts `LinearSecretMatcher` tokens plus case-insensitive `Bearer`/`Basic`,
 /// key=value / header:value credentials, and raw `eyJ...` JWT tokens.
+#[cfg(feature = "worker")]
 pub fn scrub_debug_secrets(matcher: &LinearSecretMatcher, input: &str) -> (String, u32) {
     let stripped: String = input.chars().filter(|c| !is_invisible_format(*c)).collect();
-    let (mut text, mut count) = matcher.redact(&stripped);
+    let (text, count) = matcher.redact(&stripped);
+    scrub_common_secret_patterns(text, count)
+}
 
+#[cfg(not(feature = "worker"))]
+const PURE_SECRET_PREFIXES: &[&str] = &[
+    "SRX-RK1-",
+    "sk-ant-",
+    "sk-proj-",
+    "sk-",
+    "sk_live_",
+    "rk_live_",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "AKIA",
+    "ASIA",
+    "hf_",
+    "AIzaSy",
+    "xoxb-",
+    "xoxp-",
+    "glpat-",
+    "whsec_",
+    "srx_gw_",
+    "srx_hub_",
+    "srx_zen_",
+    "srx_go_",
+    "-----BEGIN ",
+];
+
+/// Pure secret scrubber for `--no-default-features` mode with zero `srx-policy` dependency.
+#[cfg(not(feature = "worker"))]
+pub fn scrub_debug_secrets_pure(input: &str) -> (String, u32) {
+    let mut text: String = input.chars().filter(|c| !is_invisible_format(*c)).collect();
+    let mut count = 0u32;
+    for prefix in PURE_SECRET_PREFIXES {
+        let mut matches = Vec::new();
+        let mut cursor = 0usize;
+        while let Some(rel) = text[cursor..].find(prefix) {
+            let start = cursor + rel;
+            let mut end = start + prefix.len();
+            while end < text.len() {
+                let b = text.as_bytes()[end];
+                if b.is_ascii_whitespace()
+                    || matches!(b, b'"' | b'\'' | b',' | b';' | b')' | b'\x1b')
+                {
+                    break;
+                }
+                end += 1;
+            }
+            if end > start + prefix.len() && &text[start..end] != REDACTION_TOKEN {
+                matches.push((start, end));
+            }
+            cursor = end.max(start + prefix.len());
+        }
+        for (s, e) in matches.into_iter().rev() {
+            text.replace_range(s..e, REDACTION_TOKEN);
+            count = count.saturating_add(1);
+        }
+    }
+    scrub_common_secret_patterns(text, count)
+}
+
+fn scrub_common_secret_patterns(mut text: String, mut count: u32) -> (String, u32) {
     // 1. Case-insensitive `Bearer ` and `Basic ` scheme values.
     for prefix in ["bearer ", "basic "] {
         let lower = text.to_ascii_lowercase();
@@ -518,6 +630,7 @@ pub fn scrub_debug_secrets(matcher: &LinearSecretMatcher, input: &str) -> (Strin
 mod tests {
     use super::*;
 
+    #[cfg(feature = "worker")]
     #[test]
     fn scrub_blocks_unicode_tag_split_secrets_and_extra_auth_headers() {
         let matcher = LinearSecretMatcher::new();
@@ -528,6 +641,22 @@ mod tests {
 
         let hdrs = "Proxy-Authorization: secret_proxy_tok Cookie: sid=abc123 apikey=raw999";
         let (clean_hdrs, hdr_count) = scrub_debug_secrets(&matcher, hdrs);
+        assert!(hdr_count >= 3);
+        assert!(!clean_hdrs.contains("secret_proxy_tok"));
+        assert!(!clean_hdrs.contains("sid=abc123"));
+        assert!(!clean_hdrs.contains("raw999"));
+    }
+
+    #[cfg(not(feature = "worker"))]
+    #[test]
+    fn pure_scrub_blocks_unicode_tag_split_secrets_and_extra_auth_headers() {
+        let tag_split = "ghp_123456\u{E0001}7890abcdefghijklmnop";
+        let (clean, count) = scrub_debug_secrets_pure(tag_split);
+        assert!(count >= 1);
+        assert!(!clean.contains("ghp_123456"));
+
+        let hdrs = "Proxy-Authorization: secret_proxy_tok Cookie: sid=abc123 apikey=raw999";
+        let (clean_hdrs, hdr_count) = scrub_debug_secrets_pure(hdrs);
         assert!(hdr_count >= 3);
         assert!(!clean_hdrs.contains("secret_proxy_tok"));
         assert!(!clean_hdrs.contains("sid=abc123"));
