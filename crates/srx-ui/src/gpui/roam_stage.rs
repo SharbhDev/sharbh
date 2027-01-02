@@ -24,7 +24,7 @@ pub(crate) fn render_roam_stage(
     let active_panel = view.roam.stage_panel;
     let pending_inbox = view.roam.workspace.pending_inbox_count();
     let active_place_id = view.roam.workspace.active_place_id.clone();
-    let active_place_title = clean_text(&view.roam.active_place_title());
+    let active_place_title = clean_text(view.roam.active_place_title());
     let mode_label = match view.settings_desk.model.roam_chat_mode_default.as_str() {
         "people" => "Chat: People (@srx)",
         "agent" => "Chat: Agent",
