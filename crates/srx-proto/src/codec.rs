@@ -820,4 +820,37 @@ mod tests {
         assert!(skipped.is_empty());
         Ok(())
     }
+
+    #[test]
+    fn shm_ref_frame_roundtrips_100k_viewport_png_tlv() -> Result<(), ProtoError> {
+        let mut png = alloc::vec![0xABu8; 100 * 1024];
+        png[..8].copy_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+        let entry = ExtTlvEntry {
+            tag: crate::version::EXT_TAG_VIEWPORT_PNG,
+            flags: 0,
+            value: png.clone(),
+        };
+        let ext_bytes = encode_ext_tlv(core::slice::from_ref(&entry))?;
+        let env = RpcEnvelope {
+            proto_version: crate::ProtoVersion::CURRENT,
+            kind: crate::version::rpc_kind::CMD_VIEWPORT_FRAME_PULL,
+            body_bytes: br#"{"byte_len":102400}"#.to_vec(),
+            ext_bytes,
+        };
+        let wire = encode_frame(
+            SocketPlane::Client,
+            FrameFlags::RESPONSE | FrameFlags::SHM_REF,
+            0,
+            &env,
+            false,
+        )?;
+        let mut seq = StreamSeqTracker::new();
+        let (hdr, decoded) = decode_frame(&wire, false, &mut seq)?;
+        assert!(hdr.flags.contains(FrameFlags::RESPONSE));
+        assert!(hdr.flags.contains(FrameFlags::SHM_REF));
+        let tlvs = decode_ext_tlv(&decoded.ext_bytes, &[crate::version::EXT_TAG_VIEWPORT_PNG])?;
+        assert_eq!(tlvs.len(), 1);
+        assert_eq!(tlvs[0].value, png);
+        Ok(())
+    }
 }

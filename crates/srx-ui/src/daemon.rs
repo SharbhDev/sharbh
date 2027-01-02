@@ -1240,6 +1240,46 @@ impl UiDaemonBridge {
     }
 
     /// Pulls the latest viewport frame, QOI tiles, or PNG bytes (`CMD_VIEWPORT_FRAME_PULL`, `0x0DA1`).
+    #[cfg(unix)]
+    pub fn viewport_frame_pull(
+        &self,
+        req: &srx_proto::ViewportFramePullReq,
+    ) -> Result<srx_proto::ViewportFramePullResp, SurfaceError> {
+        const MAX_VIEWPORT_PNG_BYTES: usize = 2 * 1024 * 1024;
+        const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+        let body = serde_json::to_vec(req).map_err(|e| SurfaceError::Platform(e.to_string()))?;
+        self.with_pooled_client(|client| {
+            let env = client
+                .call_raw_envelope(
+                    srx_proto::CMD_VIEWPORT_FRAME_PULL,
+                    body.clone(),
+                    Vec::new(),
+                )
+                .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+            let mut resp: srx_proto::ViewportFramePullResp =
+                serde_json::from_slice(&env.body_bytes).map_err(|e| {
+                    SurfaceError::Platform(format!("invalid CMD_VIEWPORT_FRAME_PULL JSON: {e}"))
+                })?;
+            if resp.png_bytes.is_none()
+                && !env.ext_bytes.is_empty()
+                && let Ok(tlvs) = srx_proto::decode_ext_tlv(
+                    &env.ext_bytes,
+                    &[srx_proto::EXT_TAG_REQ_ID, srx_proto::EXT_TAG_VIEWPORT_PNG],
+                )
+                && let Some(entry) = tlvs
+                    .into_iter()
+                    .find(|e| e.tag == srx_proto::EXT_TAG_VIEWPORT_PNG)
+                && entry.value.len() <= MAX_VIEWPORT_PNG_BYTES
+                && entry.value.starts_with(&PNG_SIG)
+            {
+                resp.png_bytes = Some(entry.value);
+            }
+            Ok(resp)
+        })
+    }
+
+    /// Pulls the latest viewport frame, QOI tiles, or PNG bytes (`CMD_VIEWPORT_FRAME_PULL`, `0x0DA1`).
+    #[cfg(not(unix))]
     pub fn viewport_frame_pull(
         &self,
         req: &srx_proto::ViewportFramePullReq,
@@ -8179,5 +8219,139 @@ mod plugin_approval_tests {
         assert!(plan.can_approve);
         assert_eq!(plan.prompt_mode, "modal_alt_a");
         assert!(plan.requires_non_voice_confirm);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn viewport_frame_pull_decodes_shm_ref_ext_png_tlv() {
+        use srx_proto::{
+            CapFlags, ClientHello, ExtTlvEntry, FrameFlags, KIND_SERVER_HELLO, ProtoVersion,
+            RpcEnvelope, ServerHello, SocketPlane, StreamSeqTracker, read_wire_frame,
+            write_wire_frame,
+        };
+        use std::os::unix::net::UnixListener;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-ui-shm-png-{nanos}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let sock = dir.join("client.sock");
+        let listener = UnixListener::bind(&sock).unwrap_or_else(|e| panic!("bind: {e}"));
+
+        // Build a valid 100 KiB+ PNG payload by encoding a noisy 200x200 image.
+        let mut png_bytes = Vec::new();
+        {
+            let mut img = image::RgbaImage::new(200, 200);
+            for (x, y, px) in img.enumerate_pixels_mut() {
+                let r = ((x.wrapping_mul(37) ^ y.wrapping_mul(17)) & 0xFF) as u8;
+                let g = ((x.wrapping_mul(73) + y.wrapping_mul(29)) & 0xFF) as u8;
+                let b = ((x.wrapping_mul(19) ^ y.wrapping_mul(61)) & 0xFF) as u8;
+                *px = image::Rgba([r, g, b, 255]);
+            }
+            let dyn_img = image::DynamicImage::ImageRgba8(img);
+            dyn_img
+                .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+                .unwrap_or_else(|e| panic!("encode png: {e}"));
+        }
+        assert!(
+            png_bytes.len() > srx_proto::INLINE_PAYLOAD_CAP,
+            "test PNG must exceed INLINE_PAYLOAD_CAP (got {})",
+            png_bytes.len()
+        );
+        let png_expected = png_bytes.clone();
+
+        let server = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut rx = StreamSeqTracker::new();
+            let Ok((_h, hello_env)) = read_wire_frame(&mut stream, true, &mut rx) else {
+                return;
+            };
+            let offered = postcard::from_bytes::<ClientHello>(&hello_env.body_bytes)
+                .map(|h| h.client_caps)
+                .unwrap_or(0);
+            let sh = ServerHello {
+                negotiated: ProtoVersion::CURRENT,
+                daemon_nonce: [9u8; 32],
+                requires_reconnect_mac: false,
+                session_caps: offered & CapFlags::PTY_CURSOR_V1.bits(),
+            };
+            let sh_env = RpcEnvelope {
+                proto_version: ProtoVersion::CURRENT,
+                kind: KIND_SERVER_HELLO,
+                body_bytes: postcard::to_allocvec(&sh).unwrap_or_default(),
+                ext_bytes: Vec::new(),
+            };
+            let _ = write_wire_frame(
+                &mut stream,
+                SocketPlane::Client,
+                FrameFlags::empty(),
+                0,
+                &sh_env,
+                true,
+            );
+            let _ = read_wire_frame(&mut stream, true, &mut rx);
+            if let Ok((_h, env)) = read_wire_frame(&mut stream, false, &mut rx) {
+                let body_bytes = serde_json::to_vec(&srx_proto::ViewportFramePullResp {
+                    session: srx_proto::ViewportSessionDto {
+                        session_id: "vp-shm".to_owned(),
+                        tier: srx_proto::ViewportTierDto::TierA,
+                        origin: "http://127.0.0.1:8080".to_owned(),
+                        width: 200,
+                        height: 200,
+                        frame_seq: 1,
+                        state: srx_proto::ViewportTakeoverStateDto::AgentActive,
+                    },
+                    dirty_rect_count: 1,
+                    byte_len: png_bytes.len() as u64,
+                    tiles: Vec::new(),
+                    png_bytes: None,
+                })
+                .unwrap_or_default();
+                let ext_bytes = srx_proto::encode_ext_tlv(&[ExtTlvEntry {
+                    tag: srx_proto::EXT_TAG_VIEWPORT_PNG,
+                    flags: 0,
+                    value: png_bytes,
+                }])
+                .unwrap_or_default();
+                let resp = RpcEnvelope {
+                    proto_version: ProtoVersion::CURRENT,
+                    kind: env.kind,
+                    body_bytes,
+                    ext_bytes,
+                };
+                let _ = write_wire_frame(
+                    &mut stream,
+                    SocketPlane::Client,
+                    FrameFlags::RESPONSE | FrameFlags::SHM_REF,
+                    1,
+                    &resp,
+                    false,
+                );
+            }
+        });
+
+        let pulled = UiDaemonBridge::new(dir.clone())
+            .viewport_frame_pull(&srx_proto::ViewportFramePullReq {
+                session_id: "vp-shm".to_owned(),
+                actor_role: Some("Operator".to_owned()),
+                surface_kind: Some(srx_proto::SurfaceKind::DesktopGui),
+            })
+            .unwrap_or_else(|e| panic!("viewport_frame_pull failed: {e}"));
+        assert_eq!(pulled.byte_len, png_expected.len() as u64);
+        assert_eq!(pulled.png_bytes.as_deref(), Some(png_expected.as_slice()));
+        let decoded = pulled
+            .png_bytes
+            .as_deref()
+            .and_then(crate::media::decode_viewport_png_rgba);
+        assert!(decoded.is_some(), "decoded PNG RGBA must succeed");
+
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

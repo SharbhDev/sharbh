@@ -272,6 +272,9 @@ pub const EXT_TAG_ASSURANCE_CARD: u16 = 0x0008;
 /// Non-critical extension TLV tag carrying a length-prefixed UTF-8 capability token list (`ADR-0040`).
 pub const EXT_TAG_CAP_EXT_V2: u16 = 0x0009;
 
+/// Non-critical extension TLV tag carrying validated raw PNG bytes (`<= 2 MiB`) for `CMD_VIEWPORT_FRAME_PULL`.
+pub const EXT_TAG_VIEWPORT_PNG: u16 = 0x000A;
+
 /// UTF-8 capability token negotiated inside `EXT_TAG_CAP_EXT_V2` for proof-carrying review units (`RFC-A`).
 pub const EXT_CAP_REVIEW_PROOF_V1: &str = "review_proof_v1";
 

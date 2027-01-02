@@ -2798,20 +2798,71 @@ async fn run_sync_rpc(
     // The permit lives in the closure so a cancelled caller cannot release the lane early.
     let res = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        handler_rt.handle_rpc_with_caps(plane, &env, &handler_caps)
+        if kind == srx_proto::CMD_VIEWPORT_FRAME_PULL {
+            if plane == SocketPlane::Worker {
+                return Err(DaemonError::UnauthorizedPlane(kind));
+            }
+            let req: srx_proto::ViewportFramePullReq = serde_json::from_slice(&env.body_bytes)
+                .map_err(|e| DaemonError::BadRequest(format!("invalid viewport pull JSON: {e}")))?;
+            let mut resp = handler_rt.handle_viewport_frame_pull_raw(&req)?;
+            let png_opt = resp.png_bytes.take();
+            let body_bytes = serde_json::to_vec(&resp)
+                .map_err(|e| DaemonError::Io(format!("encode viewport pull JSON: {e}")))?;
+            let mut ext_entries = Vec::new();
+            if let Some(id) = orig_req_id {
+                ext_entries.push(srx_proto::ExtTlvEntry {
+                    tag: srx_proto::EXT_TAG_REQ_ID,
+                    flags: 0,
+                    value: id.to_le_bytes().to_vec(),
+                });
+            }
+            if let Some(png) = png_opt
+                && png.len() <= 2 * 1024 * 1024
+            {
+                ext_entries.push(srx_proto::ExtTlvEntry {
+                    tag: srx_proto::EXT_TAG_VIEWPORT_PNG,
+                    flags: 0,
+                    value: png,
+                });
+            }
+            let ext_bytes = if ext_entries.is_empty() {
+                Vec::new()
+            } else {
+                srx_proto::encode_ext_tlv(&ext_entries)
+                    .unwrap_or_else(|_| encode_opt_req_id(orig_req_id))
+            };
+            let flags = if body_bytes.len().saturating_add(ext_bytes.len()).saturating_add(64)
+                > srx_proto::INLINE_PAYLOAD_CAP
+            {
+                FrameFlags::RESPONSE | FrameFlags::SHM_REF
+            } else {
+                FrameFlags::RESPONSE
+            };
+            return Ok((body_bytes, ext_bytes, flags, false));
+        }
+        handler_rt
+            .handle_rpc_with_caps(plane, &env, &handler_caps)
+            .map(|(body_bytes, should_stop)| {
+                (
+                    body_bytes,
+                    encode_opt_req_id(orig_req_id),
+                    FrameFlags::RESPONSE,
+                    should_stop,
+                )
+            })
     })
     .await
     .unwrap_or_else(|_| Err(DaemonError::Io("rpc handler panicked".to_owned())));
     match res {
-        Ok((body_bytes, should_stop)) => {
+        Ok((body_bytes, ext_bytes, flags, should_stop)) => {
             let _ = out_tx
                 .send(OutboundFrame {
-                    flags: FrameFlags::RESPONSE,
+                    flags,
                     env: RpcEnvelope {
                         proto_version: proto_ver,
                         kind,
                         body_bytes,
-                        ext_bytes: encode_opt_req_id(orig_req_id),
+                        ext_bytes,
                     },
                 })
                 .await;
@@ -4297,5 +4348,38 @@ mod reply_cap_guard_tests {
         let direct = encode_frame(SocketPlane::Client, FrameFlags::RESPONSE, 0, &env, false)
             .unwrap_or_else(|e| panic!("encode_frame failed: {e}"));
         assert_eq!(guarded, direct);
+    }
+
+    #[test]
+    fn shm_ref_viewport_png_reply_bypasses_inline_cap_cleanly() {
+        let mut png = vec![0x42u8; 100 * 1024];
+        png[..8].copy_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+        let ext_bytes = srx_proto::encode_ext_tlv(&[srx_proto::ExtTlvEntry {
+            tag: srx_proto::EXT_TAG_VIEWPORT_PNG,
+            flags: 0,
+            value: png.clone(),
+        }])
+        .unwrap_or_else(|e| panic!("encode ext tlv: {e}"));
+        let item = OutboundFrame {
+            flags: FrameFlags::RESPONSE | FrameFlags::SHM_REF,
+            env: RpcEnvelope {
+                proto_version: ProtoVersion::CURRENT,
+                kind: srx_proto::CMD_VIEWPORT_FRAME_PULL,
+                body_bytes: br#"{"byte_len":102400}"#.to_vec(),
+                ext_bytes,
+            },
+        };
+        let frame = encode_client_reply_frame(SocketPlane::Client, &item, 0)
+            .unwrap_or_else(|e| panic!("shm_ref viewport frame encodes: {e}"));
+        let mut seq = StreamSeqTracker::new();
+        let (hdr, env) = decode_frame(&frame, false, &mut seq)
+            .unwrap_or_else(|e| panic!("shm_ref viewport frame decodes: {e}"));
+        assert!(!hdr.flags.contains(FrameFlags::ERROR));
+        assert!(hdr.flags.contains(FrameFlags::SHM_REF));
+        let tlvs =
+            srx_proto::decode_ext_tlv(&env.ext_bytes, &[srx_proto::EXT_TAG_VIEWPORT_PNG])
+                .unwrap_or_else(|e| panic!("decode ext tlv: {e}"));
+        assert_eq!(tlvs.len(), 1);
+        assert_eq!(tlvs[0].value, png);
     }
 }

@@ -812,6 +812,15 @@ impl DaemonRuntime {
         &self,
         req: &ViewportFramePullReq,
     ) -> Result<ViewportFramePullResp, DaemonError> {
+        Ok(cap_inline_viewport_reply(
+            self.handle_viewport_frame_pull_raw(req)?,
+        ))
+    }
+
+    pub(crate) fn handle_viewport_frame_pull_raw(
+        &self,
+        req: &ViewportFramePullReq,
+    ) -> Result<ViewportFramePullResp, DaemonError> {
         let sid = validate_session_id(&req.session_id)?;
         let ts = now_ns();
         let (tier, takeover_active, vp_w, vp_h, mandrh_call) = {
@@ -983,13 +992,13 @@ impl DaemonRuntime {
         } else {
             Vec::new()
         };
-        Ok(cap_inline_viewport_reply(ViewportFramePullResp {
+        Ok(ViewportFramePullResp {
             session: entry.dto.clone(),
             dirty_rect_count,
             byte_len,
             tiles,
             png_bytes: tier_a_png,
-        }))
+        })
     }
 
     pub fn handle_viewport_input_send(

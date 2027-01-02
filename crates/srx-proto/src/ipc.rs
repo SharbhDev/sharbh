@@ -792,6 +792,18 @@ impl LocalRpcClient {
         body_bytes: Vec<u8>,
         ext_bytes: Vec<u8>,
     ) -> Result<Vec<u8>, ProtoError> {
+        Ok(self
+            .call_raw_envelope(kind, body_bytes, ext_bytes)?
+            .body_bytes)
+    }
+
+    /// Sends one raw RPC command with optional extension TLV bytes and returns the full response envelope.
+    pub fn call_raw_envelope(
+        &mut self,
+        kind: u16,
+        body_bytes: Vec<u8>,
+        ext_bytes: Vec<u8>,
+    ) -> Result<crate::RpcEnvelope, ProtoError> {
         let env = crate::RpcEnvelope {
             proto_version: self.negotiated,
             kind,
@@ -837,7 +849,7 @@ impl LocalRpcClient {
             let msg = sanitize_ipc_error(&resp.body_bytes);
             return Err(ProtoError::Io(msg));
         }
-        Ok(resp.body_bytes)
+        Ok(resp)
     }
 
     /// Sets the socket read timeout on the underlying local stream.
