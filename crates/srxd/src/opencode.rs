@@ -421,6 +421,37 @@ fn truncate_chat_sessions_to_bytes(
     Ok(trimmed)
 }
 
+/// Selects the inbox ids to mark delivered for the steers a turn folded (#2125).
+/// Each folded steer text matches by content the `prompt` of one queued
+/// `steer` entry. Matching by content, not position, stops this turn from
+/// marking a steer that an earlier turn left queued. A fold that matches no
+/// entry marks nothing, so it stays queued rather than mark the wrong entry.
+/// The same text sent two times matches two distinct entries, because each
+/// matched id is taken only once. `pending` is `(inbox_id, mode, payload_json)`
+/// for each queued entry.
+fn steer_inbox_ids_to_mark(redacted_steers: &[String], pending: &[(i64, &str, &str)]) -> Vec<i64> {
+    let mut marked: Vec<i64> = Vec::new();
+    for folded in redacted_steers {
+        for &(inbox_id, mode, payload_json) in pending {
+            if mode != "steer" || marked.contains(&inbox_id) {
+                continue;
+            }
+            let entry_prompt = serde_json::from_str::<serde_json::Value>(payload_json)
+                .ok()
+                .and_then(|v| {
+                    v.get("prompt")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                });
+            if entry_prompt.as_deref() == Some(folded.as_str()) {
+                marked.push(inbox_id);
+                break;
+            }
+        }
+    }
+    marked
+}
+
 fn to_session_record(row: SessionRow) -> ChatSessionRecord {
     ChatSessionRecord {
         session_id: uuid::Uuid::from_bytes(row.session_id).to_string(),
@@ -1760,6 +1791,34 @@ impl DaemonRuntime {
         // report that model to the client and store it on the assistant node, so
         // every surface shows the model that answered.
         let model_id = live.resolved_model.clone().unwrap_or(model_id);
+        // #2125: the agent folded these steer messages into this turn. Record each
+        // as a user node after the prompt and before the reply, so the history
+        // shows the message and the next turn reads it. The matching inbox entries
+        // are marked delivered below, so they no longer count as queued. An empty
+        // list leaves the chain and the inbox exactly as before.
+        //
+        // The agent already redacted each steer through the shared LinearSecretMatcher
+        // before it left the worker. Redact again with the same matcher that produced
+        // prompt_redacted, so the stored steer node hides secrets exactly like the
+        // prompt node, and the node, the match below, and the inbox entry all compare
+        // the same redacted form.
+        let redacted_steers: Vec<String> = live
+            .steers_ingested
+            .iter()
+            .map(|text| matcher.redact(text).0)
+            .filter(|text| !text.trim().is_empty())
+            .collect();
+        let folded_steer_cas: Vec<[u8; 32]> = redacted_steers
+            .iter()
+            .map(|text| {
+                self.write_chat_cas(&StoredNodePayload {
+                    role: "user".to_owned(),
+                    content: text.clone(),
+                    model_id: Some(model_id.clone()),
+                    reasoning: None,
+                })
+            })
+            .collect::<Result<Vec<_>, DaemonError>>()?;
         let asst_cas = self.write_chat_cas(&StoredNodePayload {
             role: "assistant".to_owned(),
             content: assistant_text.clone(),
@@ -1781,15 +1840,48 @@ impl DaemonRuntime {
                 .kernel_db
                 .lock()
                 .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            // #2125: folded steer messages, in arrival order, chained after the
+            // prompt and before the reply. They share the prompt's turn_index, so
+            // an undo of this turn removes the prompt, every steer, and the reply
+            // together and never leaves a lone user node behind.
+            let mut prev_nid = user_nid;
+            let mut node_ns = now_ns;
+            for (steer_text, steer_cas) in redacted_steers.iter().zip(&folded_steer_cas) {
+                let steer_nid = *uuid::Uuid::now_v7().as_bytes();
+                node_ns = node_ns.saturating_add(1);
+                // #2125: a steer can carry its own untrusted content (a web or relay
+                // selection), so its taint wins over the prompt's. The steer's handler
+                // already latched the session when it saw untrusted web, and tainted
+                // reads that latch; this OR keeps the steer node tainted on its own
+                // content even if the latch was missed.
+                let steer_tainted = tainted || contains_untrusted_web(steer_text);
+                let steer_rank = if steer_tainted {
+                    TrustRank::UntrustedExternal as u8
+                } else {
+                    user_rank
+                };
+                db.append_session_node(
+                    steer_nid,
+                    sid,
+                    Some(prev_nid),
+                    next_turn,
+                    steer_rank,
+                    steer_tainted,
+                    *steer_cas,
+                    node_ns,
+                )
+                .map_err(|e| DaemonError::Store(e.to_string()))?;
+                prev_nid = steer_nid;
+            }
             db.append_session_node(
                 asst_nid,
                 sid,
-                Some(user_nid),
+                Some(prev_nid),
                 asst_turn,
                 asst_rank,
                 tainted,
                 asst_cas,
-                now_ns.saturating_add(1),
+                node_ns.saturating_add(1),
             )
             .map_err(|e| DaemonError::Store(e.to_string()))?;
             let _ = db.index_roam_message(
@@ -1800,6 +1892,21 @@ impl DaemonRuntime {
                 &assistant_redacted,
                 now_ns.saturating_add(1),
             );
+            // Mark each folded steer's own inbox entry delivered, matched by the
+            // text the agent folded (#2125). See steer_inbox_ids_to_mark for why
+            // matching is by content, not position, and how duplicate texts map
+            // to distinct entries.
+            if !redacted_steers.is_empty()
+                && let Ok(pending) = db.list_session_inbox(sid, false)
+            {
+                let entries: Vec<(i64, &str, &str)> = pending
+                    .iter()
+                    .map(|r| (r.inbox_id, r.mode.as_str(), r.payload_json.as_str()))
+                    .collect();
+                for inbox_id in steer_inbox_ids_to_mark(&redacted_steers, &entries) {
+                    let _ = db.mark_session_inbox_delivered(sid, inbox_id);
+                }
+            }
         }
 
         self.append_oc_audit(
@@ -4599,6 +4706,32 @@ mod tests {
             btw: false,
         })?;
         Ok(())
+    }
+
+    #[test]
+    fn steer_inbox_ids_to_mark_matches_content_duplicates_and_mode() {
+        let p = |prompt: &str| format!(r#"{{"prompt":"{prompt}"}}"#);
+        // The same text sent two times marks two distinct steer entries.
+        let dup = [p("also note TAG"), p("also note TAG")];
+        let pending_dup: Vec<(i64, &str, &str)> =
+            vec![(1, "steer", dup[0].as_str()), (2, "steer", dup[1].as_str())];
+        let folded = vec!["also note TAG".to_owned(), "also note TAG".to_owned()];
+        assert_eq!(steer_inbox_ids_to_mark(&folded, &pending_dup), vec![1, 2]);
+
+        // Non-steer modes are skipped; a matching steer entry is chosen.
+        let q = p("hi");
+        let s = p("hi");
+        let pending_mode: Vec<(i64, &str, &str)> =
+            vec![(7, "queue", q.as_str()), (8, "steer", s.as_str())];
+        assert_eq!(
+            steer_inbox_ids_to_mark(&["hi".to_owned()], &pending_mode),
+            vec![8]
+        );
+
+        // A fold that matches no entry marks nothing; the entry stays queued.
+        let other = p("something else");
+        let pending_gap: Vec<(i64, &str, &str)> = vec![(9, "steer", other.as_str())];
+        assert!(steer_inbox_ids_to_mark(&["unmatched".to_owned()], &pending_gap).is_empty());
     }
 
     #[test]

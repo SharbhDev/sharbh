@@ -3048,12 +3048,49 @@ enum TurnExecution {
         made_progress: bool,
         denied: Option<(String, String)>,
         spent_usd_micros: u64,
+        /// The complete, no-tool-call answer that preceded a steer-driven extra
+        /// step (`#2125`). `None` for every other continue. `run_prompt` joins
+        /// these before the final reply, so the stored node keeps each answer.
+        folded_answer: Option<String>,
     },
     Halted {
         reason: GoalHaltReason,
         tool_calls_executed: u32,
         spent_usd_micros: u64,
     },
+}
+
+/// Joins the complete answers a turn produced before each steer-driven extra
+/// step (#2125) with the final reply, one blank line between each. With no
+/// folded answer the final reply passes through byte-for-byte, so a normal turn
+/// stays unchanged. The live stream gets the same blank line before each extra
+/// step, so the stored node and the streamed text match.
+fn join_folded_answers(prior: &[String], last: String) -> String {
+    if prior.is_empty() {
+        return last;
+    }
+    let mut out = String::new();
+    for answer in prior {
+        out.push_str(answer);
+        out.push_str("\n\n");
+    }
+    out.push_str(&last);
+    out
+}
+
+/// Builds the carried-over answer for a halt exit of the prompt loop (#2125).
+/// A turn can complete one or more answers before a waiting steer drives an
+/// extra step. If that step then fails (HTTP 500, a lost connection, Ctrl-C, a
+/// full context, a halt), the earlier answers still stand and the user already
+/// had them, so the loop keeps them instead of returning empty text. cuj1 then
+/// appends its error note after a blank line. With no folded answer the text
+/// stays empty, byte-for-byte as before, so a plain failed turn is unchanged.
+fn folded_carryover(folded: &[String]) -> String {
+    if folded.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", folded.join("\n\n"))
+    }
 }
 
 /// Multi-turn agent runner that streams responses and uses Cedar policy, CAS undo, and runtime guards.
@@ -4445,6 +4482,8 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
 
         let mut events = Vec::new();
         let mut tool_calls_executed = 0u32;
+        // Complete answers that preceded a steer-driven extra step (#2125).
+        let mut folded_complete: Vec<String> = Vec::new();
         let max_turns = self.config.max_turns.max(1);
 
         for turn in 1..=max_turns {
@@ -4456,7 +4495,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 on_event(&ev);
                 events.push(ev);
                 return Ok(AgentRunOutcome {
-                    final_text: String::new(),
+                    final_text: folded_carryover(&folded_complete),
                     turns: turn,
                     tool_calls_executed,
                     checkpoint_count: self.tools.checkpoint_count(),
@@ -4482,8 +4521,9 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                     spent_usd_micros: _,
                 } => {
                     tool_calls_executed = tool_calls_executed.saturating_add(used);
+                    let final_text = join_folded_answers(&folded_complete, text);
                     return Ok(AgentRunOutcome {
-                        final_text: text,
+                        final_text,
                         turns: turn,
                         tool_calls_executed,
                         checkpoint_count: self.tools.checkpoint_count(),
@@ -4493,9 +4533,13 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                 }
                 TurnExecution::Continue {
                     tool_calls_executed: used,
+                    folded_answer,
                     ..
                 } => {
                     tool_calls_executed = tool_calls_executed.saturating_add(used);
+                    if let Some(answer) = folded_answer {
+                        folded_complete.push(answer);
+                    }
                 }
                 TurnExecution::Halted {
                     reason,
@@ -4526,7 +4570,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                         });
                     }
                     return Ok(AgentRunOutcome {
-                        final_text: String::new(),
+                        final_text: folded_carryover(&folded_complete),
                         turns: turn,
                         tool_calls_executed,
                         checkpoint_count: self.tools.checkpoint_count(),
@@ -4544,7 +4588,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
         on_event(&ev);
         events.push(ev);
         Ok(AgentRunOutcome {
-            final_text: String::new(),
+            final_text: folded_carryover(&folded_complete),
             turns: max_turns,
             tool_calls_executed,
             checkpoint_count: self.tools.checkpoint_count(),
@@ -4750,7 +4794,18 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                     made_progress,
                     denied,
                     spent_usd_micros,
+                    folded_answer,
                 } => {
+                    // A turn folds an answer only when a chat steer waits for an
+                    // extra step (#2125). Steers drive the /goal loop through
+                    // run_prompt (main.rs), never run_goal, so no production
+                    // caller reaches this arm with a folded answer. The guard
+                    // catches a future caller that would silently drop one.
+                    debug_assert!(
+                        folded_answer.is_none(),
+                        "run_goal received a folded steer answer; it would be dropped",
+                    );
+                    let _ = folded_answer;
                     total_tool_calls = total_tool_calls.saturating_add(tool_calls_executed);
                     if let Some(reason) = self.record_goal_spend(spent_usd_micros, spend_cap) {
                         self.goal_guard.rounds = next_round;
@@ -5344,6 +5399,31 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
 
         if calls.is_empty() {
             self.transcript.push(assistant_entry);
+            // V-AGT-07 (#2125): a steer that arrived during a reply with no tool call
+            // would otherwise be dropped when the turn ends. When a step still remains,
+            // ingest the waiting steer and run one more step, so the user's message is
+            // answered and not lost. At the step limit this turn runs no more steps;
+            // the waiting steer stays a queued inbox entry and is not lost.
+            if turn < self.config.max_turns.max(1)
+                && self.drain_steer_into_transcript(turn, events, on_event)
+            {
+                // Separate the complete answer from the extra step's reply in the
+                // live stream with one blank line, so the streamed text matches the
+                // stored node that join_folded_answers builds with the same gap.
+                let sep = AgentTurnEvent::AssistantDelta {
+                    turn,
+                    text: "\n\n".to_owned(),
+                };
+                on_event(&sep);
+                events.push(sep);
+                return Ok(TurnExecution::Continue {
+                    tool_calls_executed: 0,
+                    made_progress: true,
+                    denied: None,
+                    spent_usd_micros: usage.estimated_usd_micros,
+                    folded_answer: Some(assistant_text.clone()),
+                });
+            }
             let done_ev = AgentTurnEvent::TurnFinished {
                 turn,
                 final_text: assistant_text.clone(),
@@ -5650,6 +5730,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             made_progress,
             denied: first_denied,
             spent_usd_micros: usage.estimated_usd_micros,
+            folded_answer: None,
         })
     }
 
@@ -6409,6 +6490,44 @@ mod batch_ag_tests {
         assert!(
             by_query.iter().any(|s| s.contains("run_command")),
             "query 'command' must surface run_command: {by_query:?}"
+        );
+    }
+
+    #[test]
+    fn join_folded_answers_passes_through_without_folds() {
+        // No folded answer: the final reply is byte-identical to today.
+        assert_eq!(
+            join_folded_answers(&[], "only reply".to_owned()),
+            "only reply"
+        );
+        assert_eq!(join_folded_answers(&[], String::new()), "");
+    }
+
+    #[test]
+    fn join_folded_answers_joins_each_answer_with_one_blank_line() {
+        // One steer: answer 1, blank line, answer 2.
+        assert_eq!(
+            join_folded_answers(&["answer 1".to_owned()], "answer 2".to_owned()),
+            "answer 1\n\nanswer 2"
+        );
+        // Three messages: two folded answers precede the final reply.
+        assert_eq!(
+            join_folded_answers(&["a1".to_owned(), "a2".to_owned()], "a3".to_owned()),
+            "a1\n\na2\n\na3"
+        );
+    }
+
+    #[test]
+    fn folded_carryover_keeps_earlier_answers_on_a_failed_step() {
+        // No fold: a plain failed turn still returns empty text, as before.
+        assert_eq!(folded_carryover(&[]), "");
+        // One folded answer: kept with a trailing newline so cuj1's error note
+        // lands after one blank line (answer, blank line, note).
+        assert_eq!(folded_carryover(&["answer 1".to_owned()]), "answer 1\n");
+        // Several folded answers: joined with one blank line between each.
+        assert_eq!(
+            folded_carryover(&["a1".to_owned(), "a2".to_owned()]),
+            "a1\n\na2\n"
         );
     }
 
