@@ -16,7 +16,6 @@ std = [
     "thiserror/std",
     "blake3/std",
     "sha2/std",
-    "crc32fast/std",
     "dep:srx-proto-sys",
 ]
 ed25519 = ["std", "dep:ed25519-dalek", "dep:serde_json"]
@@ -33,7 +32,6 @@ bitflags.workspace = true
 blake3.workspace = true
 sha2.workspace = true
 hmac.workspace = true
-crc32fast.workspace = true
 subtle.workspace = true
 zeroize.workspace = true
 srx-proto-sys = { workspace = true, optional = true }

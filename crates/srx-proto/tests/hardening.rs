@@ -184,9 +184,8 @@ fn seq_tracker_unchanged_on_corrupt_or_trailing_payload() {
         frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
         frame.extend_from_slice(&0u64.to_le_bytes());
         frame.extend_from_slice(&crc.to_le_bytes());
-        let mut hdr_crc = crc32fast::Hasher::new();
-        hdr_crc.update(&frame[..24]);
-        frame.extend_from_slice(&hdr_crc.finalize().to_le_bytes());
+        let hdr_crc = crc32_ieee_pure(&frame[..24]);
+        frame.extend_from_slice(&hdr_crc.to_le_bytes());
         frame.extend_from_slice(body);
         frame
     };

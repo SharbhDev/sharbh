@@ -10652,7 +10652,6 @@ version = "0.0.1"
 dependencies = [
  "bitflags 2.13.2",
  "blake3",
- "crc32fast",
  "ed25519-dalek 2.2.0",
  "hmac 0.12.1",
  "postcard",

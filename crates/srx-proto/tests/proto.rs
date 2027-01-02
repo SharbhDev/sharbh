@@ -94,6 +94,45 @@ fn crc32c_pure_matches_rfc3720_vectors_and_bitwise_oracle() {
     }
 }
 
+fn crc32_ieee_bitwise_oracle(data: &[u8]) -> u32 {
+    const POLY: u32 = 0xEDB8_8320;
+    let mut crc: u32 = !0;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (POLY & mask);
+        }
+    }
+    !crc
+}
+
+#[test]
+fn crc32_ieee_pure_matches_ieee8023_vectors_and_bitwise_oracle() {
+    let zeros_32 = [0u8; 32];
+    let ones_32 = [0xFFu8; 32];
+
+    let vectors: [(&[u8], u32); 4] = [
+        (b"", 0x0000_0000),
+        (b"123456789", 0xCBF4_3926),
+        (&zeros_32, 0x190A_55AD),
+        (&ones_32, 0xFF6C_AB0B),
+    ];
+    for (input, expected) in vectors {
+        assert_eq!(crc32_ieee_pure(input), expected);
+    }
+
+    let samples: [&[u8]; 4] = [
+        b"",
+        b"123456789",
+        b"SRX\x01frame-header-checksum-test",
+        &[0xFF; 512],
+    ];
+    for sample in samples {
+        assert_eq!(crc32_ieee_pure(sample), crc32_ieee_bitwise_oracle(sample));
+    }
+}
+
 #[test]
 fn frame_round_trip_and_every_header_bit_flip_fails() {
     let env = sample_envelope(rpc_kind::PLAN_GET, b"hello".to_vec(), Vec::new());
@@ -141,9 +180,8 @@ fn header_rejects_oversized_length_bomb_handshake_and_inline_caps() {
     hdr[4] = FRAME_HEADER_VERSION;
     hdr[5] = SocketPlane::Client as u8;
     hdr[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
-    let mut crc = crc32fast::Hasher::new();
-    crc.update(&hdr[..24]);
-    hdr[24..28].copy_from_slice(&crc.finalize().to_le_bytes());
+    let crc = crc32_ieee_pure(&hdr[..24]);
+    hdr[24..28].copy_from_slice(&crc.to_le_bytes());
     assert!(matches!(
         decode_frame_header(&hdr, false),
         Err(ProtoError::FrameTooLarge { .. })
@@ -261,9 +299,8 @@ fn decode_frame_rejects_trailing_payload_bytes() {
     frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     frame.extend_from_slice(&0u64.to_le_bytes());
     frame.extend_from_slice(&payload_crc.to_le_bytes());
-    let mut hdr_crc = crc32fast::Hasher::new();
-    hdr_crc.update(&frame[..24]);
-    frame.extend_from_slice(&hdr_crc.finalize().to_le_bytes());
+    let hdr_crc = crc32_ieee_pure(&frame[..24]);
+    frame.extend_from_slice(&hdr_crc.to_le_bytes());
     frame.extend_from_slice(&payload);
 
     let mut seq = StreamSeqTracker::new();

@@ -116,10 +116,37 @@ fn compute_crc32c(data: &[u8]) -> u32 {
     crc32c_pure(data)
 }
 
+const fn make_crc32_ieee_table() -> [u32; 256] {
+    const POLY: u32 = 0xEDB8_8320;
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (POLY & mask);
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+}
+
+const CRC32_IEEE_TABLE: [u32; 256] = make_crc32_ieee_table();
+
+/// Pure-Rust IEEE 802.3 (`0xEDB8_8320`) CRC32 lookup-table implementation.
+pub fn crc32_ieee_pure(data: &[u8]) -> u32 {
+    let mut crc: u32 = !0;
+    for &byte in data {
+        crc = (crc >> 8) ^ CRC32_IEEE_TABLE[((crc ^ u32::from(byte)) & 0xFF) as usize];
+    }
+    !crc
+}
+
 fn compute_header_crc32(bytes_0_to_24: &[u8]) -> u32 {
-    let mut hasher = crc32fast::Hasher::new();
-    hasher.update(bytes_0_to_24);
-    hasher.finalize()
+    crc32_ieee_pure(bytes_0_to_24)
 }
 
 fn encode_frame_payload(

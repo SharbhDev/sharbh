@@ -60,8 +60,9 @@ pub use codec::{
     EXT_TAG_CAMPAIGN_ID, EXT_TAG_PARENT_SPAN_ID, EXT_TAG_RUN_ID, EXT_TAG_TRACE_ID,
     EXT_TLV_MUST_UNDERSTAND, ExtTlvEntry, FRAME_HEADER_LEN, FRAME_HEADER_VERSION, FrameFlags,
     FrameHeader, MAX_EXT_TLV_ENTRIES, SWARM_TRACE_KNOWN_TAGS, StreamSeqTracker, SwarmTraceExt,
-    crc32c_pure, decode_ext_tlv, decode_frame, decode_frame_header, decode_worker_frame,
-    decode_worker_frame_header, encode_ext_tlv, encode_frame, encode_worker_frame,
+    crc32_ieee_pure, crc32c_pure, decode_ext_tlv, decode_frame, decode_frame_header,
+    decode_worker_frame, decode_worker_frame_header, encode_ext_tlv, encode_frame,
+    encode_worker_frame,
 };
 pub use contract::*;
 pub use daemon_rpc::*;
