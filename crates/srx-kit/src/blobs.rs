@@ -174,6 +174,9 @@ impl BlobSurfaceView {
 
     /// Builds a bounded, sanitized snapshot from an `srxd` `BlobStatusResponse`.
     pub fn from_status(egress_tier: EgressTier, status: &BlobStatusResponse) -> Self {
+        if egress_tier == EgressTier::AirgapLocal {
+            return Self::for_airgap_override();
+        }
         let mut seeding_count = 0usize;
         let mut transferring_count = 0usize;
         for row in &status.active {
@@ -206,7 +209,7 @@ impl BlobSurfaceView {
 
     /// Returns a compact status badge label (`BLOB:2D/1S`, `BLOB:1D`, `BLOB:3S`, `BLOB:1`).
     pub fn badge_label(&self) -> Option<String> {
-        if self.active_count == 0 {
+        if self.egress_tier == EgressTier::AirgapLocal || self.active_count == 0 {
             return None;
         }
         if self.transferring_count > 0 && self.seeding_count > 0 {
@@ -400,5 +403,25 @@ mod tests {
         assert!(view.truncated);
         assert_eq!(view.entries.len(), MAX_BLOB_SURFACE_ENTRIES);
         assert_eq!(view.badge_label().as_deref(), Some("BLOB:60D/20S"));
+    }
+
+    #[test]
+    fn blob_surface_view_enforces_airgap_override_in_from_status_and_badge_label() {
+        let status = BlobStatusResponse {
+            active: vec![sample_summary("weights", BlobStageState::Staging, 2, 4)],
+        };
+        let view = BlobSurfaceView::from_status(EgressTier::AirgapLocal, &status);
+        assert_eq!(view.egress_tier, EgressTier::AirgapLocal);
+        assert_eq!(view.active_count, 0);
+        assert_eq!(view.seeding_count, 0);
+        assert_eq!(view.transferring_count, 0);
+        assert!(!view.truncated);
+        assert!(view.entries.is_empty());
+        assert_eq!(view.badge_label(), None);
+
+        let mut active = BlobSurfaceView::from_status(EgressTier::LanVpnMesh, &status);
+        assert_eq!(active.badge_label().as_deref(), Some("BLOB:1D"));
+        active.egress_tier = EgressTier::AirgapLocal;
+        assert_eq!(active.badge_label(), None);
     }
 }

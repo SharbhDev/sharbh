@@ -302,7 +302,7 @@ impl ProximitySurfaceView {
                     .checked_add(self.spool_bulk)
                     .is_some_and(|sum| self.spool_queued >= sum)
         } else {
-            true
+            (self.spool_queued | self.spool_control | self.spool_bulk | self.spool_tombstones) == 0
         }
     }
 
@@ -450,7 +450,7 @@ impl ProximitySurfaceView {
 
     /// Formats a compact DTN spool HUD badge when proximity radio is active.
     pub fn dtn_spool_summary(&self) -> Option<String> {
-        if !self.is_active_posture_valid() {
+        if !self.is_active_posture_valid() || !self.is_dtn_consistent() {
             return None;
         }
         let label = match self.transport_mode.as_deref() {
@@ -1249,5 +1249,36 @@ mod tests {
         let mut bad_fallback = prox_ok;
         bad_fallback.oversize_fallback_hint = "   ".to_owned();
         assert!(bad_fallback.validate().is_err());
+    }
+
+    #[test]
+    fn dtn_consistency_and_summary_fail_closed_on_nonzero_counters_without_transport_mode() {
+        let base = super::ProximitySurfaceView::active(600, None);
+        assert!(base.transport_mode.is_none());
+        assert!(base.is_dtn_consistent());
+        assert_eq!(
+            base.dtn_spool_summary().as_deref(),
+            Some("[BLE:GATT] q=0 ctrl=0 bulk=0 tomb=0")
+        );
+
+        let mut with_queued = base.clone();
+        with_queued.spool_queued = 1;
+        assert!(!with_queued.is_dtn_consistent());
+        assert_eq!(with_queued.dtn_spool_summary(), None);
+
+        let mut with_control = base.clone();
+        with_control.spool_control = 1;
+        assert!(!with_control.is_dtn_consistent());
+        assert_eq!(with_control.dtn_spool_summary(), None);
+
+        let mut with_bulk = base.clone();
+        with_bulk.spool_bulk = 1;
+        assert!(!with_bulk.is_dtn_consistent());
+        assert_eq!(with_bulk.dtn_spool_summary(), None);
+
+        let mut with_tombstones = base;
+        with_tombstones.spool_tombstones = 1;
+        assert!(!with_tombstones.is_dtn_consistent());
+        assert_eq!(with_tombstones.dtn_spool_summary(), None);
     }
 }
