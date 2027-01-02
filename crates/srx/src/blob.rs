@@ -61,7 +61,8 @@ const MAX_USER_CONFIG_TOML_BYTES: u64 = 256 * 1024;
 static NEXT_BLOB_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn is_unsafe_blob_char(c: char) -> bool {
-    srx_proto::is_invisible_or_control(c) || matches!(c, '\u{FE00}'..='\u{FE0F}')
+    srx_proto::is_invisible_or_control(c)
+        || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 fn validate_parent_not_symlink(parent: &Path, label: &str) -> Result<(), String> {
@@ -92,9 +93,15 @@ fn open_regular_nofollow_checked(
     max_bytes: Option<u64>,
     label: &str,
 ) -> Result<(fs::File, fs::Metadata), String> {
-    if path.as_os_str().is_empty() || path.to_string_lossy().chars().any(is_unsafe_blob_char) {
+    let raw = path.to_string_lossy();
+    if path.as_os_str().is_empty()
+        || raw.trim().is_empty()
+        || raw.len() > MAX_ANCHOR_PATH_BYTES
+        || raw.trim_start().starts_with('-')
+        || raw.chars().any(is_unsafe_blob_char)
+    {
         return Err(format!(
-            "{label} path is empty or contains unsafe characters"
+            "{label} path is empty, oversized, starts with '-', or contains unsafe characters"
         ));
     }
     let pre = fs::symlink_metadata(path).map_err(|e| format!("stat {label}: {e}"))?;
@@ -141,7 +148,6 @@ fn open_regular_nofollow_checked(
     Ok((file, post))
 }
 
-#[cfg(any(unix, test))]
 fn is_valid_tracker_authority(authority: &str) -> bool {
     if authority.is_empty()
         || !authority.is_ascii()
@@ -151,6 +157,12 @@ fn is_valid_tracker_authority(authority: &str) -> bool {
     {
         return false;
     }
+    let is_valid_port = |p: &str| {
+        !p.is_empty()
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && !(p.len() > 1 && p.starts_with('0'))
+            && p.parse::<u16>().ok().is_some_and(|n| n > 0)
+    };
     if let Some(after_open) = authority.strip_prefix('[') {
         let Some((ip_str, rest)) = after_open.split_once(']') else {
             return false;
@@ -160,10 +172,7 @@ fn is_valid_tracker_authority(authority: &str) -> bool {
         }
         return match rest {
             "" => true,
-            _ => rest
-                .strip_prefix(':')
-                .and_then(|p| p.parse::<u16>().ok())
-                .is_some_and(|p| p > 0),
+            _ => rest.strip_prefix(':').is_some_and(is_valid_port),
         };
     }
     let (host, port_opt) = match authority.split_once(':') {
@@ -171,9 +180,7 @@ fn is_valid_tracker_authority(authority: &str) -> bool {
         None => (authority, None),
     };
     if let Some(port_str) = port_opt
-        && (port_str.is_empty()
-            || !port_str.bytes().all(|b| b.is_ascii_digit())
-            || port_str.parse::<u16>().ok().is_none_or(|p| p == 0))
+        && !is_valid_port(port_str)
     {
         return false;
     }
@@ -227,7 +234,7 @@ fn validate_cli_webseed_hint(raw: &str) -> Result<String, String> {
         .strip_prefix("https://")
         .ok_or_else(|| "webseed URL hint must use https://".to_owned())?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') || rest.contains('\\') {
+    if rest.contains('\\') || !is_valid_tracker_authority(authority) {
         return Err("webseed URL hint must have a valid authority without userinfo".to_owned());
     }
     Ok(raw.to_owned())
@@ -3878,5 +3885,36 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn blob_webseed_authority_path_checks_and_vs_supplement_fail_closed() {
+        assert!(is_unsafe_blob_char('\u{E0100}'));
+        assert!(is_unsafe_blob_char('\u{E01EF}'));
+
+        for bad_webseed in [
+            "https://[bad::ip]/x",
+            "https://example.com:0/x",
+            "https://example.com:0443/x",
+            "https://[::1]:+443/x",
+            "https://-bad.example/x",
+            "https://host%20.example/x",
+        ] {
+            assert!(
+                validate_cli_webseed_hint(bad_webseed).is_err(),
+                "expected webseed rejection for {bad_webseed}"
+            );
+        }
+        assert!(validate_cli_webseed_hint("https://cdn.example.com:443/blob").is_ok());
+        assert!(validate_cli_webseed_hint("https://[::1]:8443/blob").is_ok());
+
+        for bad_path in ["   ", "-evil", "  -evil", "a\u{E0100}b"] {
+            assert!(
+                open_regular_nofollow_checked(Path::new(bad_path), None, "test").is_err(),
+                "expected path rejection for {bad_path:?}"
+            );
+        }
+        let oversized = "a".repeat(MAX_ANCHOR_PATH_BYTES + 1);
+        assert!(open_regular_nofollow_checked(Path::new(&oversized), None, "test").is_err());
     }
 }
