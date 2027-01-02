@@ -1,6 +1,7 @@
-//! Opt-in read-only incremental byte-offset JSONL usage rollup scanner (`v1.1`, `design/autodetect.md`).
+//! Opt-in read-only offline usage rollup scanner (`v1.2`, `design/autodetect.md`).
 //!
-//! Scans local Claude Code (`~/.claude/projects`) and Codex CLI (`~/.codex/sessions`) JSONL logs
+//! Scans local Claude Code (`~/.claude/projects`), Codex CLI (`~/.codex/sessions`),
+//! Gemini CLI (`~/.gemini/tmp/*/chats/session-*.json`), and OpenCode (`storage/message/*.json`)
 //! strictly when `[host_discovery].allow_session_usage_scan = true`. Extracts numeric token counts,
 //! sanitized model names, and coarse epoch-ms timestamps only. Never reads prompt text, auth tokens,
 //! or cookies, never follows symlinks, and never sends outbound network packets.
@@ -25,6 +26,10 @@ pub const MAX_ROLLUP_DIR_DEPTH: usize = 4;
 pub const MAX_ROLLUP_BYTES_PER_SCAN: usize = 16 * 1024 * 1024;
 /// Maximum byte length parsed for one JSONL line (`256 KiB`).
 pub const MAX_ROLLUP_LINE_BYTES: usize = 256 * 1024;
+/// Maximum byte length read for one whole-JSON session/message file (`2 MiB`).
+pub const MAX_ROLLUP_JSON_FILE_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum messages parsed inside one Gemini CLI session JSON file.
+const MAX_GEMINI_MESSAGES_PER_FILE: usize = 4096;
 /// Maximum active deduplication message IDs kept per Claude JSONL file.
 pub const MAX_DEDUP_IDS_PER_FILE: usize = 2048;
 
@@ -335,6 +340,8 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
 enum LogFlavor {
     Claude,
     Codex,
+    Gemini,
+    OpenCode,
 }
 
 impl LogFlavor {
@@ -342,6 +349,8 @@ impl LogFlavor {
         match self {
             Self::Claude => "anthropic",
             Self::Codex => "openai",
+            Self::Gemini => "google",
+            Self::OpenCode => "opencode-go",
         }
     }
 
@@ -349,7 +358,13 @@ impl LogFlavor {
         match self {
             Self::Claude => "claude_jsonl",
             Self::Codex => "codex_jsonl",
+            Self::Gemini => "gemini_json",
+            Self::OpenCode => "opencode_json",
         }
+    }
+
+    const fn is_whole_json(self) -> bool {
+        matches!(self, Self::Gemini | Self::OpenCode)
     }
 }
 
@@ -429,6 +444,8 @@ struct FileRollupCursor {
     flavor: LogFlavor,
     byte_offset: u64,
     last_len: u64,
+    last_modified_ms: i64,
+    whole_json_loaded: bool,
     skipping_oversized_line: bool,
     lines_parsed: u64,
     lines_skipped: u64,
@@ -445,6 +462,8 @@ impl FileRollupCursor {
             flavor,
             byte_offset: 0,
             last_len: 0,
+            last_modified_ms: 0,
+            whole_json_loaded: false,
             skipping_oversized_line: false,
             lines_parsed: 0,
             lines_skipped: 0,
@@ -512,6 +531,155 @@ impl FileRollupCursor {
         match self.flavor {
             LogFlavor::Claude => self.process_claude_line(raw_line),
             LogFlavor::Codex => self.process_codex_line(raw_line),
+            LogFlavor::Gemini | LogFlavor::OpenCode => {}
+        }
+    }
+
+    fn process_gemini_json(&mut self, bytes: &[u8], fallback_ts_ms: i64) {
+        self.settled_events.clear();
+        self.older_by_model.clear();
+        self.lines_parsed = 0;
+        self.lines_skipped = 0;
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+            self.lines_skipped = 1;
+            return;
+        };
+        let session_model =
+            sanitize_model_name(val.get("model").and_then(serde_json::Value::as_str));
+        let session_ts_ms =
+            parse_timestamp_value(val.get("lastUpdated").or_else(|| val.get("startTime")));
+        let base_ts_ms = if session_ts_ms > 0 {
+            session_ts_ms
+        } else {
+            fallback_ts_ms
+        };
+        let Some(messages) = val.get("messages").and_then(serde_json::Value::as_array) else {
+            return;
+        };
+        for msg in messages.iter().take(MAX_GEMINI_MESSAGES_PER_FILE) {
+            if !msg.is_object() {
+                continue;
+            }
+            let (input, output, cache_read, reasoning) =
+                if let Some(tokens) = msg.get("tokens").filter(|t| t.is_object()) {
+                    (
+                        json_u64(tokens, "input"),
+                        json_u64(tokens, "output"),
+                        json_u64(tokens, "cached"),
+                        json_u64(tokens, "thoughts"),
+                    )
+                } else if let Some(meta) = msg.get("usageMetadata").filter(|t| t.is_object()) {
+                    (
+                        json_u64(meta, "promptTokenCount"),
+                        json_u64(meta, "candidatesTokenCount"),
+                        json_u64(meta, "cachedContentTokenCount"),
+                        json_u64(meta, "thoughtsTokenCount"),
+                    )
+                } else {
+                    continue;
+                };
+            let msg_model = msg
+                .get("model")
+                .and_then(serde_json::Value::as_str)
+                .map(|m| sanitize_model_name(Some(m)))
+                .filter(|m| m != UNKNOWN_MODEL)
+                .unwrap_or_else(|| session_model.clone());
+            let msg_ts_ms = parse_timestamp_value(msg.get("timestamp"));
+            let ts_ms = if msg_ts_ms > 0 { msg_ts_ms } else { base_ts_ms };
+            let ev = UsageEvent {
+                model: msg_model,
+                ts_ms,
+                input,
+                output,
+                cache_read,
+                cache_write: 0,
+                reasoning,
+            };
+            if !ev.is_zero() {
+                self.settled_events.push(ev);
+                self.lines_parsed = self.lines_parsed.saturating_add(1);
+            }
+        }
+    }
+
+    fn process_opencode_json(&mut self, bytes: &[u8], fallback_ts_ms: i64) {
+        self.settled_events.clear();
+        self.older_by_model.clear();
+        self.lines_parsed = 0;
+        self.lines_skipped = 0;
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+            self.lines_skipped = 1;
+            return;
+        };
+        if let Some(role) = val.get("role").and_then(serde_json::Value::as_str)
+            && !role.eq_ignore_ascii_case("assistant")
+        {
+            return;
+        }
+        let Some(tokens) = val.get("tokens").filter(|t| t.is_object()) else {
+            return;
+        };
+        let input = json_u64(tokens, "input");
+        let output = json_u64(tokens, "output");
+        let reasoning = json_u64(tokens, "reasoning");
+        let (cache_read, cache_write) =
+            if let Some(cache) = tokens.get("cache").filter(|c| c.is_object()) {
+                (json_u64(cache, "read"), json_u64(cache, "write"))
+            } else {
+                (
+                    json_u64(tokens, "cache_read"),
+                    json_u64(tokens, "cache_write"),
+                )
+            };
+        let raw_model_id = val
+            .get("modelID")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                val.get("model")
+                    .and_then(|m| m.get("modelID"))
+                    .and_then(serde_json::Value::as_str)
+            })
+            .or_else(|| val.get("model").and_then(serde_json::Value::as_str));
+        let model = match raw_model_id {
+            Some(model_id) => {
+                let provider_id = val
+                    .get("providerID")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|p| sanitize_discovery_text(p.trim(), MAX_USAGE_MODEL_NAME_BYTES))
+                    .unwrap_or_default();
+                let clean_id = sanitize_discovery_text(model_id.trim(), MAX_USAGE_MODEL_NAME_BYTES);
+                if !provider_id.is_empty() && !clean_id.is_empty() && !clean_id.contains('/') {
+                    sanitize_model_name(Some(&format!("{provider_id}/{clean_id}")))
+                } else {
+                    sanitize_model_name(Some(&clean_id))
+                }
+            }
+            None => String::from(UNKNOWN_MODEL),
+        };
+        let time_obj = val.get("time");
+        let parsed_ts = parse_timestamp_value(
+            time_obj
+                .and_then(|t| t.get("completed"))
+                .or_else(|| time_obj.and_then(|t| t.get("created")))
+                .or_else(|| val.get("timestamp")),
+        );
+        let ts_ms = if parsed_ts > 0 {
+            parsed_ts
+        } else {
+            fallback_ts_ms
+        };
+        let ev = UsageEvent {
+            model,
+            ts_ms,
+            input,
+            output,
+            cache_read,
+            cache_write,
+            reasoning,
+        };
+        if !ev.is_zero() {
+            self.settled_events.push(ev);
+            self.lines_parsed = 1;
         }
     }
 
@@ -692,7 +860,32 @@ impl FileRollupCursor {
     }
 }
 
-fn discover_jsonl_files(
+fn is_matching_usage_file(path: &Path, flavor: LogFlavor) -> bool {
+    match flavor {
+        LogFlavor::Claude | LogFlavor::Codex => path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("jsonl")),
+        LogFlavor::Gemini => {
+            let in_chats = path
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("chats"));
+            let name_ok = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                let lower = n.to_ascii_lowercase();
+                lower.starts_with("session-") && lower.ends_with(".json")
+            });
+            in_chats && name_ok
+        }
+        LogFlavor::OpenCode => path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("json")),
+    }
+}
+
+fn discover_usage_files(
     fs: &dyn UsageRollupFs,
     root: &Path,
     flavor: LogFlavor,
@@ -714,14 +907,8 @@ fn discover_jsonl_files(
                 MetadataStat::Directory if depth < MAX_ROLLUP_DIR_DEPTH => {
                     stack.push((path, depth + 1));
                 }
-                MetadataStat::RegularFile => {
-                    let is_jsonl = path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"));
-                    if is_jsonl {
-                        found.push((path, flavor));
-                    }
+                MetadataStat::RegularFile if is_matching_usage_file(&path, flavor) => {
+                    found.push((path, flavor));
                 }
                 _ => {}
             }
@@ -746,6 +933,41 @@ fn provider_roots(fs: &dyn UsageRollupFs) -> Vec<(PathBuf, LogFlavor)> {
         roots.push((PathBuf::from(codex_home).join("sessions"), LogFlavor::Codex));
     } else if let Some(ref h) = home {
         roots.push((h.join(".codex").join("sessions"), LogFlavor::Codex));
+    }
+    if let Some(gemini_dir) = fs.env_var_value("GEMINI_CONFIG_DIR") {
+        roots.push((PathBuf::from(gemini_dir).join("tmp"), LogFlavor::Gemini));
+    } else if let Some(ref h) = home {
+        roots.push((h.join(".gemini").join("tmp"), LogFlavor::Gemini));
+    }
+    if let Some(xdg_data) = fs.env_var_value("XDG_DATA_HOME") {
+        roots.push((
+            PathBuf::from(xdg_data)
+                .join("opencode")
+                .join("storage")
+                .join("message"),
+            LogFlavor::OpenCode,
+        ));
+    } else if let Some(ref h) = home {
+        roots.push((
+            h.join(".local")
+                .join("share")
+                .join("opencode")
+                .join("storage")
+                .join("message"),
+            LogFlavor::OpenCode,
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(ref h) = home {
+        let mac_root = h
+            .join("Library")
+            .join("Application Support")
+            .join("opencode")
+            .join("storage")
+            .join("message");
+        if !roots.iter().any(|(p, _)| p == &mac_root) {
+            roots.push((mac_root, LogFlavor::OpenCode));
+        }
     }
     roots
 }
@@ -793,7 +1015,7 @@ impl OfflineUsageRollupState {
 
         let mut discovered = Vec::new();
         for (root, flavor) in provider_roots(fs) {
-            let (files, skips) = discover_jsonl_files(fs, &root, flavor);
+            let (files, skips) = discover_usage_files(fs, &root, flavor);
             symlink_skips = symlink_skips.saturating_add(skips);
             discovered.extend(files);
         }
@@ -831,23 +1053,47 @@ impl OfflineUsageRollupState {
                 cursor.flavor = flavor;
                 changed = true;
             }
-            if meta.len < cursor.byte_offset {
-                cursor.reset();
-                truncated_files = truncated_files.saturating_add(1);
-                changed = true;
-            }
-            cursor.last_len = meta.len;
-
             let mut drop_cursor = false;
-            if meta.len > cursor.byte_offset && remaining_budget > 0 {
-                let to_read_u64 = (meta.len - cursor.byte_offset).min(remaining_budget as u64);
-                let to_read = usize::try_from(to_read_u64).unwrap_or(remaining_budget);
-                match fs.read_range_nofollow(&path, cursor.byte_offset, to_read) {
-                    Ok(bytes) if !bytes.is_empty() => {
-                        let read_n = bytes.len();
-                        remaining_budget = remaining_budget.saturating_sub(read_n);
-                        self.bytes_read_total = self.bytes_read_total.saturating_add(read_n as u64);
-                        cursor.consume_chunk(&bytes);
+            if flavor.is_whole_json() {
+                if cursor.whole_json_loaded
+                    && cursor.last_len == meta.len
+                    && cursor.last_modified_ms == meta.modified_ms
+                {
+                    continue;
+                }
+                if meta.len > MAX_ROLLUP_JSON_FILE_BYTES as u64 {
+                    cursor.settled_events.clear();
+                    cursor.older_by_model.clear();
+                    cursor.lines_parsed = 0;
+                    cursor.lines_skipped = 1;
+                    cursor.last_len = meta.len;
+                    cursor.last_modified_ms = meta.modified_ms;
+                    cursor.whole_json_loaded = true;
+                    changed = true;
+                    continue;
+                }
+                if meta.len > remaining_budget as u64 {
+                    // Defer whole-JSON file until next scan rather than parsing truncated bytes.
+                    continue;
+                }
+                let to_read = usize::try_from(meta.len).unwrap_or(MAX_ROLLUP_JSON_FILE_BYTES);
+                match fs.read_range_nofollow(&path, 0, to_read) {
+                    Ok(bytes) => {
+                        remaining_budget = remaining_budget.saturating_sub(bytes.len());
+                        self.bytes_read_total =
+                            self.bytes_read_total.saturating_add(bytes.len() as u64);
+                        cursor.last_len = meta.len;
+                        cursor.last_modified_ms = meta.modified_ms;
+                        cursor.whole_json_loaded = true;
+                        match flavor {
+                            LogFlavor::Gemini => {
+                                cursor.process_gemini_json(&bytes, meta.modified_ms);
+                            }
+                            LogFlavor::OpenCode => {
+                                cursor.process_opencode_json(&bytes, meta.modified_ms);
+                            }
+                            LogFlavor::Claude | LogFlavor::Codex => {}
+                        }
                         changed = true;
                     }
                     Err(ProbeFileSkip::SymlinkOrSpecial) => {
@@ -855,6 +1101,34 @@ impl OfflineUsageRollupState {
                         drop_cursor = true;
                     }
                     _ => {}
+                }
+            } else {
+                if meta.len < cursor.byte_offset {
+                    cursor.reset();
+                    truncated_files = truncated_files.saturating_add(1);
+                    changed = true;
+                }
+                cursor.last_len = meta.len;
+                cursor.last_modified_ms = meta.modified_ms;
+
+                if meta.len > cursor.byte_offset && remaining_budget > 0 {
+                    let to_read_u64 = (meta.len - cursor.byte_offset).min(remaining_budget as u64);
+                    let to_read = usize::try_from(to_read_u64).unwrap_or(remaining_budget);
+                    match fs.read_range_nofollow(&path, cursor.byte_offset, to_read) {
+                        Ok(bytes) if !bytes.is_empty() => {
+                            let read_n = bytes.len();
+                            remaining_budget = remaining_budget.saturating_sub(read_n);
+                            self.bytes_read_total =
+                                self.bytes_read_total.saturating_add(read_n as u64);
+                            cursor.consume_chunk(&bytes);
+                            changed = true;
+                        }
+                        Err(ProbeFileSkip::SymlinkOrSpecial) => {
+                            symlink_skips = symlink_skips.saturating_add(1);
+                            drop_cursor = true;
+                        }
+                        _ => {}
+                    }
                 }
             }
             if drop_cursor {
@@ -1345,5 +1619,144 @@ mod tests {
         assert_eq!(r6.truncated_files, 1);
         assert_eq!(r6.providers[0].input_tokens, 12);
         assert_eq!(r6.providers[0].output_tokens, 3);
+    }
+
+    #[test]
+    fn gemini_and_opencode_adapters_parse_safely_without_auth_reads_or_double_counts() {
+        let now_ms = parse_rfc3339_epoch_ms("2027-01-02T12:00:00Z").unwrap_or(0);
+        let mut fs = FakeUsageFs::new("/home/u", now_ms);
+        let secret = "AIzaSySUPERSECRETKEY123456";
+
+        // Gemini auth/settings files must NEVER be opened or parsed.
+        fs.put_file(
+            "/home/u/.gemini/tmp/proj/oauth_creds.json",
+            format!("{{\"token\":\"{secret}\"}}"),
+        );
+        fs.put_file(
+            "/home/u/.gemini/tmp/proj/chats/settings.json",
+            format!("{{\"token\":\"{secret}\"}}"),
+        );
+        let gemini_path = "/home/u/.gemini/tmp/proj/chats/session-2027-01-02.json";
+        fs.put_file(
+            gemini_path,
+            format!(
+                concat!(
+                    "{{\"model\":\"gemini-2.5-pro\",\"startTime\":\"2027-01-02T09:00:00Z\",\"messages\":[",
+                    "{{\"content\":\"{secret}\",\"tokens\":{{\"input\":100,\"output\":40,\"cached\":15,\"thoughts\":10}}}},",
+                    "{{\"model\":\"gemini-2.5-flash\",\"timestamp\":\"2027-01-02T09:05:00Z\",\"usageMetadata\":{{\"promptTokenCount\":50,\"candidatesTokenCount\":20,\"cachedContentTokenCount\":5,\"thoughtsTokenCount\":3}}}}",
+                    "]}}"
+                ),
+                secret = secret
+            ),
+        );
+        fs.symlinks.insert(PathBuf::from(
+            "/home/u/.gemini/tmp/proj/chats/session-link.json",
+        ));
+
+        // OpenCode auth.json must NEVER be opened; user messages skipped; assistant message counted.
+        fs.put_file(
+            "/home/u/.local/share/opencode/auth.json",
+            format!("{{\"key\":\"{secret}\"}}"),
+        );
+        let oc_user = "/home/u/.local/share/opencode/storage/message/msg_user.json";
+        fs.put_file(
+            oc_user,
+            "{\"role\":\"user\",\"tokens\":{\"input\":999,\"output\":999}}",
+        );
+        let oc_asst = "/home/u/.local/share/opencode/storage/message/msg_asst.json";
+        fs.put_file(
+            oc_asst,
+            format!(
+                "{{\"role\":\"assistant\",\"providerID\":\"anthropic\",\"modelID\":\"claude-sonnet-4-6\",\"content\":\"{secret}\",\"time\":{{\"completed\":\"2027-01-02T10:00:00Z\"}},\"tokens\":{{\"input\":200,\"output\":60,\"reasoning\":12,\"cache\":{{\"read\":30,\"write\":8}}}}}}"
+            ),
+        );
+
+        let mut state = OfflineUsageRollupState::new();
+        let cfg = opted_in_cfg();
+        let r1 = state.scan_incremental(&fs, &cfg);
+        assert!(r1.enabled);
+        assert_eq!(r1.symlink_skips, 1);
+
+        let google = r1.providers.iter().find(|p| p.source_kind == "gemini_json");
+        assert!(google.is_some());
+        if let Some(g) = google {
+            assert_eq!(g.provider, "google");
+            assert_eq!(g.input_tokens, 150);
+            assert_eq!(g.output_tokens, 60);
+            assert_eq!(g.cache_read_tokens, 20);
+            assert_eq!(g.reasoning_tokens, 13);
+            assert_eq!(g.request_count, 2);
+            assert_eq!(g.today_input_tokens, 150);
+        }
+
+        let oc = r1
+            .providers
+            .iter()
+            .find(|p| p.source_kind == "opencode_json");
+        assert!(oc.is_some());
+        if let Some(o) = oc {
+            assert_eq!(o.provider, "opencode-go");
+            assert_eq!(o.input_tokens, 200);
+            assert_eq!(o.output_tokens, 60);
+            assert_eq!(o.reasoning_tokens, 12);
+            assert_eq!(o.cache_read_tokens, 30);
+            assert_eq!(o.cache_write_tokens, 8);
+            assert_eq!(o.request_count, 1);
+        }
+        assert!(
+            r1.models
+                .iter()
+                .any(|m| m.provider == "opencode-go" && m.model == "anthropic/claude-sonnet-4-6")
+        );
+
+        let reads_1 = fs.reads.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(
+            reads_1
+                .iter()
+                .all(|(p, _, _)| !p.ends_with("oauth_creds.json")
+                    && !p.ends_with("settings.json")
+                    && !p.ends_with("auth.json"))
+        );
+
+        // Unchanged files perform zero redundant reads.
+        let r2 = state.scan_incremental(&fs, &cfg);
+        assert_eq!(r2.bytes_read_total, r1.bytes_read_total);
+        assert_eq!(
+            fs.reads.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            reads_1.len()
+        );
+
+        // Updating a Gemini session file re-parses without double-counting.
+        fs.put_file(
+            gemini_path,
+            "{\"model\":\"gemini-2.5-pro\",\"startTime\":\"2027-01-02T09:00:00Z\",\"messages\":[{\"tokens\":{\"input\":120,\"output\":50,\"cached\":15,\"thoughts\":10}}]}",
+        );
+        let r3 = state.scan_incremental(&fs, &cfg);
+        if let Some(g) = r3.providers.iter().find(|p| p.source_kind == "gemini_json") {
+            assert_eq!(g.input_tokens, 120);
+            assert_eq!(g.output_tokens, 50);
+            assert_eq!(g.request_count, 1);
+        }
+
+        // Oversized whole-JSON file (> 2 MiB) is skipped without reading bytes.
+        let big_path = "/home/u/.local/share/opencode/storage/message/msg_big.json";
+        fs.put_file(big_path, vec![b'x'; MAX_ROLLUP_JSON_FILE_BYTES + 16]);
+        let reads_before_big = fs.reads.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let r4 = state.scan_incremental(&fs, &cfg);
+        assert_eq!(
+            fs.reads.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            reads_before_big
+        );
+        if let Some(o) = r4
+            .providers
+            .iter()
+            .find(|p| p.source_kind == "opencode_json")
+        {
+            assert_eq!(o.lines_skipped, 1);
+        }
+
+        let serialized = serde_json::to_string(&r4).unwrap_or_default();
+        assert!(!serialized.contains(secret));
+        assert!(r4.validate_bounds().is_ok());
     }
 }
