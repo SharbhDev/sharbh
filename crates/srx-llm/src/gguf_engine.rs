@@ -137,6 +137,9 @@ fn is_supported_gguf_arch(arch: &str) -> bool {
             | "starcoder"
             | "bloom"
             | "jais"
+            | "baichuan"
+            | "mpt"
+            | "refact"
     )
 }
 
@@ -1718,6 +1721,9 @@ fn load_weights_on_device(
         "starcoder" => Some("starcoder"),
         "bloom" => Some("bloom"),
         "jais" => Some("jais"),
+        "baichuan" => Some("baichuan"),
+        "mpt" => Some("mpt"),
+        "refact" => Some("refact"),
         _ => None,
     };
     let n_expert = prefix
@@ -1810,6 +1816,9 @@ fn load_weights_on_device(
                     | "starcoder"
                     | "bloom"
                     | "jais"
+                    | "baichuan"
+                    | "mpt"
+                    | "refact"
             )
             || n_expert > 1)
     {
