@@ -1030,6 +1030,21 @@ mod tests {
     }
 
     #[test]
+    fn public_indexes_link_the_catalog_and_accepted_app_design() {
+        let facts = sample_facts();
+        for id in ["readme_research_drawer", "support_docs"] {
+            let block = render_block(id, &facts).unwrap_or_default();
+            assert!(block.contains("(./design/catalog.md)"), "{id}");
+            assert!(
+                block.lines().any(|line| {
+                    line.contains("(./design/apps.md)") && line.contains("ADR-0056")
+                }),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_orphan_nested_and_mismatched_sync_markers() {
         let facts = sample_facts();
         assert!(sync_text("<!-- srx:sync:end:security_versions -->\n", &facts).is_err());
