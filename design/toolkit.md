@@ -418,6 +418,7 @@ Run commands inside dedicated worktrees. Do not pass `--no-verify` or `--no-gpg-
 | `Tantrh/sharbh` | `fe8747a2e` | Migrated GPUI preview empty and fallback states to `EmptyStateCardModel` and `AlertBannerModel`, and hardened preview, math, and composer presenters in `srx-ui`. |
 | `Tantrh/sharbh` | `9b0c28e0e` | Ported Prangri `b1326e80` shadcn kit atom and form control models (11 widgets) and canonical 68-entry parity map into `srx-kit` with K-INV-12 sanitization. |
 | `Tantrh/sharbh` | `a3d94f83f` | Bounded GPUI stage tab overlays with `EmptyStateCardModel`, backed transient status toasts with `ToastItem`, and hardened titlebar and status bar presenters in `srx-ui`. |
+| `Tantrh/sharbh` | `b80603e85` | Ported Prangri `b1326e80` shadcn kit chrome, navigation, and chat composite models (19 widgets) into `srx-kit`, completing 108/108 catalog model parity. |
 
 ---
 
