@@ -731,6 +731,28 @@
   relation: counterpoint
   sharbh_components: "srx-agent, srx-flow"
   summary: AIDev aggregates real-world agent-authored pull requests across GitHub repositories to measure integration outcomes beyond synthetic benchmarks.
+- id: 10.1145/3744916.3773153
+  canonical_id: doi:10.1145/3744916.3773153
+  channel: doi
+  title: "RefAgent: A Multi-agent LLM-based Framework for Automatic Software Refactoring"
+  authors:
+    - Khouloud Oueslati
+    - Maxime Lamothe
+    - Foutse Khomh
+  published: 2026-04-12
+  venue: Proceedings of the 2026 IEEE/ACM 48th International Conference on Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3744916.3773153
+  pdf_url: null
+  doi: 10.1145/3744916.3773153
+  domain: agents
+  subdomain: multi-agent-refactoring
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: "srx-agent, srx-flow"
+  summary: "RefAgent splits automatic refactoring across plan, execute, test, and refine agents that interact with builds and unit tests."
 - id: 2602.05892v3
   canonical_id: arxiv:2602.05892
   channel: arxiv
@@ -2156,6 +2178,29 @@
   relation: validate
   sharbh_components: "srx-kernel, Refinery"
   summary: WorkflowArena evaluates LLM-authored executable workflows that instantiate and coordinate worker agents at runtime.
+- id: 10.1109/ictai70596.2026.00143
+  canonical_id: doi:10.1109/ictai70596.2026.00143
+  channel: doi
+  title: "VERA: Authority-Preserving Edge Revocation for Federated AI-Agent Workflows"
+  authors:
+    - Lifei Liu
+    - Haoran Yu
+    - Xiaochong Jiang
+    - Penghang Liu
+  published: 2026-11-01
+  venue: 2026 IEEE 38th International Conference on Tools with Artificial Intelligence (ICTAI)
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1109/ictai70596.2026.00143
+  pdf_url: null
+  doi: 10.1109/ictai70596.2026.00143
+  domain: orchestration
+  subdomain: edge-capability-revocation
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: "srx-flow, srx-kernel"
+  summary: "VERA defines signed, verifier-checkable edge revocation over multi-agent delegation graphs without over-revoking independently authorized specialists."
 - id: 10.1007/s10462-026-11700-9
   canonical_id: doi:10.1007/s10462-026-11700-9
   channel: doi
@@ -4189,6 +4234,29 @@
   relation: counterpoint
   sharbh_components: "srx-sandbox, srx-wasm"
   summary: "This ASPLOS 2025 paper quantifies software fault isolation overhead and virtual-address waste in WebAssembly runtimes such as Wasmtime, WAMR, and Wasm2c."
+- id: 10.1145/3689031.3717470
+  canonical_id: doi:10.1145/3689031.3717470
+  channel: doi
+  title: Empowering WebAssembly with Thin Kernel Interfaces
+  authors:
+    - Arjun Ramesh
+    - Tianshu Huang
+    - Ben L. Titzer
+    - Anthony Rowe
+  published: 2025-03-30
+  venue: Proceedings of the Twentieth European Conference on Computer Systems
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3689031.3717470
+  pdf_url: null
+  doi: 10.1145/3689031.3717470
+  domain: security
+  subdomain: thin-wasm-kernel-interfaces
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: "srx-sandbox, srx-wasm"
+  summary: WALI introduces thin kernel interfaces that expose minimal syscalls to WebAssembly while keeping intra-process sandboxing and layering WASI on top.
 - id: 2503.18813v2
   canonical_id: arxiv:2503.18813
   channel: arxiv
@@ -5587,6 +5655,32 @@
   relation: threat
   sharbh_components: "srx-verify, Verus, cvc5"
   summary: SafeRace exposes a data-race specification vulnerability in WGSL where optimizer passes can drop bounds checks and proposes race-free index slices.
+- id: 10.1145/3763122
+  canonical_id: doi:10.1145/3763122
+  channel: doi
+  title: "Place Capability Graphs: A General-Purpose Model of Rust’s Ownership and Borrowing Guarantees"
+  authors:
+    - Zachary Grannan
+    - Aurel Bílý
+    - Jonáš Fiala
+    - Jasper Geer
+    - Markus de Medeiros
+    - Peter Müller
+    - Alexander J. Summers
+  published: 2025-10-09
+  venue: Proceedings of the ACM on Programming Languages
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3763122
+  pdf_url: null
+  doi: 10.1145/3763122
+  domain: verification
+  subdomain: rust-ownership-model
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: "srx-verify, srx-index"
+  summary: Place Capability Graphs model Rust ownership and borrowing directly from compiler internals to power real-world slicing and verification tools.
 - id: 10.1145/3763174
   canonical_id: doi:10.1145/3763174
   channel: doi
@@ -6623,6 +6717,28 @@
   relation: adopt
   sharbh_components: srx-memory
   summary: This ACL 2026 paper decouples memory encode and consolidation across an event graph and topic associative network.
+- id: 10.18653/v1/2026.acl-long.1607
+  canonical_id: doi:10.18653/v1/2026.acl-long.1607
+  channel: doi
+  title: "What Deserves Memory: Adaptive Memory Distillation for LLM Agents"
+  authors:
+    - Wenquan Ma
+    - Jiayan Nan
+    - WenLong Wu
+  published: 2026-01-01
+  venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/v1/2026.acl-long.1607
+  pdf_url: null
+  doi: 10.18653/v1/2026.acl-long.1607
+  domain: memory
+  subdomain: adaptive-memory-distillation
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-memory
+  summary: NEMORI distills agent histories into episodic narratives and semantic insights driven by prediction error rather than static retention heuristics.
 - id: 10.18653/v1/2026.acl-long.588
   canonical_id: doi:10.18653/v1/2026.acl-long.588
   channel: doi
@@ -8100,6 +8216,32 @@
   relation: baseline
   sharbh_components: srx-llm
   summary: This Findings of EMNLP 2026 study baselines long-context speculative decode with compressed draft-side KV memory and lossless target checks.
+- id: 10.18653/v1/2026.acl-long.1454
+  canonical_id: doi:10.18653/v1/2026.acl-long.1454
+  channel: doi
+  title: "VecInfer: Efficient LLM Inference with Low-Bit KV Cache via Outlier-Suppressed Vector Quantization"
+  authors:
+    - Dingyu Yao
+    - Chenxu Yang
+    - Zhengyang Tong
+    - Zheng Lin
+    - Wei Liu
+    - Jian Luan
+    - Weiping Wang
+  published: 2026-01-01
+  venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/v1/2026.acl-long.1454
+  pdf_url: null
+  doi: 10.18653/v1/2026.acl-long.1454
+  domain: decoding
+  subdomain: kv-cache-vector-quantization
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-llm
+  summary: VecInfer suppresses key-cache outliers with smooth and Hadamard transforms to enable low-bit vector-quantized KV caches with fused dequantization.
 - id: 10.18653/v1/2026.findings-acl.1916
   canonical_id: doi:10.18653/v1/2026.findings-acl.1916
   channel: doi
@@ -9550,6 +9692,30 @@
   relation: threat
   sharbh_components: "srx-collab, loro, DeltaDB"
   summary: "This systematic mapping study screens 156 papers and analyzes 21 primary studies on Matrix federation, synchronization bottlenecks, and security trade-offs."
+- id: 10.4236/ojapps.2026.1611253
+  canonical_id: doi:10.4236/ojapps.2026.1611253
+  channel: doi
+  title: Design of an Adaptive Delta-State CRDT Propagation Mechanism Based on the AIMD Principle
+  authors:
+    - Tanon Lambert Kadjo
+    - Loukou Kouadio Denis
+    - Lagasane Ouattara Kra
+    - Karamoko Vafle
+    - Olivier Asseu
+  published: 2026-01-01
+  venue: Open Journal of Applied Sciences
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.4236/ojapps.2026.1611253
+  pdf_url: null
+  doi: 10.4236/ojapps.2026.1611253
+  domain: crdt
+  subdomain: adaptive-delta-crdt
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-collab
+  summary: AIMD delta-state CRDTs adapt operation batching thresholds dynamically from acknowledgments and timeouts while preserving convergence.
 - id: 10.5220/0015134300004088
   canonical_id: doi:10.5220/0015134300004088
   channel: doi
@@ -10638,6 +10804,29 @@
   relation: counterpoint
   sharbh_components: srx-verify
   summary: NCFuzz exposes how default-config protocol fuzzers miss configuration-dependent bugs unless configs and messages co-evolve.
+- id: 10.1145/3832277
+  canonical_id: doi:10.1145/3832277
+  channel: doi
+  title: "RICE: Harnessing LLMs and Historical Issues to Discover Internal Rust Compiler Errors"
+  authors:
+    - Langyi Lu
+    - Wei You
+    - Bin Liang
+    - Jianjun Huang
+  published: 2026-10-01
+  venue: Proceedings of the ACM on Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3832277
+  pdf_url: null
+  doi: 10.1145/3832277
+  domain: fuzzing
+  subdomain: rust-compiler-fuzzing
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-verify
+  summary: RICE adapts historical Rust compiler issue reports with LLMs to generate regression tests that reveal internal compiler errors and soundness flaws.
 - id: 10.1145/3797066
   canonical_id: doi:10.1145/3797066
   channel: doi
@@ -12259,6 +12448,33 @@
   relation: baseline
   sharbh_components: "srx-editor, srx-gui, srx-tui"
   summary: This study builds a taxonomy of developer feedback from Visual Studio Code marketplace reviews across AI coding assistant extensions.
+- id: 10.1109/ase63991.2025.00117
+  canonical_id: doi:10.1109/ase63991.2025.00117
+  channel: doi
+  title: Learning Project-wise Subsequent Code Edits via Interleaving Neural-based Induction and Tool-based Deduction
+  authors:
+    - Chenyan Liu
+    - Yun Lin
+    - Yuhuan Huang
+    - Jiaxin Chang
+    - Binhang Qi
+    - Bo Jiang
+    - Zhiyong Huang
+    - Jin Song Dong
+  published: 2025-11-16
+  venue: 2025 40th IEEE/ACM International Conference on Automated Software Engineering (ASE)
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1109/ase63991.2025.00117
+  pdf_url: null
+  doi: 10.1109/ase63991.2025.00117
+  domain: editor
+  subdomain: project-wide-next-edit
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: "srx-editor, srx-lsp"
+  summary: TRACE interleaves neural induction for semantic changes with deterministic IDE refactoring tools for syntactic cascading edits.
 - id: 10.1109/ase63991.2025.00183
   canonical_id: doi:10.1109/ase63991.2025.00183
   channel: doi
@@ -13285,6 +13501,29 @@
   relation: baseline
   sharbh_components: "srx-pty, srx-agent"
   summary: This PACMSE 2026 paper builds single-line and multi-line Bash benchmarks and trains syntax-aware preference pairs over AST edits.
+- id: 10.1145/3808103
+  canonical_id: doi:10.1145/3808103
+  channel: doi
+  title: "AgentBound: Securing Execution Boundaries of AI Agents"
+  authors:
+    - Christoph Bühler
+    - Matteo Biagiola
+    - Luca Di Grazia
+    - Guido Salvaneschi
+  published: 2026-06-30
+  venue: Proceedings of the ACM on Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3808103
+  pdf_url: null
+  doi: 10.1145/3808103
+  domain: terminal
+  subdomain: mcp-execution-boundaries
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: "srx-pty, srx-sandbox"
+  summary: "AgentBound enforces declarative, Android-style permissions around unmodified MCP servers with low runtime overhead."
 - id: "2606.28480"
   canonical_id: arxiv:2606.28480
   channel: arxiv
@@ -14945,6 +15184,28 @@
   relation: counterpoint
   sharbh_components: "srx-proto, srx-relay, iroh"
   summary: This study compares hybrid and pure post-quantum KEM handshake latency and packet overhead across TLS over TCP and QUIC over UDP.
+- id: 10.1109/access.2026.3688324
+  canonical_id: doi:10.1109/access.2026.3688324
+  channel: doi
+  title: "A Value-Aware Transport Abstraction: Cross-Layer Dynamic Transmission Control for Real-Time Applications"
+  authors:
+    - Masato Segawa
+    - Yuzo Taenaka
+    - Kazuya Tsukamoto
+  published: 2026-01-01
+  venue: IEEE Access
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1109/access.2026.3688324
+  pdf_url: null
+  doi: 10.1109/access.2026.3688324
+  domain: transport
+  subdomain: value-aware-quic
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-proto
+  summary: This QUIC-based abstraction lets applications attach structural or semantic value metadata so transports prioritize critical frames under congestion.
 - id: 10.14722/madweb.2026.23024
   canonical_id: doi:10.14722/madweb.2026.23024
   channel: doi
@@ -16073,6 +16334,31 @@
   relation: validate
   sharbh_components: "srx-voice, srx-vad"
   summary: This EMNLP 2026 paper validates streaming interruption benchmarks on roughly 600 step-annotated spoken GSM8K solutions across six full-duplex voice agents.
+- id: 10.18653/2026.emnlp-main.2618
+  canonical_id: doi:10.18653/2026.emnlp-main.2618
+  channel: doi
+  title: "DuplexGen: Adaptive Synthesis of Human-AI Turn-Taking Dialogues"
+  authors:
+    - Takyoung Kim
+    - Kang-wook Kim
+    - Tony Woo
+    - Julia Hirschberg
+    - Gunhee Kim
+    - Dilek Hakkani-Tür
+  published: 2026-01-01
+  venue: Proceedings of the 2026 Conference on Empirical Methods in Natural Language Processing
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/2026.emnlp-main.2618
+  pdf_url: null
+  doi: 10.18653/2026.emnlp-main.2618
+  domain: voice
+  subdomain: adaptive-turn-taking
+  trust_tier: T1
+  grade_confidence: high
+  relation: adopt
+  sharbh_components: srx-voice
+  summary: "DuplexGen calibrates scenario-adaptive turn-taking, backchanneling, and barge-in slots using compact human preference annotations."
 - id: 10.18653/2026.findings-emnlp.1437
   canonical_id: doi:10.18653/2026.findings-emnlp.1437
   channel: doi

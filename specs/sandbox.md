@@ -1185,3 +1185,4 @@ CI enforces every row below before merging changes to `srx-policy`, `srx-sandbox
 | [`10.1145/3843915.3843921`](https://doi.org/10.1145/3843915.3843921) | `baseline` | [security](../research/security.md) | Edge Wasm survey maps JIT, AOT, and interpreter trade-offs; track cold start and RSS in `srx-sandbox`. |
 | [`10.1016/j.cose.2026.105263`](https://doi.org/10.1016/j.cose.2026.105263) | `threat` | [security](../research/security.md) | TMLM classifies Wasm JIT lowering bugs; pair differential tests with OS isolation in `srx-sandbox`. |
 | [`10.1145/3728937`](https://doi.org/10.1145/3728937) | `counterpoint` | [security](../research/security.md) | Wemby shows Wasm sandboxes cannot shield trusting hosts; validate guest outputs in `srx-sandbox`. |
+| [`10.1145/3689031.3717470`](https://doi.org/10.1145/3689031.3717470) | `adopt` | [security](../research/security.md) | WALI runs userspace on thin Wasm kernel shims; layer capability policy above `srx-sandbox` shims. |
