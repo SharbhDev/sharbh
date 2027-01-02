@@ -2070,6 +2070,22 @@ Configuration knobs live under `[ipc]` in user-global config only:
 
 ---
 
+### Task replay
+
+P0 requirements for [client recovery](../plan/tasks/t-ade-resume.md).
+
+* Negotiate support before use. Reject unsupported mutations. Keep existing wire identifiers stable.
+* A command must identify the task, expected revision and request key. Derive caller authority from the authenticated channel.
+* Scope each subscription to the authorized view. Include host generation, confirmed cursor and task revision in the response.
+* For a retained cursor, replay only newer confirmed events in order. Reject a cursor outside its authorized scope.
+* After a gap, compaction or generation change, fetch a fresh authorized snapshot with a watermark.
+* Buffer concurrent updates within a bound. Discard duplicates through the watermark. Apply newer updates in order.
+* On overflow or a second gap, repeat the snapshot. Never advance the cursor across a gap.
+* Preserve unresolved decisions, evidence and restore references through compaction. Page summaries separately from history.
+* Bound progress and terminal streams separately. Reserve delivery capacity for decisions and stop requests. Keep terminal bytes outside the task ledger.
+* Redact sensitive values before persistence or delivery. Recheck the grant on reconnect and before each mutation.
+
+
 ## 5. Verification and Fault-Injection Matrix
 
 CI executes every gate below before any commit lands on `main`.

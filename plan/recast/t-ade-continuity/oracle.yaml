@@ -1,0 +1,292 @@
+schema_version: 1
+feature_scope: "Sharbh task continuity, authority and verified changes"
+oracle_kind: state_trace
+cases:
+  - id: case-01
+    input: "Start a task for a repository subfolder with a dirty parent."
+    expected: "Show the repository root, selected scope, base revision and local edits before the first write."
+    invariants:
+      - "Preserve the original edits."
+    error_class: none
+  - id: case-02
+    input: "Open a workspace with two repositories and one plain folder."
+    expected: "List the isolation mode of each root and require a choice for the plain folder."
+    invariants:
+      - "No silent change to live writes."
+    error_class: denied
+  - id: case-03
+    input: "Start two tasks against one branch."
+    expected: "Assign distinct writable locations and show the common base."
+    invariants:
+      - "The second task cannot change the first tree."
+    error_class: none
+  - id: case-04
+    input: "Request a second writer for one file from a nested task."
+    expected: "Queue the writer or offer a separate tree."
+    invariants:
+      - "Parent status grants no write authority."
+    error_class: denied
+  - id: case-05
+    input: "Start an edit in an unborn repository with untracked files."
+    expected: "Record file contents and prior absence before any edit or stop if the capture fails."
+    invariants:
+      - "Restore can recover untracked content."
+    error_class: none
+  - id: case-06
+    input: "Switch tabs just before a terminal command receives approval."
+    expected: "Keep the original task, root, command and tool identity on the decision."
+    invariants:
+      - "Focus cannot redirect the command."
+    error_class: none
+  - id: case-07
+    input: "Queue a follow-up while a tool runs."
+    expected: "Display the pending message until the turn ends."
+    invariants:
+      - "The new turn starts at most once."
+    error_class: none
+  - id: case-08
+    input: "Steer an active task while its tool has an external effect."
+    expected: "Show the correction as pending until a safe boundary."
+    invariants:
+      - "The effect retains its original attempt identity."
+    error_class: none
+  - id: case-09
+    input: "Stop a task after dispatch but before the tool confirms completion."
+    expected: "Show the unresolved effect and block automatic retries."
+    invariants:
+      - "Stop does not imply rollback."
+    error_class: io_error
+  - id: case-10
+    input: "Open two chats under one task and close one view."
+    expected: "Keep both histories and one task scope."
+    invariants:
+      - "Close does not cancel work."
+    error_class: none
+  - id: case-11
+    input: "Schedule a private task and revoke its tool permission before the next run."
+    expected: "Suspend the run and show the blocked tool."
+    invariants:
+      - "Schedules cannot renew expired grants."
+    error_class: denied
+  - id: case-12
+    input: "Add an untrusted workspace tool that asks for network access."
+    expected: "Show the origin and reject access without a separate grant."
+    invariants:
+      - "Repository text cannot change policy."
+    error_class: denied
+  - id: case-13
+    input: "Select a provider without support for resume."
+    expected: "Show the limit before dispatch and offer a new task with explicit context."
+    invariants:
+      - "No false continuity."
+    error_class: none
+  - id: case-14
+    input: "Open the review after an agent changes one file twice and adds another."
+    expected: "Show the last turn, cumulative task and destination diffs separately."
+    invariants:
+      - "Include new files in the cumulative review."
+    error_class: none
+  - id: case-15
+    input: "Change the destination branch after checks pass."
+    expected: "Mark the previous result stale and require checks on the new candidate."
+    invariants:
+      - "The earlier result cannot authorize integration."
+    error_class: denied
+  - id: case-16
+    input: "Select only one of two dependent edits."
+    expected: "Show the excluded dependency and run checks on the selected candidate."
+    invariants:
+      - "No partial edit inherits the full result."
+    error_class: none
+  - id: case-17
+    input: "Archive a task with unresolved edits."
+    expected: "Retain the review and flag the outstanding work."
+    invariants:
+      - "Archive cannot remove the only copy of a change."
+    error_class: none
+  - id: case-18
+    input: "Request cleanup of a worktree with an untracked file."
+    expected: "Block deletion until the file has a verified copy or an explicit disposition."
+    invariants:
+      - "The user can recover the file."
+    error_class: denied
+  - id: case-19
+    input: "Edit a tracked file from the terminal without a file tool receipt."
+    expected: "Include the file in the task comparison and label its origin unknown."
+    invariants:
+      - "The absence of a tool receipt cannot imply a clean tree."
+    error_class: none
+  - id: case-20
+    input: "Create a binary file, rename a path and delete another path during a watcher outage."
+    expected: "Report all three changes after a fresh review scan."
+    invariants:
+      - "The watcher is never the sole source of truth."
+    error_class: none
+  - id: case-21
+    input: "Change a file after the task edits it and request restore."
+    expected: "Show the overlap and preserve the later edit."
+    invariants:
+      - "No blind overwrite."
+    error_class: denied
+  - id: case-22
+    input: "Fill storage before the pre-image is durable."
+    expected: "Reject the write and explain the recovery limit."
+    invariants:
+      - "No effect starts."
+    error_class: io_error
+  - id: case-23
+    input: "Change an attachment after the first of two comparison attempts starts."
+    expected: "Use the same captured bytes for both attempts or invalidate the comparison."
+    invariants:
+      - "The scorecard exposes any input drift."
+    error_class: none
+  - id: case-24
+    input: "Recommend an attempt with a failed check while another has no check result."
+    expected: "Show failed and unknown separately and withhold integration."
+    invariants:
+      - "A judge has no release authority."
+    error_class: denied
+  - id: case-25
+    input: "Combine two separately verified changes that fail a joint check."
+    expected: "Show the combined failure and retain both original attempts."
+    invariants:
+      - "Neither result certifies the combined tree."
+    error_class: denied
+  - id: case-26
+    input: "Confirm one action concurrently from two authorized clients."
+    expected: "Apply the first valid decision and return the same recorded result to both clients."
+    invariants:
+      - "At most one dispatch occurs."
+    error_class: none
+  - id: case-27
+    input: "Replace an approved tool with another implementation under the same name."
+    expected: "Reject the old approval and request a new decision."
+    invariants:
+      - "A name does not identify a tool."
+    error_class: denied
+  - id: case-28
+    input: "Disconnect a client after it starts a tool and attach another client with the same tool."
+    expected: "Show the missing owner and reconcile the original effect."
+    invariants:
+      - "No automatic transfer of a live call."
+    error_class: io_error
+  - id: case-29
+    input: "Drop the send response after the task is admitted and retry the same request."
+    expected: "Return the recorded task identity."
+    invariants:
+      - "There is one task and one dispatch intent."
+    error_class: none
+  - id: case-30
+    input: "Restart the host after a remote write but before receipt storage."
+    expected: "Show an unknown outcome until the recipient confirms it."
+    invariants:
+      - "No automatic second write."
+    error_class: io_error
+  - id: case-31
+    input: "Deliver a stale completion after a worker loses its lease."
+    expected: "Retain diagnostic evidence and reject the stale transition."
+    invariants:
+      - "The replacement attempt remains current."
+    error_class: denied
+  - id: case-32
+    input: "Reconnect after several missed events within the retained range."
+    expected: "Apply only changes after the confirmed cursor."
+    invariants:
+      - "Both clients show the same decision and revision."
+    error_class: none
+  - id: case-33
+    input: "Reconnect after compaction or a host generation change."
+    expected: "Load an authorized snapshot followed by newer updates."
+    invariants:
+      - "No pending decision disappears."
+    error_class: none
+  - id: case-34
+    input: "Receive updates while a snapshot is in flight."
+    expected: "Discard updates already in the snapshot and apply later ones in order."
+    invariants:
+      - "No duplicate row or backward revision."
+    error_class: none
+  - id: case-35
+    input: "Reject a tentative archive while a view shows another task."
+    expected: "Restore the original item with its prior ownership."
+    invariants:
+      - "Focus stays on the selected task."
+    error_class: none
+  - id: case-36
+    input: "Open a read-only remote view with stale cached data and request approval."
+    expected: "Show the age and reject the request."
+    invariants:
+      - "Cached state grants no authority."
+    error_class: denied
+  - id: case-37
+    input: "Retry an occurrence across a daemon restart with two clients open."
+    expected: "Use the same occurrence and recover its state."
+    invariants:
+      - "At most one run starts."
+    error_class: none
+  - id: case-38
+    input: "Miss a recurring deadline while the host is offline with default policy."
+    expected: "Record a skipped occurrence."
+    invariants:
+      - "No unrequested catch-up run."
+    error_class: none
+  - id: case-39
+    input: "Cancel a child after it consumes part of the shared budget."
+    expected: "Return unused capacity and retain measured cost."
+    invariants:
+      - "Cancellation cannot refund spent resources."
+    error_class: none
+  - id: case-40
+    input: "Switch from a wide split view to a phone and back."
+    expected: "Keep one active task on the phone and restore the prior split."
+    invariants:
+      - "Pane visibility cannot create a new worker."
+    error_class: none
+  - id: case-41
+    input: "Open a private approval on a TV display."
+    expected: "Show redacted status and direct the decision to a paired private device."
+    invariants:
+      - "No secret or privileged control appears."
+    error_class: denied
+  - id: case-42
+    input: "Send a change command for a task revision that never existed."
+    expected: "Reject it with the current revision."
+    invariants:
+      - "No state changes."
+    error_class: invalid_input
+  - id: case-43
+    input: "Invalidate an earlier permission after a workspace move."
+    expected: "Recompute the grant for the new root before any write."
+    invariants:
+      - "The original worktree stays recoverable."
+    error_class: denied
+  - id: case-44
+    input: "Run a task that emits more progress than a slow device can consume."
+    expected: "Bound the output and deliver the stop control and pending decisions."
+    invariants:
+      - "Dropped progress does not remove a durable fact."
+    error_class: none
+  - id: case-45
+    input: "Read an inbox item, place it on hold and receive new activity."
+    expected: "Preserve the hold and execution state until explicit release."
+    invariants:
+      - "A read does not acknowledge an item."
+    error_class: none
+  - id: case-46
+    input: "Fail publication of the second root after the first root succeeds."
+    expected: "Record partial success and retain the second candidate for review."
+    invariants:
+      - "Retry cannot repeat the first publication."
+    error_class: io_error
+  - id: case-47
+    input: "Disable a schedule during a run and reopen the application."
+    expected: "Show the earlier run and prevent future dispatch."
+    invariants:
+      - "A disabled definition cannot restart through a view."
+    error_class: none
+  - id: case-48
+    input: "Open a diagnostics export after a test tool returns a synthetic credential."
+    expected: "Omit the sensitive value from export, remote views and activity summaries."
+    invariants:
+      - "A diagnostic view cannot expand access."
+    error_class: none

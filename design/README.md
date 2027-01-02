@@ -31,6 +31,7 @@ This directory contains Sharbh architecture and technical design documents. Exte
 | [pitch.md](./pitch.md) | Sharbh Trika pitch deck (`.pptx`, `.pdf`, audio, video), signed release lane, and `/investors/` web presentation. |
 | [architecture.md](./architecture.md) | Master system architecture, CUJs, NFRs, and crate topology. |
 | [roadmap.md](./roadmap.md) | Release roadmap (`v0.1.0` through `v1.0.0`), crate partition, ADE capability plan, and exit gates. |
+| [continuity.md](./continuity.md) | Draft for durable agent tasks, local recovery, complete file review and exact candidate checks. |
 | [landscape.md](./landscape.md) | 16-track verdict matrix, crate audit, STRIDE threat model, category SWOT, and GTM displacement matrix. |
 | [principles.md](./principles.md) | Core principles EGM brainstorm brief and review ledgers. |
 | [rewrite.md](./rewrite.md) | (Draft, post-review revision) Clean-room first-party rewrite boundary, net-new `Zone 2` code ban, five `ExitClass` lanes, Composite Surface Ratchet (`.srx/ratchet.toml`), and staged rollout across `Sharbh`, `Shulni`, `Prangri`, and `Mandrh`. |

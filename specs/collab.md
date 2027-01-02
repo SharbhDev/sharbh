@@ -817,6 +817,25 @@ ptt_key = "Space"
 
 ---
 
+### Root protection and restore
+
+P1 requirements for [isolation](../plan/tasks/t-ade-isolation.md) and [review](../plan/tasks/t-ade-review.md).
+
+* Resolve the repository from each selected folder. Report the root, allowed scope, base, index, local edits and isolation before any write.
+* Capture file bytes, modes, prior absence and relevant untracked paths. Verify a durable baseline before dispatch.
+* Give concurrent attempts distinct writable trees. Refuse writes beyond the protected scope. Apply this rule to terminals and generators.
+* For a plain folder, unborn repository or failed worktree, require explicit choice of a bounded private copy or verified Restore Point.
+* If protection fails, retain read access within policy. Reject the write. Never fall back to live edits silently.
+* After a move, preserve the prior root. Recompute grants and checks before any new effect.
+* At review, rescan the complete allowed scope. Include renames, deletions, mode changes, binary content and new paths.
+* Report exclusions and unreadable paths. An incomplete scan cannot certify a clean tree or authorize apply. Omit ignored secrets.
+* Compare turn, cumulative task and [destination](./verify.md#candidate-evidence) separately. Use receipts for attribution only. Mark unexplained changes unknown.
+* Preview a three-way restore per path. Compare the pre-image, task output and current state, even for absent paths.
+* Recheck the current state at write time. Restore only a path that still matches task output. Preserve overlaps for manual review.
+* Retain cost, external effects and audit history. Archive must retain unresolved edits.
+* Check hidden owners, processes, leases and untracked content before cleanup. Require a verified copy or explicit disposition for unique changes.
+
+
 ## 5. Verification and Fault-Injection Matrix
 
 | ID | Component | Test Type | Scenario or Fault Injection | Pass Criterion |

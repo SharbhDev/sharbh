@@ -17,8 +17,8 @@ An epic stays `blocked` if a task has an open gap.
 ## Summary
 
 <!-- srx:plan:start:summary -->
-* **Epics:** 20 | **Tasks:** 61 (`22` done, `0` in progress, `0` in review, `38` blocked, `1` todo, `0` backlog, `0` cancelled)
-* **Next Ready Feature:** none
+* **Epics:** 21 | **Tasks:** 71 (`22` done, `0` in progress, `0` in review, `38` blocked, `7` todo, `4` backlog, `0` cancelled)
+* **Next Ready Feature:** [`t-ade-continuity`](./tasks/t-ade-continuity.md) (`p0`, Persist task revisions and recover dispatch intents)
 <!-- srx:plan:end:summary -->
 
 ## Epics
@@ -26,6 +26,7 @@ An epic stays `blocked` if a task has an open gap.
 <!-- srx:plan:start:epics -->
 | Epic | Status | Priority | Milestone | Progress | Title |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| [`e-ade-continuity`](./epics/e-ade-continuity.md) | `todo` | `p0` | `-` | `0/10` | Recover agent tasks and verify exact changes |
 | [`e-cp0a-kernel`](./epics/e-cp0a-kernel.md) | `blocked` | `p0` | `v0.0.x` | `0/1` | Core Protocol, Policy, Sys, Kernel, and Store |
 | [`e-cp0b-runtime`](./epics/e-cp0b-runtime.md) | `blocked` | `p0` | `v0.0.x` | `0/1` | 3-OS Sandbox, PTY, Daemon, and CLI |
 | [`e-cp0c-selfhost`](./epics/e-cp0c-selfhost.md) | `blocked` | `p0` | `v0.0.x` | `4/8` | Self-Hosting TUI, LLM, Agent, VCS, and Lint |
@@ -53,6 +54,16 @@ An epic stays `blocked` if a task has an open gap.
 <!-- srx:plan:start:dag -->
 ```mermaid
 flowchart TD
+    n_t_ade_candidate["[TODO] Check the exact destination candidate before apply"]
+    n_t_ade_comparison["[BKLG] Compare attempts with fixed inputs and independent checks"]
+    n_t_ade_continuity["[TODO] Persist task revisions and recover dispatch intents"]
+    n_t_ade_decisions["[TODO] Bind approvals and turn controls to the original effect"]
+    n_t_ade_isolation["[TODO] Protect each root before the first write"]
+    n_t_ade_parallel["[BKLG] Fence child writers and check the combined tree"]
+    n_t_ade_resume["[TODO] Reconcile CLI and TUI views across a daemon restart"]
+    n_t_ade_review["[TODO] Reconcile actual files and preview a selective restore"]
+    n_t_ade_schedules["[BKLG] Record scheduled occurrences and recheck grants"]
+    n_t_ade_surfaces["[BKLG] Resume across desktop, editor and paired devices"]
     n_t_cli_plan_sync["[DONE] Wire srx plan check Tarjan cycle validation and srx plan sync"]
     n_t_cli_report_flow["[DONE] Wire srx report CLI to ReportEngine and AuditStore outbox"]
     n_t_cp0a_foundation["[BLK] Implement Checkpoint 0A kernel, proto, policy, sys, and store"]
@@ -83,16 +94,15 @@ flowchart TD
     n_t_rscode_w1_editor_core["[DONE] Implement srx-editor undo history, find/replace, folding, bracke"]
     n_t_rscode_w2_lsp_client["[BLK] Implement pure-Rust JSON-RPC 2.0 LSP client in srx-index over De"]
     n_t_rscode_w3_workbench_kit["[DONE] Implement srx-kit EditorGrid, QuickInput palette, panels, breadc"]
-    n_t_rscode_w4_tasks_i18n_trust["[BLK] Implement Tasks runner, Output channels, Process Explorer, multi"]
-    n_t_rscode_w5_ui_workbench_editor["[BLK] Wire full RSCode workbench, EditorGrid, LSP overlays, Find/Repla"]
-    n_t_rscode_w6_ui_debug_test_nb_ext["[BLK] Wire DAP debug, Test Explorer, Notebooks, out-of-process Webview"]
-    n_t_t3code_w1_proto_kernel_daemon["[BLK] Add Thread Hub RPCs, fail-closed t3.json importer, and srxd hand"]
-    n_t_t3code_w2_cli_web_relay_ui["[BLK] Wire srx lifecycle CLI, srx-web/relay routes, and TUI/Desktop co"]
-    n_t_v01_antigravity_parity["[BLK] Implement Antigravity ADE, IDE, and CLI parity after v0.1.0"]
-    n_t_v01_opencode_core["[BLK] Implement OpenCode core RPCs, LLM catalog, tools, CLI, and TUI p"]
-    n_t_v01_opencode_desktop["[DONE] Implement OpenCode Desktop OS shell, UI state, and strict-CSP we"]
-    n_t_v01_opencode_mobile["[BLK] Implement OpenCode Mobile parity, E2EE push decrypt, and signed "]
-    n_t_v02_editor_plan_ui["[BLK] Add interactive Plan DAG canvas, SCM swimlane, notebooks, and Te"]
+    n_t_ade_review --> n_t_ade_candidate
+    n_t_ade_surfaces --> n_t_ade_comparison
+    n_t_ade_continuity --> n_t_ade_decisions
+    n_t_ade_resume --> n_t_ade_isolation
+    n_t_ade_candidate --> n_t_ade_parallel
+    n_t_ade_decisions --> n_t_ade_resume
+    n_t_ade_isolation --> n_t_ade_review
+    n_t_ade_comparison --> n_t_ade_schedules
+    n_t_ade_parallel --> n_t_ade_surfaces
     n_t_cp0b_sandbox_pty --> n_t_cli_plan_sync
     n_t_cp0b_sandbox_pty --> n_t_cli_report_flow
     n_t_cp0a_foundation --> n_t_cp0b_sandbox_pty
@@ -120,19 +130,6 @@ flowchart TD
     n_t_rscode_w1_editor_core --> n_t_rscode_w2_lsp_client
     n_t_crate_srx_ui --> n_t_rscode_w3_workbench_kit
     n_t_rscode_w1_editor_core --> n_t_rscode_w3_workbench_kit
-    n_t_rscode_w3_workbench_kit --> n_t_rscode_w4_tasks_i18n_trust
-    n_t_rscode_w2_lsp_client --> n_t_rscode_w5_ui_workbench_editor
-    n_t_rscode_w3_workbench_kit --> n_t_rscode_w5_ui_workbench_editor
-    n_t_crate_srx_debug --> n_t_rscode_w6_ui_debug_test_nb_ext
-    n_t_crate_srx_wasm_wit --> n_t_rscode_w6_ui_debug_test_nb_ext
-    n_t_crate_srx_webview --> n_t_rscode_w6_ui_debug_test_nb_ext
-    n_t_rscode_w4_tasks_i18n_trust --> n_t_rscode_w6_ui_debug_test_nb_ext
-    n_t_rscode_w5_ui_workbench_editor --> n_t_rscode_w6_ui_debug_test_nb_ext
-    n_t_t3code_w1_proto_kernel_daemon --> n_t_t3code_w2_cli_web_relay_ui
-    n_t_crate_srx_verify_index --> n_t_v01_antigravity_parity
-    n_t_v01_antigravity_parity --> n_t_v01_opencode_core
-    n_t_v01_opencode_core --> n_t_v01_opencode_desktop
-    n_t_v01_opencode_core --> n_t_v01_opencode_mobile
 ```
 
 Note: Mermaid DAG truncated to stay within 40 nodes and 32 KiB.
@@ -143,6 +140,9 @@ Note: Mermaid DAG truncated to stay within 40 nodes and 32 KiB.
 <!-- srx:plan:start:kanban -->
 | Key | Status | Priority | Epic | Milestone | Depends On | Title |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [`t-ade-continuity`](./tasks/t-ade-continuity.md) | `todo` (ready) | `p0` | `e-ade-continuity` | `-` | - | Persist task revisions and recover dispatch intents |
+| [`t-ade-decisions`](./tasks/t-ade-decisions.md) | `todo` | `p0` | `e-ade-continuity` | `-` | t-ade-continuity | Bind approvals and turn controls to the original effect |
+| [`t-ade-resume`](./tasks/t-ade-resume.md) | `todo` | `p0` | `e-ade-continuity` | `-` | t-ade-decisions | Reconcile CLI and TUI views across a daemon restart |
 | [`t-cp0a-foundation`](./tasks/t-cp0a-foundation.md) | `blocked` | `p0` | `e-cp0a-kernel` | `v0.0.x` | - | Implement Checkpoint 0A kernel, proto, policy, sys, and store |
 | [`t-cp0b-sandbox-pty`](./tasks/t-cp0b-sandbox-pty.md) | `blocked` | `p0` | `e-cp0b-runtime` | `v0.0.x` | t-cp0a-foundation | Implement Checkpoint 0B sandbox, PTY, srxd daemon, and srx CLI |
 | [`t-crate-srx-agent`](./tasks/t-crate-srx-agent.md) | `blocked` | `p0` | `e-cp0c-selfhost` | `v0.0.x` | t-crate-srx-vcs, t-crate-srx-llm, t-crate-srx-mcp | Implement srx-agent loop, goal, btw, and compaction |
@@ -171,6 +171,9 @@ Note: Mermaid DAG truncated to stay within 40 nodes and 32 KiB.
 | [`t-zed-wave6-delta`](./tasks/t-zed-wave6-delta.md) | `done` | `p0` | `e-cp0h-zed-parity` | `v0.2.0` | t-zed-wave5-configs | Implement clean-room Zed Delta provenance, web view, and website hub |
 | [`t-zed-wave7-live-parity`](./tasks/t-zed-wave7-live-parity.md) | `done` | `p0` | `e-cp0h-zed-parity` | `v0.2.0` | t-zed-wave6-delta | Live Zed Delta RPCs, GPUI, TUI, Web, Mobile, and design/zed.md |
 | [`t-zed-wave9-ux-schemas-polish`](./tasks/t-zed-wave9-ux-schemas-polish.md) | `done` | `p0` | `e-cp0h-zed-parity` | `v0.2.0` | t-zed-wave8-e2e-mobile-parity | GPUI Delta Inspector Controls, Zero-JS Web Filters, and Zed/Delta JSON Schemas |
+| [`t-ade-candidate`](./tasks/t-ade-candidate.md) | `todo` | `p1` | `e-ade-continuity` | `-` | t-ade-review | Check the exact destination candidate before apply |
+| [`t-ade-isolation`](./tasks/t-ade-isolation.md) | `todo` | `p1` | `e-ade-continuity` | `-` | t-ade-resume | Protect each root before the first write |
+| [`t-ade-review`](./tasks/t-ade-review.md) | `todo` | `p1` | `e-ade-continuity` | `-` | t-ade-isolation | Reconcile actual files and preview a selective restore |
 | [`t-v10-fuzz-miri-suite`](./tasks/t-v10-fuzz-miri-suite.md) | `todo` | `p1` | `e-v10-ga-graduation` | `v1.0.0` | t-cp0a-foundation, t-crate-srx-verify-index | Add fuzz harnesses for frame_codec, osc_parser, policy_eval, cas_ref and Miri checks |
 | [`t-crate-srx-mcp`](./tasks/t-crate-srx-mcp.md) | `blocked` | `p1` | `e-cp0c-selfhost` | `v0.2.0` | t-cp0b-sandbox-pty | Implement srx-mcp manager and transactional SKILL.md installer |
 | [`t-crate-srx-mobile-relay`](./tasks/t-crate-srx-mobile-relay.md) | `blocked` | `p1` | `e-cp0e-mobile` | `v0.3.0` | t-crate-srx-ui | Implement srx-relay and srx-mobile E2EE companion |
@@ -199,9 +202,13 @@ Note: Mermaid DAG truncated to stay within 40 nodes and 32 KiB.
 | [`t-v02-editor-plan-ui`](./tasks/t-v02-editor-plan-ui.md) | `blocked` | `p2` | `e-v02-platform` | `v0.2.0` | t-v02-index-vault-graph | Add interactive Plan DAG canvas, SCM swimlane, notebooks, and Test Explorer |
 | [`t-v03-web-tv-parity`](./tasks/t-v03-web-tv-parity.md) | `blocked` | `p2` | `e-v03-collab-web` | `v0.3.0` | t-v03-schema-v3-sync, t-v02-editor-plan-ui | Complete srx-web wasm32 client and 10-foot TV focus parity |
 | [`t-v10-schema-wire-freeze`](./tasks/t-v10-schema-wire-freeze.md) | `blocked` | `p2` | `e-v10-ga-graduation` | `v1.0.0` | t-crate-srx-debug, t-v10-fuzz-miri-suite, t-v10-sbom-release-attest, t-v10-soak-rss-harness | Freeze wire protocol 1.0 golden frames and primary SQLite schemas |
+| [`t-ade-parallel`](./tasks/t-ade-parallel.md) | `backlog` | `p2` | `e-ade-continuity` | `-` | t-ade-candidate | Fence child writers and check the combined tree |
 | [`t-crate-srx-cluster-telemetry`](./tasks/t-crate-srx-cluster-telemetry.md) | `done` | `p2` | `e-v04-remote-cluster` | `v0.4.0` | t-crate-srx-remote | Implement srx-cluster K8sJobTarget and local-first srx-telemetry OTLP/SARIF |
 | [`t-crate-srx-computer`](./tasks/t-crate-srx-computer.md) | `done` | `p2` | `e-v04-voice-computer` | `v0.4.0` | t-v04-schema-v4-mdm | Implement srx-computer three-OS accessibility and verified emulator interop |
 | [`t-v03-schema-v3-sync`](./tasks/t-v03-schema-v3-sync.md) | `done` | `p2` | `e-v03-collab-web` | `v0.3.0` | t-v02-schema-v2-loop | Migrate srx-kernel.db to user_version 3 with sync_queue table |
 | [`t-v04-schema-v4-mdm`](./tasks/t-v04-schema-v4-mdm.md) | `done` | `p2` | `e-v04-remote-cluster` | `v0.4.0` | t-v03-schema-v3-sync | Migrate srx-kernel.db to user_version 4 with OrgMdm, tar archive, and updater |
 | [`t-v10-soak-rss-harness`](./tasks/t-v10-soak-rss-harness.md) | `done` | `p2` | `e-v10-ga-graduation` | `v1.0.0` | t-crate-srx-collab, t-crate-srx-cluster-telemetry | Build deterministic multi-surface soak and RSS leak-slope harness |
+| [`t-ade-comparison`](./tasks/t-ade-comparison.md) | `backlog` | `p3` | `e-ade-continuity` | `-` | t-ade-surfaces | Compare attempts with fixed inputs and independent checks |
+| [`t-ade-schedules`](./tasks/t-ade-schedules.md) | `backlog` | `p3` | `e-ade-continuity` | `-` | t-ade-comparison | Record scheduled occurrences and recheck grants |
+| [`t-ade-surfaces`](./tasks/t-ade-surfaces.md) | `backlog` | `p3` | `e-ade-continuity` | `-` | t-ade-parallel | Resume across desktop, editor and paired devices |
 <!-- srx:plan:end:kanban -->

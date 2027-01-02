@@ -1106,6 +1106,25 @@ Packaging follows [scripts/README.md](../scripts/README.md):
 
 ---
 
+### Task views
+
+P0 requirements for [local clients](../plan/tasks/t-ade-resume.md).
+
+* CLI and TUI must project the same authorized task revision through [task replay](./proto.md#task-replay).
+* Show owner, location, step, elapsed time, cost and next decision. Offer stable machine output and keyboard access.
+* Order blocked decisions before routine progress. Show the affected files, risk and deadline. Expose a blocked child from its parent.
+* Keep read, acknowledgment, hold, pause, cancel, archive and removal separate. Activity cannot release a hold. Close must preserve work and history.
+* Bind each pending action to its original task and root. A focus change cannot retarget an answer, terminal, preview or file.
+* Show stale age and disable privileged actions until resynchronization. Keep tentative edits separate from confirmed state.
+
+[P3 clients](../plan/tasks/t-ade-surfaces.md) must use the same action rules.
+Restore a rejected operation on its original item without a focus change.
+Link desktop and editor views to the attempt and checked content.
+Revalidate web and mobile grants. Require step-up approval for sensitive actions.
+Show one active task on a phone. Preserve the tablet split across rotation.
+Limit TV to redacted progress. Route decisions to a paired private device.
+
+
 ## 5. Verification and Fault-Injection Matrix
 
 | ID | Target Crate | Test Method | Scenario / Fault Injected | Pass Criteria |

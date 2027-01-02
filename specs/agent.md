@@ -983,6 +983,22 @@ Precedence follows the four canonical `ConfigLayer` values in [kernel.md](./kern
 
 ---
 
+### Effect authority
+
+P0 requirements for [bounded decisions](../plan/tasks/t-ade-decisions.md).
+
+* Show the root, execution host, provider limits, effective permissions, isolation and budget before dispatch.
+* If cost lacks a price, show unknown cost. Enforce a local request or time limit and all mandatory policy caps.
+* If resume lacks provider support, offer a new task with explicit context. Do not present replay as model continuation.
+* Bind each decision to the task revision, attempt, invocation, root, principal, tool origin, implementation digest, arguments, policy revision and expiry.
+* Recheck the binding and sandbox at dispatch. Reject tool replacement, root changes and expired grants. Repository content cannot grant authority.
+* Accept the first valid answer atomically. Record the caller and outcome. Return that outcome to other authorized respondents without another dispatch.
+* Require a fresh grant for a wider scope. A denial must cause zero invocations.
+* Bind a client tool to its owner connection. On loss, show the owner and bound the wait. Reconcile before any replacement.
+* Queue a follow-up once after the current turn. Apply steering only at a safe tool boundary. Retain the original effect identity.
+* Stop cancels future dispatch. Preserve uncertain effects for [recovery](./kernel.md#task-commit-and-recovery).
+
+
 ## 5. Verification and Fault-Injection Matrix
 
 | Target ID | Crate | Method / Harness | Fault or Condition Injected | Pass Criterion |

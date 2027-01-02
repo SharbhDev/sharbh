@@ -286,6 +286,20 @@ flowchart TD
 
 ---
 
+### 6.5 Task continuity
+
+The [continuity design](./continuity.md) adds a test sequence to the capability map.
+The [implementation plan](../plan/epics/e-ade-continuity.md) assigns owners and acceptance cases.
+Phase order does not change release dates, crate placement or freeze status.
+
+* P0 extends `ADE-04`, `ADE-09` and `ADE-15`. Prove local recovery and one decision across CLI and TUI.
+* P1 extends `ADE-01`, `ADE-05` and `ADE-06`. Protect every root and test the selected result before apply.
+* P2 extends `ADE-02`, `ADE-03` and `ADE-16`. Limit child work and test the combined result.
+* P3 extends `ADE-04` and `ADE-09`. Add desktop and editor first. Add remote clients at their release layer.
+* P4 adds fixed comparisons and host schedules after P3. Require independent checks and durable run identities.
+
+---
+
 ## Research Evidence Base
 
 | Paper | Relation | Domain | Grounding in This Document |

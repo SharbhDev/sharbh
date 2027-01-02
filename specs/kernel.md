@@ -1815,6 +1815,26 @@ On startup, `srxd` executes these steps in order:
 
 ---
 
+### Task commit and recovery
+
+P0 requirements for [task admission](../plan/tasks/t-ade-continuity.md).
+
+* `srxd` must authenticate the principal before any lookup. Scope a request key to that principal and command.
+* For a known key and identical payload, return the recorded result after an access check. Reject a changed payload.
+* For a new request, compare the expected task revision inside the transaction. On mismatch, return the current revision without mutation.
+* `srx-kernel` must distinguish task, revision, attempt, turn, effect and worker generation. A new goal creates a revision.
+* `srx-store` must commit the revision, request result and dispatch intent together. Use an outbox for other stores.
+* Before dispatch, check the lease generation and [grant](./agent.md#effect-authority). Persist the invocation identity before any external effect.
+* Accept one result per invocation. Retain stale worker evidence for diagnosis only. Reject stale transitions.
+* After restart, reconcile outstanding intents with the recipient. Block automatic retry if an effect might have occurred.
+* Keep an unknown outcome visible until evidence resolves it. A human can authorize a distinct attempt after review.
+
+For [P2](../plan/tasks/t-ade-parallel.md), intersect child scopes with parent grants. Reserve budget before launch. Return only unused capacity.
+For [P4](../plan/tasks/t-ade-schedules.md), persist one occurrence per schedule and due instant before dispatch.
+Record owner, host, target, time zone, overlap rule, cost limit and policy revision.
+Recheck grants at run time. Skip missed runs by default. Retain prior results after disablement.
+
+
 ## 5. Verification and Fault-Injection Matrix
 
 Every normative invariant maps to deterministic tests. Each detector obeys `two-halves` liveness: it passes a clean control fixture and catches a planted positive fault before it judges real runs.

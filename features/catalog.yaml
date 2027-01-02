@@ -2265,6 +2265,9 @@ capabilities:
       - crates/srx/src/main.rs
 
 non_product_design_docs:
+  - path: design/continuity.md
+    category: meta
+    reason: "Draft task recovery plan. No implementation receipts yet."
   - path: design/arcade.md
     category: brand_web
     reason: "Interactive website learning arcade specification."

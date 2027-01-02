@@ -861,6 +861,23 @@ Every invariant below is mandatory and fail-closed.
 
 ---
 
+### Candidate evidence
+
+P1 requirements for [apply and publication](../plan/tasks/t-ade-candidate.md).
+
+* Build the selected result against the current destination per root. Show excluded dependencies. Bind review marks to content.
+* Each receipt must identify the root, destination base, candidate digest, check inputs, command, environment, policy revision and result.
+* Record failed and unknown checks separately. Neither state permits integration. Require all mandatory checks and a human decision for the exact result.
+* A subset, rebase, synthesis or composition creates a new candidate. Invalidate prior approval and rerun checks.
+* Compare the destination and candidate again at publication. Use a conditional update. On mismatch, stop and show the revised diff.
+* Show publication order across roots. Commit each outcome before the next root. Stop on failure and retain remaining candidates.
+* On retry, skip confirmed publications. Reconcile uncertain effects through the [kernel](./kernel.md#task-commit-and-recovery). Do not promise atomic publication across remotes.
+
+For [P2](../plan/tasks/t-ade-parallel.md), serialize integration and check the combined tree even if each child passes.
+For [P4](../plan/tasks/t-ade-comparison.md), freeze the goal, base, attachment bytes, tool versions, limits and checks.
+Exclude secrets. Flag live inputs as non-reproducible. Invalidate comparisons on drift. A judge cannot override the check result.
+
+
 ## 5. Verification and Fault-Injection Matrix
 
 | ID | Target | Fault Injection or Test Scenario | Expected Outcome | `AssuranceRank` | `VerifyLane` |

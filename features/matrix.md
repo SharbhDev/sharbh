@@ -352,3 +352,22 @@ Dossiers: [Sublime Text](../dossiers/sublime-text/README.md) | [Neovim](../dossi
 | `srx-ui` / `srx-tui` | `<= 180 MiB` PSS (`<= 250 MiB` `VmRSS` @ `1440p`) / `<30 MB` TUI | `v0.1.0` 3-OS Desktop + TUI, `srx-kit`, `srx-drive` UDS, `PackedViewportFrameV1`, `srx-editor`, `AccessKit`, `ICONOGRAPHY` | `VER-SURF-01..52` |
 | `srx-relay` / `srx-mobile` | `<25 MB` (`0 MB` idle) / FFI app (`v0.1.0` `0E`) | Lazy `srx-relay bridge` + push, iOS/Android `libsrx_mobile.{a,so}`, `MobileApprovalCard` (`U-11`) | `Q6` + `16 KB` ELF + `VER-SURF-13/24` |
 | `srx-web` | `0 B JS` SSR / `wasm32` (`v0.1.0` / `v0.3.0`) | Strict-CSP zero-storage web UI (`?mode=tv` kiosk) | `390`/`768`/`1440 px` tests |
+
+## 6. Task continuity
+
+The [VS Code study](../plan/recast/t-ade-continuity/spec.md) covers selected source contracts. Some paths are experimental.
+Each Sharbh row describes a [planned requirement](../design/continuity.md). The links identify the owner contract and [acceptance cases](../plan/epics/e-ade-continuity.md).
+These rows make no claim of implementation or measured parity.
+
+| Phase | Capability | VS Code evidence | Sharbh target | Lead and contract | Acceptance |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| P0 | Task identity | A host can serve several windows. Providers own distinct histories. | Recover one task and dispatch intent after a lost reply. | [`srx-kernel`](../specs/kernel.md#task-commit-and-recovery) | [29, 30, 31, 42](../plan/tasks/t-ade-continuity.md#acceptance-criteria) |
+| P0 | Approval recovery | Some tools depend on the original client. Another device can answer some prompts. | Bind an answer to one invocation, tool digest and root. | [`srxd`](../specs/agent.md#effect-authority) | [06, 07, 08, 09, 12, 13, 26, 27, 28](../plan/tasks/t-ade-decisions.md#acceptance-criteria) |
+| P0 | Client replay | A gap can require a new snapshot and history pages. | Recover the same decision and revision on CLI and TUI. | [`srx-proto`](../specs/proto.md#task-replay) | [10, 32, 33, 34, 44, 45, 48](../plan/tasks/t-ade-resume.md#acceptance-criteria) |
+| P1 | Root protection | Chats can select different folders. One workspace can span repositories. | Protect dirty, plain and unborn roots before any write. | [`srx-vcs`](../specs/collab.md#root-protection-and-restore) | [01, 02, 03, 05, 22, 43](../plan/tasks/t-ade-isolation.md#acceptance-criteria) |
+| P1 | Complete review | A terminal edit can appear only in the branch diff. | Scan actual files and preserve later edits on restore. | [`srx-vcs`](../specs/collab.md#root-protection-and-restore) | [14, 17, 18, 19, 20, 21](../plan/tasks/t-ade-review.md#acceptance-criteria) |
+| P1 | Checked result | The user selects a review scope and integration action. | Recheck selected bytes against the current destination. | [`srx-verify`](../specs/verify.md#candidate-evidence) | [15, 16, 46](../plan/tasks/t-ade-candidate.md#acceptance-criteria) |
+| P2 | Parallel work | Attempts can run in separate worktrees. | Enforce child leases and test the combined result. | [`srx-kernel`](../specs/kernel.md#task-commit-and-recovery) | [04, 25, 39](../plan/tasks/t-ade-parallel.md#acceptance-criteria) |
+| P3 | Desktop and remote | A phone can show one conversation while a wider layout persists. | Keep task ownership across views and restrict remote control. | [`srx-kit`](../specs/surfaces.md#task-views) | [35, 36, 40, 41](../plan/tasks/t-ade-surfaces.md#acceptance-criteria) |
+| P4 | Comparison | A judge can recommend attempts with mutable references. | Freeze inputs and report failures separately from absent checks. | [`srx-agent`](../specs/verify.md#candidate-evidence) | [23, 24](../plan/tasks/t-ade-comparison.md#acceptance-criteria) |
+| P4 | Schedules | The host owns local schedules and run history. | Persist one occurrence and recheck authority at dispatch. | [`srx-kernel`](../specs/kernel.md#task-commit-and-recovery) | [11, 37, 38, 47](../plan/tasks/t-ade-schedules.md#acceptance-criteria) |
