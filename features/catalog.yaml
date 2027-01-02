@@ -2385,6 +2385,9 @@ non_product_design_docs:
   - path: design/workflows.md
     category: ops
     reason: "Parallel repository workflow brief."
+  - path: design/remediation.md
+    category: meta
+    reason: "Organization-wide 27-repository architecture remediation design across 408 audit issues."
 
 non_product_adrs:
   - id: ADR-0009
