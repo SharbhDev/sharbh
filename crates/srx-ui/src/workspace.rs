@@ -884,7 +884,7 @@ pub struct EditorDocument {
 /// Outcome of one hot-exit journal write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HotExitSaveOutcome {
-    /// The journal now reflects this window's state; the set is the paths it is authoritative for.
+    /// The journal reflects this window's state. The set contains its draft IDs.
     Written(std::collections::BTreeSet<String>),
     /// The manifest lock stayed busy for the whole budget. Nothing was written; retry later.
     LockBusy,
@@ -5351,11 +5351,8 @@ impl WorkspaceWorkbenchState {
 
     /// Reconciles this window's dirty drafts into the shared hot-exit journal under an OS lock.
     ///
-    /// `owned` is the set of paths this window has journaled or restored. The window replaces
-    /// exactly those entries plus any newly dirty file: a still-dirty journalable buffer writes a
-    /// fresh draft, while a clean, closed, secret, or transient-Git buffer drops its entry. Other
-    /// windows' entries stay untouched. An empty result removes the journal. Secrets are never
-    /// written. Returns the new owned set (paths this window currently journals).
+    /// `owned` contains the draft IDs this window wrote or restored. Multiple drafts can
+    /// share one file path. Replace only this window's entries and return its new IDs.
     pub fn save_hot_exit(
         &self,
         hot_exit_dir: &Path,
@@ -5402,20 +5399,12 @@ impl WorkspaceWorkbenchState {
                 delta_bytes: bytes,
                 updated_unix_ms: now_unix_ms,
             });
-            new_owned.insert(path.clone());
         }
         // A window that has never journaled anything and has nothing dirty leaves the journal
         // untouched, so a clean window never disturbs another window's draft, even of a file that
         // both windows have open.
-        if owned.is_empty() && new_owned.is_empty() {
+        if owned.is_empty() && new_entries.is_empty() {
             return Ok(HotExitSaveOutcome::Written(new_owned));
-        }
-        // `mine` is every path this window is authoritative for: previously journaled plus newly
-        // dirty. Existing entries for these paths are replaced or dropped; all other entries
-        // (other windows) are kept verbatim.
-        let mut mine: std::collections::BTreeSet<&str> = owned.iter().map(String::as_str).collect();
-        for path in &new_owned {
-            mine.insert(path.as_str());
         }
 
         srx_sys::ensure_private_dir(hot_exit_dir, "desktop hot exit dir")
@@ -5441,10 +5430,10 @@ impl WorkspaceWorkbenchState {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
-                // A file system without locks: write without one, as the restore does.
-                Err(_) => {
-                    acquired = true;
-                    break;
+                Err(err) => {
+                    return Err(SurfaceError::Platform(format!(
+                        "Cannot lock the draft journal. {err}"
+                    )));
                 }
             }
         }
@@ -5454,18 +5443,36 @@ impl WorkspaceWorkbenchState {
 
         let now_unix_secs = now_unix_ms / 1000;
         let mut merged = Vec::new();
-        if let Ok(Some(existing)) =
-            srx_kit::read_manifest_or_quarantine(hot_exit_dir, now_unix_secs)
-            && existing.profile_hash == profile_hash
+        let mut occupied = std::collections::BTreeSet::new();
+        if let Some(existing) = srx_kit::read_manifest_or_quarantine(hot_exit_dir, now_unix_secs)
+            .map_err(|e| SurfaceError::Platform(format!("hot-exit read failed: {e}")))?
         {
+            if existing.profile_hash != profile_hash {
+                return Err(SurfaceError::Platform(
+                    "The draft journal belongs to another profile.".to_owned(),
+                ));
+            }
             for entry in existing.entries {
-                let key = entry.path.as_deref().unwrap_or(entry.doc_id.as_str());
-                if !mine.contains(key) {
+                if !owned.contains(&entry.doc_id) {
+                    occupied.insert(entry.doc_id.clone());
                     merged.push(entry);
                 }
             }
         }
-        merged.extend(new_entries);
+        // Allocate IDs under the manifest lock. Keep the legacy path ID when free.
+        // NUL cannot occur in a file name. Only the separate path field reaches disk.
+        for mut entry in new_entries {
+            if occupied.contains(&entry.doc_id) {
+                let path = entry.doc_id.clone();
+                let mut slot = 1usize;
+                while occupied.contains(&entry.doc_id) {
+                    entry.doc_id = format!("{path}\0{slot}");
+                    slot += 1;
+                }
+            }
+            new_owned.insert(entry.doc_id.clone());
+            merged.push(entry);
+        }
 
         let outcome = if merged.is_empty() {
             srx_sys::remove_regular_file_nofollow(
@@ -5532,6 +5539,14 @@ impl WorkspaceWorkbenchState {
 
     /// Restores dirty buffers from `hot_exit_dir`, quarantining corrupt manifests cleanly.
     pub fn restore_hot_exit(&mut self, hot_exit_dir: &Path) -> Result<usize, SurfaceError> {
+        self.restore_hot_exit_owned(hot_exit_dir)
+            .map(|ids| ids.len())
+    }
+
+    pub(crate) fn restore_hot_exit_owned(
+        &mut self,
+        hot_exit_dir: &Path,
+    ) -> Result<std::collections::BTreeSet<String>, SurfaceError> {
         let now_unix_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -5539,14 +5554,19 @@ impl WorkspaceWorkbenchState {
         let Some(manifest) = srx_kit::read_manifest_or_quarantine(hot_exit_dir, now_unix_secs)
             .map_err(|e| SurfaceError::Platform(format!("hot-exit read failed: {e}")))?
         else {
-            return Ok(0);
+            return Ok(std::collections::BTreeSet::new());
         };
-        let mut restored = 0usize;
-        for entry in manifest.entries {
-            let rel_path = entry.path.unwrap_or(entry.doc_id);
+        let mut restored = std::collections::BTreeSet::new();
+        let mut paths = std::collections::BTreeSet::new();
+        // Open one buffer per path and leave the other IDs unclaimed.
+        for entry in manifest.entries.into_iter().rev() {
+            let rel_path = entry.path.unwrap_or_else(|| entry.doc_id.clone());
             let Ok(buffer) = RopeBuffer::from_bytes(&entry.delta_bytes) else {
                 continue;
             };
+            if !paths.insert(rel_path.clone()) {
+                continue;
+            }
             // The manifest carries the hash of the bytes the user edited from. Keep it so a
             // later save compares the disk file against that base and not against the dirty
             // delta. Fall back to the delta hash only when the manifest field is malformed.
@@ -5604,7 +5624,7 @@ impl WorkspaceWorkbenchState {
                 replaying_macro: false,
             };
             self.open_docs.insert(rel_path, doc);
-            restored = restored.saturating_add(1);
+            restored.insert(entry.doc_id);
         }
         Ok(restored)
     }
@@ -5989,6 +6009,38 @@ mod tests {
             Err(err) => panic!("restore: {err}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_exit_discard_only_removes_its_own_same_path_draft() -> Result<(), SurfaceError> {
+        for discard_first in [false, true] {
+            let dir = hotexit_tmp_dir("two-drafts");
+            let hot = dir.join("hot-exit");
+            let mut first = WorkspaceWorkbenchState::new(Some(dir.clone()));
+            let mut last = WorkspaceWorkbenchState::new(Some(dir.clone()));
+            for (win, text) in [(&mut first, "first"), (&mut last, "last")] {
+                win.open_docs
+                    .insert("a.rs".to_owned(), hotexit_seed_draft(&dir, "a.rs", text));
+            }
+            let a = hotexit_save_written(&first, &hot, "test", 1, &hotexit_empty_owned());
+            let b = hotexit_save_written(&last, &hot, "test", 1, &hotexit_empty_owned());
+            assert!(a.is_disjoint(&b));
+            let (discard, owned, expected) = if discard_first {
+                (&mut first, &a, "last")
+            } else {
+                (&mut last, &b, "first")
+            };
+            discard.open_docs.clear();
+            assert!(hotexit_save_written(discard, &hot, "test", 2, owned).is_empty());
+            let mut restart = WorkspaceWorkbenchState::new(Some(dir.clone()));
+            assert_eq!(restart.restore_hot_exit(&hot)?, 1);
+            assert_eq!(
+                restart.open_docs["a.rs"].buffer.to_bytes(),
+                expected.as_bytes()
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        Ok(())
     }
 
     #[test]

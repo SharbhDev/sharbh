@@ -341,7 +341,7 @@ pub struct SharbhDesktopView {
     pub(crate) hotexit_dir: Option<PathBuf>,
     /// Canonical profile string for the hot-exit journal (`desktop-editor:<repo>`).
     pub(crate) hotexit_profile: String,
-    /// Paths this window has journaled or restored, and is therefore authoritative for.
+    /// Draft IDs this window wrote or restored.
     pub(crate) hotexit_owned: BTreeSet<String>,
     /// Digest of the last journaled dirty state, so an unchanged tick skips the write.
     pub(crate) hotexit_last_signature: Option<[u8; 32]>,
@@ -727,9 +727,9 @@ impl SharbhDesktopView {
                 );
                 let mut owned = BTreeSet::new();
                 if is_owner {
-                    if let Ok(recovered) = workspace.restore_hot_exit(&dir)
-                        && recovered > 0
-                    {
+                    owned = workspace.restore_hot_exit_owned(&dir).unwrap_or_default();
+                    let recovered = owned.len();
+                    if recovered > 0 {
                         // Show the first recovered draft so the user sees it at once.
                         if workspace.active_doc.is_none()
                             && let Some(first) = workspace.open_docs.keys().next().cloned()
@@ -741,13 +741,6 @@ impl SharbhDesktopView {
                             if recovered == 1 { "" } else { "s" }
                         );
                     }
-                    // This window is authoritative for exactly the paths it restored.
-                    owned = workspace
-                        .open_docs
-                        .iter()
-                        .filter(|(_, d)| d.dirty)
-                        .map(|(p, _)| p.clone())
-                        .collect();
                 }
                 (Some(dir), profile, owned, is_owner)
             } else {
