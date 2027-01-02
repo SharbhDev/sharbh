@@ -2419,6 +2419,191 @@ mod unix_mcp_live_tests {
 
         Ok(())
     }
+
+    #[test]
+    fn srx_mcp_app_control_live_chat_sessions_and_backends()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let Some(srxd_bin) = find_sibling_bin("srxd") else {
+            eprintln!("skipping live chat/backends test: sibling srxd binary not yet built");
+            return Ok(());
+        };
+        if find_sibling_bin("srx-mcp").is_none() {
+            eprintln!("skipping live chat/backends test: sibling srx-mcp binary not yet built");
+            return Ok(());
+        }
+
+        let state_dir = temp_dir("cb-s")?;
+        let repo_dir = temp_dir("cb-r")?;
+        let state_str = state_dir.to_string_lossy().into_owned();
+        let repo_str = repo_dir.to_string_lossy().into_owned();
+        std::fs::write(repo_dir.join("README.md"), "# chat parity\n")?;
+
+        let srxd = Command::new(&srxd_bin)
+            .args(["--state-dir", &state_str, "--workspace", &repo_str])
+            .spawn()?;
+
+        struct DaemonGuard {
+            child: Option<std::process::Child>,
+            state_dir: std::path::PathBuf,
+            repo_dir: std::path::PathBuf,
+            state_str: String,
+        }
+        impl Drop for DaemonGuard {
+            fn drop(&mut self) {
+                let _ = run_srx(&["daemon", "stop", "--state-dir", &self.state_str]);
+                if let Some(mut c) = self.child.take() {
+                    let _ = c.wait();
+                }
+                let _ = std::fs::remove_dir_all(&self.state_dir);
+                let _ = std::fs::remove_dir_all(&self.repo_dir);
+            }
+        }
+        let _guard = DaemonGuard {
+            child: Some(srxd),
+            state_dir: state_dir.clone(),
+            repo_dir: repo_dir.clone(),
+            state_str: state_str.clone(),
+        };
+
+        let sock = state_dir.join("client.sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !sock.exists() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if !sock.exists() {
+            return Err("srxd did not bind client.sock within 5s".into());
+        }
+
+        let plan_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "plan",
+            "--egress",
+            "lan",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+        let build_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "build",
+            "--egress",
+            "lan",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+        let approved_args = [
+            "mcp",
+            "app-control",
+            "--mode",
+            "build",
+            "--egress",
+            "lan",
+            "--human-approved",
+            "--state-dir",
+            &state_str,
+            "--repo-root",
+            &repo_str,
+        ];
+
+        // 1. Plan mode allows chat.list & chat.backends (redacting keyring_ref); denies create/delete.
+        let r_plan = run_app_control_ndjson(
+            &plan_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.chat.list","arguments":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.chat.backends","arguments":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"srx.chat.create","arguments":{"title":"blocked"}}}"#,
+                r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"srx.chat.delete","arguments":{"session_id":"chat-none"}}}"#,
+            ],
+        )?;
+        assert_eq!(r_plan.len(), 4);
+        assert!(!is_denied_response(&r_plan[0]), "chat.list failed: {}", r_plan[0]);
+        assert!(
+            r_plan[0]["result"]["structuredContent"]["items"]
+                .as_array()
+                .is_some(),
+            "chat.list missing items array: {}",
+            r_plan[0]
+        );
+        assert!(!is_denied_response(&r_plan[1]), "chat.backends failed: {}", r_plan[1]);
+        assert!(!r_plan[1].to_string().contains("\"keyring_ref\""));
+        assert!(is_denied_response(&r_plan[2]));
+        assert!(is_denied_response(&r_plan[3]));
+
+        // 2. Build mode creates (scrubbing secret), gets, updates/archives, and filters list.
+        let r_create = run_app_control_ndjson(
+            &build_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.chat.create","arguments":{"title":"audit token=sk-proj-1234567890abcdefghijklmnop","agent_mode":"plan"}}}"#,
+            ],
+        )?;
+        assert!(!is_denied_response(&r_create[0]), "chat.create failed: {}", r_create[0]);
+        assert!(!r_create[0].to_string().contains("sk-proj-"));
+        let sid = r_create[0]["result"]["structuredContent"]["session_id"]
+            .as_str()
+            .ok_or("missing chat session_id")?
+            .to_owned();
+
+        let get_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.chat.get","arguments":{{"session_id":"{sid}"}}}}}}"#
+        );
+        let r_get = run_app_control_ndjson(&plan_args, &[&get_req])?;
+        assert!(!is_denied_response(&r_get[0]), "chat.get failed: {}", r_get[0]);
+        assert_eq!(
+            r_get[0]["result"]["structuredContent"]["session"]["session_id"].as_str(),
+            Some(sid.as_str())
+        );
+
+        let upd_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.chat.update","arguments":{{"session_id":"{sid}","title":"renamed","archived":true}}}}}}"#
+        );
+        let r_upd = run_app_control_ndjson(&build_args, &[&upd_req])?;
+        assert!(!is_denied_response(&r_upd[0]), "chat.update failed: {}", r_upd[0]);
+        assert_eq!(
+            r_upd[0]["result"]["structuredContent"]["title"].as_str(),
+            Some("renamed")
+        );
+        assert_eq!(
+            r_upd[0]["result"]["structuredContent"]["archived"].as_bool(),
+            Some(true)
+        );
+
+        let r_list = run_app_control_ndjson(
+            &plan_args,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.chat.list","arguments":{"include_archived":false}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"srx.chat.list","arguments":{"include_archived":true}}}"#,
+            ],
+        )?;
+        let active_items = r_list[0]["result"]["structuredContent"]["items"]
+            .as_array()
+            .ok_or("active chat.list missing items")?;
+        assert!(!active_items.iter().any(|c| c["session_id"].as_str() == Some(sid.as_str())));
+        let all_items = r_list[1]["result"]["structuredContent"]["items"]
+            .as_array()
+            .ok_or("all chat.list missing items")?;
+        assert!(all_items.iter().any(|c| c["session_id"].as_str() == Some(sid.as_str())));
+
+        // 3. Delete requires --human-approved.
+        let del_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.chat.delete","arguments":{{"session_id":"{sid}"}}}}}}"#
+        );
+        assert!(is_denied_response(&run_app_control_ndjson(&build_args, &[&del_req])?[0]));
+        let r_del = run_app_control_ndjson(&approved_args, &[&del_req])?;
+        assert!(!is_denied_response(&r_del[0]), "chat.delete failed: {}", r_del[0]);
+        assert_eq!(
+            r_del[0]["result"]["structuredContent"]["deleted"].as_bool(),
+            Some(true)
+        );
+
+        Ok(())
+    }
 }
 
 #[test]
