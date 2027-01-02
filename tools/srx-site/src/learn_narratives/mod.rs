@@ -1,4 +1,4 @@
-//! Declarative engineering narratives and verified references for all 53 Sharbh games.
+//! Declarative engineering narratives and verified references for all 55 flagship and 6 arcade Sharbh games.
 
 use crate::error::SiteError;
 use crate::markdown::html_escape;
@@ -63,6 +63,7 @@ macro_rules! rec {
 }
 
 mod early;
+mod mid;
 mod recent;
 
 pub const EXPECTED_FLAGSHIP_COUNT: usize = 55;
@@ -214,6 +215,7 @@ pub const ARCADE_NARRATIVES: &[GameNarrativeRecord] = &[
 pub fn all_narratives() -> impl Iterator<Item = &'static GameNarrativeRecord> {
     early::FLAGSHIP_EARLY
         .iter()
+        .chain(mid::FLAGSHIP_MID.iter())
         .chain(recent::FLAGSHIP_RECENT.iter())
         .chain(ARCADE_NARRATIVES.iter())
 }

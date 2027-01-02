@@ -21,14 +21,14 @@ See [design/games.md](../design/games.md) for the narrative schema, reference ru
 
 ## Decision
 
-1. **Retain all WebGL2 games:** Keep all `*-flagship*` (`53` in `sharbh`, `52` in `shulni`, `52` in `prangri`, `52` in `mandrh`) and `*-arcade*` (`6` per repository) games live alongside the four `*-island` studios and `sharbh`'s `8` pure-CSS drills.
+1. **Retain all WebGL2 games:** Keep all `*-flagship*` (`55` in `sharbh`, `55` in `shulni`, `54` in `prangri`, `54` in `mandrh`) and `*-arcade*` (`6` per repository) games live alongside the four `*-island` studios and `sharbh`'s `8` pure-CSS drills.
 2. **Require a `GameNarrativeRecord` for every game:** Map each game's mechanics and hazards to real subsystems, invariants, specs (`specs/*.md`), ADRs (`adr/NNNN-*.md`), core principles (`principles/P-01..P-15`), workspace crate anchors, verified `research/catalog.yaml` DOIs, and a live `*-island` studio or CLI proof CTA (`srx verify drill`, `srx demo`).
 3. **Validate references at build time:** Implement `validate_flagship_narratives` in `tools/srx-site` (and mirror `validate_game_narratives` in `crates/sn-site`, `crates/pn-site`, and `crates/mn-site`). Fail the build and tests if any game lacks a narrative record or contains a broken reference.
 4. **Preserve honesty labels, airlocks, and modularity:** Keep the `Interactive Concept Trainer · Not a Runtime Benchmark` pill, route-scoped CSP airlocks, SHA-256 SRI pins, and byte caps unchanged. Keep every narrative module split into files under `800` lines.
 
 ## Consequences
 
-* All `233` WebGL2 game surfaces stay live and teach verifiable product concepts instead of generic arcade themes.
+* All `242` WebGL2 game surfaces stay live and teach verifiable product concepts instead of generic arcade themes.
 * Broken spec, ADR, principle, crate, or paper links fail CI before deployment.
 * `srx-flagship` and `srx-arcade` remain active with zero deletion of game crates or assets.
 * All four `Sharbh Vyuha` repositories share one validated narrative contract and modular file layout.
@@ -38,7 +38,7 @@ See [design/games.md](../design/games.md) for the narrative schema, reference ru
 * `cargo xtask docs sync && cargo xtask docs check && cargo xtask research check`.
 * `cargo fmt --manifest-path tools/srx-site/Cargo.toml -- --check` and `cargo clippy --manifest-path tools/srx-site/Cargo.toml --all-targets -- -D warnings`.
 * `cargo test --manifest-path tools/srx-site/Cargo.toml --test hardening` and restored game integration tests.
-* Phases `1`–`4` are implemented across all four `Sharbh Vyuha` portals with every narrative file under `800` lines and CUJ 3 `render_flagship_track_hub` track navigation: `tools/srx-site/src/learn_narratives/{mod,early,recent}.rs` (`53` flagship + `6` arcade in `sharbh`), `crates/sn-site/src/narratives/{mod,early,recent}.rs` (`52` flagship + `6` arcade in `shulni`), `crates/pn-site/src/prangri/narratives/{mod,early,mid,recent}.rs` (`52` flagship + `6` arcade in `prangri`), and `crates/mn-site/src/narratives/{mod,early,recent}.rs` (`52` flagship + `6` arcade in `mandrh`).
+* Phases `1`–`4` are implemented across all four `Sharbh Vyuha` portals with every narrative file under `800` lines, uniform `{mod,early,mid,recent}.rs` splits, and CUJ 3 `render_flagship_track_hub` track navigation: `tools/srx-site/src/learn_narratives/{mod,early,mid,recent}.rs` (`55` flagship + `6` arcade in `sharbh`), `crates/sn-site/src/narratives/{mod,early,mid,recent}.rs` (`55` flagship + `6` arcade in `shulni`), `crates/pn-site/src/prangri/narratives/{mod,early,mid,recent}.rs` (`54` flagship + `6` arcade in `prangri`), and `crates/mn-site/src/narratives/{mod,early,mid,recent}.rs` (`54` flagship + `6` arcade in `mandrh`).
 
 ## Research Evidence Base
 
