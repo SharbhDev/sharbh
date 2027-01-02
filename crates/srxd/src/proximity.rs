@@ -42,6 +42,9 @@ fn validate_clean_path(path: &Path, label: &str) -> Result<(), String> {
     if lossy.trim().is_empty() {
         return Err(format!("{label} must not be empty"));
     }
+    if lossy.trim_start().starts_with('-') {
+        return Err(format!("{label} must not start with '-'"));
+    }
     if lossy.len() > MAX_PROXIMITY_PATH_BYTES {
         return Err(format!(
             "{label} exceeds maximum path length ({MAX_PROXIMITY_PATH_BYTES} bytes)"
@@ -1356,5 +1359,15 @@ mod tests {
 
         assert!(validate_clean_path(Path::new("/tmp/srx-proximity.sock"), "worker_sock").is_ok());
         assert!(is_safe_change_id("chg-wave52"));
+    }
+
+    #[test]
+    fn validate_clean_path_rejects_leading_and_padded_dash_option_injection() {
+        for bad in ["-sock", "--ttl", "  -state", "\t--worker-sock"] {
+            assert!(
+                validate_clean_path(Path::new(bad), "worker_sock").is_err(),
+                "expected dash option injection rejection for {bad:?}"
+            );
+        }
     }
 }
