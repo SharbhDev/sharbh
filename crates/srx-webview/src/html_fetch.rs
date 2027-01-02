@@ -159,6 +159,19 @@ fn scheme_of(url: &str) -> Result<String, WebviewError> {
         })
 }
 
+/// Reports whether `reference` starts with an RFC 3986 scheme and a colon.
+///
+/// A `:` after the first `/`, `?`, or `#` is part of a relative reference, as in
+/// `/login?next=https://host/`.
+fn has_uri_scheme(reference: &str) -> bool {
+    let Some((scheme, _)) = reference.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
 fn resolve_redirect_url(base: &str, location: &str) -> Result<String, WebviewError> {
     if location.is_empty()
         || location.len() > MAX_URL_BYTES
@@ -172,15 +185,15 @@ fn resolve_redirect_url(base: &str, location: &str) -> Result<String, WebviewErr
             rule: "invalid_redirect_location".to_owned(),
         });
     }
-    if location.contains("://") {
-        extract_url_origin(location)?;
-        return Ok(location.to_owned());
-    }
     if let Some(rest) = location.strip_prefix("//") {
         let scheme = scheme_of(base)?;
         let joined = format!("{scheme}://{rest}");
         extract_url_origin(&joined)?;
         return Ok(joined);
+    }
+    if has_uri_scheme(location) {
+        extract_url_origin(location)?;
+        return Ok(location.to_owned());
     }
     let origin = extract_url_origin(base)?;
     if location.starts_with('/') {
@@ -663,6 +676,40 @@ mod tests {
     }
 
     #[test]
+    fn resolve_redirect_keeps_relative_references_with_a_url_in_the_query() {
+        let base = "https://docs.example.com/guide/intro";
+        for (location, want) in [
+            (
+                "/login?next=https://docs.example.com/guide/intro",
+                "https://docs.example.com/login?next=https://docs.example.com/guide/intro",
+            ),
+            (
+                "//docs.example.com/a?u=http://b.example.com/",
+                "https://docs.example.com/a?u=http://b.example.com/",
+            ),
+            (
+                "leaf?next=http://docs.example.com/",
+                "https://docs.example.com/guide/leaf?next=http://docs.example.com/",
+            ),
+            ("HTTPS://docs.example.com/x", "HTTPS://docs.example.com/x"),
+        ] {
+            let got =
+                resolve_redirect_url(base, location).unwrap_or_else(|e| panic!("{location}: {e}"));
+            assert_eq!(got, want, "{location}");
+        }
+        for location in [
+            "javascript://x",
+            "ftp://docs.example.com/",
+            "data:text/html,x",
+        ] {
+            assert!(
+                resolve_redirect_url(base, location).is_err(),
+                "{location} must stay rejected"
+            );
+        }
+    }
+
+    #[test]
     fn html_content_type_accepts_html_and_rejects_png() {
         assert!(is_html_content_type("text/html; charset=utf-8"));
         assert!(is_html_content_type("application/xhtml+xml"));
@@ -743,6 +790,55 @@ mod tests {
                 .unwrap_or("")
                 .contains("Hello")
         );
+    }
+
+    #[test]
+    fn preview_fetch_follows_relative_redirect_with_a_url_in_the_query() {
+        let now_ns = 1_000_000_000i64;
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}"));
+        let port = listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("addr: {e}"))
+            .port();
+        std::thread::spawn(move || {
+            let replies: [&[u8]; 2] = [
+                b"HTTP/1.1 302 Found\r\nLocation: /login?next=https://docs.example.com/guide\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\nSigned",
+            ];
+            for reply in replies {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let _ = std::io::Read::read(&mut stream, &mut buf);
+                    let _ = std::io::Write::write_all(&mut stream, reply);
+                }
+            }
+        });
+        let (proxy, host) = preview_fixture(port, now_ns);
+        let origin = format!("http://{host}");
+        let router = OriginTierRouter::with_html_allowlist(&[&origin], &[], vec![])
+            .unwrap_or_else(|e| panic!("router: {e}"));
+        let out = fetch_html_document(
+            &HtmlFetchRequest {
+                url: format!("{origin}/guide"),
+                resolved_ips: Vec::new(),
+                egress_tier: EgressTier::AirgapLocal,
+                allow_lan_rfc1918: false,
+                cookie_header: None,
+                user_agent: "SharbhHtml/0.0.1".to_owned(),
+            },
+            Some(&proxy),
+            &router,
+            now_ns,
+        )
+        .unwrap_or_else(|e| panic!("fetch: {e}"));
+        assert_eq!(out.status, 200);
+        assert_eq!(out.redirect_count, 1);
+        assert_eq!(
+            out.final_url,
+            format!("{origin}/login?next=https://docs.example.com/guide")
+        );
+        assert_eq!(out.body, b"Signed");
     }
 
     #[test]
