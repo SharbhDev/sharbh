@@ -5,7 +5,38 @@
 //! Keeps `iroh` and all network transport dependencies out of UI crates.
 
 use serde::{Deserialize, Serialize};
-use srx_proto::{HoldReason, MeshTrustTier};
+use srx_proto::{EgressTier, HoldReason, MeshTrustTier};
+
+/// Maximum paired peer badges rendered in [`MeshBannerState`].
+pub const MAX_MESH_BANNER_PEERS: usize = 64;
+const MAX_MESH_PEER_FIELD_BYTES: usize = 64;
+
+fn sanitize_mesh_text(raw: &str, max_bytes: usize) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(max_bytes));
+    for ch in raw.chars() {
+        if matches!(ch, '\u{0000}'..='\u{001F}' | '\u{007F}')
+            || ch.is_control()
+            || srx_proto::is_invisible_format(ch)
+            || matches!(ch, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+        {
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_owned();
+    }
+    let mut end = 0;
+    for (idx, ch) in trimmed.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    trimmed[..end].to_owned()
+}
 
 /// Compact paired peer badge rendered across desktop, TUI, web, and `Prangri` surfaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +96,44 @@ impl MeshBannerState {
             return Some("MESH:PAUSED".to_owned());
         }
         Some(format!("MESH:{}P", self.peers.len()))
+    }
+
+    /// Returns a fail-closed, sanitized banner state scoped to `egress`.
+    #[must_use]
+    pub fn sanitized_for_egress(&self, egress: EgressTier) -> Self {
+        if egress == EgressTier::AirgapLocal {
+            return Self::for_airgap_override();
+        }
+        if !self.enabled {
+            return Self::disabled();
+        }
+        let mut peers = Vec::with_capacity(self.peers.len().min(MAX_MESH_BANNER_PEERS));
+        for peer in &self.peers {
+            if peers.len() >= MAX_MESH_BANNER_PEERS {
+                break;
+            }
+            let peer_short_id = sanitize_mesh_text(&peer.peer_short_id, MAX_MESH_PEER_FIELD_BYTES);
+            if peer_short_id.is_empty() {
+                continue;
+            }
+            let active_device = peer
+                .active_device
+                .as_deref()
+                .map(|d| sanitize_mesh_text(d, MAX_MESH_PEER_FIELD_BYTES))
+                .filter(|d| !d.is_empty());
+            peers.push(MeshPeerBadge {
+                peer_short_id,
+                trust_tier: peer.trust_tier,
+                online: peer.online,
+                active_device,
+            });
+        }
+        Self {
+            enabled: true,
+            paused_until_ns: self.paused_until_ns.filter(|&ns| ns > 0),
+            hold_reason: self.hold_reason,
+            peers,
+        }
     }
 
     /// Returns `true` when the mesh is paused or holding a request.
@@ -146,5 +215,61 @@ mod tests {
             assert_eq!(inactive_pause.badge_label().as_deref(), Some("MESH:1P"));
             assert!(!inactive_pause.is_alert());
         }
+    }
+
+    #[test]
+    fn sanitized_for_egress_fails_closed_strips_hazards_and_caps_peers() {
+        let mut peers = vec![
+            MeshPeerBadge {
+                peer_short_id: " \u{202E}\u{E0100}\x07 ".to_owned(),
+                trust_tier: MeshTrustTier::PersonalFleet,
+                online: true,
+                active_device: Some("gpu".to_owned()),
+            },
+            MeshPeerBadge {
+                peer_short_id: " ab\u{202E}cd\u{FE0F}\u{E0100}\x00 ".to_owned(),
+                trust_tier: MeshTrustTier::TeamPeer,
+                online: true,
+                active_device: Some(" \u{200B}\u{E0100} ".to_owned()),
+            },
+        ];
+        for i in 0..80 {
+            peers.push(MeshPeerBadge {
+                peer_short_id: format!("peer-{i}"),
+                trust_tier: MeshTrustTier::PersonalFleet,
+                online: true,
+                active_device: Some(format!("dev\u{E0100}-{i}")),
+            });
+        }
+        let raw = MeshBannerState {
+            enabled: true,
+            paused_until_ns: Some(0),
+            hold_reason: Some(HoldReason::DonorPreempted),
+            peers,
+        };
+
+        assert_eq!(
+            raw.sanitized_for_egress(EgressTier::AirgapLocal),
+            MeshBannerState::for_airgap_override()
+        );
+
+        let disabled = MeshBannerState {
+            enabled: false,
+            ..raw.clone()
+        };
+        assert_eq!(
+            disabled.sanitized_for_egress(EgressTier::LanVpnMesh),
+            MeshBannerState::disabled()
+        );
+
+        let clean = raw.sanitized_for_egress(EgressTier::LanVpnMesh);
+        assert!(clean.enabled);
+        assert_eq!(clean.paused_until_ns, None);
+        assert_eq!(clean.hold_reason, Some(HoldReason::DonorPreempted));
+        assert_eq!(clean.peers.len(), MAX_MESH_BANNER_PEERS);
+        assert_eq!(clean.peers[0].peer_short_id, "abcd");
+        assert_eq!(clean.peers[0].active_device, None);
+        assert_eq!(clean.peers[1].peer_short_id, "peer-0");
+        assert_eq!(clean.peers[1].active_device.as_deref(), Some("dev-0"));
     }
 }

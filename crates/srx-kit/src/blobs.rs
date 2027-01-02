@@ -27,6 +27,7 @@ pub fn sanitize_blob_display(raw: &str, max_bytes: usize) -> String {
         if matches!(ch, '\u{0000}'..='\u{001F}' | '\u{007F}')
             || ch.is_control()
             || crate::secret_compat::is_bidi_or_invisible_control(ch)
+            || matches!(ch, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
         {
             continue;
         }
@@ -350,7 +351,7 @@ mod tests {
 
     #[test]
     fn blob_display_sanitizer_strips_controls_bidi_and_truncates_utf8() {
-        let dirty = "  \u{001b}[31mmodel\u{202E}txt\u{200B}\u{3164}\u{E0001}\u{0007}\u{2066}\nweights\u{007f}  ";
+        let dirty = "  \u{001b}[31mmodel\u{202E}txt\u{200B}\u{3164}\u{E0001}\u{FE0F}\u{E0100}\u{0007}\u{2066}\nweights\u{007f}  ";
         assert_eq!(sanitize_blob_display(dirty, 64), "[31mmodeltxtweights");
 
         let multibyte = "ééééé";
