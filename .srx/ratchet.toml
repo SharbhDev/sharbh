@@ -43,8 +43,6 @@ srxd_idle_rss_mib = 50
 
 [zone2]
 code_paths = [
-  "crates/srx-editor/src/diff.rs",
-  "crates/srx-editor/src/tokens.rs",
   "vendor/gpui_platform_apple/**",
   "vendor/zed-font-kit/**",
 ]
@@ -94,3 +92,13 @@ trait_wrapper = "crates/srx-kit"
 adr_path = "adr/0056-apps.md"
 sunset_version = "0.2.0"
 reason = "Layer 0 chat_dag markdown IR parser accepted by ADR-0056."
+
+[[zone2_removals]]
+path = "crates/srx-editor/src/diff.rs"
+adr_path = "adr/0056-apps.md"
+reason = "Extracted out of sharbh into apps/granth submodule per ADR-0056."
+
+[[zone2_removals]]
+path = "crates/srx-editor/src/tokens.rs"
+adr_path = "adr/0056-apps.md"
+reason = "Extracted out of sharbh into apps/granth submodule per ADR-0056."

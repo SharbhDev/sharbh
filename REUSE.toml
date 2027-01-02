@@ -101,18 +101,6 @@ SPDX-FileCopyrightText = "2026 Sarvex Jatasra <sarvex.jatasra@gmail.com>"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
-path = "crates/srx-editor/src/diff.rs"
-precedence = "override"
-SPDX-FileCopyrightText = "2026 Sarvex Jatasra; portions adapted from RSCode contributors"
-SPDX-License-Identifier = "Apache-2.0"
-
-[[annotations]]
-path = "crates/srx-editor/src/tokens.rs"
-precedence = "override"
-SPDX-FileCopyrightText = "2026 Sarvex Jatasra; portions adapted from RSCode contributors"
-SPDX-License-Identifier = "Apache-2.0"
-
-[[annotations]]
 path = "vendor/PROVENANCE.yaml"
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Sarvex Jatasra <sarvex.jatasra@gmail.com>"
