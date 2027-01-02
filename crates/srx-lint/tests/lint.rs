@@ -748,3 +748,40 @@ fn sentence_boundary_after_closing_emphasis_and_quotes() -> Result<(), Box<dyn s
     );
     Ok(())
 }
+
+#[test]
+fn sentence_boundary_after_no_before_a_word() -> Result<(), Box<dyn std::error::Error>> {
+    let linter = DefaultSteLinter::default();
+    let length_diags = |prose: &str| -> Result<Vec<String>, LintError> {
+        let diags = linter.lint_document(
+            "len.md",
+            prose,
+            &SteGlossary::default(),
+            &ExternalDictPolicy::default(),
+        )?;
+        Ok(diags
+            .into_iter()
+            .filter(|d| d.rule_id == "STE-004" || d.rule_id == "STE-005")
+            .map(|d| format!("{} {}", d.rule_id, d.message))
+            .collect())
+    };
+    // 22 words.
+    let tail = "the daemon reads the file from disk and writes the result to the log \
+                when the job stops at the end today.";
+
+    // `no.` before a word ends the sentence: 6 + 22 words are two sentences.
+    for lead in ["Set the retry flag to no.", "Set the retry flag to No."] {
+        let upper = format!("{}{}", tail[..1].to_ascii_uppercase(), &tail[1..]);
+        let prose = format!("{lead} {upper}\n");
+        assert_eq!(length_diags(&prose)?, Vec::<String>::new(), "{prose}");
+    }
+
+    // `No.` before a digit stays an abbreviation: 5 + 22 words are one sentence.
+    let prose = format!("Read entry No. 5 and {tail}\n");
+    assert_eq!(
+        length_diags(&prose)?,
+        vec!["STE-004 Sentence has 27 words (limit: 25).".to_owned()],
+        "{prose}"
+    );
+    Ok(())
+}
