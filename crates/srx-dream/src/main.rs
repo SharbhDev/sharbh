@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![deny(rust_2018_idioms)]
 
-//! `srx-dream` offline self-refine worker CLI supporting `--self-test`, `--version`, and `--help`.
+//! `srx-dream` offline self-refine worker CLI supporting `--self-test`, `--run-idle`, `--serve`, `--version`, and `--help`.
 
 use srx_dream::{
     CandidateProposal, CandidateProposer, DEFAULT_MIN_RULE_TRUST_RANK, DeterministicVerifier,

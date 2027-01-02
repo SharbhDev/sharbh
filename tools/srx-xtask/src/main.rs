@@ -108,6 +108,9 @@ fn print_usage() {
     println!("  tdd verify-range --base <sha> [--offline]  Run trusted Red-First replay judge");
     println!("  check [--offline] --base <sha>  Run local lint, tests, and offline TDD replay");
     println!("  install-hooks          Set core.hooksPath=.githooks");
+    println!(
+        "  build-core [--release] [--dry-run]  Build core L0/L1 runtime and sibling helper binaries"
+    );
     println!("  install-tools          Build and install srx tool binaries into ~/.local/bin");
 }
 
@@ -256,6 +259,7 @@ fn run() -> Result<ExitCode, String> {
         "wall" => wall::run(&repo_root, rest),
         "ratchet" => surface::run(&repo_root, rest),
         "install-hooks" => hook::install_hooks(&repo_root),
+        "build-core" => dispatch::run_build_core(&repo_root, rest),
         "install-tools" => dispatch::install_tools(&repo_root),
         other => {
             print_usage();

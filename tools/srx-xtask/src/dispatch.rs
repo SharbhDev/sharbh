@@ -689,6 +689,91 @@ pub fn install_tools(repo_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Returns the ordered `cargo` argument vectors required to build the core
+/// `L0/L1` runtime and sibling helper binaries (`srx`, `srxd`, `srx-pty`,
+/// `srx-agent`, `srx-verify`, `srx-oracle`, `srx-proxy`, `srx-jail`).
+pub fn build_core_plans(release: bool) -> Vec<Vec<String>> {
+    let mut core = vec!["build".to_owned()];
+    let mut sandbox = vec!["build".to_owned()];
+    if release {
+        core.push("--release".to_owned());
+        sandbox.push("--release".to_owned());
+    }
+    core.extend(
+        [
+            "-p",
+            "srx",
+            "-p",
+            "srxd",
+            "-p",
+            "srx-pty",
+            "-p",
+            "srx-agent",
+            "-p",
+            "srx-verify",
+            "-p",
+            "srx-oracle",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    sandbox.extend(
+        ["-p", "srx-sandbox", "--bins", "--features", "proxy,jail"]
+            .into_iter()
+            .map(str::to_owned),
+    );
+    vec![core, sandbox]
+}
+
+/// Builds core `L0/L1` binaries and sibling helpers (`--release`, `--dry-run`).
+pub fn run_build_core(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    let mut release = false;
+    let mut dry_run = false;
+    for arg in args {
+        match arg.as_str() {
+            "--release" => release = true,
+            "--dry-run" => dry_run = true,
+            "-h" | "--help" => {
+                println!(
+                    "Usage: cargo xtask build-core [--release] [--dry-run]\n\
+                     Builds srx, srxd, srx-pty, srx-agent, srx-verify, srx-oracle, srx-proxy, and srx-jail."
+                );
+                return Ok(());
+            }
+            other => {
+                return Err(format!(
+                    "Unknown flag '{other}' for build-core (expected --release, --dry-run, or --help)."
+                ));
+            }
+        }
+    }
+    let plans = build_core_plans(release);
+    if dry_run {
+        for plan in &plans {
+            println!("cargo {}", plan.join(" "));
+        }
+        return Ok(());
+    }
+    let cargo = resolved_cargo_program();
+    let path_env = enriched_path_env();
+    for plan in &plans {
+        let status = Command::new(&cargo)
+            .env("PATH", &path_env)
+            .current_dir(repo_root)
+            .args(plan)
+            .status()
+            .map_err(|e| format!("Failed to invoke cargo {}: {e}", plan.join(" ")))?;
+        if !status.success() {
+            return Err(format!("cargo {} exited with {status}.", plan.join(" ")));
+        }
+    }
+    println!(
+        "Built core runtime and helpers ({}): srx, srxd, srx-pty, srx-agent, srx-verify, srx-oracle, srx-proxy, srx-jail",
+        if release { "release" } else { "debug" }
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -820,5 +905,41 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn build_core_plans_cover_core_and_sandbox_helpers() {
+        let debug_plans = build_core_plans(false);
+        assert_eq!(debug_plans.len(), 2);
+        assert!(!debug_plans[0].iter().any(|a| a == "--release"));
+        assert!(!debug_plans[1].iter().any(|a| a == "--release"));
+        for pkg in [
+            "srx",
+            "srxd",
+            "srx-pty",
+            "srx-agent",
+            "srx-verify",
+            "srx-oracle",
+        ] {
+            assert!(
+                debug_plans[0].iter().any(|a| a == pkg),
+                "missing core package {pkg}"
+            );
+        }
+        assert!(debug_plans[1].iter().any(|a| a == "srx-sandbox"));
+        assert!(debug_plans[1].iter().any(|a| a == "proxy,jail"));
+
+        let release_plans = build_core_plans(true);
+        assert_eq!(release_plans.len(), 2);
+        assert!(release_plans[0].iter().any(|a| a == "--release"));
+        assert!(release_plans[1].iter().any(|a| a == "--release"));
+    }
+
+    #[test]
+    fn build_core_dry_run_accepts_flags_and_rejects_unknown() {
+        let root = Path::new(".");
+        assert!(run_build_core(root, &["--dry-run".to_owned()]).is_ok());
+        assert!(run_build_core(root, &["--release".to_owned(), "--dry-run".to_owned()]).is_ok());
+        assert!(run_build_core(root, &["--bogus".to_owned()]).is_err());
     }
 }
