@@ -10,8 +10,8 @@ use crate::gpui_app::{ActivityBarView, ExplorerInlineOp, InputTarget, SharbhDesk
 use crate::security::DropPasteGuard;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder, px, uniform_list,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    px, uniform_list,
 };
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};

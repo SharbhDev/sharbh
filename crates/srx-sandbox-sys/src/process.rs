@@ -1278,14 +1278,18 @@ pub struct CdpPipeChild {
 ///
 /// Chromium's `--remote-debugging-pipe` reads NUL-delimited JSON-RPC commands from FD 3 and writes responses to FD 4.
 #[cfg(unix)]
-pub fn spawn_with_cdp_pipes(cmd: &mut std::process::Command) -> Result<CdpPipeChild, SandboxSysError> {
+pub fn spawn_with_cdp_pipes(
+    cmd: &mut std::process::Command,
+) -> Result<CdpPipeChild, SandboxSysError> {
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
 
-    let (to_child_rx, to_child_tx) = std::io::pipe()
-        .map_err(|e| SandboxSysError::SpawnFailed(format!("create CDP command pipe failed: {e}")))?;
-    let (from_child_rx, from_child_tx) = std::io::pipe()
-        .map_err(|e| SandboxSysError::SpawnFailed(format!("create CDP response pipe failed: {e}")))?;
+    let (to_child_rx, to_child_tx) = std::io::pipe().map_err(|e| {
+        SandboxSysError::SpawnFailed(format!("create CDP command pipe failed: {e}"))
+    })?;
+    let (from_child_rx, from_child_tx) = std::io::pipe().map_err(|e| {
+        SandboxSysError::SpawnFailed(format!("create CDP response pipe failed: {e}"))
+    })?;
 
     let child_read_fd: OwnedFd = to_child_rx.into();
     let child_write_fd: OwnedFd = from_child_tx.into();
@@ -1357,7 +1361,11 @@ mod tests {
             Ok(s) => s,
             Err(e) => panic!("spawn_with_cdp_pipes failed: {e}"),
         };
-        if let Err(e) = spawned.to_child.write_all(b"hello\n").and_then(|()| spawned.to_child.flush()) {
+        if let Err(e) = spawned
+            .to_child
+            .write_all(b"hello\n")
+            .and_then(|()| spawned.to_child.flush())
+        {
             panic!("write to FD 3 failed: {e}");
         }
         drop(spawned.to_child);

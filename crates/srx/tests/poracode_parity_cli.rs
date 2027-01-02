@@ -2392,8 +2392,14 @@ mod unix_mcp_live_tests {
         let content = r_ws[2]["result"]["structuredContent"]["content_utf8"]
             .as_str()
             .ok_or("workspace.file_read missing content_utf8")?;
-        assert!(content.contains("# parity"), "unexpected content: {content}");
-        assert!(!content.contains("sk-proj-"), "secret leaked in file_read: {content}");
+        assert!(
+            content.contains("# parity"),
+            "unexpected content: {content}"
+        );
+        assert!(
+            !content.contains("sk-proj-"),
+            "secret leaked in file_read: {content}"
+        );
 
         // 3. Build mode forks a session into an isolated worktree.
         let r_fork = run_app_control_ndjson(
@@ -2523,7 +2529,11 @@ mod unix_mcp_live_tests {
             ],
         )?;
         assert_eq!(r_plan.len(), 4);
-        assert!(!is_denied_response(&r_plan[0]), "chat.list failed: {}", r_plan[0]);
+        assert!(
+            !is_denied_response(&r_plan[0]),
+            "chat.list failed: {}",
+            r_plan[0]
+        );
         assert!(
             r_plan[0]["result"]["structuredContent"]["items"]
                 .as_array()
@@ -2531,7 +2541,11 @@ mod unix_mcp_live_tests {
             "chat.list missing items array: {}",
             r_plan[0]
         );
-        assert!(!is_denied_response(&r_plan[1]), "chat.backends failed: {}", r_plan[1]);
+        assert!(
+            !is_denied_response(&r_plan[1]),
+            "chat.backends failed: {}",
+            r_plan[1]
+        );
         assert!(!r_plan[1].to_string().contains("\"keyring_ref\""));
         assert!(is_denied_response(&r_plan[2]));
         assert!(is_denied_response(&r_plan[3]));
@@ -2543,7 +2557,11 @@ mod unix_mcp_live_tests {
                 r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"srx.chat.create","arguments":{"title":"audit token=sk-proj-1234567890abcdefghijklmnop","agent_mode":"plan"}}}"#,
             ],
         )?;
-        assert!(!is_denied_response(&r_create[0]), "chat.create failed: {}", r_create[0]);
+        assert!(
+            !is_denied_response(&r_create[0]),
+            "chat.create failed: {}",
+            r_create[0]
+        );
         assert!(!r_create[0].to_string().contains("sk-proj-"));
         let sid = r_create[0]["result"]["structuredContent"]["session_id"]
             .as_str()
@@ -2554,7 +2572,11 @@ mod unix_mcp_live_tests {
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.chat.get","arguments":{{"session_id":"{sid}"}}}}}}"#
         );
         let r_get = run_app_control_ndjson(&plan_args, &[&get_req])?;
-        assert!(!is_denied_response(&r_get[0]), "chat.get failed: {}", r_get[0]);
+        assert!(
+            !is_denied_response(&r_get[0]),
+            "chat.get failed: {}",
+            r_get[0]
+        );
         assert_eq!(
             r_get[0]["result"]["structuredContent"]["session"]["session_id"].as_str(),
             Some(sid.as_str())
@@ -2564,7 +2586,11 @@ mod unix_mcp_live_tests {
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.chat.update","arguments":{{"session_id":"{sid}","title":"renamed","archived":true}}}}}}"#
         );
         let r_upd = run_app_control_ndjson(&build_args, &[&upd_req])?;
-        assert!(!is_denied_response(&r_upd[0]), "chat.update failed: {}", r_upd[0]);
+        assert!(
+            !is_denied_response(&r_upd[0]),
+            "chat.update failed: {}",
+            r_upd[0]
+        );
         assert_eq!(
             r_upd[0]["result"]["structuredContent"]["title"].as_str(),
             Some("renamed")
@@ -2584,19 +2610,33 @@ mod unix_mcp_live_tests {
         let active_items = r_list[0]["result"]["structuredContent"]["items"]
             .as_array()
             .ok_or("active chat.list missing items")?;
-        assert!(!active_items.iter().any(|c| c["session_id"].as_str() == Some(sid.as_str())));
+        assert!(
+            !active_items
+                .iter()
+                .any(|c| c["session_id"].as_str() == Some(sid.as_str()))
+        );
         let all_items = r_list[1]["result"]["structuredContent"]["items"]
             .as_array()
             .ok_or("all chat.list missing items")?;
-        assert!(all_items.iter().any(|c| c["session_id"].as_str() == Some(sid.as_str())));
+        assert!(
+            all_items
+                .iter()
+                .any(|c| c["session_id"].as_str() == Some(sid.as_str()))
+        );
 
         // 3. Delete requires --human-approved.
         let del_req = format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"srx.chat.delete","arguments":{{"session_id":"{sid}"}}}}}}"#
         );
-        assert!(is_denied_response(&run_app_control_ndjson(&build_args, &[&del_req])?[0]));
+        assert!(is_denied_response(
+            &run_app_control_ndjson(&build_args, &[&del_req])?[0]
+        ));
         let r_del = run_app_control_ndjson(&approved_args, &[&del_req])?;
-        assert!(!is_denied_response(&r_del[0]), "chat.delete failed: {}", r_del[0]);
+        assert!(
+            !is_denied_response(&r_del[0]),
+            "chat.delete failed: {}",
+            r_del[0]
+        );
         assert_eq!(
             r_del[0]["result"]["structuredContent"]["deleted"].as_bool(),
             Some(true)

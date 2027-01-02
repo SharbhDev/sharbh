@@ -3167,11 +3167,7 @@ pub fn render_code_pane(
                     let last_idx = raw_crumbs.len().min(64).saturating_sub(1);
                     for (seg_idx, seg) in raw_crumbs.iter().take(64).enumerate() {
                         if seg_idx > 0 {
-                            bar = bar.child(
-                                div()
-                                    .text_color(rgba8(chrome.fg_muted))
-                                    .child("›"),
-                            );
+                            bar = bar.child(div().text_color(rgba8(chrome.fg_muted)).child("›"));
                         }
                         let is_leaf = seg_idx == last_idx;
                         bar = bar.child(

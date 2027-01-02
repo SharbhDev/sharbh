@@ -1845,7 +1845,8 @@ impl TierACdpChildSession {
                 Err(err) => return Err(err),
             }
         }
-        Err(last_err.unwrap_or_else(|| WebviewError::Ipc("CDP captureScreenshot failed".to_owned())))
+        Err(last_err
+            .unwrap_or_else(|| WebviewError::Ipc("CDP captureScreenshot failed".to_owned())))
     }
 
     /// Fetches the accessibility tree over the live CDP pipe.

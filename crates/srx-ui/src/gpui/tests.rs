@@ -19841,7 +19841,6 @@ fn gpui_sublime_wave7b_live_find_search_as_you_type_find_all_and_close() -> Resu
     Ok(())
 }
 
-
 #[test]
 fn zed_phase50_context_menu_tab_editor_and_file_tree_workflows()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -19857,7 +19856,10 @@ fn zed_phase50_context_menu_tab_editor_and_file_tree_workflows()
     let dir = std::env::temp_dir().join(format!("srx-zed-p50-ctx-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src"))?;
-    std::fs::write(dir.join("src/a.rs"), "fn helper() {}\nfn run() { helper(); }\n")?;
+    std::fs::write(
+        dir.join("src/a.rs"),
+        "fn helper() {}\nfn run() { helper(); }\n",
+    )?;
     std::fs::write(dir.join("src/b.rs"), "pub fn b() {}\n")?;
     std::fs::write(dir.join("src/c.rs"), "pub fn c() {}\n")?;
     std::fs::write(dir.join("src/d.rs"), "pub fn d() {}\n")?;
@@ -20016,11 +20018,18 @@ fn zed_phase50_context_menu_tab_editor_and_file_tree_workflows()
     let open_idx = view
         .context_menu
         .as_ref()
-        .and_then(|m| m.items.iter().position(|it| it.action_id == "ctx: open file"))
+        .and_then(|m| {
+            m.items
+                .iter()
+                .position(|it| it.action_id == "ctx: open file")
+        })
         .ok_or("missing open file item")?;
     view.execute_context_menu_item(open_idx)?;
     assert_eq!(
-        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.as_str()),
         Some("src/c.rs")
     );
     assert!(view.open_context_menu(
@@ -20074,8 +20083,8 @@ fn zed_phase50_context_menu_tab_editor_and_file_tree_workflows()
 }
 
 #[test]
-fn zed_phase50_interactive_breadcrumb_segment_navigation()
--> Result<(), Box<dyn std::error::Error>> {
+fn zed_phase50_interactive_breadcrumb_segment_navigation() -> Result<(), Box<dyn std::error::Error>>
+{
     let dir = std::env::temp_dir().join(format!("srx-zed-p50-crumb-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("crates/demo/src"))?;

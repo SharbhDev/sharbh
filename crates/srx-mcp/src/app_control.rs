@@ -2648,8 +2648,7 @@ impl AppControlBackend for InMemoryAppControlBackend {
             if failed {
                 failed_count = failed_count.saturating_add(1);
             }
-            if !include_completed
-                && matches!(sa.state.as_str(), "killed" | "completed" | "stopped")
+            if !include_completed && matches!(sa.state.as_str(), "killed" | "completed" | "stopped")
             {
                 continue;
             }
@@ -3966,8 +3965,7 @@ impl AppControlBackend for DaemonAppControlBackend {
             isolated_worktree,
             worktree_slug: worktree_slug.map(str::to_owned),
         };
-        let resp: srx_proto::SessionForkResp =
-            self.rpc_call(srx_proto::CMD_SESSION_FORK, &req)?;
+        let resp: srx_proto::SessionForkResp = self.rpc_call(srx_proto::CMD_SESSION_FORK, &req)?;
         Ok(AppControlSessionForkResult {
             new_session_id: resp.new_session_id,
             parent_session_id: resp.parent_session_id,
@@ -5314,7 +5312,9 @@ where
             "srx.chat.update" => {
                 let parsed: ChatUpdateArgs = parse_args(args)?;
                 validate_identifier("session_id", &parsed.session_id)?;
-                if parsed.title.is_none() && parsed.archived.is_none() && parsed.agent_mode.is_none()
+                if parsed.title.is_none()
+                    && parsed.archived.is_none()
+                    && parsed.agent_mode.is_none()
                 {
                     return Err(McpError::FrameInvalid {
                         reason: "at least one of title, archived, or agent_mode must be set"

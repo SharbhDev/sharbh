@@ -9245,7 +9245,10 @@ fn dispatch(
                         None => "/steps".to_owned(),
                     }),
                     "session-info" | "info" => Some(match session_opt {
-                        Some(s) => format!("/session-info?session={}", percent_encode_workspace_query(s)),
+                        Some(s) => format!(
+                            "/session-info?session={}",
+                            percent_encode_workspace_query(s)
+                        ),
                         None => "/session-info".to_owned(),
                     }),
                     "inbox" => Some("/inbox".to_owned()),
@@ -9301,7 +9304,9 @@ fn dispatch(
                 let pending_inbox_count = crate::daemon::call_daemon_roam_json::<
                     (),
                     Vec<srx_proto::RoamInboxItemDto>,
-                >(sd, srx_proto::CMD_ROAM_INBOX_LIST, None)
+                >(
+                    sd, srx_proto::CMD_ROAM_INBOX_LIST, None
+                )
                 .map(|items| items.iter().filter(|i| i.status == "pending").count())
                 .unwrap_or(0);
                 let sessions = crate::daemon::list_daemon_chat_sessions(sd).unwrap_or_default();
@@ -9349,18 +9354,17 @@ fn dispatch(
                     )
                     .ok()
                 });
-                let steps_info =
-                    crate::daemon::call_daemon_roam_json::<_, srx_proto::RoamStepsInfoResp>(
-                        sd,
-                        srx_proto::CMD_ROAM_STEPS_INFO,
-                        Some(&srx_proto::RoamStepsInfoReq {
-                            session_id: active_session_id
-                                .as_deref()
-                                .unwrap_or("default")
-                                .to_owned(),
-                        }),
-                    )
-                    .ok();
+                let steps_info = crate::daemon::call_daemon_roam_json::<
+                    _,
+                    srx_proto::RoamStepsInfoResp,
+                >(
+                    sd,
+                    srx_proto::CMD_ROAM_STEPS_INFO,
+                    Some(&srx_proto::RoamStepsInfoReq {
+                        session_id: active_session_id.as_deref().unwrap_or("default").to_owned(),
+                    }),
+                )
+                .ok();
                 crate::roam::render_roam_workspace_live(&crate::roam::RoamWorkspaceView {
                     active_app_id,
                     start_app: &start_app,
@@ -10373,17 +10377,17 @@ fn dispatch(
                                     btw: false,
                                 };
                                 match validate_web_chat_prompt_request(&prompt_req) {
-                                    Ok(()) => crate::daemon::send_daemon_chat_prompt(
-                                        sd,
-                                        &prompt_req,
-                                    )
-                                    .map(|_| {
-                                        format!(
-                                            "/roam?app=coding&place={}&session={}",
-                                            percent_encode_workspace_query(&dest_place),
-                                            percent_encode_workspace_query(&sid)
+                                    Ok(()) => {
+                                        crate::daemon::send_daemon_chat_prompt(sd, &prompt_req).map(
+                                            |_| {
+                                                format!(
+                                                    "/roam?app=coding&place={}&session={}",
+                                                    percent_encode_workspace_query(&dest_place),
+                                                    percent_encode_workspace_query(&sid)
+                                                )
+                                            },
                                         )
-                                    }),
+                                    }
                                     Err(msg) => Err(WebError::BadRequest(msg.to_owned())),
                                 }
                             }

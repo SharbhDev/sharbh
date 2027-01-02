@@ -1667,8 +1667,16 @@ fn workspace_status_fork_bg_tasks_and_machines_enforce_policy_and_bounds() -> Re
     let plan = call_ctx(AgentMode::Plan, TrustRank::OperatorSigned, false, false);
     let build = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, false);
 
-    assert!(server.call_tool("srx.bg_tasks.summary", &json!({}), &plan).is_ok());
-    assert!(server.call_tool("srx.machine.list", &json!({}), &plan).is_ok());
+    assert!(
+        server
+            .call_tool("srx.bg_tasks.summary", &json!({}), &plan)
+            .is_ok()
+    );
+    assert!(
+        server
+            .call_tool("srx.machine.list", &json!({}), &plan)
+            .is_ok()
+    );
 
     let wt = server.call_tool(
         "srx.worktree.create",
@@ -1682,7 +1690,11 @@ fn workspace_status_fork_bg_tasks_and_machines_enforce_policy_and_bounds() -> Re
     assert_eq!(status["exists"].as_bool(), Some(true));
     assert!(
         server
-            .call_tool("srx.workspace.file_list", &json!({"worktree_id": wt_id}), &plan)
+            .call_tool(
+                "srx.workspace.file_list",
+                &json!({"worktree_id": wt_id}),
+                &plan
+            )
             .is_ok()
     );
     assert!(
@@ -1771,7 +1783,10 @@ fn chat_sessions_and_backends_enforce_policy_validation_and_redaction() -> Resul
     // Plan mode blocks mutations and destructive delete.
     for (tool, args) in [
         ("srx.chat.create", json!({"title": "blocked"})),
-        ("srx.chat.update", json!({"session_id": "chat-1", "title": "x"})),
+        (
+            "srx.chat.update",
+            json!({"session_id": "chat-1", "title": "x"}),
+        ),
         ("srx.chat.delete", json!({"session_id": "chat-1"})),
     ] {
         assert!(matches!(
@@ -1801,7 +1816,10 @@ fn chat_sessions_and_backends_enforce_policy_validation_and_redaction() -> Resul
     )?;
     assert!(!created.to_string().contains("sk-proj-"));
     assert_eq!(created["agent_mode"].as_str(), Some("Plan"));
-    let sid = created["session_id"].as_str().unwrap_or_default().to_owned();
+    let sid = created["session_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
 
     let got = server.call_tool("srx.chat.get", &json!({"session_id": sid}), &plan)?;
     assert_eq!(got["session"]["session_id"].as_str(), Some(sid.as_str()));
