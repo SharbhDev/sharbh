@@ -56,7 +56,13 @@ pub mod catalog_batch9_composites;
 #[cfg(feature = "kit-ade")]
 pub mod catalog_shadcn_atoms;
 #[cfg(feature = "kit-ade")]
+pub mod catalog_shadcn_chat;
+#[cfg(feature = "kit-ade")]
+pub mod catalog_shadcn_chrome;
+#[cfg(feature = "kit-ade")]
 pub mod catalog_shadcn_forms;
+#[cfg(feature = "kit-ade")]
+pub mod catalog_shadcn_nav;
 #[cfg(feature = "kit-shell")]
 pub mod chat_ade;
 #[cfg(feature = "kit-shell")]
@@ -307,9 +313,25 @@ pub use catalog_shadcn_atoms::{
     TypeBlockModel, TypeRole,
 };
 #[cfg(feature = "kit-ade")]
+pub use catalog_shadcn_chat::{
+    AttachmentCardModel, ChatBubbleModel, ChatMarkerModel, ChatMessageModel, CodeBlockPaneModel,
+    MAX_KIT_CHAT_BYTES, MAX_KIT_CHAT_ITEMS, MessageScrollerModel, QuestionnaireFormModel,
+    TracePanelModel,
+};
+#[cfg(feature = "kit-ade")]
+pub use catalog_shadcn_chrome::{
+    AlertDialogModel, ContentCardModel, DropdownMenuModel, HoverCardModel, MAX_KIT_CHROME_BYTES,
+    MAX_KIT_MENU_ITEMS, MenuBarModel, NavigationMenuModel, OverlayPopoverModel,
+};
+#[cfg(feature = "kit-ade")]
 pub use catalog_shadcn_forms::{
     FormFieldModel, InputGroupModel, MAX_KIT_FORM_BYTES, MAX_NATIVE_SELECT_OPTIONS,
     NativeSelectModel,
+};
+#[cfg(feature = "kit-ade")]
+pub use catalog_shadcn_nav::{
+    AppSidebarModel, CarouselPagerModel, DatePickerFieldModel, ListItemRowModel, MAX_KIT_NAV_BYTES,
+    MAX_KIT_NAV_ITEMS,
 };
 #[cfg(feature = "kit-ade")]
 pub use components::{

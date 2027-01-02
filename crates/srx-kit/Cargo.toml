@@ -77,6 +77,10 @@ name = "shadcn_kit_w1"
 required-features = ["kit-ade"]
 
 [[test]]
+name = "shadcn_kit_w2"
+required-features = ["kit-ade"]
+
+[[test]]
 name = "tv_focus_profile"
 required-features = ["kit-ade", "tv"]
 
