@@ -1095,6 +1095,192 @@ pub enum IdeOverlayTab {
     ImportVsCode,
 }
 
+/// Active tab inside [`TuiOverlay::Roam`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum RoamOverlayTab {
+    #[default]
+    Places,
+    Steps,
+    Info,
+    Inbox,
+    Plugins,
+    Docs,
+}
+
+impl RoamOverlayTab {
+    pub const ALL: [Self; 6] = [
+        Self::Places,
+        Self::Steps,
+        Self::Info,
+        Self::Inbox,
+        Self::Plugins,
+        Self::Docs,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Places => "Places",
+            Self::Steps => "Steps",
+            Self::Info => "Info",
+            Self::Inbox => "Inbox",
+            Self::Plugins => "Plugins",
+            Self::Docs => "Docs",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Places => Self::Steps,
+            Self::Steps => Self::Info,
+            Self::Info => Self::Inbox,
+            Self::Inbox => Self::Plugins,
+            Self::Plugins => Self::Docs,
+            Self::Docs => Self::Places,
+        }
+    }
+
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::Places => Self::Docs,
+            Self::Steps => Self::Places,
+            Self::Info => Self::Steps,
+            Self::Inbox => Self::Info,
+            Self::Plugins => Self::Inbox,
+            Self::Docs => Self::Plugins,
+        }
+    }
+
+    pub fn from_arg(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "places" | "place" | "things" | "thing" => Some(Self::Places),
+            "steps" | "step" => Some(Self::Steps),
+            "info" | "session" => Some(Self::Info),
+            "inbox" | "requests" => Some(Self::Inbox),
+            "plugins" | "plugin" => Some(Self::Plugins),
+            "docs" | "doc" => Some(Self::Docs),
+            _ => None,
+        }
+    }
+}
+
+/// Interactive client-side Pi Roam state for `srx-tui`.
+#[derive(Debug, Clone)]
+pub struct TuiRoamState {
+    pub workspace: srx_kit::roam::RoamWorkspaceState,
+    pub plugins: Vec<srx_proto::RoamPluginRowDto>,
+    pub docs: Option<srx_proto::RoamDocsResp>,
+    pub selected_place_idx: usize,
+    pub selected_inbox_idx: usize,
+    pub last_notice: Option<String>,
+}
+
+impl Default for TuiRoamState {
+    fn default() -> Self {
+        let global_place = srx_proto::RoamPlaceDto {
+            place_id: "global".to_owned(),
+            parent_id: None,
+            kind: srx_proto::RoamPlaceKind::Global,
+            title: "Global".to_owned(),
+            private_flag: false,
+            inherit_things: true,
+            pinned: true,
+            archived: false,
+            updated_ns: 0,
+        };
+        Self {
+            workspace: srx_kit::roam::RoamWorkspaceState {
+                active_app: "coding".to_owned(),
+                active_place_id: "global".to_owned(),
+                places: vec![global_place],
+                ..srx_kit::roam::RoamWorkspaceState::default()
+            },
+            plugins: Vec::new(),
+            docs: None,
+            selected_place_idx: 0,
+            selected_inbox_idx: 0,
+            last_notice: None,
+        }
+    }
+}
+
+impl TuiRoamState {
+    /// Returns the active Place title (falling back to `active_place_id` or `"Global"`).
+    pub fn active_place_title(&self) -> String {
+        self.workspace
+            .places
+            .iter()
+            .find(|p| p.place_id == self.workspace.active_place_id)
+            .map(|p| p.title.clone())
+            .unwrap_or_else(|| {
+                if self.workspace.active_place_id.is_empty() {
+                    "Global".to_owned()
+                } else {
+                    self.workspace.active_place_id.clone()
+                }
+            })
+    }
+
+    /// Selects a Place relative to the current index (wrapping around).
+    pub fn select_place_by_delta(&mut self, delta: isize) {
+        let len = self.workspace.places.len();
+        if len == 0 {
+            self.selected_place_idx = 0;
+            return;
+        }
+        let next = (self.selected_place_idx as isize + delta).rem_euclid(len as isize) as usize;
+        self.selected_place_idx = next;
+        self.workspace.active_place_id = self.workspace.places[next].place_id.clone();
+    }
+
+    /// Cycles the 6-tab `Session Info` inspector tab by `delta`.
+    pub fn cycle_info_tab(&mut self, delta: isize) {
+        let tabs = srx_kit::roam::RoamSessionInfoTab::ALL;
+        let idx = tabs
+            .iter()
+            .position(|&t| t == self.workspace.active_info_tab)
+            .unwrap_or(0);
+        let next = (idx as isize + delta).rem_euclid(tabs.len() as isize) as usize;
+        self.workspace.active_info_tab = tabs[next];
+    }
+
+    /// Selects an Inbox row relative to the current index (wrapping around).
+    pub fn select_inbox_by_delta(&mut self, delta: isize) {
+        let len = self.workspace.inbox.len();
+        if len == 0 {
+            self.selected_inbox_idx = 0;
+            return;
+        }
+        self.selected_inbox_idx =
+            (self.selected_inbox_idx as isize + delta).rem_euclid(len as isize) as usize;
+    }
+
+    /// Returns the display label for a `roam_chat_mode_default` setting string.
+    pub fn chat_mode_label(settings_mode: &str) -> &'static str {
+        match settings_mode.trim().to_ascii_lowercase().as_str() {
+            "people" => "People (@srx)",
+            "agent" => "Agent",
+            _ => "Auto",
+        }
+    }
+
+    /// Resolves inherited Things for the active Place, filtering config rows unless `show_all_things` is set.
+    pub fn effective_things(&self) -> Vec<srx_kit::roam::RoamResolvedThing> {
+        let resolved = srx_kit::roam::resolve_inherited_things(
+            &self.workspace.places,
+            &self.workspace.things,
+            &self.workspace.active_place_id,
+        );
+        if self.workspace.show_all_things {
+            resolved
+        } else {
+            resolved
+                .into_iter()
+                .filter(|rt| !rt.thing.kind.is_config())
+                .collect()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TuiOverlay {
     #[default]
@@ -1106,6 +1292,7 @@ pub enum TuiOverlay {
     AuxPane,
     AskQuestion,
     IdeWorkbench(IdeOverlayTab),
+    Roam(RoamOverlayTab),
     EvalGate,
     Identity,
 }
@@ -1248,6 +1435,7 @@ pub struct TuiApp {
     pub lines_after_answer: usize,
     pub discovered_skills: Vec<crate::antigravity::DiscoveredSkill>,
     pub workspace_files: Vec<String>,
+    pub roam: TuiRoamState,
     secrets: LinearSecretMatcher,
 }
 
@@ -1550,6 +1738,7 @@ impl TuiApp {
             workspace_files: Vec::new(),
             host_discovery: None,
             host_usage_rollup: None,
+            roam: TuiRoamState::default(),
             secrets: LinearSecretMatcher::new(),
         }
     }
@@ -2902,9 +3091,9 @@ impl TuiApp {
             "/push" => SlashCommandResult::PushCmd(rest.to_owned()),
             "/pr" => SlashCommandResult::PrDraftCmd(rest.to_owned()),
             "/connect" => SlashCommandResult::ConnectCmd(rest.to_owned()),
-            "/place" | "/thing" | "/invite" | "/roles" | "/inbox" | "/steps" | "/info"
-            | "/chatmode" | "/presence" | "/read-mark" | "/roam-handoff" | "/search-msg"
-            | "/onboard" | "/apply" | "/plugins" | "/docs" | "/canvas" => {
+            "/roam" | "/place" | "/thing" | "/invite" | "/roles" | "/inbox" | "/steps"
+            | "/info" | "/chatmode" | "/presence" | "/read-mark" | "/roam-handoff"
+            | "/search-msg" | "/onboard" | "/apply" | "/plugins" | "/docs" | "/canvas" => {
                 SlashCommandResult::RoamCmd(format!("{cmd} {rest}").trim().to_owned())
             }
             "/replay" | "/outbox" | "/rules" => {
@@ -3137,7 +3326,7 @@ impl TuiApp {
             }
             "/help" => {
                 self.push_chat_line(
-                    "Commands: /plan /fast /goal /compact /btw /diff /agents /tools /swarm /thread /model /handoff /checkpoint /checkpoints /queue /revert /commit /push /pr /connect /schedule /fork /learn /grill-me /add-dir /usage /quota /accounts /config /plugin /marketplace /browser /media /design /place /thing /invite /roles /inbox /canvas /steps /info /chatmode /presence /roam-handoff /search-msg /onboard /apply /plugins /docs /clear /exit",
+                    "Commands: /plan /fast /goal /compact /btw /diff /agents /tools /swarm /thread /model /handoff /checkpoint /checkpoints /queue /revert /commit /push /pr /connect /schedule /fork /learn /grill-me /add-dir /usage /quota /accounts /config /plugin /marketplace /browser /media /design /roam /place /thing /invite /roles /inbox /canvas /steps /info /chatmode /presence /roam-handoff /search-msg /onboard /apply /plugins /docs /clear /exit",
                 );
                 SlashCommandResult::ShowHelp
             }

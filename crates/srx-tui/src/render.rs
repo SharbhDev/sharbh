@@ -537,11 +537,16 @@ fn render_composer_box(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         idx256_for_palette_role(spec, muted_role),
         app.output_cap,
     );
+    let roam_mode =
+        crate::app::TuiRoamState::chat_mode_label(&app.settings_model.roam_chat_mode_default);
+    let roam_place = app.scrub_single_line(&app.roam.active_place_title());
     let title = format!(
-        " {} · {} · {} ",
+        " {} · {} · {} · Place: {} · {} ",
         app.active_mode,
         app.composer.mode.label(),
-        app.active_pane.title()
+        app.active_pane.title(),
+        roam_place,
+        roam_mode
     );
     let bottom_hint = format!(
         " Enter: Queue | Alt+Enter: Steer | {} ",
@@ -784,8 +789,10 @@ fn render_mini_layout(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     }
 
     let footer_text = format!(
-        "> {}  [{} | Tab=Pane Ctrl+K=Leader /mini]",
+        "> {}  [{} · {} | {} | /roam Tab=Pane Ctrl+K=Leader /mini]",
         app.scrub_text(&app.composer.buffer).replace('\n', " ↵ "),
+        app.scrub_single_line(&app.roam.active_place_title()),
+        crate::app::TuiRoamState::chat_mode_label(&app.settings_model.roam_chat_mode_default),
         composer_newline_hint(app.kkp_enabled)
     );
     frame.render_widget(Paragraph::new(footer_text), vertical[3]);
@@ -2191,6 +2198,8 @@ fn render_picker_modal(
 fn render_antigravity_overlay(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let popup = if app.overlay == crate::app::TuiOverlay::Identity {
         centered_rect(72, 72, area)
+    } else if matches!(app.overlay, crate::app::TuiOverlay::Roam(_)) {
+        centered_rect(82, 76, area)
     } else if app.overlay == crate::app::TuiOverlay::Settings {
         modal_rect_for_lines(area, 76, 28)
     } else {
@@ -3081,6 +3090,9 @@ fn render_antigravity_overlay(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
             }
             ("Structured Output & Eval Gate (Esc to close)", lines)
         }
+        crate::app::TuiOverlay::Roam(tab) => {
+            render_roam_overlay(app, tab)
+        }
         crate::app::TuiOverlay::Identity => (
             "Sharbh Identity (Read-Only, Esc to close)",
             render_identity_detail_lines(app),
@@ -3100,6 +3112,250 @@ fn render_antigravity_overlay(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         )
         .wrap(Wrap { trim: true });
     frame.render_widget(widget, popup);
+}
+
+fn render_roam_overlay(
+    app: &TuiApp,
+    tab: crate::app::RoamOverlayTab,
+) -> (&'static str, Vec<Line<'static>>) {
+    let pending_inbox = app.roam.workspace.pending_inbox_count();
+    let tab_bar = crate::app::RoamOverlayTab::ALL
+        .iter()
+        .enumerate()
+        .map(|(idx, &t)| {
+            let mark = if t == tab { "*" } else { "" };
+            if t == crate::app::RoamOverlayTab::Inbox && pending_inbox > 0 {
+                format!("[{}:{mark}{}({pending_inbox})]", idx + 1, t.label())
+            } else {
+                format!("[{}:{mark}{}]", idx + 1, t.label())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mode_label =
+        crate::app::TuiRoamState::chat_mode_label(&app.settings_model.roam_chat_mode_default);
+    let place_title = app.scrub_single_line(&app.roam.active_place_title());
+    let mut lines = vec![
+        Line::from(tab_bar),
+        Line::from(format!(
+            "Place: {place_title} ({}) · Mode: {mode_label} · View: {}",
+            app.scrub_single_line(&app.roam.workspace.active_place_id),
+            if app.roam.workspace.show_all_things {
+                "All"
+            } else {
+                "Content"
+            }
+        )),
+        Line::from(
+            "Keys: Tab/←/→ Tab | ↑/↓ Select | 1-6 Jump | a All/Content | m Mode | Esc Close",
+        ),
+        Line::from(""),
+    ];
+    match tab {
+        crate::app::RoamOverlayTab::Places => {
+            lines.push(Line::from(format!(
+                "Places ({})",
+                app.roam.workspace.places.len()
+            )));
+            for (idx, p) in app.roam.workspace.places.iter().take(12).enumerate() {
+                let active = if p.place_id == app.roam.workspace.active_place_id {
+                    "*"
+                } else {
+                    " "
+                };
+                let sel = if idx == app.roam.selected_place_idx {
+                    ">"
+                } else {
+                    " "
+                };
+                let arch = if p.archived { " [archived]" } else { "" };
+                let iso = if !p.inherit_things { " [isolated]" } else { "" };
+                lines.push(Line::from(app.scrub_single_line(&format!(
+                    "{sel}{active} {} ({}){arch}{iso}",
+                    p.title, p.place_id
+                ))));
+            }
+            lines.push(Line::from(""));
+            let eff = app.roam.effective_things();
+            lines.push(Line::from(format!(
+                "Effective Things ({} · {}):",
+                eff.len(),
+                if app.roam.workspace.show_all_things {
+                    "All"
+                } else {
+                    "Content"
+                }
+            )));
+            if eff.is_empty() {
+                lines.push(Line::from(
+                    "  (no Things yet; press `a` for All config rows or /thing create ...)",
+                ));
+            } else {
+                for rt in eff.iter().take(14) {
+                    let from_tag = match rt.inherited_from.as_deref() {
+                        Some(src) => format!(" [from {src}]"),
+                        None => String::new(),
+                    };
+                    lines.push(Line::from(app.scrub_single_line(&format!(
+                        "  {:?}: {}{from_tag}",
+                        rt.thing.kind, rt.thing.title
+                    ))));
+                }
+            }
+            lines.push(Line::from(
+                "Commands: /place create <title> | /thing create <place> <kind> <mode> <title>",
+            ));
+        }
+        crate::app::RoamOverlayTab::Steps => {
+            if let Some(ref info) = app.roam.workspace.steps_info {
+                lines.push(Line::from(app.scrub_single_line(&format!(
+                    "Session: {} ({} steps)",
+                    info.session_id,
+                    info.steps.len()
+                ))));
+                if info.steps.is_empty() {
+                    lines.push(Line::from("  (no steps recorded yet)"));
+                } else {
+                    for s in info.steps.iter().take(16) {
+                        lines.push(Line::from(app.scrub_single_line(&format!(
+                            "  #{} [{}] {} ({}ms)",
+                            s.step_index, s.status, s.label, s.duration_ms
+                        ))));
+                    }
+                }
+            } else {
+                lines.push(Line::from(
+                    "No session steps hydrated yet. Connect with --state-dir or run /steps.",
+                ));
+            }
+        }
+        crate::app::RoamOverlayTab::Info => {
+            let subtabs = srx_kit::roam::RoamSessionInfoTab::ALL
+                .iter()
+                .map(|&t| {
+                    if t == app.roam.workspace.active_info_tab {
+                        format!("[*{}]", t.label())
+                    } else {
+                        format!("[{}]", t.label())
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            lines.push(Line::from(format!("Info Tabs (↑/↓): {subtabs}")));
+            if let Some(ref info) = app.roam.workspace.steps_info {
+                let active_body = match app.roam.workspace.active_info_tab {
+                    srx_kit::roam::RoamSessionInfoTab::Overview => &info.overview,
+                    srx_kit::roam::RoamSessionInfoTab::Trace => &info.trace_summary,
+                    srx_kit::roam::RoamSessionInfoTab::Prompt => &info.prompt_summary,
+                    srx_kit::roam::RoamSessionInfoTab::Context => &info.context_summary,
+                    srx_kit::roam::RoamSessionInfoTab::Data => &info.data_summary,
+                    srx_kit::roam::RoamSessionInfoTab::Tasks => &info.tasks_summary,
+                };
+                lines.push(Line::from(app.scrub_single_line(&format!(
+                    "{}: {}",
+                    app.roam.workspace.active_info_tab.label(),
+                    active_body
+                ))));
+                lines.push(Line::from(""));
+                lines.push(Line::from(
+                    app.scrub_single_line(&format!("Overview: {}", info.overview)),
+                ));
+                lines.push(Line::from(
+                    app.scrub_single_line(&format!("Trace: {}", info.trace_summary)),
+                ));
+                lines.push(Line::from(
+                    app.scrub_single_line(&format!("Prompt: {}", info.prompt_summary)),
+                ));
+                lines.push(Line::from(
+                    app.scrub_single_line(&format!("Context: {}", info.context_summary)),
+                ));
+                lines.push(Line::from(
+                    app.scrub_single_line(&format!("Data: {}", info.data_summary)),
+                ));
+                lines.push(Line::from(
+                    app.scrub_single_line(&format!("Tasks: {}", info.tasks_summary)),
+                ));
+            } else {
+                lines.push(Line::from(
+                    "No session info hydrated yet. Connect with --state-dir or run /info.",
+                ));
+            }
+        }
+        crate::app::RoamOverlayTab::Inbox => {
+            lines.push(Line::from(format!(
+                "Unified Request Inbox (total={} pending={pending_inbox})",
+                app.roam.workspace.inbox.len()
+            )));
+            if app.roam.workspace.inbox.is_empty() {
+                lines.push(Line::from("  (inbox empty)"));
+            } else {
+                for (idx, item) in app.roam.workspace.inbox.iter().take(14).enumerate() {
+                    let sel = if idx == app.roam.selected_inbox_idx {
+                        ">"
+                    } else {
+                        " "
+                    };
+                    lines.push(Line::from(app.scrub_single_line(&format!(
+                        "{sel} {} [{:?}] ({}) {}",
+                        item.request_id, item.kind, item.status, item.title
+                    ))));
+                }
+            }
+            lines.push(Line::from(
+                "Commands: /inbox approve <id> [role] [receipt] | /inbox decline <id>",
+            ));
+        }
+        crate::app::RoamOverlayTab::Plugins => {
+            lines.push(Line::from(format!(
+                "Roam Plugins ({})",
+                app.roam.plugins.len()
+            )));
+            if app.roam.plugins.is_empty() {
+                lines.push(Line::from(
+                    "  (no plugins hydrated; run /plugins list with --state-dir)",
+                ));
+            } else {
+                for p in app.roam.plugins.iter().take(16) {
+                    let on = if p.enabled { "on" } else { "off" };
+                    lines.push(Line::from(app.scrub_single_line(&format!(
+                        "  {} [{:?} · {:?} · {on}] {}",
+                        p.name, p.source, p.verdict, p.title
+                    ))));
+                }
+            }
+            lines.push(Line::from(
+                "Commands: /plugins on <name> | /plugins off <name> | /apply",
+            ));
+        }
+        crate::app::RoamOverlayTab::Docs => {
+            if let Some(ref docs) = app.roam.docs {
+                lines.push(Line::from(format!(
+                    "Docs (entries={} headings={} body_bytes={})",
+                    docs.docs.len(),
+                    docs.headings.len(),
+                    docs.body.len()
+                )));
+                if !docs.body.is_empty() {
+                    for ln in docs.body.lines().take(14) {
+                        lines.push(Line::from(app.scrub_single_line(ln)));
+                    }
+                } else {
+                    for d in docs.docs.iter().take(14) {
+                        lines.push(Line::from(app.scrub_single_line(&format!(
+                            "  {} — {} ({})",
+                            d.id, d.title, d.state
+                        ))));
+                    }
+                }
+            } else {
+                lines.push(Line::from(
+                    "  (no docs hydrated; run /docs with --state-dir)",
+                ));
+            }
+            lines.push(Line::from("Commands: /docs <id> | /docs <id> --outline"));
+        }
+    }
+    ("Pi Roam Workspace (Esc to close)", lines)
 }
 
 fn render_approval_modal(
@@ -5904,5 +6160,115 @@ mod chat_indent_tests {
         // Unmatched backtick stays plain raw text.
         assert_eq!(lines[11].spans.len(), 2);
         assert_eq!(lines[11].spans[1].style, Style::default());
+    }
+
+    #[test]
+    fn wave43_roam_overlay_renders_all_tabs_inheritance_and_scrubs_secrets() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = TuiApp::new();
+        app.roam.workspace.places.push(srx_proto::RoamPlaceDto {
+            place_id: "proj".to_owned(),
+            parent_id: Some("global".to_owned()),
+            kind: srx_proto::RoamPlaceKind::Project,
+            title: "Alpha".to_owned(),
+            private_flag: false,
+            inherit_things: true,
+            pinned: false,
+            archived: false,
+            updated_ns: 0,
+        });
+        app.roam.workspace.active_place_id = "proj".to_owned();
+        app.roam.selected_place_idx = 1;
+        app.roam.workspace.things.push(srx_proto::RoamThingDto {
+            thing_id: "t1".to_owned(),
+            place_id: "global".to_owned(),
+            kind: srx_proto::RoamThingKind::Document,
+            inherit_mode: srx_proto::RoamInheritMode::Inherit,
+            title: "Global Guide\x1b[31m".to_owned(),
+            payload_json: String::new(),
+            updated_ns: 0,
+        });
+        app.roam.workspace.inbox.push(srx_proto::RoamInboxItemDto {
+            request_id: "req-1".to_owned(),
+            session_id: "s1".to_owned(),
+            place_id: "proj".to_owned(),
+            kind: srx_proto::RoamRequestKind::Question,
+            title: "Approve token sk-1234567890abcdefghijklmnop?".to_owned(),
+            detail_json: String::new(),
+            status: "pending".to_owned(),
+            created_ns: 0,
+            resolved_ns: None,
+        });
+        app.roam.workspace.steps_info = Some(srx_proto::RoamStepsInfoResp {
+            session_id: "s1".to_owned(),
+            steps: vec![srx_proto::RoamStepDto {
+                step_index: 1,
+                kind: "prompt".to_owned(),
+                label: "User turn".to_owned(),
+                status: "done".to_owned(),
+                duration_ms: 42,
+            }],
+            overview: "ov-ok".to_owned(),
+            trace_summary: "tr-ok".to_owned(),
+            prompt_summary: "pr-ok".to_owned(),
+            context_summary: "ctx-ok".to_owned(),
+            data_summary: "dt-ok".to_owned(),
+            tasks_summary: "tk-ok".to_owned(),
+        });
+        app.roam.plugins.push(srx_proto::RoamPluginRowDto {
+            name: "demo-plugin".to_owned(),
+            title: "Demo Plugin".to_owned(),
+            ..srx_proto::RoamPluginRowDto::default()
+        });
+        app.roam.docs = Some(srx_proto::RoamDocsResp {
+            docs: vec![srx_proto::RoamDocSummaryDto {
+                id: "roam.apps".to_owned(),
+                title: "Roam Apps".to_owned(),
+                description: "Apps doc".to_owned(),
+                state: "ready".to_owned(),
+            }],
+            headings: Vec::new(),
+            body: String::new(),
+        });
+
+        let render_screen = |a: &TuiApp| -> String {
+            let backend = TestBackend::new(110, 34);
+            let mut terminal = Terminal::new(backend).expect("terminal");
+            terminal.draw(|f| render_app(f, a)).expect("draw");
+            let buf = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..buf.area.height {
+                for x in 0..buf.area.width {
+                    out.push_str(buf[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        };
+
+        // Places tab shows inherited `[from global]` tag, scrubs ANSI escape, and shows composer badge.
+        app.overlay = crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Places);
+        let places_text = render_screen(&app);
+        assert!(places_text.contains("Alpha"));
+        assert!(places_text.contains("[from global]"));
+        assert!(places_text.contains("Global Guide"));
+        assert!(!places_text.contains('\x1b'));
+        assert!(places_text.contains("Inbox(1)"));
+
+        // Steps, Info, Inbox (secret scrubbed), Plugins, Docs all render cleanly.
+        app.overlay = crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Steps);
+        assert!(render_screen(&app).contains("User turn"));
+        app.overlay = crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Info);
+        assert!(render_screen(&app).contains("ov-ok"));
+        app.overlay = crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Inbox);
+        let inbox_text = render_screen(&app);
+        assert!(inbox_text.contains("req-1"));
+        assert!(!inbox_text.contains("sk-1234567890abcdefghijklmnop"));
+        app.overlay = crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Plugins);
+        assert!(render_screen(&app).contains("demo-plugin"));
+        app.overlay = crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Docs);
+        assert!(render_screen(&app).contains("roam.apps"));
     }
 }

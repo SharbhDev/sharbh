@@ -1098,6 +1098,50 @@ pub fn handle_key_event(
             _ => {}
         }
     }
+    if let crate::app::TuiOverlay::Roam(tab) = app.overlay {
+        match key.code {
+            KeyCode::Esc => {
+                app.overlay = crate::app::TuiOverlay::None;
+            }
+            KeyCode::Tab | KeyCode::Right => {
+                app.overlay = crate::app::TuiOverlay::Roam(tab.next());
+            }
+            KeyCode::BackTab | KeyCode::Left => {
+                app.overlay = crate::app::TuiOverlay::Roam(tab.prev());
+            }
+            KeyCode::Char(c @ '1'..='6') => {
+                let idx = (c as u8 - b'1') as usize;
+                app.overlay = crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::ALL[idx]);
+            }
+            KeyCode::Up | KeyCode::Char('k') => match tab {
+                crate::app::RoamOverlayTab::Places => app.roam.select_place_by_delta(-1),
+                crate::app::RoamOverlayTab::Info => app.roam.cycle_info_tab(-1),
+                crate::app::RoamOverlayTab::Inbox => app.roam.select_inbox_by_delta(-1),
+                _ => {}
+            },
+            KeyCode::Down | KeyCode::Char('j') => match tab {
+                crate::app::RoamOverlayTab::Places => app.roam.select_place_by_delta(1),
+                crate::app::RoamOverlayTab::Info => app.roam.cycle_info_tab(1),
+                crate::app::RoamOverlayTab::Inbox => app.roam.select_inbox_by_delta(1),
+                _ => {}
+            },
+            KeyCode::Char('a') if tab == crate::app::RoamOverlayTab::Places => {
+                app.roam.workspace.show_all_things = !app.roam.workspace.show_all_things;
+            }
+            KeyCode::Char('m') => {
+                let (next_str, next_enum) = match app.settings_model.roam_chat_mode_default.as_str()
+                {
+                    "auto" => ("people", srx_proto::RoamChatMode::People),
+                    "people" => ("agent", srx_proto::RoamChatMode::Agent),
+                    _ => ("auto", srx_proto::RoamChatMode::Auto),
+                };
+                app.settings_model.roam_chat_mode_default = next_str.to_owned();
+                app.roam.workspace.chat_mode = next_enum;
+            }
+            _ => {}
+        }
+        return TuiLoopAction::Continue;
+    }
     if app.context_overlay.visible && key.code == KeyCode::Esc {
         app.context_overlay.visible = false;
         return TuiLoopAction::Continue;
@@ -8098,6 +8142,22 @@ pub fn dispatch_submitted_line(
                 }
             }
             SlashCommandResult::RoamCmd(line) => {
+                let mut roam_parts = line.split_whitespace();
+                let roam_sub = roam_parts.next().unwrap_or("");
+                if roam_sub == "/roam" {
+                    let arg = roam_parts.next().unwrap_or("");
+                    let tab = crate::app::RoamOverlayTab::from_arg(arg).unwrap_or_default();
+                    #[cfg(unix)]
+                    if let Some(b) = bridge {
+                        hydrate_tui_roam_from_bridge(app, b);
+                    }
+                    app.overlay = crate::app::TuiOverlay::Roam(tab);
+                    app.push_chat_line(&format!(
+                        "[roam] opened {} overlay (Tab/Left/Right switch, Esc close)",
+                        tab.label()
+                    ));
+                    return TuiLoopAction::Continue;
+                }
                 #[cfg(not(unix))]
                 {
                     let _ = line;
@@ -8189,14 +8249,20 @@ pub fn dispatch_submitted_line(
                                 }
                             }
                             None | Some("list") => match b.roam_plugin_list() {
-                                Ok(resp) => app.push_chat_line(&format!(
-                                    "[roam] plugins: active={} off={} shadowed={} refused={} total={}",
-                                    resp.active_count,
-                                    resp.off_count,
-                                    resp.shadowed_count,
-                                    resp.refused_count,
-                                    resp.plugins.len()
-                                )),
+                                Ok(resp) => {
+                                    app.roam.plugins = resp.plugins.clone();
+                                    app.overlay = crate::app::TuiOverlay::Roam(
+                                        crate::app::RoamOverlayTab::Plugins,
+                                    );
+                                    app.push_chat_line(&format!(
+                                        "[roam] plugins: active={} off={} shadowed={} refused={} total={}",
+                                        resp.active_count,
+                                        resp.off_count,
+                                        resp.shadowed_count,
+                                        resp.refused_count,
+                                        resp.plugins.len()
+                                    ));
+                                }
                                 Err(e) => app.push_chat_line(&format!("[roam] error: {e}")),
                             },
                             Some("apply") => match b.roam_plugin_apply() {
@@ -8222,6 +8288,10 @@ pub fn dispatch_submitted_line(
                                 section,
                             }) {
                                 Ok(resp) => {
+                                    app.roam.docs = Some(resp.clone());
+                                    app.overlay = crate::app::TuiOverlay::Roam(
+                                        crate::app::RoamOverlayTab::Docs,
+                                    );
                                     app.push_chat_line(&format!(
                                         "[roam] docs={} headings={} body_bytes={}",
                                         resp.docs.len(),
@@ -8348,6 +8418,13 @@ pub fn dispatch_submitted_line(
                                 limit: 100,
                             }) {
                                 Ok(resp) => {
+                                    if !resp.places.is_empty() {
+                                        app.roam.workspace.places = resp.places.clone();
+                                    }
+                                    app.roam.workspace.things = resp.things.clone();
+                                    app.overlay = crate::app::TuiOverlay::Roam(
+                                        crate::app::RoamOverlayTab::Places,
+                                    );
                                     app.push_chat_line(&format!(
                                         "[roam] places={} things={}",
                                         resp.places.len(),
@@ -8483,6 +8560,10 @@ pub fn dispatch_submitted_line(
                             }
                             None | Some("list") => match b.roam_inbox_list() {
                                 Ok(items) => {
+                                    app.roam.workspace.inbox = items.clone();
+                                    app.overlay = crate::app::TuiOverlay::Roam(
+                                        crate::app::RoamOverlayTab::Inbox,
+                                    );
                                     let pending =
                                         items.iter().filter(|i| i.status == "pending").count();
                                     app.push_chat_line(&format!(
@@ -8504,11 +8585,22 @@ pub fn dispatch_submitted_line(
                             ),
                         },
                         "/steps" | "/info" => {
-                            let sid = parts.next().unwrap_or("default").to_owned();
+                            let sid = parts
+                                .next()
+                                .or(app.active_chat_session_id.as_deref())
+                                .unwrap_or("default")
+                                .to_owned();
+                            let target_tab = if sub == "/info" {
+                                crate::app::RoamOverlayTab::Info
+                            } else {
+                                crate::app::RoamOverlayTab::Steps
+                            };
                             match b.roam_steps_info(&srx_proto::RoamStepsInfoReq {
                                 session_id: sid,
                             }) {
                                 Ok(resp) => {
+                                    app.roam.workspace.steps_info = Some(resp.clone());
+                                    app.overlay = crate::app::TuiOverlay::Roam(target_tab);
                                     app.push_chat_line(&format!(
                                         "[roam] session={} steps={}",
                                         resp.session_id,
@@ -8611,7 +8703,13 @@ pub fn dispatch_submitted_line(
                                 }) {
                                     Ok(s) => {
                                         app.settings_model.roam_chat_mode_default =
-                                            s.roam_chat_mode_default;
+                                            s.roam_chat_mode_default.clone();
+                                        app.roam.workspace.chat_mode =
+                                            match s.roam_chat_mode_default.as_str() {
+                                                "people" => srx_proto::RoamChatMode::People,
+                                                "agent" => srx_proto::RoamChatMode::Agent,
+                                                _ => srx_proto::RoamChatMode::Auto,
+                                            };
                                         app.push_chat_line(&format!(
                                             "[roam] Chat Mode set to '{m}'."
                                         ));
@@ -11112,6 +11210,52 @@ fn format_tui_roam_invite_line(inv: &srx_proto::RoamInviteDto, now_ns: i64) -> S
         "  {} /r/{} {:?} ({}/{}){badge}",
         inv.invite_id, inv.slug, inv.role, inv.used_count, inv.max_uses
     )
+}
+
+#[cfg(unix)]
+fn hydrate_tui_roam_from_bridge(app: &mut TuiApp, bridge: &DaemonBridge) {
+    if let Ok(resp) = bridge.roam_place_list(&srx_proto::RoamPlaceListReq {
+        include_archived: true,
+        include_config_things: true,
+        limit: 100,
+    }) {
+        if !resp.places.is_empty() {
+            app.roam.workspace.places = resp.places;
+            if let Some(pos) = app
+                .roam
+                .workspace
+                .places
+                .iter()
+                .position(|p| p.place_id == app.roam.workspace.active_place_id)
+            {
+                app.roam.selected_place_idx = pos;
+            } else {
+                app.roam.selected_place_idx = 0;
+                app.roam.workspace.active_place_id = app.roam.workspace.places[0].place_id.clone();
+            }
+        }
+        app.roam.workspace.things = resp.things;
+    }
+    if let Ok(items) = bridge.roam_inbox_list() {
+        app.roam.workspace.inbox = items;
+        if app.roam.selected_inbox_idx >= app.roam.workspace.inbox.len() {
+            app.roam.selected_inbox_idx = 0;
+        }
+    }
+    let sid = app
+        .active_chat_session_id
+        .as_deref()
+        .unwrap_or("default")
+        .to_owned();
+    if let Ok(info) = bridge.roam_steps_info(&srx_proto::RoamStepsInfoReq { session_id: sid }) {
+        app.roam.workspace.steps_info = Some(info);
+    }
+    if let Ok(resp) = bridge.roam_plugin_list() {
+        app.roam.plugins = resp.plugins;
+    }
+    if let Ok(resp) = bridge.roam_docs_read(&srx_proto::RoamDocsReq::default()) {
+        app.roam.docs = Some(resp);
+    }
 }
 
 fn parse_roam_docs_args(rest: &str) -> (Option<String>, bool, Option<String>) {
@@ -15395,6 +15539,141 @@ mod browser_add_to_chat_tests {
                 .any(|l| l.contains("[init] Offline: connect with `--state-dir <path>`.")),
             "expected offline /init guidance line, got: {:?}",
             app.chat_lines
+        );
+    }
+
+    #[test]
+    fn wave43_roam_slash_command_opens_overlay_and_keys_navigate_tabs() {
+        let mut app = TuiApp::new();
+        let ctx = PathRedactionContext::default();
+        app.roam.workspace.places.push(srx_proto::RoamPlaceDto {
+            place_id: "project-a".to_owned(),
+            parent_id: Some("global".to_owned()),
+            kind: srx_proto::RoamPlaceKind::Project,
+            title: "Project A".to_owned(),
+            private_flag: false,
+            inherit_things: true,
+            pinned: false,
+            archived: false,
+            updated_ns: 0,
+        });
+
+        assert_eq!(
+            dispatch_submitted_line(&mut app, "/roam", &ctx, None, None),
+            TuiLoopAction::Continue
+        );
+        assert_eq!(
+            app.overlay,
+            crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Places)
+        );
+
+        // Select next Place with j, toggle All/Content with a, cycle mode with m.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.roam.workspace.active_place_id, "project-a");
+        assert!(!app.roam.workspace.show_all_things);
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert!(app.roam.workspace.show_all_things);
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.settings_model.roam_chat_mode_default, "people");
+        assert_eq!(
+            app.roam.workspace.chat_mode,
+            srx_proto::RoamChatMode::People
+        );
+
+        // Tab / Right / Left / 1-6 switch tabs cleanly without leaking into composer.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(
+            app.overlay,
+            crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Steps)
+        );
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(
+            app.overlay,
+            crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Info)
+        );
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(
+            app.roam.workspace.active_info_tab,
+            srx_kit::roam::RoamSessionInfoTab::Trace
+        );
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(
+            app.overlay,
+            crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Inbox)
+        );
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(
+            app.overlay,
+            crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Info)
+        );
+        assert!(app.composer.buffer.is_empty());
+
+        // Esc closes overlay.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &ctx,
+            None,
+            None,
+        );
+        assert_eq!(app.overlay, crate::app::TuiOverlay::None);
+
+        // Direct `/roam info` opens Info tab even offline.
+        assert_eq!(
+            dispatch_submitted_line(&mut app, "/roam info", &ctx, None, None),
+            TuiLoopAction::Continue
+        );
+        assert_eq!(
+            app.overlay,
+            crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Info)
         );
     }
 }

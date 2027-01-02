@@ -451,6 +451,10 @@ pub const SLASH_COMMAND_CATALOG: &[SlashCommandSpec] = &[
         command: "/viewport",
         summary: "Control split-tier Browser Takeover viewports (Tier A/Tier B, ADR-0037)",
     },
+    SlashCommandSpec {
+        command: "/roam",
+        summary: "Open Pi Roam visual overlay (places|steps|info|inbox|plugins|docs)",
+    },
 ];
 
 /// Maximum workspace skills loaded into the `/` slash palette.
