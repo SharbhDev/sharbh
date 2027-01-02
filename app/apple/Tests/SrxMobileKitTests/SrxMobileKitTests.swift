@@ -2011,5 +2011,9 @@ final class SrxMobileKitTests: XCTestCase {
         XCTAssertTrue(urDecoded.enabled)
         XCTAssertEqual(urDecoded.providers.first?.provider, "anthropic")
         XCTAssertEqual(urDecoded.providers.first?.todayInputTokens, 100)
+        XCTAssertTrue(SharbhStore.shouldRefreshUsageRollupForSseEvent(eventName: "host_usage_rollup.updated", tvKiosk: false))
+        XCTAssertFalse(SharbhStore.shouldRefreshUsageRollupForSseEvent(eventName: "host_usage_rollup.updated", tvKiosk: true))
+        XCTAssertFalse(SharbhStore.shouldRefreshUsageRollupForSseEvent(eventName: "quota.updated", tvKiosk: false))
+        XCTAssertFalse(SharbhStore.shouldRefreshUsageRollupForSseEvent(eventName: nil, tvKiosk: false))
     }
 }

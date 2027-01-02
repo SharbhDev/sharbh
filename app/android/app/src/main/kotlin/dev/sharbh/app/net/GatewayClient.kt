@@ -2032,6 +2032,9 @@ class GatewayClient(
         const val MAX_MEDIA_BLOB_BYTES: Int = 10 * 1024 * 1024
         private val FORBIDDEN_DELTA_CLOUD_HOSTS = listOf("delta.dev", "zed.dev", "zed.industries")
 
+        fun shouldRefreshUsageRollupForSseEvent(eventName: String?, tvKiosk: Boolean): Boolean =
+            !tvKiosk && eventName == "host_usage_rollup.updated"
+
         fun buildAddIdentityDeviceBody(
             nodeIdHex: String,
             deviceLabel: String,

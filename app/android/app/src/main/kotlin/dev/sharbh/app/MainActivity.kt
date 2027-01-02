@@ -294,6 +294,9 @@ class MainActivity : FragmentActivity() {
                         if (!evId.isNullOrEmpty()) {
                             lastSseEventId = evId
                         }
+                        if (GatewayClient.shouldRefreshUsageRollupForSseEvent(block.eventName, client.tvKiosk)) {
+                            mainHandler.post { quotaRefreshSeq += 1 }
+                        }
                         val applied = runCatching { bridge?.ingestSseChunk(block.rawBytes) }.getOrNull()
                         if (applied != null) {
                             if (applied.lastSeq > 0L) {

@@ -1619,5 +1619,9 @@ class GatewayAndThemeTest {
         assertEquals(100L, rollup.providers[0].todayInputTokens)
         assertEquals("claude-sonnet-4", rollup.models[0].model)
         assertEquals(1735689600000L, rollup.models[0].lastEventEpochMs)
+        assertTrue(GatewayClient.shouldRefreshUsageRollupForSseEvent("host_usage_rollup.updated", false))
+        assertFalse(GatewayClient.shouldRefreshUsageRollupForSseEvent("host_usage_rollup.updated", true))
+        assertFalse(GatewayClient.shouldRefreshUsageRollupForSseEvent("quota.updated", false))
+        assertFalse(GatewayClient.shouldRefreshUsageRollupForSseEvent(null, false))
     }
 }

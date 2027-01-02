@@ -522,6 +522,9 @@ public final class SharbhStore: ObservableObject {
                         if let evId = chunk.lastEventId, !evId.isEmpty {
                             self.lastSseEventId = evId
                         }
+                        if Self.shouldRefreshUsageRollupForSseEvent(eventName: chunk.eventName, tvKiosk: self.client.tvKiosk) {
+                            await self.refreshHostUsageRollup(rescan: false)
+                        }
                         do {
                             let applied = try self.bridge.ingestSseChunk(chunk.rawBlock)
                             if applied.lastSeq > 0 {
@@ -1604,6 +1607,11 @@ public final class SharbhStore: ObservableObject {
             // Best-effort for older relays/daemons that lack host_discovery_v1.
         }
         await refreshHostUsageRollup(rescan: rescan)
+    }
+
+    /// Returns true when an SSE v2 event should refresh opt-in offline usage rollups.
+    public nonisolated static func shouldRefreshUsageRollupForSseEvent(eventName: String?, tvKiosk: Bool) -> Bool {
+        !tvKiosk && eventName == "host_usage_rollup.updated"
     }
 
     /// Fetches or rescans opt-in offline session usage rollups (disabled and cleared in TV kiosk mode).
