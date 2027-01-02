@@ -236,15 +236,60 @@ pub fn probe_donor_health() -> DonorHostHealth {
     }
 }
 
+const MAX_MESH_PATH_BYTES: usize = 4_096;
+
 fn is_invisible_or_control(c: char) -> bool {
     srx_proto::is_invisible_or_control(c)
+        || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
+fn is_windows_reserved_stem(segment: &str) -> bool {
+    let trimmed = segment.trim_end_matches([' ', '.']);
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "CONIN$"
+            | "CONOUT$"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 fn validate_clean_abs_or_rel_path(path: &Path, label: &str) -> Result<(), String> {
     let text = path.to_string_lossy();
     if path.as_os_str().is_empty()
-        || path.components().any(|c| matches!(c, Component::ParentDir))
+        || text.trim().is_empty()
+        || text.len() > MAX_MESH_PATH_BYTES
+        || text.trim_start().starts_with('-')
         || text.chars().any(is_invisible_or_control)
+        || path.components().any(|c| match c {
+            Component::ParentDir => true,
+            Component::Normal(seg) => seg.to_str().is_some_and(is_windows_reserved_stem),
+            _ => false,
+        })
     {
         return Err(format!("invalid {label} path"));
     }
@@ -2167,5 +2212,41 @@ mod mesh_decouple_tests {
         let timed_out =
             run_bounded_host_probe("/bin/sh", &["-c", "sleep 5"], Duration::from_millis(80), 64);
         assert_eq!(timed_out, None);
+    }
+
+    #[test]
+    fn mesh_path_validators_reject_vs_supplement_blank_dash_oversized_and_reserved() {
+        for ch in ['\u{FE0F}', '\u{E0100}', '\u{E01EF}'] {
+            assert!(
+                is_invisible_or_control(ch),
+                "expected invisible rejection for U+{:04X}",
+                ch as u32
+            );
+        }
+        let oversized = format!("/tmp/{}.sock", "a".repeat(MAX_MESH_PATH_BYTES));
+        for bad in [
+            "",
+            "   \t  ",
+            "-sock",
+            "  -sock",
+            "a\u{E0100}.sock",
+            oversized.as_str(),
+            "CON",
+            "NUL.sock",
+            "COM0.sock",
+            "LPT9.sock",
+            "CONIN$.sock",
+        ] {
+            assert!(
+                validate_tensor_sock_path(Path::new(bad)).is_err(),
+                "expected tensor_sock rejection for {bad:?}"
+            );
+            assert!(
+                validate_spec_sock_path(Path::new(bad)).is_err(),
+                "expected spec_sock rejection for {bad:?}"
+            );
+        }
+        assert!(validate_tensor_sock_path(Path::new("/tmp/tensor.sock")).is_ok());
+        assert!(validate_spec_sock_path(Path::new("/tmp/spec.sock")).is_ok());
     }
 }
