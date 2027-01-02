@@ -203,6 +203,8 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * [design/html.md](./design/html.md) — First-party agent HTML engine, license-clean CSS subset, and Cedar inv-19c (ADR-0057).\n\
              * [design/orca.md](./design/orca.md) — Clean-room Orca surface, worktree lifecycle, and workflow parity.\n\
              * [design/recast.md](./design/recast.md) — Clean-room open-source walkthrough and pure-Rust rewrite workflow (/recast).\n\
+             * [design/remediation.md](./design/remediation.md) — Tantrh 27-repository architecture remediation design (draft).\n\
+             * [design/moments.md](./design/moments.md) — Experiential product moments and 10-minute launch demo map (draft).\n\
              * [brand/DESIGN.md](./brand/DESIGN.md) — Visual design system, OKLCH themes, typography, and Safety Capsule rules.\n\
              * [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) — Brand rules, color tokens, first-party `Apache-2.0` vector IR icons, and TUI glyph fallbacks.\n\
              * [brand/VOICE.md](./brand/VOICE.md) — Verbal Identity Kit, locked surface copy, pronunciation, and Apache-2.0 copy guardrails.\n\
@@ -350,6 +352,8 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * **First-party agent HTML engine (ADR-0057):** [design/html.md](./design/html.md)\n\
              * **Clean-room Orca surface parity:** [design/orca.md](./design/orca.md)\n\
              * **Clean-room /recast rewrite workflow:** [design/recast.md](./design/recast.md)\n\
+             * **Tantrh 27-repository architecture remediation (draft):** [design/remediation.md](./design/remediation.md)\n\
+             * **Experiential product moments and launch demo (draft):** [design/moments.md](./design/moments.md)\n\
              * **Visual design system:** [brand/DESIGN.md](./brand/DESIGN.md)\n\
              * **Brand and UI iconography:** [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md)\n\
              * **Verbal identity kit:** [brand/VOICE.md](./brand/VOICE.md)\n\
