@@ -650,9 +650,11 @@ fn build_webseed_file_plan(
 #[cfg(unix)]
 use srx_sys::{UNIX_O_NOFOLLOW, UNIX_O_NONBLOCK};
 
+const MAX_BLOB_PATH_BYTES: usize = 4_096;
+
 fn is_invisible_format(c: char) -> bool {
     srx_proto::unicode::is_invisible_or_control(c)
-        || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}')
+        || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 fn is_windows_reserved_stem(name: &str) -> bool {
@@ -699,6 +701,16 @@ fn validate_clean_path(path: &Path, label: &str) -> Result<(), BlobError> {
         .ok_or_else(|| BlobError::InvalidPath(format!("{label} must be valid UTF-8")))?;
     if raw.trim().is_empty() {
         return Err(BlobError::InvalidPath(format!("{label} must not be empty")));
+    }
+    if raw.trim_start().starts_with('-') {
+        return Err(BlobError::InvalidPath(format!(
+            "{label} must not start with '-'"
+        )));
+    }
+    if raw.len() > MAX_BLOB_PATH_BYTES {
+        return Err(BlobError::InvalidPath(format!(
+            "{label} exceeds maximum path length ({MAX_BLOB_PATH_BYTES} bytes)"
+        )));
     }
     if raw.chars().any(is_invisible_format) {
         return Err(BlobError::InvalidPath(format!(
@@ -4718,5 +4730,21 @@ mod tests {
             );
         }
         assert!(validate_clean_path(Path::new("/tmp/console-01.torrent"), "test").is_ok());
+    }
+
+    #[test]
+    fn path_hardening_rejects_oversized_dash_prefixed_and_vs_supplement_paths() {
+        let oversized = format!("/tmp/{}", "a".repeat(MAX_BLOB_PATH_BYTES));
+        for bad in [
+            "-slot",
+            "  --state-dir",
+            "/tmp/a\u{E0100}b",
+            oversized.as_str(),
+        ] {
+            assert!(
+                validate_clean_path(Path::new(bad), "test").is_err(),
+                "expected rejection for path {bad:?}"
+            );
+        }
     }
 }
