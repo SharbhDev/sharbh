@@ -20,7 +20,21 @@ cargo run -p srx -- demo --json
 
 `srx demo` aliases `srx verify drill`. It executes the deterministic four-layer security containment proof offline and prints structured JSON receipts.
 
-## 2. Check Workspace Integrity (Optional)
+## 2. Run Your First Prompt
+
+Build the CLI, daemon, and agent helper binaries:
+
+```sh
+cargo build -p srxd --bin srxd -p srx-agent --bin srx-agent -p srx --bin srx
+```
+
+Send your first prompt:
+
+```sh
+cargo run -p srx -- -p "Summarize this repository"
+```
+
+## 3. Check Workspace Integrity (Optional)
 
 Run the repository checks after you modify code or documentation:
 
