@@ -1080,8 +1080,13 @@ pub fn render_rail(
             } else {
                 thread.title.clone()
             };
+            let status_tag = match thread.status {
+                srx_proto::ThreadStatus::Settled => " [settled]",
+                srx_proto::ThreadStatus::Archived => " [archived]",
+                _ => "",
+            };
             let meta = format!(
-                "{}/{} · t{} · q{}",
+                "{}/{} · t{} · q{}{status_tag}",
                 thread.provider, thread.model, thread.turn_count, thread.queued_count
             );
             thread_list = thread_list.child(
@@ -1137,10 +1142,22 @@ pub fn render_rail(
             .flex_wrap()
             .gap_1()
             .px_1();
+        let active_is_settled = view
+            .oc
+            .active_thread_id
+            .as_deref()
+            .and_then(|aid| view.oc.threads.iter().find(|t| t.id == aid))
+            .is_some_and(|t| t.status == srx_proto::ThreadStatus::Settled);
+        let settle_label = if active_is_settled {
+            "Unsettle"
+        } else {
+            "Settle"
+        };
         for (id, label, kind) in [
             ("rail-thread-swap", "Swap", 0u8),
             ("rail-thread-ckpt", "Ckpt", 1u8),
             ("rail-thread-handoff", "Handoff", 2u8),
+            ("rail-thread-settle", settle_label, 5u8),
             ("rail-thread-archive", "Archive", 3u8),
             ("rail-thread-pr", "PR", 4u8),
         ] {
@@ -1167,6 +1184,13 @@ pub fn render_rail(
                                 this.handoff_active_thread(next).map(|_| ())
                             }
                             3 => this.archive_active_thread().map(|_| ()),
+                            5 => {
+                                if active_is_settled {
+                                    this.unsettle_active_thread().map(|_| ())
+                                } else {
+                                    this.settle_active_thread().map(|_| ())
+                                }
+                            }
                             _ => this.draft_selected_worktree_pr().map(|_| ()),
                         };
                         this.apply_action_status(res);

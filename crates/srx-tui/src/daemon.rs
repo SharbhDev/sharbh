@@ -3048,6 +3048,22 @@ impl DaemonBridge {
     }
 
     #[cfg(unix)]
+    pub fn thread_settle(
+        &self,
+        req: &srx_proto::ThreadSettleReq,
+    ) -> Result<srx_proto::ThreadRecord, String> {
+        self.call_json(srx_proto::CMD_THREAD_SETTLE, req)
+    }
+
+    #[cfg(unix)]
+    pub fn thread_unsettle(
+        &self,
+        req: &srx_proto::ThreadUnsettleReq,
+    ) -> Result<srx_proto::ThreadRecord, String> {
+        self.call_json(srx_proto::CMD_THREAD_UNSETTLE, req)
+    }
+
+    #[cfg(unix)]
     pub fn thread_checkpoint_create(
         &self,
         req: &srx_proto::ThreadCheckpointCreateReq,

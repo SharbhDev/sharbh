@@ -47,17 +47,18 @@ use crate::daemon::{
     revoke_daemon_plugin, rewind_daemon_delta, run_daemon_mcp_probe, run_daemon_pool_action,
     run_daemon_relay_probe, run_daemon_schedule_now, run_daemon_verify_self_test,
     sanitize_terminal_output, search_daemon_marketplace, send_daemon_chat_prompt,
-    send_daemon_mailbox, share_daemon_delta, space_daemon_approval_edit_confirm,
-    space_daemon_create, space_daemon_dag_sync, space_daemon_list, space_daemon_member_remove,
-    space_daemon_role_grant, space_daemon_rotate_epoch, spawn_daemon_session,
-    spawn_daemon_subagent, start_daemon_loop, start_daemon_worker, stat_daemon_media_range,
-    stop_daemon_blob_transfer, stream_daemon_swarm_events, switch_daemon_delta_worktree,
-    switch_daemon_thread_model, sync_daemon_pins, toggle_daemon_schedule,
-    update_daemon_chat_session, update_daemon_run, update_daemon_settings, update_daemon_task,
-    update_daemon_worktree_card, validate_blob_filter_name, validate_identity_hex_64,
-    validate_identity_label, validate_mesh_intent, viewport_daemon_close,
-    viewport_daemon_frame_pull, viewport_daemon_input_send, viewport_daemon_open,
-    viewport_daemon_resume, viewport_daemon_takeover, voice_daemon_session, write_daemon_session,
+    send_daemon_mailbox, settle_daemon_thread, share_daemon_delta,
+    space_daemon_approval_edit_confirm, space_daemon_create, space_daemon_dag_sync,
+    space_daemon_list, space_daemon_member_remove, space_daemon_role_grant,
+    space_daemon_rotate_epoch, spawn_daemon_session, spawn_daemon_subagent, start_daemon_loop,
+    start_daemon_worker, stat_daemon_media_range, stop_daemon_blob_transfer,
+    stream_daemon_swarm_events, switch_daemon_delta_worktree, switch_daemon_thread_model,
+    sync_daemon_pins, toggle_daemon_schedule, unsettle_daemon_thread, update_daemon_chat_session,
+    update_daemon_run, update_daemon_settings, update_daemon_task, update_daemon_worktree_card,
+    validate_blob_filter_name, validate_identity_hex_64, validate_identity_label,
+    validate_mesh_intent, viewport_daemon_close, viewport_daemon_frame_pull,
+    viewport_daemon_input_send, viewport_daemon_open, viewport_daemon_resume,
+    viewport_daemon_takeover, voice_daemon_session, write_daemon_session,
 };
 use crate::error::WebError;
 use crate::market::{
@@ -106,10 +107,11 @@ use srx_proto::{
     SubagentKillReq, SubagentMessageReq, SubagentSpawnReq, SurfaceKind, SwarmEventSubscribeRequest,
     TaskCreateReq, TaskUpdateReq, ThreadArchiveReq, ThreadCheckpointCreateReq,
     ThreadCheckpointListReq, ThreadCheckpointRevertReq, ThreadCreateReq, ThreadEnvMode,
-    ThreadHandoffReq, ThreadQueueListReq, ThreadQueuePushReq, ThreadSwitchModelReq, TrustRank,
-    WorkDispatchManifest, WorkDispatchRequest, WorkTaskSpec, WorkerDoneReq, WorkerStartReq,
-    WorktreeCardState, WorktreeCardUpdateReq, WorktreeCommitReq, WorktreeCreateReq,
-    WorktreeDiffReq, WorktreeDiffResp, WorktreePrDraftReq, WorktreePushReq, WorktreeRemoveReq,
+    ThreadHandoffReq, ThreadQueueListReq, ThreadQueuePushReq, ThreadSettleReq,
+    ThreadSwitchModelReq, ThreadUnsettleReq, TrustRank, WorkDispatchManifest, WorkDispatchRequest,
+    WorkTaskSpec, WorkerDoneReq, WorkerStartReq, WorktreeCardState, WorktreeCardUpdateReq,
+    WorktreeCommitReq, WorktreeCreateReq, WorktreeDiffReq, WorktreeDiffResp, WorktreePrDraftReq,
+    WorktreePushReq, WorktreeRemoveReq,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -21085,6 +21087,126 @@ fn dispatch(
                 Some((notice.0, &notice.1)),
             )
         }
+        ("POST", "/workspace/daemon/thread/settle") => {
+            let form = parse_form(&req.body);
+            let Some(token) = form.get("session_token").map(String::as_str) else {
+                return HttpResponse::html(
+                    401,
+                    render_error_page(cfg.egress, "SRX-WEB-E03", "Missing session token."),
+                );
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::html(
+                    401,
+                    render_error_page(cfg.egress, "SRX-WEB-E03", "Invalid or revoked session."),
+                );
+            };
+            if session.role != "Operator" {
+                return HttpResponse::html(
+                    403,
+                    render_error_page(
+                        cfg.egress,
+                        "SRX-WEB-E05",
+                        "Only Operator sessions can settle threads.",
+                    ),
+                );
+            }
+            let dir = form.get("dir").map(String::as_str).unwrap_or("");
+            let entries = load_dir_entries(cfg, dir).unwrap_or_default();
+            let probe = PolicyProbeInput::default();
+            let thread_id = form.get("thread_id").cloned().unwrap_or_default();
+            let notice = match cfg.state_dir.as_deref() {
+                Some(sd) => match settle_daemon_thread(sd, &ThreadSettleReq { thread_id }) {
+                    Ok(t) => ("alert-ok", format!("Settled thread {}.", t.id)),
+                    Err(e) => ("alert-bad", e.to_string()),
+                },
+                None => ("alert-warn", "No --state-dir configured.".to_owned()),
+            };
+            render_ws_html(
+                cfg,
+                auth,
+                now_ns,
+                &session,
+                dir,
+                &entries,
+                None,
+                None,
+                None,
+                None,
+                None,
+                "",
+                false,
+                &[],
+                &probe,
+                None,
+                None,
+                Some((notice.0, &notice.1)),
+            )
+        }
+        ("POST", "/workspace/daemon/thread/unsettle") => {
+            let form = parse_form(&req.body);
+            let Some(token) = form.get("session_token").map(String::as_str) else {
+                return HttpResponse::html(
+                    401,
+                    render_error_page(cfg.egress, "SRX-WEB-E03", "Missing session token."),
+                );
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::html(
+                    401,
+                    render_error_page(cfg.egress, "SRX-WEB-E03", "Invalid or revoked session."),
+                );
+            };
+            if session.role != "Operator" {
+                return HttpResponse::html(
+                    403,
+                    render_error_page(
+                        cfg.egress,
+                        "SRX-WEB-E05",
+                        "Only Operator sessions can unsettle threads.",
+                    ),
+                );
+            }
+            let dir = form.get("dir").map(String::as_str).unwrap_or("");
+            let entries = load_dir_entries(cfg, dir).unwrap_or_default();
+            let probe = PolicyProbeInput::default();
+            let thread_id = form.get("thread_id").cloned().unwrap_or_default();
+            let notice = match cfg.state_dir.as_deref() {
+                Some(sd) => match unsettle_daemon_thread(sd, &ThreadUnsettleReq { thread_id }) {
+                    Ok(t) => ("alert-ok", format!("Unsettled thread {}.", t.id)),
+                    Err(e) => ("alert-bad", e.to_string()),
+                },
+                None => ("alert-warn", "No --state-dir configured.".to_owned()),
+            };
+            render_ws_html(
+                cfg,
+                auth,
+                now_ns,
+                &session,
+                dir,
+                &entries,
+                None,
+                None,
+                None,
+                None,
+                None,
+                "",
+                false,
+                &[],
+                &probe,
+                None,
+                None,
+                Some((notice.0, &notice.1)),
+            )
+        }
         ("POST", "/workspace/daemon/worktree/commit") => {
             let form = parse_form(&req.body);
             let Some(token) = form.get("session_token").map(String::as_str) else {
@@ -22171,6 +22293,72 @@ fn dispatch(
                     .as_deref()
                     .ok_or_else(|| WebError::BadRequest("No --state-dir configured.".to_owned()))?;
                 archive_daemon_thread(sd, &body)
+            }) {
+                Ok(rec) => HttpResponse::json(200, json!(rec)),
+                Err(err) => HttpResponse::err_json(&err),
+            }
+        }
+        ("POST", "/api/v1/daemon/threads/settle") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Only Operator sessions can settle threads.".to_owned(),
+                ));
+            }
+            let parsed: Result<ThreadSettleReq, WebError> = serde_json::from_slice(&req.body)
+                .map_err(|e| WebError::BadRequest(format!("Invalid settle JSON: {e}")));
+            match parsed.and_then(|body| {
+                let sd = cfg
+                    .state_dir
+                    .as_deref()
+                    .ok_or_else(|| WebError::BadRequest("No --state-dir configured.".to_owned()))?;
+                settle_daemon_thread(sd, &body)
+            }) {
+                Ok(rec) => HttpResponse::json(200, json!(rec)),
+                Err(err) => HttpResponse::err_json(&err),
+            }
+        }
+        ("POST", "/api/v1/daemon/threads/unsettle") => {
+            let Some(token) = bearer_token(&req.headers) else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Missing Bearer session token.".to_owned(),
+                ));
+            };
+            let Some(session) = auth
+                .lock()
+                .ok()
+                .and_then(|mut a| a.get_session(token, now_ns))
+            else {
+                return HttpResponse::err_json(&WebError::Unauthorized(
+                    "Invalid or revoked session token.".to_owned(),
+                ));
+            };
+            if session.role != "Operator" {
+                return HttpResponse::err_json(&WebError::Forbidden(
+                    "Only Operator sessions can unsettle threads.".to_owned(),
+                ));
+            }
+            let parsed: Result<ThreadUnsettleReq, WebError> = serde_json::from_slice(&req.body)
+                .map_err(|e| WebError::BadRequest(format!("Invalid unsettle JSON: {e}")));
+            match parsed.and_then(|body| {
+                let sd = cfg
+                    .state_dir
+                    .as_deref()
+                    .ok_or_else(|| WebError::BadRequest("No --state-dir configured.".to_owned()))?;
+                unsettle_daemon_thread(sd, &body)
             }) {
                 Ok(rec) => HttpResponse::json(200, json!(rec)),
                 Err(err) => HttpResponse::err_json(&err),

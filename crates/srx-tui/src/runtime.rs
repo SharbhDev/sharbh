@@ -7868,6 +7868,57 @@ pub fn dispatch_submitted_line(
                             } else {
                                 app.push_chat_line("[thread] no active thread selected");
                             }
+                        } else if trimmed == "settle" || trimmed.starts_with("settle ") {
+                            let target = trimmed
+                                .strip_prefix("settle ")
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .or_else(|| app.active_thread_id.clone());
+                            if let Some(tid) = target {
+                                match b.thread_settle(&srx_proto::ThreadSettleReq {
+                                    thread_id: tid.clone(),
+                                }) {
+                                    Ok(rec) => {
+                                        if let Some(slot) =
+                                            app.threads.iter_mut().find(|t| t.id == rec.id)
+                                        {
+                                            slot.status = srx_proto::ThreadStatus::Settled;
+                                        }
+                                        app.push_chat_line(&format!("[thread] settled {}", rec.id));
+                                    }
+                                    Err(e) => app.push_chat_line(&format!("[thread] {e}")),
+                                }
+                            } else {
+                                app.push_chat_line("[thread] usage: /thread settle <id>");
+                            }
+                        } else if trimmed == "unsettle" || trimmed.starts_with("unsettle ") {
+                            let target = trimmed
+                                .strip_prefix("unsettle ")
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .or_else(|| app.active_thread_id.clone());
+                            if let Some(tid) = target {
+                                match b.thread_unsettle(&srx_proto::ThreadUnsettleReq {
+                                    thread_id: tid.clone(),
+                                }) {
+                                    Ok(rec) => {
+                                        if let Some(slot) =
+                                            app.threads.iter_mut().find(|t| t.id == rec.id)
+                                        {
+                                            slot.status = srx_proto::ThreadStatus::Active;
+                                        }
+                                        app.push_chat_line(&format!(
+                                            "[thread] unsettled {}",
+                                            rec.id
+                                        ));
+                                    }
+                                    Err(e) => app.push_chat_line(&format!("[thread] {e}")),
+                                }
+                            } else {
+                                app.push_chat_line("[thread] usage: /thread unsettle <id>");
+                            }
                         } else if trimmed == "archive" || trimmed.starts_with("archive ") {
                             let target = trimmed
                                 .strip_prefix("archive ")

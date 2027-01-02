@@ -1026,6 +1026,16 @@ public final class GatewayClient: @unchecked Sendable {
         return try decoder.decode(ThreadRecord.self, from: data)
     }
 
+    public func settleThread(threadId: String) async throws -> ThreadRecord {
+        let data = try await postData("/api/v1/threads/settle", body: ["thread_id": threadId])
+        return try decoder.decode(ThreadRecord.self, from: data)
+    }
+
+    public func unsettleThread(threadId: String) async throws -> ThreadRecord {
+        let data = try await postData("/api/v1/threads/unsettle", body: ["thread_id": threadId])
+        return try decoder.decode(ThreadRecord.self, from: data)
+    }
+
     public func commitWorktree(worktreeId: String, message: String, stageAll: Bool = true) async throws -> WorktreeCommitResp {
         let body: [String: Any] = [
             "worktree_id": worktreeId,

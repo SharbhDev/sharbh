@@ -765,6 +765,8 @@ impl SharbhDesktopView {
             ("Thread Hub: Save Turn Checkpoint", "T3", "layers"),
             ("Thread Hub: Revert Latest Checkpoint", "T3", "undo"),
             ("Thread Hub: Handoff to Next Provider", "T3", "arrow-right"),
+            ("Thread Hub: Settle Active Thread", "T3", "check"),
+            ("Thread Hub: Unsettle Active Thread", "T3", "refresh"),
             ("Thread Hub: Archive Active Thread", "T3", "trash"),
             ("Worktree: Commit Staged Changes", "Git", "check"),
             ("Worktree: Push Branch (Policy-Gated)", "Git", "arrow-right"),
@@ -3126,6 +3128,14 @@ impl SharbhDesktopView {
             "Thread Hub: Handoff to Next Provider" => {
                 let next = self.next_t3_provider().to_owned();
                 let res = self.handoff_active_thread(next).map(|_| ());
+                self.apply_action_status(res);
+            }
+            "Thread Hub: Settle Active Thread" => {
+                let res = self.settle_active_thread().map(|_| ());
+                self.apply_action_status(res);
+            }
+            "Thread Hub: Unsettle Active Thread" => {
+                let res = self.unsettle_active_thread().map(|_| ());
                 self.apply_action_status(res);
             }
             "Thread Hub: Archive Active Thread" => {

@@ -994,6 +994,68 @@ impl SharbhDesktopView {
         Ok(self.status_message.clone())
     }
 
+    /// Settles the active Thread Hub thread (`CMD_THREAD_SETTLE`).
+    pub fn settle_active_thread(&mut self) -> Result<String, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let Some(tid) = self.oc.active_thread_id.clone() else {
+            return Err(SurfaceError::Platform(
+                "no active thread selected".to_owned(),
+            ));
+        };
+        if self.shell.live_state().connected {
+            let _ = self
+                .shell
+                .dispatch_live_action(DesktopLiveAction::SettleThread(
+                    srx_proto::ThreadSettleReq {
+                        thread_id: tid.clone(),
+                    },
+                ))?;
+            self.refresh_daemon();
+        } else if let Some(t) = self.oc.threads.iter_mut().find(|t| t.id == tid) {
+            if t.status == srx_proto::ThreadStatus::Archived {
+                return Err(SurfaceError::Platform(format!(
+                    "cannot settle archived thread: {tid}"
+                )));
+            }
+            t.status = srx_proto::ThreadStatus::Settled;
+        }
+        self.status_message = format!("Settled thread {tid}.");
+        Ok(self.status_message.clone())
+    }
+
+    /// Reopens the active settled Thread Hub thread (`CMD_THREAD_UNSETTLE`).
+    pub fn unsettle_active_thread(&mut self) -> Result<String, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let Some(tid) = self.oc.active_thread_id.clone() else {
+            return Err(SurfaceError::Platform(
+                "no active thread selected".to_owned(),
+            ));
+        };
+        if self.shell.live_state().connected {
+            let _ = self
+                .shell
+                .dispatch_live_action(DesktopLiveAction::UnsettleThread(
+                    srx_proto::ThreadUnsettleReq {
+                        thread_id: tid.clone(),
+                    },
+                ))?;
+            self.refresh_daemon();
+        } else if let Some(t) = self.oc.threads.iter_mut().find(|t| t.id == tid) {
+            if t.status == srx_proto::ThreadStatus::Archived {
+                return Err(SurfaceError::Platform(format!(
+                    "cannot unsettle archived thread: {tid}"
+                )));
+            }
+            t.status = srx_proto::ThreadStatus::Active;
+        }
+        self.status_message = format!("Unsettled thread {tid}.");
+        Ok(self.status_message.clone())
+    }
+
     /// Records a turn checkpoint for the active thread.
     pub fn checkpoint_active_thread(&mut self, label: String) -> Result<String, SurfaceError> {
         if self.shell.is_kiosk_tv() {

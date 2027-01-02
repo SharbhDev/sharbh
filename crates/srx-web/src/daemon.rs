@@ -45,14 +45,15 @@ use srx_proto::{
     ThreadArchiveReq, ThreadCheckpointCreateReq, ThreadCheckpointListReq, ThreadCheckpointRecord,
     ThreadCheckpointRevertReq, ThreadCheckpointRevertResp, ThreadCreateReq, ThreadHandoffReq,
     ThreadHandoffResp, ThreadQueueItem, ThreadQueueListReq, ThreadQueuePushReq, ThreadRecord,
-    ThreadSwitchModelReq, UsageSummaryResp, VerifySelfTestResp, VerifyStatusResp,
-    ViewportFramePullReq, ViewportFramePullResp, ViewportInputSendReq, ViewportInputSendResp,
-    ViewportSessionCloseReq, ViewportSessionCloseResp, ViewportSessionDto, ViewportSessionOpenReq,
-    ViewportTakeoverReq, ViewportTakeoverResumeReq, VoiceSessionReq, VoiceSessionResp,
-    WebviewHealthResp, WebviewRestartReq, WebviewRestartResp, WorkDispatchRequest,
-    WorkDispatchResponse, WorkerDoneReq, WorkerStartReq, WorktreeCardUpdateReq, WorktreeCommitReq,
-    WorktreeCommitResp, WorktreeCreateReq, WorktreeDiffReq, WorktreeDiffResp, WorktreePrDraftReq,
-    WorktreePrDraftResp, WorktreePushReq, WorktreePushResp, WorktreeRecord, WorktreeRemoveReq,
+    ThreadSettleReq, ThreadSwitchModelReq, ThreadUnsettleReq, UsageSummaryResp, VerifySelfTestResp,
+    VerifyStatusResp, ViewportFramePullReq, ViewportFramePullResp, ViewportInputSendReq,
+    ViewportInputSendResp, ViewportSessionCloseReq, ViewportSessionCloseResp, ViewportSessionDto,
+    ViewportSessionOpenReq, ViewportTakeoverReq, ViewportTakeoverResumeReq, VoiceSessionReq,
+    VoiceSessionResp, WebviewHealthResp, WebviewRestartReq, WebviewRestartResp,
+    WorkDispatchRequest, WorkDispatchResponse, WorkerDoneReq, WorkerStartReq,
+    WorktreeCardUpdateReq, WorktreeCommitReq, WorktreeCommitResp, WorktreeCreateReq,
+    WorktreeDiffReq, WorktreeDiffResp, WorktreePrDraftReq, WorktreePrDraftResp, WorktreePushReq,
+    WorktreePushResp, WorktreeRecord, WorktreeRemoveReq,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -1177,23 +1178,23 @@ mod unix {
         CMD_SUBAGENT_SPAWN, CMD_TASK_CREATE, CMD_TASK_LIST, CMD_TASK_UPDATE, CMD_THREAD_ARCHIVE,
         CMD_THREAD_CHECKPOINT_CREATE, CMD_THREAD_CHECKPOINT_LIST, CMD_THREAD_CHECKPOINT_REVERT,
         CMD_THREAD_CREATE, CMD_THREAD_HANDOFF, CMD_THREAD_LIST, CMD_THREAD_QUEUE_LIST,
-        CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SWITCH_MODEL, CMD_USAGE_SUMMARY, CMD_VERIFY_SELF_TEST,
-        CMD_VERIFY_STATUS, CMD_WEBVIEW_HEALTH, CMD_WEBVIEW_RESTART, CMD_WORKER_DONE,
-        CMD_WORKER_LIST, CMD_WORKER_START, CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE,
-        CMD_WORKTREE_DIFF, CMD_WORKTREE_LIST, CMD_WORKTREE_PR_DRAFT, CMD_WORKTREE_PUSH,
-        CMD_WORKTREE_REMOVE, CMD_WORKTREE_UPDATE_CARD, ChatCompactReq, ChatCompactResp,
-        ChatInboxCancelReq, ChatPromptReq, ChatPromptResp, ChatRevertReq, ChatRevertResp,
-        ChatSessionCreateReq, ChatSessionDetailResp, ChatSessionExportResp, ChatSessionIdReq,
-        ChatSessionListReq, ChatSessionMoveReq, ChatSessionRecord, ChatSessionUpdateReq,
-        CustomizationListResp, DesignOverlayStateResp, DesignOverlayToggleReq,
-        DesignSourcemapResolveReq, DesignSourcemapResolveResp, DiffCommentAddReq,
-        DiffCommentListReq, DiffCommentRecord, DiffCommentResolveReq, DiffCommentResolveResp,
-        DispatchRecord, GateCreateReq, GateListReq, GateRecord, GateResolveReq, GateResolveResp,
-        IndexStatusResp, LearnApplyReq, LearnApplyResp, LearnDraftReq, LearnDraftResp,
-        LiveSessionInfo, LocalRpcClient, MachineManageReq, MachineRecord, MailboxCheckReq,
-        MailboxMessage, MailboxSendReq, McpCallReq, McpCallResp, McpGrantDto, McpGrantReq,
-        McpGrantsListReq, McpGrantsListResp, McpProbeReq, McpProbeResp, McpRevokeReq,
-        McpRevokeResp, McpStatusResp, MediaRenderPreviewReq, MediaRenderPreviewResp,
+        CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SETTLE, CMD_THREAD_SWITCH_MODEL, CMD_THREAD_UNSETTLE,
+        CMD_USAGE_SUMMARY, CMD_VERIFY_SELF_TEST, CMD_VERIFY_STATUS, CMD_WEBVIEW_HEALTH,
+        CMD_WEBVIEW_RESTART, CMD_WORKER_DONE, CMD_WORKER_LIST, CMD_WORKER_START,
+        CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE, CMD_WORKTREE_DIFF, CMD_WORKTREE_LIST,
+        CMD_WORKTREE_PR_DRAFT, CMD_WORKTREE_PUSH, CMD_WORKTREE_REMOVE, CMD_WORKTREE_UPDATE_CARD,
+        ChatCompactReq, ChatCompactResp, ChatInboxCancelReq, ChatPromptReq, ChatPromptResp,
+        ChatRevertReq, ChatRevertResp, ChatSessionCreateReq, ChatSessionDetailResp,
+        ChatSessionExportResp, ChatSessionIdReq, ChatSessionListReq, ChatSessionMoveReq,
+        ChatSessionRecord, ChatSessionUpdateReq, CustomizationListResp, DesignOverlayStateResp,
+        DesignOverlayToggleReq, DesignSourcemapResolveReq, DesignSourcemapResolveResp,
+        DiffCommentAddReq, DiffCommentListReq, DiffCommentRecord, DiffCommentResolveReq,
+        DiffCommentResolveResp, DispatchRecord, GateCreateReq, GateListReq, GateRecord,
+        GateResolveReq, GateResolveResp, IndexStatusResp, LearnApplyReq, LearnApplyResp,
+        LearnDraftReq, LearnDraftResp, LiveSessionInfo, LocalRpcClient, MachineManageReq,
+        MachineRecord, MailboxCheckReq, MailboxMessage, MailboxSendReq, McpCallReq, McpCallResp,
+        McpGrantDto, McpGrantReq, McpGrantsListReq, McpGrantsListResp, McpProbeReq, McpProbeResp,
+        McpRevokeReq, McpRevokeResp, McpStatusResp, MediaRenderPreviewReq, MediaRenderPreviewResp,
         MediaStatRangeReq, MediaStatRangeResp, PairApproveReq, PairCreateReq, PairRevokeReq,
         PairedDeviceRecord, PendingApprovalRecord, PinSyncReq, PinSyncResp, PlanGetRequest,
         PlanGetResponse, PlanListResponse, PlanMutationOp, PlanMutationResponse,
@@ -1206,12 +1207,12 @@ mod unix {
         ThreadCheckpointCreateReq, ThreadCheckpointListReq, ThreadCheckpointRecord,
         ThreadCheckpointRevertReq, ThreadCheckpointRevertResp, ThreadCreateReq, ThreadHandoffReq,
         ThreadHandoffResp, ThreadQueueItem, ThreadQueueListReq, ThreadQueuePushReq, ThreadRecord,
-        ThreadSwitchModelReq, UsageSummaryResp, VerifySelfTestResp, VerifyStatusResp,
-        VoiceSessionReq, VoiceSessionResp, WebviewHealthResp, WebviewRestartReq,
-        WebviewRestartResp, WorkerDoneReq, WorkerListReq, WorkerStartReq, WorktreeCardUpdateReq,
-        WorktreeCommitReq, WorktreeCommitResp, WorktreeCreateReq, WorktreeDiffReq,
-        WorktreeDiffResp, WorktreePrDraftReq, WorktreePrDraftResp, WorktreePushReq,
-        WorktreePushResp, WorktreeRecord, WorktreeRemoveReq, rpc_kind,
+        ThreadSettleReq, ThreadSwitchModelReq, ThreadUnsettleReq, UsageSummaryResp,
+        VerifySelfTestResp, VerifyStatusResp, VoiceSessionReq, VoiceSessionResp, WebviewHealthResp,
+        WebviewRestartReq, WebviewRestartResp, WorkerDoneReq, WorkerListReq, WorkerStartReq,
+        WorktreeCardUpdateReq, WorktreeCommitReq, WorktreeCommitResp, WorktreeCreateReq,
+        WorktreeDiffReq, WorktreeDiffResp, WorktreePrDraftReq, WorktreePrDraftResp,
+        WorktreePushReq, WorktreePushResp, WorktreeRecord, WorktreeRemoveReq, rpc_kind,
     };
     use std::os::unix::fs::FileTypeExt;
     use std::path::{Component, Path};
@@ -3791,6 +3792,26 @@ mod unix {
         call_json(&mut client, CMD_THREAD_ARCHIVE, &body)
     }
 
+    pub fn settle_thread(
+        state_dir: &Path,
+        req: &ThreadSettleReq,
+    ) -> Result<ThreadRecord, WebError> {
+        let mut client = connect(state_dir)?;
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("Invalid settle payload: {e}")))?;
+        call_json(&mut client, CMD_THREAD_SETTLE, &body)
+    }
+
+    pub fn unsettle_thread(
+        state_dir: &Path,
+        req: &ThreadUnsettleReq,
+    ) -> Result<ThreadRecord, WebError> {
+        let mut client = connect(state_dir)?;
+        let body = serde_json::to_vec(req)
+            .map_err(|e| WebError::BadRequest(format!("Invalid unsettle payload: {e}")))?;
+        call_json(&mut client, CMD_THREAD_UNSETTLE, &body)
+    }
+
     pub fn commit_worktree(
         state_dir: &Path,
         req: &WorktreeCommitReq,
@@ -4369,6 +4390,40 @@ pub fn archive_daemon_thread(
     #[cfg(unix)]
     {
         unix::archive_thread(state_dir, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::Forbidden(
+            "Local Unix IPC unavailable on this target.".to_owned(),
+        ))
+    }
+}
+
+pub fn settle_daemon_thread(
+    state_dir: &Path,
+    req: &ThreadSettleReq,
+) -> Result<ThreadRecord, WebError> {
+    #[cfg(unix)]
+    {
+        unix::settle_thread(state_dir, req)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state_dir, req);
+        Err(WebError::Forbidden(
+            "Local Unix IPC unavailable on this target.".to_owned(),
+        ))
+    }
+}
+
+pub fn unsettle_daemon_thread(
+    state_dir: &Path,
+    req: &ThreadUnsettleReq,
+) -> Result<ThreadRecord, WebError> {
+    #[cfg(unix)]
+    {
+        unix::unsettle_thread(state_dir, req)
     }
     #[cfg(not(unix))]
     {

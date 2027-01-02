@@ -884,6 +884,16 @@ class GatewayClient(
             JSONObject(postRaw("/api/v1/threads/archive", JSONObject().put("thread_id", threadId))),
         )
 
+    fun settleThread(threadId: String): ThreadRecord =
+        ThreadRecord.fromJson(
+            JSONObject(postRaw("/api/v1/threads/settle", JSONObject().put("thread_id", threadId))),
+        )
+
+    fun unsettleThread(threadId: String): ThreadRecord =
+        ThreadRecord.fromJson(
+            JSONObject(postRaw("/api/v1/threads/unsettle", JSONObject().put("thread_id", threadId))),
+        )
+
     fun commitWorktree(worktreeId: String, message: String, stageAll: Boolean = true): WorktreeCommitResp =
         WorktreeCommitResp.fromJson(
             JSONObject(

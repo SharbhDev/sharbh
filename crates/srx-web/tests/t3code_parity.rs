@@ -95,6 +95,8 @@ fn t3code_html_form_routes_enforce_auth_and_operator_rbac() {
         "/workspace/daemon/thread/handoff",
         "/workspace/daemon/thread/checkpoint",
         "/workspace/daemon/thread/revert",
+        "/workspace/daemon/thread/settle",
+        "/workspace/daemon/thread/unsettle",
         "/workspace/daemon/thread/archive",
         "/workspace/daemon/worktree/commit",
         "/workspace/daemon/worktree/push",
@@ -378,6 +380,37 @@ fn t3code_web_operator_html_forms_round_trip_live_srxd() {
     assert!(body.contains("id=\"t3-pf-all\""));
     assert!(body.contains("id=\"t3-pf-codex\""));
     assert!(body.contains("class=\"t3-thread-item\" data-provider=\"codex\""));
+
+    // 6b. Settle and unsettle thread before archiving.
+    let h = spawn_one_shot(Arc::clone(&server));
+    let (st, body) = send_http(
+        addr,
+        "POST",
+        "/workspace/daemon/thread/settle",
+        &[("Content-Type", "application/x-www-form-urlencoded")],
+        &format!("session_token={tok_enc}&thread_id={tid}"),
+    );
+    let _ = h.join();
+    assert_eq!(st, 200);
+    assert!(body.contains("Settled thread"));
+    assert!(body.contains("/workspace/daemon/thread/unsettle"));
+    assert!(!body.to_ascii_lowercase().contains("<script"));
+    assert!(!body.contains("style=\""));
+
+    let h = spawn_one_shot(Arc::clone(&server));
+    let (st, body) = send_http(
+        addr,
+        "POST",
+        "/workspace/daemon/thread/unsettle",
+        &[("Content-Type", "application/x-www-form-urlencoded")],
+        &format!("session_token={tok_enc}&thread_id={tid}"),
+    );
+    let _ = h.join();
+    assert_eq!(st, 200);
+    assert!(body.contains("Unsettled thread"));
+    assert!(body.contains("/workspace/daemon/thread/settle"));
+    assert!(!body.to_ascii_lowercase().contains("<script"));
+    assert!(!body.contains("style=\""));
 
     // 7. Archive thread.
     let h = spawn_one_shot(Arc::clone(&server));

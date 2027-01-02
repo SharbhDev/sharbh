@@ -116,7 +116,7 @@ fn app_control_enforces_mode_trust_rank_skill_approval_scrubbing_and_receipts() 
             .and_then(|v| v.get("tools"))
             .and_then(|t| t.as_array())
             .map(Vec::len),
-        Some(55)
+        Some(57)
     );
     let sess_list = server.handle_jsonrpc(
         &JsonRpcRequest::new(
@@ -330,7 +330,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert!(resps[1]["result"].is_object());
     assert_eq!(
         resps[2]["result"]["tools"].as_array().map(Vec::len),
-        Some(55)
+        Some(57)
     );
     assert_eq!(resps[3]["result"]["isError"].as_bool(), Some(false));
     assert!(resps[4]["error"].is_object());
@@ -391,7 +391,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert_eq!(airgap_resps.len(), 2);
     assert_eq!(
         airgap_resps[0]["result"]["tools"].as_array().map(Vec::len),
-        Some(55)
+        Some(57)
     );
     assert!(
         airgap_resps[1]["error"]["message"]
@@ -1087,6 +1087,8 @@ fn thread_handoff_and_checkpoint_tools_enforce_policy_scrubbing_and_shared_check
         .to_owned();
     for required in [
         "srx.thread.archive",
+        "srx.thread.settle",
+        "srx.thread.unsettle",
         "srx.thread.switch_model",
         "srx.thread.queue_push",
         "srx.thread.queue_list",
@@ -1114,6 +1116,22 @@ fn thread_handoff_and_checkpoint_tools_enforce_policy_scrubbing_and_shared_check
     assert!(matches!(
         server.call_tool(
             "srx.thread.archive",
+            &json!({"thread_id": shared_peer_id}),
+            &plan
+        ),
+        Err(McpError::PolicyDenied { .. })
+    ));
+    assert!(matches!(
+        server.call_tool(
+            "srx.thread.settle",
+            &json!({"thread_id": shared_peer_id}),
+            &plan
+        ),
+        Err(McpError::PolicyDenied { .. })
+    ));
+    assert!(matches!(
+        server.call_tool(
+            "srx.thread.unsettle",
             &json!({"thread_id": shared_peer_id}),
             &plan
         ),
@@ -1185,6 +1203,20 @@ fn thread_handoff_and_checkpoint_tools_enforce_policy_scrubbing_and_shared_check
     )?;
     assert_eq!(q_list.as_array().map(Vec::len), Some(1));
 
+    // Settle and unsettle transition cleanly in Build mode.
+    let settled = server.call_tool(
+        "srx.thread.settle",
+        &json!({"thread_id": shared_peer_id}),
+        &build,
+    )?;
+    assert_eq!(settled["status"].as_str(), Some("settled"));
+    let unsettled = server.call_tool(
+        "srx.thread.unsettle",
+        &json!({"thread_id": shared_peer_id}),
+        &build,
+    )?;
+    assert_eq!(unsettled["status"].as_str(), Some("active"));
+
     // Archiving the shared-checkout peer thread unblocks revert_files=true on the source thread.
     let archived = server.call_tool(
         "srx.thread.archive",
@@ -1192,6 +1224,33 @@ fn thread_handoff_and_checkpoint_tools_enforce_policy_scrubbing_and_shared_check
         &build,
     )?;
     assert_eq!(archived["status"].as_str(), Some("archived"));
+    assert!(
+        server
+            .call_tool(
+                "srx.thread.settle",
+                &json!({"thread_id": shared_peer_id}),
+                &build,
+            )
+            .is_err()
+    );
+    assert!(
+        server
+            .call_tool(
+                "srx.thread.unsettle",
+                &json!({"thread_id": shared_peer_id}),
+                &build,
+            )
+            .is_err()
+    );
+    assert!(
+        server
+            .call_tool(
+                "srx.thread.queue_push",
+                &json!({"thread_id": shared_peer_id, "mode": "steer", "prompt": "blocked"}),
+                &build,
+            )
+            .is_err()
+    );
     let rev_after_archive = server.call_tool(
         "srx.checkpoint.revert",
         &json!({"thread_id": thr_id, "checkpoint_id": cp_id, "revert_files": true}),

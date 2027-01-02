@@ -168,6 +168,18 @@ const APP_CONTROL_TOOLS: &[ToolSpec] = &[
         action_risk: ActionRisk::LocalStateWrite,
     },
     ToolSpec {
+        name: "srx.thread.settle",
+        summary: "Settle a Thread Hub thread while keeping it searchable.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["thread_id"],"properties":{"thread_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.thread.unsettle",
+        summary: "Reopen a settled Thread Hub thread back to active.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["thread_id"],"properties":{"thread_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
         name: "srx.thread.switch_model",
         summary: "Switch provider and model on an active thread.",
         schema_json: r#"{"type":"object","additionalProperties":false,"required":["thread_id","provider","model"],"properties":{"thread_id":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"reason":{"type":"string"}}}"#,
@@ -1316,6 +1328,18 @@ pub trait AppControlBackend: Send + Sync {
             tool_name: "srx.thread.archive".to_owned(),
         })
     }
+    fn settle_thread(&self, _thread_id: &str) -> Result<AppControlThreadInfo, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.thread.settle".to_owned(),
+        })
+    }
+    fn unsettle_thread(&self, _thread_id: &str) -> Result<AppControlThreadInfo, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.thread.unsettle".to_owned(),
+        })
+    }
     fn switch_thread_model(
         &self,
         _thread_id: &str,
@@ -2054,6 +2078,38 @@ impl AppControlBackend for InMemoryAppControlBackend {
         Ok(thr.clone())
     }
 
+    fn settle_thread(&self, thread_id: &str) -> Result<AppControlThreadInfo, McpError> {
+        let mut st = self.lock_state()?;
+        let Some(thr) = st.threads.iter_mut().find(|t| t.thread_id == thread_id) else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("thread not found: {thread_id}"),
+            });
+        };
+        if thr.status == "archived" {
+            return Err(McpError::FrameInvalid {
+                reason: format!("cannot settle archived thread: {thread_id}"),
+            });
+        }
+        thr.status = "settled".to_owned();
+        Ok(thr.clone())
+    }
+
+    fn unsettle_thread(&self, thread_id: &str) -> Result<AppControlThreadInfo, McpError> {
+        let mut st = self.lock_state()?;
+        let Some(thr) = st.threads.iter_mut().find(|t| t.thread_id == thread_id) else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("thread not found: {thread_id}"),
+            });
+        };
+        if thr.status == "archived" {
+            return Err(McpError::FrameInvalid {
+                reason: format!("cannot unsettle archived thread: {thread_id}"),
+            });
+        }
+        thr.status = "active".to_owned();
+        Ok(thr.clone())
+    }
+
     fn switch_thread_model(
         &self,
         thread_id: &str,
@@ -2079,12 +2135,20 @@ impl AppControlBackend for InMemoryAppControlBackend {
         prompt: &str,
     ) -> Result<AppControlThreadQueueItem, McpError> {
         let mut st = self.lock_state()?;
-        if !st.threads.iter().any(|t| t.thread_id == thread_id) {
+        let Some(thr_idx) = st.threads.iter().position(|t| t.thread_id == thread_id) else {
             return Err(McpError::FrameInvalid {
                 reason: format!("thread not found: {thread_id}"),
             });
+        };
+        if st.threads[thr_idx].status == "archived" {
+            return Err(McpError::FrameInvalid {
+                reason: format!("cannot send or queue prompt on archived thread: {thread_id}"),
+            });
         }
         Self::check_cap(st.thread_queue.len(), "thread_queue")?;
+        if st.threads[thr_idx].status == "settled" {
+            st.threads[thr_idx].status = "active".to_owned();
+        }
         let item = AppControlThreadQueueItem {
             item_id: Self::next_id(&mut st, "tq"),
             thread_id: thread_id.to_owned(),
@@ -3340,6 +3404,38 @@ impl AppControlBackend for DaemonAppControlBackend {
             thread_id: thread_id.to_owned(),
         };
         let r: srx_proto::ThreadRecord = self.rpc_call(srx_proto::CMD_THREAD_ARCHIVE, &req)?;
+        Ok(AppControlThreadInfo {
+            thread_id: r.id,
+            title: scrub_text(&r.title),
+            provider: r.provider,
+            model: scrub_text(&r.model),
+            worktree_id: r.worktree_id,
+            status: r.status.as_str().to_owned(),
+            turn_count: r.turn_count,
+        })
+    }
+
+    fn settle_thread(&self, thread_id: &str) -> Result<AppControlThreadInfo, McpError> {
+        let req = srx_proto::ThreadSettleReq {
+            thread_id: thread_id.to_owned(),
+        };
+        let r: srx_proto::ThreadRecord = self.rpc_call(srx_proto::CMD_THREAD_SETTLE, &req)?;
+        Ok(AppControlThreadInfo {
+            thread_id: r.id,
+            title: scrub_text(&r.title),
+            provider: r.provider,
+            model: scrub_text(&r.model),
+            worktree_id: r.worktree_id,
+            status: r.status.as_str().to_owned(),
+            turn_count: r.turn_count,
+        })
+    }
+
+    fn unsettle_thread(&self, thread_id: &str) -> Result<AppControlThreadInfo, McpError> {
+        let req = srx_proto::ThreadUnsettleReq {
+            thread_id: thread_id.to_owned(),
+        };
+        let r: srx_proto::ThreadRecord = self.rpc_call(srx_proto::CMD_THREAD_UNSETTLE, &req)?;
         Ok(AppControlThreadInfo {
             thread_id: r.id,
             title: scrub_text(&r.title),
@@ -4951,6 +5047,16 @@ where
                 let parsed: ArchiveThreadArgs = parse_args(args)?;
                 validate_identifier("thread_id", &parsed.thread_id)?;
                 to_value(&self.backend.archive_thread(&parsed.thread_id)?)
+            }
+            "srx.thread.settle" => {
+                let parsed: ArchiveThreadArgs = parse_args(args)?;
+                validate_identifier("thread_id", &parsed.thread_id)?;
+                to_value(&self.backend.settle_thread(&parsed.thread_id)?)
+            }
+            "srx.thread.unsettle" => {
+                let parsed: ArchiveThreadArgs = parse_args(args)?;
+                validate_identifier("thread_id", &parsed.thread_id)?;
+                to_value(&self.backend.unsettle_thread(&parsed.thread_id)?)
             }
             "srx.thread.switch_model" => {
                 let parsed: SwitchThreadModelArgs = parse_args(args)?;

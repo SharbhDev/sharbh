@@ -6100,6 +6100,23 @@ fn render_thread_hub_html(
 <label><input type=\"checkbox\" name=\"revert_files\" value=\"1\" checked> files</label>\
 <button class=\"btn\" type=\"submit\">Revert</button></form>"
             );
+            let settle_form = match t.status {
+                srx_proto::ThreadStatus::Settled => format!(
+                    "<form class=\"file-form\" method=\"post\" action=\"/workspace/daemon/thread/unsettle\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
+<input type=\"hidden\" name=\"thread_id\" value=\"{tid}\">\
+<button class=\"btn\" type=\"submit\">Unsettle</button></form>"
+                ),
+                srx_proto::ThreadStatus::Archived => String::new(),
+                _ => format!(
+                    "<form class=\"file-form\" method=\"post\" action=\"/workspace/daemon/thread/settle\">\
+<input type=\"hidden\" name=\"session_token\" value=\"{tok}\">\
+<input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
+<input type=\"hidden\" name=\"thread_id\" value=\"{tid}\">\
+<button class=\"btn\" type=\"submit\">Settle</button></form>"
+                ),
+            };
             format!(
                 "<div class=\"btn-row\">\
 <form class=\"file-form\" method=\"post\" action=\"/workspace/daemon/thread/model\">\
@@ -6130,6 +6147,7 @@ fn render_thread_hub_html(
 <input type=\"text\" name=\"label\" placeholder=\"checkpoint label\">\
 <button class=\"btn\" type=\"submit\">Checkpoint</button></form>\
 {revert_form}\
+{settle_form}\
 <form class=\"file-form\" method=\"post\" action=\"/workspace/daemon/thread/archive\">\
 <input type=\"hidden\" name=\"session_token\" value=\"{tok}\">\
 <input type=\"hidden\" name=\"dir\" value=\"{cur_dir_esc}\">\
@@ -9770,7 +9788,19 @@ diff --git a/policies/auth.cedar b/policies/auth.cedar
         assert!(html.contains("/workspace/daemon/thread/revert"));
         assert!(html.contains("name=\"revert_files\" value=\"1\""));
         assert!(!html.contains("name=\"expected_tree_oid\" value=\"0123456789abcdef"));
+        assert!(html.contains("/workspace/daemon/thread/settle"));
+        assert!(!html.contains("/workspace/daemon/thread/unsettle"));
         assert!(html.contains("/workspace/daemon/thread/archive"));
+
+        daemon.threads[0].status = srx_proto::ThreadStatus::Settled;
+        let settled_html =
+            render_thread_hub_html(&daemon, EgressTier::AirgapLocal, "tok-1", "", true);
+        assert!(settled_html.contains("/workspace/daemon/thread/unsettle"));
+        assert!(!settled_html.contains("/workspace/daemon/thread/settle"));
+        let obs_html = render_thread_hub_html(&daemon, EgressTier::AirgapLocal, "tok-1", "", false);
+        assert!(!obs_html.contains("/workspace/daemon/thread/settle"));
+        assert!(!obs_html.contains("/workspace/daemon/thread/unsettle"));
+        daemon.threads[0].status = srx_proto::ThreadStatus::Active;
         assert!(html.contains("/workspace/daemon/worktree/commit"));
         assert!(html.contains("/workspace/daemon/worktree/pr-draft"));
         assert!(html.contains("Push blocked (AirgapLocal)"));

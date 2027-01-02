@@ -55,12 +55,12 @@ use srx_proto::{
     CMD_SUBAGENT_SPAWN, CMD_TASK_CREATE, CMD_TASK_LIST, CMD_TASK_UPDATE, CMD_THREAD_ARCHIVE,
     CMD_THREAD_CHECKPOINT_CREATE, CMD_THREAD_CHECKPOINT_LIST, CMD_THREAD_CHECKPOINT_REVERT,
     CMD_THREAD_CREATE, CMD_THREAD_HANDOFF, CMD_THREAD_LIST, CMD_THREAD_QUEUE_LIST,
-    CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SWITCH_MODEL, CMD_USAGE_SUMMARY, CMD_VERIFY_SELF_TEST,
-    CMD_VERIFY_STATUS, CMD_WHITEBOARD_LOAD, CMD_WHITEBOARD_PATCH, CMD_WORKER_DONE, CMD_WORKER_LIST,
-    CMD_WORKER_START, CMD_WORKTREE_APPLY_PATCH, CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE,
-    CMD_WORKTREE_DIFF, CMD_WORKTREE_LIST, CMD_WORKTREE_PR_DRAFT, CMD_WORKTREE_PUSH,
-    CMD_WORKTREE_REMOVE, CMD_WORKTREE_UPDATE_CARD, GateStatus, LocalRpcClient, SocketPlane,
-    rpc_kind,
+    CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SETTLE, CMD_THREAD_SWITCH_MODEL, CMD_THREAD_UNSETTLE,
+    CMD_USAGE_SUMMARY, CMD_VERIFY_SELF_TEST, CMD_VERIFY_STATUS, CMD_WHITEBOARD_LOAD,
+    CMD_WHITEBOARD_PATCH, CMD_WORKER_DONE, CMD_WORKER_LIST, CMD_WORKER_START,
+    CMD_WORKTREE_APPLY_PATCH, CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE, CMD_WORKTREE_DIFF,
+    CMD_WORKTREE_LIST, CMD_WORKTREE_PR_DRAFT, CMD_WORKTREE_PUSH, CMD_WORKTREE_REMOVE,
+    CMD_WORKTREE_UPDATE_CARD, GateStatus, LocalRpcClient, SocketPlane, rpc_kind,
 };
 use std::path::{Path, PathBuf};
 
@@ -1593,6 +1593,8 @@ pub enum DesktopLiveAction {
     QueueThreadPrompt(srx_proto::ThreadQueuePushReq),
     HandoffThread(srx_proto::ThreadHandoffReq),
     ArchiveThread(srx_proto::ThreadArchiveReq),
+    SettleThread(srx_proto::ThreadSettleReq),
+    UnsettleThread(srx_proto::ThreadUnsettleReq),
     CreateCheckpoint(srx_proto::ThreadCheckpointCreateReq),
     RevertCheckpoint(srx_proto::ThreadCheckpointRevertReq),
     CommitWorktree(srx_proto::WorktreeCommitReq),
@@ -1702,6 +1704,8 @@ impl DesktopLiveAction {
             | Self::QueueThreadPrompt(_)
             | Self::HandoffThread(_)
             | Self::ArchiveThread(_)
+            | Self::SettleThread(_)
+            | Self::UnsettleThread(_)
             | Self::CreateCheckpoint(_)
             | Self::RevertCheckpoint(_)
             | Self::CommitWorktree(_)
@@ -3749,6 +3753,16 @@ fn execute_on_client(
         DesktopLiveAction::ArchiveThread(req) => Ok(DesktopLiveResult::Thread(call_json(
             client,
             CMD_THREAD_ARCHIVE,
+            &req,
+        )?)),
+        DesktopLiveAction::SettleThread(req) => Ok(DesktopLiveResult::Thread(call_json(
+            client,
+            CMD_THREAD_SETTLE,
+            &req,
+        )?)),
+        DesktopLiveAction::UnsettleThread(req) => Ok(DesktopLiveResult::Thread(call_json(
+            client,
+            CMD_THREAD_UNSETTLE,
             &req,
         )?)),
         DesktopLiveAction::CreateCheckpoint(req) => Ok(DesktopLiveResult::ThreadCheckpoint(

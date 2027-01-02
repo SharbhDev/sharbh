@@ -2024,6 +2024,16 @@ fn t3code_palette_entries_and_offline_actions_work() {
     assert!(
         thr_hits
             .iter()
+            .any(|(l, _, _)| l == "Thread Hub: Settle Active Thread")
+    );
+    assert!(
+        thr_hits
+            .iter()
+            .any(|(l, _, _)| l == "Thread Hub: Unsettle Active Thread")
+    );
+    assert!(
+        thr_hits
+            .iter()
             .any(|(l, _, _)| l == "Thread Hub: Archive Active Thread")
     );
     view.palette_query = "worktree".to_owned();
@@ -2065,9 +2075,17 @@ fn t3code_palette_entries_and_offline_actions_work() {
     view.revert_latest_thread_checkpoint()
         .unwrap_or_else(|e| panic!("revert: {e}"));
     assert!(view.status_message.contains("Reverted thread"));
+    view.settle_active_thread()
+        .unwrap_or_else(|e| panic!("settle: {e}"));
+    assert_eq!(view.oc.threads[0].status, srx_proto::ThreadStatus::Settled);
+    view.unsettle_active_thread()
+        .unwrap_or_else(|e| panic!("unsettle: {e}"));
+    assert_eq!(view.oc.threads[0].status, srx_proto::ThreadStatus::Active);
     view.archive_active_thread()
         .unwrap_or_else(|e| panic!("archive: {e}"));
     assert_eq!(view.oc.threads[0].status, srx_proto::ThreadStatus::Archived);
+    assert!(view.settle_active_thread().is_err());
+    assert!(view.unsettle_active_thread().is_err());
     assert!(!view.settings_desk.model.search_settings("3773").is_empty());
     assert!(
         !view
