@@ -1069,5 +1069,30 @@ mod unix_roam_web_e2e {
             "mode=auto",
         );
         assert_eq!(restore_auto.status, 303);
+
+        for (route, active_href) in [
+            ("/roam/plugins", "href=\"/roam/plugins\""),
+            ("/roam/docs", "href=\"/roam/docs\""),
+            ("/inbox", "href=\"/inbox\""),
+            ("/places", "href=\"/places?place="),
+            ("/canvas", "href=\"/canvas?place="),
+        ] {
+            let page = call(&server, addr, "GET", route, &auth_hdr, "");
+            assert_zero_js(&page, route);
+            assert!(
+                page.body.contains("class=\"roam-shell\""),
+                "{route} missing .roam-shell"
+            );
+            assert!(
+                page.body.contains("class=\"roam-sidebar\""),
+                "{route} missing .roam-sidebar"
+            );
+            assert!(
+                page.body.contains(&format!(
+                    "class=\"roam-tree-item roam-tree-active\" {active_href}"
+                )),
+                "{route} missing active highlight for {active_href}"
+            );
+        }
     }
 }

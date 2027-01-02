@@ -194,6 +194,165 @@ fn roam_query_raw(app: &str, place_id: &str, session_id: Option<&str>) -> String
     url
 }
 
+/// Shared persistent left-sidebar inputs for the two-pane Pi Roam web shell.
+pub struct RoamShellSidebar<'a> {
+    pub places: &'a [srx_proto::RoamPlaceDto],
+    pub sessions: &'a [srx_proto::ChatSessionRecord],
+    pub selected_place_id: &'a str,
+    pub pending_inbox_count: usize,
+    pub active_nav_path: &'a str,
+}
+
+fn render_roam_sidebar_html(
+    sb: &RoamShellSidebar<'_>,
+    active_app: &str,
+    active_sid: Option<&str>,
+    return_to: &str,
+) -> String {
+    let place_q = pct_encode_query(sb.selected_place_id);
+
+    // Sidebar: Places
+    let mut places_html = String::new();
+    let mut active_places: Vec<&srx_proto::RoamPlaceDto> =
+        sb.places.iter().filter(|p| !p.archived).collect();
+    active_places.sort_by_key(|p| (p.place_id != "global", !p.pinned, p.title.as_str()));
+    for p in active_places.iter().take(24) {
+        let active_cls = if sb.active_nav_path == "/roam" && p.place_id == sb.selected_place_id {
+            "roam-tree-item roam-tree-active"
+        } else {
+            "roam-tree-item"
+        };
+        let badge = if p.pinned {
+            "<span class=\"roam-badge\">pinned</span>"
+        } else {
+            ""
+        };
+        places_html.push_str(&format!(
+            "<li><a class=\"{active_cls}\" href=\"{}\"><span>{}</span>{badge}</a></li>",
+            roam_query_url(active_app, &p.place_id, active_sid),
+            esc(&p.title)
+        ));
+    }
+    if places_html.is_empty() {
+        let cls = if sb.active_nav_path == "/roam" {
+            "roam-tree-item roam-tree-active"
+        } else {
+            "roam-tree-item"
+        };
+        places_html.push_str(&format!(
+            "<li><a class=\"{cls}\" href=\"{}\"><span>Global</span><span class=\"roam-badge\">pinned</span></a></li>",
+            roam_query_url(active_app, "global", active_sid)
+        ));
+    }
+
+    // Sidebar: Sessions
+    let mut sessions_html = String::new();
+    for s in sb.sessions.iter().filter(|s| !s.archived).take(12) {
+        let target_place = sb
+            .places
+            .iter()
+            .find(|p| !p.archived && p.place_id == s.session_id)
+            .map(|p| p.place_id.as_str())
+            .unwrap_or(sb.selected_place_id);
+        let active_cls =
+            if sb.active_nav_path == "/roam" && active_sid == Some(s.session_id.as_str()) {
+                "roam-tree-item roam-tree-active"
+            } else {
+                "roam-tree-item"
+            };
+        sessions_html.push_str(&format!(
+            "<li><a class=\"{active_cls}\" href=\"{}\"><span>{}</span></a></li>",
+            roam_query_url("coding", target_place, Some(&s.session_id)),
+            esc(&short_session_label(s))
+        ));
+    }
+    if sessions_html.is_empty() {
+        sessions_html.push_str("<li><span class=\"roam-tree-item\">No sessions yet</span></li>");
+    }
+
+    let tool_cls = |path: &str| {
+        if sb.active_nav_path == path {
+            "roam-tree-item roam-tree-active"
+        } else {
+            "roam-tree-item"
+        }
+    };
+    format!(
+        "<aside class=\"roam-sidebar\" aria-label=\"Roam workspace sidebar\">\
+<section><h2>Places</h2><ul class=\"roam-tree\">{places_html}</ul>\
+<form method=\"post\" action=\"/places/create\" class=\"roam-inline-form\">\
+<input type=\"hidden\" name=\"parent_id\" value=\"{place_e}\">\
+<input type=\"hidden\" name=\"return_to\" value=\"{ret_e}\">\
+<input name=\"title\" placeholder=\"New place...\" required>\
+<button type=\"submit\">+</button></form></section>\
+<section><h2>Sessions</h2><ul class=\"roam-tree\">{sessions_html}</ul>\
+<form method=\"post\" action=\"/roam/session/new\" class=\"roam-inline-form\">\
+<input type=\"hidden\" name=\"parent_place_id\" value=\"{place_e}\">\
+<button type=\"submit\">+ New Session</button></form></section>\
+<section><h2>Tools</h2><ul class=\"roam-tree\">\
+<li><a class=\"{cls_inbox}\" href=\"/inbox\"><span>Inbox</span><span class=\"roam-badge\">{inbox}</span></a></li>\
+<li><a class=\"{cls_places}\" href=\"/places?place={place_q}&amp;all=1\"><span>Places &amp; Things</span></a></li>\
+<li><a class=\"{cls_canvas}\" href=\"/canvas?place={place_q}\"><span>Canvas</span></a></li>\
+<li><a class=\"{cls_widgets}\" href=\"/widgets\"><span>Widgets</span></a></li>\
+<li><a class=\"{cls_search}\" href=\"/search?place={place_q}\"><span>Search</span></a></li>\
+<li><a class=\"{cls_invites}\" href=\"/invites\"><span>Invites</span></a></li>\
+<li><a class=\"{cls_steps}\" href=\"/steps\"><span>Steps</span></a></li>\
+<li><a class=\"{cls_info}\" href=\"/session-info\"><span>Session Info</span></a></li>\
+<li><a class=\"{cls_plugins}\" href=\"/roam/plugins\"><span>Plugins</span></a></li>\
+<li><a class=\"{cls_docs}\" href=\"/roam/docs\"><span>Docs</span></a></li>\
+</ul></section></aside>",
+        place_e = esc(sb.selected_place_id),
+        ret_e = esc(return_to),
+        inbox = sb.pending_inbox_count,
+        cls_inbox = tool_cls("/inbox"),
+        cls_places = tool_cls("/places"),
+        cls_canvas = tool_cls("/canvas"),
+        cls_widgets = tool_cls("/widgets"),
+        cls_search = tool_cls("/search"),
+        cls_invites = tool_cls("/invites"),
+        cls_steps = tool_cls("/steps"),
+        cls_info = tool_cls("/session-info"),
+        cls_plugins = tool_cls("/roam/plugins"),
+        cls_docs = tool_cls("/roam/docs"),
+    )
+}
+
+/// Wraps a rendered Roam sub-page inside the persistent two-pane `.roam-shell` with sidebar.
+#[must_use]
+pub fn wrap_roam_subpage_in_shell(
+    title: &str,
+    sb: &RoamShellSidebar<'_>,
+    subpage_html: &str,
+) -> String {
+    let start_marker = "<main class=\"wrap srx-prose\">";
+    let end_marker = "</main>";
+    let inner = match (
+        subpage_html.find(start_marker),
+        subpage_html.rfind(end_marker),
+    ) {
+        (Some(s), Some(e)) if s + start_marker.len() <= e => {
+            &subpage_html[s + start_marker.len()..e]
+        }
+        _ => return subpage_html.to_owned(),
+    };
+    let sidebar_html = render_roam_sidebar_html(sb, "home", None, sb.active_nav_path);
+    let place_q = pct_encode_query(sb.selected_place_id);
+    let appbar = format!(
+        "<div class=\"roam-appbar\"><div class=\"roam-tabs\">\
+<a class=\"roam-tab\" href=\"/roam?app=home&amp;place={place_q}\">Home</a>\
+<a class=\"roam-tab\" href=\"/roam?app=coding&amp;place={place_q}\">Coding</a>\
+<span class=\"roam-badge\">{}</span>\
+</div></div>",
+        esc(title)
+    );
+    page_shell_wide(
+        title,
+        &format!(
+            "{sidebar_html}<div class=\"roam-main\">{appbar}<div class=\"srx-prose\">{inner}</div></div>"
+        ),
+    )
+}
+
 /// Renders the unified zero-JS Pi Roam workspace (`Home` or `Coding` with Places/Sessions sidebar).
 #[must_use]
 pub fn render_roam_workspace_live(view: &RoamWorkspaceView<'_>) -> String {
@@ -213,83 +372,17 @@ pub fn render_roam_workspace_live(view: &RoamWorkspaceView<'_>) -> String {
         _ => "auto",
     };
 
-    // Sidebar: Places
-    let mut places_html = String::new();
-    let mut active_places: Vec<&srx_proto::RoamPlaceDto> =
-        view.places.iter().filter(|p| !p.archived).collect();
-    active_places.sort_by_key(|p| (p.place_id != "global", !p.pinned, p.title.as_str()));
-    for p in active_places.iter().take(24) {
-        let active_cls = if p.place_id == view.selected_place_id {
-            "roam-tree-item roam-tree-active"
-        } else {
-            "roam-tree-item"
-        };
-        let badge = if p.pinned {
-            "<span class=\"roam-badge\">pinned</span>"
-        } else {
-            ""
-        };
-        places_html.push_str(&format!(
-            "<li><a class=\"{active_cls}\" href=\"{}\"><span>{}</span>{badge}</a></li>",
-            roam_query_url(active_app, &p.place_id, active_sid),
-            esc(&p.title)
-        ));
-    }
-    if places_html.is_empty() {
-        places_html.push_str(&format!(
-            "<li><a class=\"roam-tree-item roam-tree-active\" href=\"{}\"><span>Global</span><span class=\"roam-badge\">pinned</span></a></li>",
-            roam_query_url(active_app, "global", active_sid)
-        ));
-    }
-
-    // Sidebar: Sessions
-    let mut sessions_html = String::new();
-    for s in view.sessions.iter().filter(|s| !s.archived).take(12) {
-        let target_place = view
-            .places
-            .iter()
-            .find(|p| !p.archived && p.place_id == s.session_id)
-            .map(|p| p.place_id.as_str())
-            .unwrap_or(view.selected_place_id);
-        let active_cls = if active_sid == Some(s.session_id.as_str()) {
-            "roam-tree-item roam-tree-active"
-        } else {
-            "roam-tree-item"
-        };
-        sessions_html.push_str(&format!(
-            "<li><a class=\"{active_cls}\" href=\"{}\"><span>{}</span></a></li>",
-            roam_query_url("coding", target_place, Some(&s.session_id)),
-            esc(&short_session_label(s))
-        ));
-    }
-    if sessions_html.is_empty() {
-        sessions_html.push_str("<li><span class=\"roam-tree-item\">No sessions yet</span></li>");
-    }
-
-    let sidebar_html = format!(
-        "<aside class=\"roam-sidebar\" aria-label=\"Roam workspace sidebar\">\
-<section><h2>Places</h2><ul class=\"roam-tree\">{places_html}</ul>\
-<form method=\"post\" action=\"/places/create\" class=\"roam-inline-form\">\
-<input type=\"hidden\" name=\"parent_id\" value=\"{place_e}\">\
-<input type=\"hidden\" name=\"return_to\" value=\"{ret_e}\">\
-<input name=\"title\" placeholder=\"New place...\" required>\
-<button type=\"submit\">+</button></form></section>\
-<section><h2>Sessions</h2><ul class=\"roam-tree\">{sessions_html}</ul>\
-<form method=\"post\" action=\"/roam/session/new\" class=\"roam-inline-form\">\
-<input type=\"hidden\" name=\"parent_place_id\" value=\"{place_e}\">\
-<button type=\"submit\">+ New Session</button></form></section>\
-<section><h2>Tools</h2><ul class=\"roam-tree\">\
-<li><a class=\"roam-tree-item\" href=\"/inbox\"><span>Inbox</span><span class=\"roam-badge\">{inbox}</span></a></li>\
-<li><a class=\"roam-tree-item\" href=\"/places?place={place_q}&amp;all=1\"><span>Places &amp; Things</span></a></li>\
-<li><a class=\"roam-tree-item\" href=\"/canvas?place={place_q}\"><span>Canvas</span></a></li>\
-<li><a class=\"roam-tree-item\" href=\"/widgets\"><span>Widgets</span></a></li>\
-<li><a class=\"roam-tree-item\" href=\"/search?place={place_q}\"><span>Search</span></a></li>\
-<li><a class=\"roam-tree-item\" href=\"/roam/plugins\"><span>Plugins</span></a></li>\
-<li><a class=\"roam-tree-item\" href=\"/roam/docs\"><span>Docs</span></a></li>\
-</ul></section></aside>",
-        place_e = esc(view.selected_place_id),
-        ret_e = esc(&return_to),
-        inbox = view.pending_inbox_count,
+    let sidebar_html = render_roam_sidebar_html(
+        &RoamShellSidebar {
+            places: view.places,
+            sessions: view.sessions,
+            selected_place_id: view.selected_place_id,
+            pending_inbox_count: view.pending_inbox_count,
+            active_nav_path: "/roam",
+        },
+        active_app,
+        active_sid,
+        &return_to,
     );
 
     // Appbar with Home/Coding switcher and Chat Mode controls
@@ -1962,5 +2055,29 @@ mod roam_web_tests {
         assert!(coding_html.contains("&lt;script&gt;bad&lt;/script&gt;"));
         assert!(!coding_html.contains("<script"));
         assert!(!coding_html.contains("style="));
+    }
+
+    #[test]
+    fn wrap_roam_subpage_in_shell_keeps_sidebar_and_highlights_active_tool() {
+        let sub = render_roam_plugins(&[], false);
+        let wrapped = wrap_roam_subpage_in_shell(
+            "Plugins",
+            &RoamShellSidebar {
+                places: &[],
+                sessions: &[],
+                selected_place_id: "global",
+                pending_inbox_count: 3,
+                active_nav_path: "/roam/plugins",
+            },
+            &sub,
+        );
+        assert!(wrapped.contains("class=\"roam-shell\""));
+        assert!(wrapped.contains("class=\"roam-sidebar\""));
+        assert!(
+            wrapped.contains("class=\"roam-tree-item roam-tree-active\" href=\"/roam/plugins\"")
+        );
+        assert!(wrapped.contains("<span class=\"roam-badge\">3</span>"));
+        assert!(!wrapped.contains("<script"));
+        assert!(!wrapped.contains("style="));
     }
 }

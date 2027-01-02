@@ -9449,12 +9449,9 @@ fn dispatch(
                 })
                 .map(|r| r.plugins)
                 .unwrap_or_default();
-            roam_page_response(
-                req,
-                auth,
-                now_ns,
-                &crate::roam::render_roam_plugins(&plugins, is_op),
-            )
+            let inner = crate::roam::render_roam_plugins(&plugins, is_op);
+            let wrapped = wrap_roam_route_html(cfg, "Plugins", "/roam/plugins", "global", &inner);
+            roam_page_response(req, auth, now_ns, &wrapped)
         }
         ("GET", "/places") => {
             let show_all = match req.query.get("all").map(String::as_str) {
@@ -9515,7 +9512,8 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_places(show_all)
             };
-            roam_page_response(req, auth, now_ns, &html)
+            let wrapped = wrap_roam_route_html(cfg, "Places", "/places", selected_place, &html);
+            roam_page_response(req, auth, now_ns, &wrapped)
         }
         ("GET", "/inbox") => {
             let html = if let Some(sd) = cfg.state_dir.as_deref()
@@ -9528,7 +9526,8 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_inbox(0)
             };
-            roam_page_response(req, auth, now_ns, &html)
+            let wrapped = wrap_roam_route_html(cfg, "Inbox", "/inbox", "global", &html);
+            roam_page_response(req, auth, now_ns, &wrapped)
         }
         ("GET", "/invites") => {
             let html = if let Some(sd) = cfg.state_dir.as_deref()
@@ -9553,7 +9552,8 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_invites()
             };
-            roam_page_response(req, auth, now_ns, &html)
+            let wrapped = wrap_roam_route_html(cfg, "Invites", "/invites", "global", &html);
+            roam_page_response(req, auth, now_ns, &wrapped)
         }
         ("GET", "/steps") => {
             let sid = req
@@ -9574,7 +9574,8 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_steps()
             };
-            roam_page_response(req, auth, now_ns, &html)
+            let wrapped = wrap_roam_route_html(cfg, "Steps", "/steps", "global", &html);
+            roam_page_response(req, auth, now_ns, &wrapped)
         }
         ("GET", "/session-info") => {
             let sid = req
@@ -9595,7 +9596,9 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_session_info()
             };
-            roam_page_response(req, auth, now_ns, &html)
+            let wrapped =
+                wrap_roam_route_html(cfg, "Session Info", "/session-info", "global", &html);
+            roam_page_response(req, auth, now_ns, &wrapped)
         }
         ("GET", "/roam/docs") => {
             let doc = req
@@ -9641,13 +9644,12 @@ fn dispatch(
             } else {
                 (200, "OK", srx_proto::RoamDocsResp::default())
             };
-            HttpResponse {
-                status,
-                reason,
-                content_type: "text/html; charset=utf-8",
-                headers: document_headers(),
-                body: crate::roam::render_roam_docs_live(&resp, &selected).into_bytes(),
-            }
+            let inner = crate::roam::render_roam_docs_live(&resp, &selected);
+            let wrapped = wrap_roam_route_html(cfg, "Docs", "/roam/docs", "global", &inner);
+            let mut out = roam_page_response(req, auth, now_ns, &wrapped);
+            out.status = status;
+            out.reason = reason;
+            out
         }
         ("GET", path) if path.starts_with("/r/") => {
             let slug = path.strip_prefix("/r/").unwrap_or("");
@@ -9740,7 +9742,8 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_canvas()
             };
-            roam_page_response(req, auth, now_ns, &html)
+            let wrapped = wrap_roam_route_html(cfg, "Canvas", "/canvas", place_id, &html);
+            roam_page_response(req, auth, now_ns, &wrapped)
         }
         ("GET", "/widgets") => {
             let html = if let Some(sd) = cfg.state_dir.as_deref()
@@ -9763,7 +9766,8 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_widgets()
             };
-            roam_page_response(req, auth, now_ns, &html)
+            let wrapped = wrap_roam_route_html(cfg, "Widgets", "/widgets", "global", &html);
+            roam_page_response(req, auth, now_ns, &wrapped)
         }
         ("GET", "/search") => {
             let q = req.query.get("q").map(|s| s.trim()).unwrap_or("");
@@ -9789,7 +9793,13 @@ fn dispatch(
             } else {
                 crate::roam::render_roam_search(q)
             };
-            roam_page_response(req, auth, now_ns, &html)
+            let sel_place = if place_filter.is_empty() {
+                "global"
+            } else {
+                place_filter
+            };
+            let wrapped = wrap_roam_route_html(cfg, "Search", "/search", sel_place, &html);
+            roam_page_response(req, auth, now_ns, &wrapped)
         }
         ("POST", path)
             if path == "/places/create"
@@ -30187,6 +30197,51 @@ fn authorize_roam_mutation(
         .map_err(|_| forbidden())?
         .consume_review_csrf_token(&token, csrf, now_ns)
         .map(|_| ())
+}
+
+/// Wraps a rendered Roam sub-page inside the persistent two-pane `.roam-shell` sidebar.
+fn wrap_roam_route_html(
+    cfg: &WebSecurityConfig,
+    title: &str,
+    active_nav_path: &str,
+    selected_place_id: &str,
+    subpage_html: &str,
+) -> String {
+    let (places, sessions, pending_inbox_count) = if let Some(sd) = cfg.state_dir.as_deref() {
+        let places = crate::daemon::call_daemon_roam_json::<_, srx_proto::RoamPlaceListResp>(
+            sd,
+            srx_proto::CMD_ROAM_PLACE_LIST,
+            Some(&srx_proto::RoamPlaceListReq {
+                include_archived: false,
+                include_config_things: false,
+                limit: 100,
+            }),
+        )
+        .map(|r| r.places)
+        .unwrap_or_default();
+        let sessions = crate::daemon::list_daemon_chat_sessions(sd).unwrap_or_default();
+        let pending = crate::daemon::call_daemon_roam_json::<(), Vec<srx_proto::RoamInboxItemDto>>(
+            sd,
+            srx_proto::CMD_ROAM_INBOX_LIST,
+            None,
+        )
+        .map(|items| items.iter().filter(|i| i.status == "pending").count())
+        .unwrap_or(0);
+        (places, sessions, pending)
+    } else {
+        (Vec::new(), Vec::new(), 0)
+    };
+    crate::roam::wrap_roam_subpage_in_shell(
+        title,
+        &crate::roam::RoamShellSidebar {
+            places: &places,
+            sessions: &sessions,
+            selected_place_id,
+            pending_inbox_count,
+            active_nav_path,
+        },
+        subpage_html,
+    )
 }
 
 /// Builds a Roam page, and gives its forms a CSRF token when the session cookie
