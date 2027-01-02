@@ -1,9 +1,39 @@
 //! Normative `srx-vcs` traits and types aligned with `specs/collab.md` §2.1.
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "runtime")]
 use srx_proto::{ChangeId, IdempotencyKey, Oid, RepoHashAlgo};
+#[cfg(feature = "runtime")]
 use std::path::Path;
 use thiserror::Error;
+
+/// Deterministic nanosecond clock injected by host runtimes (zero direct `SystemTime::now()`).
+pub trait EngineClock: Send + Sync {
+    fn now_ns(&self) -> i64;
+}
+
+/// Fixed nanosecond clock for deterministic tests and pure headless hosts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FixedClock(pub i64);
+
+impl EngineClock for FixedClock {
+    fn now_ns(&self) -> i64 {
+        self.0
+    }
+}
+
+/// Wall-clock [`EngineClock`] backed by `srx_sys::SystemClock`.
+#[cfg(feature = "runtime")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemVcsClock;
+
+#[cfg(feature = "runtime")]
+impl EngineClock for SystemVcsClock {
+    fn now_ns(&self) -> i64 {
+        use srx_sys::OsClock;
+        srx_sys::SystemClock.now_ns()
+    }
+}
 
 /// Supported storage backends for repository references.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +69,7 @@ pub struct BootstrapEntry {
 }
 
 /// Declarative bootstrap manifest for worktrees, read from committed Git `HEAD`.
+#[cfg(feature = "runtime")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorktreeBootstrapSpec {
@@ -56,6 +87,7 @@ pub enum AuthorKind {
 }
 
 /// Line-level AI provenance record that stores digests only.
+#[cfg(feature = "runtime")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiBlameSpan {
@@ -74,6 +106,7 @@ pub struct AiBlameSpan {
 }
 
 /// Shadow checkpoint commit that stays outside main branch history.
+#[cfg(feature = "runtime")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GhostCommit {
@@ -102,6 +135,7 @@ pub enum RefineryState {
 }
 
 /// Entry inside the sequential `Refinery` local merge queue.
+#[cfg(feature = "runtime")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RefineryItem {
@@ -115,6 +149,7 @@ pub struct RefineryItem {
 }
 
 /// Adaptive-batch `Refinery` execution record.
+#[cfg(feature = "runtime")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RefineryBatch {
@@ -134,6 +169,7 @@ pub enum DiffDecision {
 }
 
 /// Accepted or rejected diff event for `.srx/taste.md` extraction.
+#[cfg(feature = "runtime")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TasteDiffEvent {
@@ -188,6 +224,7 @@ pub enum RangeScanCap {
 }
 
 /// Secret finding metadata emitted by [`VcsReader::scan_range_secrets`] (zero plaintext, `K-INV-12`).
+#[cfg(feature = "runtime")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretRangeHit {
@@ -199,6 +236,7 @@ pub struct SecretRangeHit {
 }
 
 /// Outcome of [`VcsReader::scan_range_secrets`].
+#[cfg(feature = "runtime")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum RangeScanOutcome {
@@ -212,6 +250,7 @@ pub enum RangeScanOutcome {
 }
 
 /// Read-only VCS backend that uses `gix` (`default-features = false`).
+#[cfg(feature = "runtime")]
 pub trait VcsReader: Send + Sync {
     fn repo_algo(&self) -> Result<RepoHashAlgo, VcsError>;
     fn ref_backend(&self) -> Result<RefBackend, VcsError>;
@@ -228,6 +267,7 @@ pub trait VcsReader: Send + Sync {
 }
 
 /// Out-of-process write authority that uses hardened `git` calls.
+#[cfg(feature = "runtime")]
 pub trait VcsWriter: Send + Sync {
     fn init_repo(&self, path: &Path, algo: RepoHashAlgo, reftable: bool) -> Result<(), VcsError>;
     fn probe_remote_algo(&self, remote_url: &str) -> Result<RepoHashAlgo, VcsError>;
@@ -250,6 +290,7 @@ pub trait VcsWriter: Send + Sync {
 }
 
 /// Contract for a sequential or adaptive-batch local merge queue.
+#[cfg(feature = "runtime")]
 pub trait RefineryQueue: Send + Sync {
     fn enqueue(&self, item: RefineryItem) -> Result<u64, VcsError>;
     fn step_next(&self) -> Result<Option<RefineryItem>, VcsError>;
@@ -259,12 +300,14 @@ pub trait RefineryQueue: Send + Sync {
 }
 
 /// Append-only diff feed that `srx-dream` reads.
+#[cfg(feature = "runtime")]
 pub trait TasteDiffFeed: Send + Sync {
     fn append(&self, event: &TasteDiffEvent) -> Result<(), VcsError>;
     fn read_since(&self, cursor: u64, limit: usize) -> Result<Vec<TasteDiffEvent>, VcsError>;
 }
 
 /// Atomic `.worktreeinclude` runner that runs inside `worktree add`.
+#[cfg(feature = "runtime")]
 pub trait WorktreeBootstrapRunner: Send + Sync {
     fn read_from_head(&self, head_oid: &Oid) -> Result<Option<WorktreeBootstrapSpec>, VcsError>;
     fn validate_spec(&self, spec: &WorktreeBootstrapSpec) -> Result<(), VcsError>;
@@ -274,6 +317,7 @@ pub trait WorktreeBootstrapRunner: Send + Sync {
 /// Structured error that `srx-vcs` returns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Error)]
 pub enum VcsError {
+    #[cfg(feature = "runtime")]
     #[error("hash algorithm mismatch for repository: expected {expected:?}, found {found:?}")]
     HashAlgoMismatch {
         expected: RepoHashAlgo,

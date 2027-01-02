@@ -122,7 +122,38 @@ impl HostingProvider {
     }
 }
 
+#[cfg(feature = "runtime")]
 use srx_proto::is_invisible_format;
+
+#[cfg(not(feature = "runtime"))]
+const fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
 
 fn has_bad_chars(s: &str, allow_newlines: bool) -> bool {
     s.chars().any(|c| {
@@ -693,6 +724,7 @@ pub fn compute_symbol_fingerprint(
     Ok(*h.finalize().as_bytes())
 }
 
+#[cfg(feature = "runtime")]
 fn is_test_rel_path(path: &str) -> bool {
     let file_name = path.rsplit('/').next().unwrap_or(path);
     path.contains("/tests/")
@@ -703,6 +735,7 @@ fn is_test_rel_path(path: &str) -> bool {
         || file_name.contains(".spec.")
 }
 
+#[cfg(feature = "runtime")]
 fn module_bucket_for_path(path: &str) -> String {
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() >= 3 && parts[0] == "crates" {
@@ -716,6 +749,7 @@ fn module_bucket_for_path(path: &str) -> String {
 
 /// Groups changed file hunks deterministically by module path and test-file pattern
 /// (`IntentSource::DeterministicAst`, zero LLM tokens, zero `tree-sitter` dependency).
+#[cfg(feature = "runtime")]
 pub fn group_hunks_deterministically(
     changes: &[ChangedFileHunks],
 ) -> Result<Vec<srx_proto::IntentGroup>, VcsError> {

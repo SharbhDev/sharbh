@@ -658,12 +658,15 @@ pub fn clone_worktree_cow(src: &Path, dst: &Path) -> Result<(), VcsError> {
 }
 
 fn create_private_scratch_dir() -> Result<PathBuf, VcsError> {
+    create_private_scratch_dir_with_clock(&crate::SystemVcsClock)
+}
+
+fn create_private_scratch_dir_with_clock(
+    clock: &dyn crate::EngineClock,
+) -> Result<PathBuf, VcsError> {
     for _ in 0..8 {
         let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
-        let now_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+        let now_ns = u64::try_from(clock.now_ns()).unwrap_or(0);
         let path = std::env::temp_dir().join(format!(
             "srx-vcs-probe-{}-{seq}-{now_ns:x}",
             std::process::id()
@@ -710,5 +713,18 @@ mod tests {
                 "expected reject: {bad}"
             );
         }
+    }
+
+    #[test]
+    fn private_scratch_dir_uses_injected_clock() -> Result<(), VcsError> {
+        let dir = create_private_scratch_dir_with_clock(&crate::FixedClock(42))?;
+        let name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let _ = fs::remove_dir(&dir);
+        assert!(name.ends_with("-2a"), "unexpected scratch dir name: {name}");
+        Ok(())
     }
 }
