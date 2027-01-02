@@ -752,6 +752,13 @@ enum ModelsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Remove the saved local endpoint (`llm-endpoint.toml`).
+    Clear {
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -3582,6 +3589,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                             from,
                             state_dir.or(cli.state_dir),
                             pull_json || use_json,
+                        )?;
+                    }
+                    Some(ModelsAction::Clear {
+                        state_dir,
+                        json: clear_json,
+                    }) => {
+                        models_cli::run_models_clear(
+                            state_dir.or(cli.state_dir),
+                            clear_json || use_json,
                         )?;
                     }
                     None => opencode_cli::run_models(provider, use_json)?,

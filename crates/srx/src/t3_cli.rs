@@ -687,6 +687,12 @@ pub fn cmd_status(state_dir: Option<PathBuf>, json: bool) -> Result<(), String> 
         pairs.len(),
         pending_approvals
     );
+    if let Some(u) = &usage {
+        human.push_str(&format!(
+            "\nusage: model={}, prompt_tokens={}, completion_tokens={}",
+            u.active_model, u.prompt_tokens, u.completion_tokens
+        ));
+    }
     if let Some(s) = &settings {
         human.push_str(&format!(
             "\ncontrol_plane: 127.0.0.1:{eff_port} (provider={}, env={}, delivery={}, auto_ckpt={}, pr_base={})",

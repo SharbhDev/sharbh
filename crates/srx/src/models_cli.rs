@@ -364,6 +364,31 @@ pub fn run_models_pull(
     Ok(())
 }
 
+fn clear_endpoint(state_dir: &Path) -> Result<bool, String> {
+    let path = state_dir.join(ENDPOINT_FILE);
+    let existed = path.symlink_metadata().is_ok();
+    srx_sys::remove_regular_file_nofollow(&path, "llm endpoint").map_err(|e| e.to_string())?;
+    Ok(existed)
+}
+
+/// Removes the saved local endpoint file (`llm-endpoint.toml`) so cloud routing applies.
+pub fn run_models_clear(state_dir: Option<PathBuf>, json: bool) -> Result<(), String> {
+    let state = default_state_dir(state_dir);
+    let path = state.join(ENDPOINT_FILE);
+    let removed = clear_endpoint(&state)?;
+    if json {
+        println!(
+            "{{\"status\":\"cleared\",\"removed\":{removed},\"path\":{}}}",
+            serde_json::to_string(&path.display().to_string()).map_err(|e| e.to_string())?
+        );
+    } else if removed {
+        println!("Cleared saved local endpoint {}", path.display());
+    } else {
+        println!("No saved local endpoint at {}", path.display());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{LoopbackProbe, PortOutcome, fingerprint_loopback, probe_loopback, write_endpoint};
@@ -572,5 +597,19 @@ mod tests {
         let probe = probe_loopback(&[ollama]);
         assert_eq!(probe.engine_port, None);
         assert!(probe.ollama_without_model);
+    }
+
+    #[test]
+    fn models_clear_removes_saved_endpoint_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("srx-models-clear-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = write_endpoint(&dir, 11434).unwrap_or_else(|e| panic!("write endpoint: {e}"));
+        assert!(path.is_file());
+        let first = super::clear_endpoint(&dir).unwrap_or_else(|e| panic!("first clear: {e}"));
+        assert!(first);
+        assert!(!path.exists());
+        let second = super::clear_endpoint(&dir).unwrap_or_else(|e| panic!("second clear: {e}"));
+        assert!(!second);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
