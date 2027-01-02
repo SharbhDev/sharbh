@@ -220,6 +220,10 @@ pub const SLASH_COMMAND_CATALOG: &[SlashCommandSpec] = &[
         summary: "Start new conversation",
     },
     SlashCommandSpec {
+        command: "/init",
+        summary: "Analyze workspace and create or update AGENTS.md",
+    },
+    SlashCommandSpec {
         command: "/help",
         summary: "Show slash command reference",
     },

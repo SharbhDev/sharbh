@@ -559,6 +559,10 @@ pub struct TuiRunOptions {
     pub enable_kkp: bool,
     pub app_mode: Option<TuiAppMode>,
     pub posture_badge: &'static str,
+    pub continue_last: bool,
+    pub initial_session_id: Option<String>,
+    pub initial_model: Option<String>,
+    pub initial_mode: Option<String>,
 }
 
 impl Default for TuiRunOptions {
@@ -575,7 +579,124 @@ impl Default for TuiRunOptions {
             enable_kkp: true,
             app_mode: None,
             posture_badge: "ADE: Cedar + Sandbox",
+            continue_last: false,
+            initial_session_id: None,
+            initial_model: None,
+            initial_mode: None,
         }
+    }
+}
+
+pub(crate) fn build_init_agents_md_prompt(extra_guidance: &str) -> String {
+    let mut prompt = "Inspect this repository root, build manifests, directory layout, test and lint commands, and existing docs (AGENTS.md, CLAUDE.md, README.md). Create or update a concise AGENTS.md at the repository root with build, test, lint, and architecture rules for agents.".to_owned();
+    let trimmed = extra_guidance.trim();
+    if !trimmed.is_empty() {
+        prompt.push_str("\nAdditional focus: ");
+        prompt.push_str(trimmed);
+    }
+    prompt
+}
+
+fn resolve_tui_startup_session<'a>(
+    rows: &'a [srx_proto::ChatSessionRecord],
+    opts: &TuiRunOptions,
+    repo_id: Option<&str>,
+) -> Option<&'a srx_proto::ChatSessionRecord> {
+    if let Some(raw) = opts
+        .initial_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let needle = raw.to_ascii_lowercase();
+        if let Some(exact) = rows
+            .iter()
+            .find(|r| r.session_id.eq_ignore_ascii_case(&needle))
+        {
+            return Some(exact);
+        }
+        return rows
+            .iter()
+            .find(|r| r.session_id.to_ascii_lowercase().starts_with(&needle));
+    }
+    if opts.continue_last {
+        let sid = newest_repo_chat(rows, repo_id)?;
+        return rows.iter().find(|r| r.session_id == sid);
+    }
+    None
+}
+
+fn apply_tui_startup_options(
+    app: &mut TuiApp,
+    opts: &TuiRunOptions,
+    bridge: Option<&DaemonBridge>,
+    workspace_root: Option<&Path>,
+) {
+    if let Some(mode) = opts
+        .initial_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        app.active_mode = DaemonBridge::normalize_tui_agent_mode(mode).to_owned();
+    }
+    if let Some(model) = opts
+        .initial_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        app.active_model = app.scrub_text(model);
+    }
+    if opts.initial_session_id.is_none() && !opts.continue_last {
+        return;
+    }
+    let Some(b) = bridge else {
+        return;
+    };
+    let tag = if opts.initial_session_id.is_some() {
+        "resume"
+    } else {
+        "continue"
+    };
+    let repo_id = canonical_tui_repo_id(workspace_root);
+    match b.list_chat_sessions() {
+        Ok(rows) => {
+            if let Some(matched) = resolve_tui_startup_session(&rows, opts, repo_id.as_deref()) {
+                select_chat_session(app, &matched.session_id);
+                if opts.initial_mode.is_none() && !matched.agent_mode.trim().is_empty() {
+                    app.active_mode = matched.agent_mode.clone();
+                }
+                let turn_tag = match b.get_chat_session(&matched.session_id) {
+                    Ok(detail) => {
+                        let count = detail.nodes.len();
+                        replay_session_nodes_into_chat(app, &detail.nodes);
+                        format!(" [{count} turn(s)]")
+                    }
+                    Err(_) => String::new(),
+                };
+                refresh_tui_diff_review(app, Some(b), false);
+                let sid = app.scrub_text(&matched.session_id);
+                let mode = app.scrub_text(&app.active_mode);
+                if opts.initial_session_id.is_some() {
+                    app.push_chat_line(&format!(
+                        "[resume] active session set to {sid} ({mode}){turn_tag}"
+                    ));
+                } else {
+                    app.push_chat_line(&format!(
+                        "[continue] resumed workspace session {sid} ({mode}){turn_tag}"
+                    ));
+                }
+            } else if let Some(req_sid) = opts.initial_session_id.as_deref() {
+                app.push_chat_line(&format!(
+                    "[resume] Session '{}' not found.",
+                    app.scrub_text(req_sid)
+                ));
+            } else {
+                app.push_chat_line("[continue] No durable session found for this workspace.");
+            }
+        }
+        Err(e) => app.push_chat_line(&format!("[{tag}] {e}")),
     }
 }
 
@@ -4999,6 +5120,22 @@ pub fn dispatch_submitted_line(
             }
             return TuiLoopAction::Continue;
         }
+        "/init" => {
+            let Some(b) = bridge else {
+                app.push_chat_line("[init] Offline: connect with `--state-dir <path>`.");
+                return TuiLoopAction::Continue;
+            };
+            if app.live_chat.is_some() {
+                app.push_chat_line(
+                    "[init] Wait for the active turn to finish before running /init.",
+                );
+                return TuiLoopAction::Continue;
+            }
+            let prompt = build_init_agents_md_prompt(rest);
+            app.push_chat_line("[init] Analyzing repository to create or update AGENTS.md...");
+            start_live_chat(app, b, workspace_root, &prompt);
+            return TuiLoopAction::Continue;
+        }
         "/resume" => {
             let Some(b) = bridge else {
                 app.push_chat_line("[resume] Offline: connect with `--state-dir <path>`.");
@@ -5032,6 +5169,7 @@ pub fn dispatch_submitted_line(
                             Ok(detail) => {
                                 let count = detail.nodes.len();
                                 replay_session_nodes_into_chat(app, &detail.nodes);
+                                refresh_tui_diff_review(app, Some(b), false);
                                 format!(" [{count} turn(s)]")
                             }
                             Err(_) => String::new(),
@@ -10094,6 +10232,7 @@ pub fn run_interactive(opts: &TuiRunOptions) -> io::Result<()> {
     if let Some(b) = bridge.as_mut() {
         let _ = b.sync_into(&mut app);
     }
+    apply_tui_startup_options(&mut app, opts, bridge.as_ref(), workspace_root.as_deref());
     // Recover a dirty editor draft saved by the previous quit, once at start, and keep
     // the journal on disk until the next quit writes or clears it (design/sublime.md
     // FF-176). A later /editor then never clobbers edits made in this session.
@@ -14953,5 +15092,109 @@ mod browser_add_to_chat_tests {
         assert!(large_ed.is_large_file_mode());
         assert!(large_ed.find_matches().is_empty());
         assert!(large_ed.replace_current_find_match().is_err());
+    }
+
+    #[test]
+    fn tui_startup_options_apply_mode_model_and_resolve_session_or_workspace_continue() {
+        let mk_row = |id: &str, repo: &str, mode: &str| srx_proto::ChatSessionRecord {
+            session_id: id.to_owned(),
+            parent_session_id: None,
+            repo_id: repo.to_owned(),
+            title: String::new(),
+            agent_mode: mode.to_owned(),
+            autonomy_mode: "PairXp".to_owned(),
+            sandbox_tier: "Tier2OsSandbox".to_owned(),
+            egress_tier: "AirgapLocal".to_owned(),
+            tainted: false,
+            archived: false,
+            created_ns: 1,
+            updated_ns: 1,
+            worktree_id: None,
+            terminal_session_id: None,
+            browser_profile_id: None,
+        };
+        let rows = vec![
+            mk_row("sess-other-repo", "/repo/other", "Build"),
+            mk_row("sess-alpha-01", "/repo/app", "Plan"),
+            mk_row("sess-beta-02", "/repo/app", "Explore"),
+        ];
+
+        let mut app = TuiApp::new();
+        let mode_opts = TuiRunOptions {
+            initial_mode: Some("plan".to_owned()),
+            initial_model: Some("claude-sonnet-4-5".to_owned()),
+            ..TuiRunOptions::default()
+        };
+        apply_tui_startup_options(&mut app, &mode_opts, None, None);
+        assert_eq!(app.active_mode, "Plan");
+        assert_eq!(app.active_model, "claude-sonnet-4-5");
+
+        let exact = TuiRunOptions {
+            initial_session_id: Some("SESS-ALPHA-01".to_owned()),
+            ..TuiRunOptions::default()
+        };
+        assert_eq!(
+            resolve_tui_startup_session(&rows, &exact, Some("/repo/app"))
+                .map(|r| r.session_id.as_str()),
+            Some("sess-alpha-01")
+        );
+
+        let prefix = TuiRunOptions {
+            initial_session_id: Some("sess-beta".to_owned()),
+            ..TuiRunOptions::default()
+        };
+        assert_eq!(
+            resolve_tui_startup_session(&rows, &prefix, Some("/repo/app"))
+                .map(|r| r.session_id.as_str()),
+            Some("sess-beta-02")
+        );
+
+        let missing = TuiRunOptions {
+            initial_session_id: Some("sess-missing".to_owned()),
+            ..TuiRunOptions::default()
+        };
+        assert!(resolve_tui_startup_session(&rows, &missing, Some("/repo/app")).is_none());
+
+        let cont = TuiRunOptions {
+            continue_last: true,
+            ..TuiRunOptions::default()
+        };
+        assert_eq!(
+            resolve_tui_startup_session(&rows, &cont, Some("/repo/app"))
+                .map(|r| r.session_id.as_str()),
+            Some("sess-alpha-01")
+        );
+    }
+
+    #[test]
+    fn init_slash_command_builds_agents_md_prompt_and_handles_offline_cleanly() {
+        let base_prompt = build_init_agents_md_prompt("");
+        assert!(base_prompt.contains("AGENTS.md"));
+        assert!(!base_prompt.contains("Additional focus:"));
+
+        let focused = build_init_agents_md_prompt("focus on Rust crates");
+        assert!(focused.contains("AGENTS.md"));
+        assert!(focused.contains("Additional focus: focus on Rust crates"));
+
+        let mut app = TuiApp::new();
+        app.composer.buffer = "/init".to_owned();
+        let ctx = PathRedactionContext::default();
+        assert_eq!(
+            handle_key_event(
+                &mut app,
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                &ctx,
+                None,
+                None,
+            ),
+            TuiLoopAction::Continue
+        );
+        assert!(
+            app.chat_lines
+                .iter()
+                .any(|l| l.contains("[init] Offline: connect with `--state-dir <path>`.")),
+            "expected offline /init guidance line, got: {:?}",
+            app.chat_lines
+        );
     }
 }

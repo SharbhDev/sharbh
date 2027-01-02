@@ -501,6 +501,10 @@ pub fn run_app_mode(
         enable_kkp: true,
         app_mode: Some(mode.to_tui_mode()),
         posture_badge: posture,
+        continue_last: false,
+        initial_session_id: None,
+        initial_model: None,
+        initial_mode: None,
     })
     .map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)

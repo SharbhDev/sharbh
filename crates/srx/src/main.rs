@@ -2797,6 +2797,40 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 cli.safe_mode,
                 first_run_egress,
             );
+            let validated_session_id = cli
+                .session_id
+                .as_deref()
+                .map(validate_headless_session_id)
+                .transpose()?;
+            let validated_model = cli
+                .model
+                .as_deref()
+                .map(validate_headless_model_id)
+                .transpose()?;
+            let explicit_agent = cli
+                .agent_mode
+                .as_deref()
+                .map(opencode_cli::validate_cli_agent_mode)
+                .transpose()?;
+            let mode_flag = cli
+                .mode
+                .as_deref()
+                .map(|raw| normalize_headless_mode(Some(raw), ""))
+                .transpose()?
+                .map(|m| headless_mode_agent(m).to_owned());
+            let initial_mode = if explicit_agent.is_some() || mode_flag.is_some() {
+                match resolve_agent_mode(explicit_agent, mode_flag) {
+                    AgentModeChoice::Conflict { mode: m, agent: a } => {
+                        eprintln!(
+                            "--mode selects {m} but --agent selects {a}. Pass only one, or make them agree."
+                        );
+                        return Ok(ExitCode::from(2));
+                    }
+                    AgentModeChoice::Resolved(resolved) => Some(resolved),
+                }
+            } else {
+                None
+            };
             srx_tui::run_interactive(&srx_tui::TuiRunOptions {
                 mini: cli.mini,
                 theme: cli.theme,
@@ -2809,6 +2843,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 enable_kkp: true,
                 app_mode: None,
                 posture_badge: "ADE: Cedar + Sandbox",
+                continue_last: cli.continue_last,
+                initial_session_id: validated_session_id,
+                initial_model: validated_model,
+                initial_mode,
             })
             .map_err(|e| e.to_string())?;
             return Ok(ExitCode::SUCCESS);
@@ -11685,5 +11723,21 @@ mod llm_pool_cli_tests {
             .unwrap_or_else(|e| panic!("parse srx -p: {e}"));
         assert!(!without_btw.btw);
         assert_eq!(without_btw.prompt.as_deref(), Some("explain this error"));
+    }
+
+    #[test]
+    fn cli_parses_interactive_tui_continuation_flags() {
+        let cont = Cli::try_parse_from(["srx", "-c", "-m", "claude-sonnet-4-5", "--agent", "Plan"])
+            .unwrap_or_else(|e| panic!("parse srx -c: {e}"));
+        assert!(cont.continue_last);
+        assert!(cont.session_id.is_none());
+        assert_eq!(cont.model.as_deref(), Some("claude-sonnet-4-5"));
+        assert_eq!(cont.agent_mode.as_deref(), Some("Plan"));
+
+        let resume = Cli::try_parse_from(["srx", "-s", "sess-123", "--mode", "plan"])
+            .unwrap_or_else(|e| panic!("parse srx -s: {e}"));
+        assert!(!resume.continue_last);
+        assert_eq!(resume.session_id.as_deref(), Some("sess-123"));
+        assert_eq!(resume.mode.as_deref(), Some("plan"));
     }
 }
