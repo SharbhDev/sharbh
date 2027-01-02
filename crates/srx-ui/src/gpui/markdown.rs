@@ -5,13 +5,75 @@
 //! Syntax highlighting is supplied through `crate::syntax::tokenize_line` so `tree-sitter` stays
 //! strictly outside `srx-kit`, `srx-mobile`, and `srx-web`.
 
-use crate::security::strip_bidi_controls;
 use crate::syntax::{SyntaxRole, tokenize_line};
 use gpui::{
     AnyElement, Context, IntoElement, ListAlignment, ListState, ParentElement, Render,
     SharedString, Styled, Window, div, list, px,
 };
+use srx_kit::sanitize_presenter_text;
 use std::ops::Range;
+
+const MAX_MARKDOWN_CODE_LINES: usize = 256;
+const MAX_MARKDOWN_TABLE_COLS: usize = 32;
+const MAX_MARKDOWN_TABLE_ROWS: usize = 128;
+const MAX_MARKDOWN_LIST_DEPTH: u8 = 8;
+const MAX_MARKDOWN_INLINE_CHARS: usize = 1_024;
+const MAX_MARKDOWN_BODY_CHARS: usize = 4_096;
+const MAX_MARKDOWN_CELL_CHARS: usize = 128;
+
+pub(crate) fn sanitize_markdown_inline(raw: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let clean = sanitize_presenter_text(raw);
+    if clean.chars().count() > max_chars {
+        let prefix: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    } else {
+        clean
+    }
+}
+
+pub(crate) fn sanitize_markdown_multiline(raw: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let joined = raw
+        .lines()
+        .map(sanitize_presenter_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if joined.chars().count() > max_chars {
+        let prefix: String = joined.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    } else {
+        joined
+    }
+}
+
+pub(crate) fn format_markdown_table_row(cells: &[String]) -> String {
+    cells
+        .iter()
+        .take(MAX_MARKDOWN_TABLE_COLS)
+        .map(|c| sanitize_markdown_inline(c, MAX_MARKDOWN_CELL_CHARS))
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+pub(crate) fn format_tool_row_header(status: ToolRowStatus, title: &str, call_id: &str) -> String {
+    let clean_title = sanitize_markdown_inline(title, MAX_MARKDOWN_INLINE_CHARS);
+    let shown = if !clean_title.is_empty() {
+        clean_title
+    } else {
+        let clean_id = sanitize_markdown_inline(call_id, 64);
+        if clean_id.is_empty() {
+            "Tool call".to_owned()
+        } else {
+            format!("Tool {clean_id}")
+        }
+    };
+    format!("{} {shown}", tool_status_label(status))
+}
 
 pub use srx_kit::markdown::{
     MAX_MARKDOWN_TAIL_BYTES, ToolRowStatus, fence_lang_to_synthetic_path, tail_in_open_code_fence,
@@ -379,12 +441,18 @@ fn render_block_element(block: &MarkdownBlock) -> AnyElement {
         MarkdownBlock::Heading { text, .. } => div()
             .text_base()
             .py(px(4.0))
-            .child(SharedString::from(text.clone()))
+            .child(SharedString::from(sanitize_markdown_inline(
+                text,
+                MAX_MARKDOWN_INLINE_CHARS,
+            )))
             .into_any_element(),
         MarkdownBlock::Paragraph { text, .. } => div()
             .text_sm()
             .py(px(2.0))
-            .child(SharedString::from(text.clone()))
+            .child(SharedString::from(sanitize_markdown_multiline(
+                text,
+                MAX_MARKDOWN_BODY_CHARS,
+            )))
             .into_any_element(),
         MarkdownBlock::CodeFence { lines, .. } => {
             let mut col = div()
@@ -393,30 +461,44 @@ fn render_block_element(block: &MarkdownBlock) -> AnyElement {
                 .py(px(4.0))
                 .px(px(8.0))
                 .rounded(px(6.0));
-            for line in lines {
-                col = col.child(div().text_xs().child(SharedString::from(line.text.clone())));
+            for line in lines.iter().take(MAX_MARKDOWN_CODE_LINES) {
+                col = col.child(div().text_xs().child(SharedString::from(
+                    sanitize_markdown_inline(&line.text, MAX_MARKDOWN_INLINE_CHARS),
+                )));
             }
             col.into_any_element()
         }
         MarkdownBlock::ListItem { depth, text, .. } => div()
-            .pl(px(f32::from(*depth) * 14.0 + 10.0))
+            .pl(px(
+                f32::from((*depth).min(MAX_MARKDOWN_LIST_DEPTH)) * 14.0 + 10.0
+            ))
             .text_sm()
-            .child(SharedString::from(format!("• {text}")))
+            .child(SharedString::from(format!(
+                "• {}",
+                sanitize_markdown_multiline(text, MAX_MARKDOWN_BODY_CHARS)
+            )))
             .into_any_element(),
         MarkdownBlock::BlockQuote { text } => div()
             .pl(px(10.0))
             .text_sm()
-            .child(SharedString::from(text.clone()))
+            .child(SharedString::from(sanitize_markdown_multiline(
+                text,
+                MAX_MARKDOWN_BODY_CHARS,
+            )))
             .into_any_element(),
         MarkdownBlock::Table { headers, rows } => {
             let mut col = div().flex().flex_col().py(px(4.0));
             col = col.child(
                 div()
                     .text_xs()
-                    .child(SharedString::from(headers.join(" | "))),
+                    .child(SharedString::from(format_markdown_table_row(headers))),
             );
-            for row in rows {
-                col = col.child(div().text_xs().child(SharedString::from(row.join(" | "))));
+            for row in rows.iter().take(MAX_MARKDOWN_TABLE_ROWS) {
+                col = col.child(
+                    div()
+                        .text_xs()
+                        .child(SharedString::from(format_markdown_table_row(row))),
+                );
             }
             col.into_any_element()
         }
@@ -425,7 +507,10 @@ fn render_block_element(block: &MarkdownBlock) -> AnyElement {
             .py(px(4.0))
             .px(px(8.0))
             .rounded(px(6.0))
-            .child(SharedString::from(rendered.clone()))
+            .child(SharedString::from(sanitize_markdown_multiline(
+                rendered,
+                MAX_MARKDOWN_BODY_CHARS,
+            )))
             .into_any_element(),
         MarkdownBlock::ThinkingRow {
             summary,
@@ -434,9 +519,18 @@ fn render_block_element(block: &MarkdownBlock) -> AnyElement {
             ..
         } => {
             let mut col = div().flex().flex_col().py(px(2.0));
-            col = col.child(div().text_xs().child(SharedString::from(summary.clone())));
+            col = col.child(
+                div()
+                    .text_xs()
+                    .child(SharedString::from(sanitize_markdown_inline(
+                        summary,
+                        MAX_MARKDOWN_INLINE_CHARS,
+                    ))),
+            );
             if *expanded {
-                col = col.child(div().text_xs().child(SharedString::from(body.clone())));
+                col = col.child(div().text_xs().child(SharedString::from(
+                    sanitize_markdown_multiline(body, MAX_MARKDOWN_BODY_CHARS),
+                )));
             }
             col.into_any_element()
         }
@@ -448,20 +542,18 @@ fn render_block_element(block: &MarkdownBlock) -> AnyElement {
             status,
             ..
         } => {
-            let shown = if title.is_empty() {
-                format!("Tool {}", strip_bidi_controls(call_id))
-            } else {
-                title.clone()
-            };
-            let state = tool_status_label(*status);
             let mut col = div().flex().flex_col().py(px(2.0));
             col = col.child(
                 div()
                     .text_xs()
-                    .child(SharedString::from(format!("{state} {shown}"))),
+                    .child(SharedString::from(format_tool_row_header(
+                        *status, title, call_id,
+                    ))),
             );
             if *expanded {
-                col = col.child(div().text_xs().child(SharedString::from(output.clone())));
+                col = col.child(div().text_xs().child(SharedString::from(
+                    sanitize_markdown_multiline(output, MAX_MARKDOWN_BODY_CHARS),
+                )));
             }
             col.into_any_element()
         }
@@ -660,5 +752,98 @@ mod tests {
         assert!(math_blocks[0].0.contains('α'));
         assert!(math_blocks[1].1.is_some());
         assert!(math_blocks[1].0.contains("[blocked-math:"));
+    }
+
+    #[test]
+    fn markdown_block_presenter_sanitizes_and_bounds_hostile_blocks() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        assert_eq!(sanitize_markdown_inline(dirty, 0), "");
+        assert_eq!(sanitize_markdown_inline(dirty, 5), "Redt…");
+        assert_eq!(
+            sanitize_markdown_multiline(&format!("{dirty}line2\x1b[32m!\x1b[0m"), 64),
+            "Redtxt\nline2!"
+        );
+
+        let wide_cells: Vec<String> = (0..(MAX_MARKDOWN_TABLE_COLS + 8))
+            .map(|i| format!("\x1b[31mc{i}\u{202E}"))
+            .collect();
+        let row_str = format_markdown_table_row(&wide_cells);
+        assert!(!row_str.contains('\x1b'));
+        assert!(!row_str.contains('\u{202E}'));
+        assert_eq!(row_str.split(" | ").count(), MAX_MARKDOWN_TABLE_COLS);
+
+        let label = tool_status_label(ToolRowStatus::Running);
+        assert_eq!(
+            format_tool_row_header(ToolRowStatus::Running, dirty, "raw"),
+            format!("{label} Redtxt")
+        );
+        assert_eq!(
+            format_tool_row_header(ToolRowStatus::Running, "\x1b[0m\u{202E}", dirty),
+            format!("{label} Tool Redtxt")
+        );
+        assert_eq!(
+            format_tool_row_header(ToolRowStatus::Running, "", "\x1b[0m\u{202E}"),
+            format!("{label} Tool call")
+        );
+
+        let code_lines: Vec<HighlightedCodeLine> = (0..(MAX_MARKDOWN_CODE_LINES + 10))
+            .map(|_| HighlightedCodeLine {
+                text: dirty.to_owned(),
+                spans: Vec::new(),
+            })
+            .collect();
+        let blocks = [
+            MarkdownBlock::Heading {
+                level: 1,
+                text: dirty.to_owned(),
+            },
+            MarkdownBlock::Paragraph {
+                text: dirty.to_owned(),
+                links: Vec::new(),
+            },
+            MarkdownBlock::CodeFence {
+                lang: "rs".to_owned(),
+                synthetic_path: "snippet.rs",
+                lines: code_lines,
+            },
+            MarkdownBlock::ListItem {
+                depth: u8::MAX,
+                ordered: false,
+                text: dirty.to_owned(),
+            },
+            MarkdownBlock::BlockQuote {
+                text: dirty.to_owned(),
+            },
+            MarkdownBlock::Table {
+                headers: wide_cells.clone(),
+                rows: vec![wide_cells; MAX_MARKDOWN_TABLE_ROWS + 4],
+            },
+            MarkdownBlock::MathBlock {
+                raw: dirty.to_owned(),
+                rendered: dirty.to_owned(),
+                nodes: Vec::new(),
+                blocked_reason: None,
+            },
+            MarkdownBlock::ThinkingRow {
+                id: 1,
+                summary: dirty.to_owned(),
+                body: dirty.to_owned(),
+                expanded: true,
+            },
+            MarkdownBlock::ToolRow {
+                id: 2,
+                turn_id: "t1".to_owned(),
+                call_id: dirty.to_owned(),
+                title: String::new(),
+                output: dirty.to_owned(),
+                cas_digest: None,
+                total_bytes: 10,
+                expanded: true,
+                status: ToolRowStatus::Ok,
+            },
+        ];
+        for block in &blocks {
+            let _ = render_block_element(block);
+        }
     }
 }

@@ -11,6 +11,7 @@ use crate::gpui::tokens::{
     pty_padding_insets_px, resolve_terminal_mono_font, rgba8, surface_pane_border_ref,
     zone1_accent_border_ref,
 };
+use crate::gpui::widgets::{ControlStyle, render_alert_banner_div, render_empty_state_card_div};
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
 use crate::terminal::{
     MAX_TERM_COLS, MAX_TERM_ROWS, MIN_TERM_COLS, MIN_TERM_ROWS, TerminalColorExt,
@@ -24,11 +25,62 @@ use gpui::{
     UnderlineStyle, Window, div, fill, font, point, prelude::FluentBuilder, px, relative, size,
 };
 use srx_icons::theme::{AnsiTokens, Rgba8, ThemeId};
-use srx_kit::BottomPanelTab;
+use srx_kit::{
+    AlertBannerModel, BottomPanelTab, EmptyStateCardModel, ToastSeverity, sanitize_presenter_text,
+};
 use std::cell::{Cell, RefCell};
 use std::panic::Location;
 use std::path::Path;
 use std::rc::Rc;
+
+const MAX_PTY_SESSION_TABS: usize = 32;
+const MAX_PTY_TAB_LABEL_CHARS: usize = 48;
+const MAX_PTY_PANEL_LINE_CHARS: usize = 512;
+
+pub(crate) fn sanitize_pty_inline(raw: &str, max_chars: usize, fallback: &str) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let clean = sanitize_presenter_text(raw);
+    if clean.is_empty() {
+        return fallback.to_owned();
+    }
+    if clean.chars().count() > max_chars {
+        let prefix: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    } else {
+        clean
+    }
+}
+
+pub(crate) fn pty_empty_card(id: u64, title: &str, body: &str) -> EmptyStateCardModel {
+    EmptyStateCardModel::new(id, ToastSeverity::Info, title, body)
+}
+
+pub(crate) fn build_task_trust_banner(
+    task_label: &str,
+    command_preview: &str,
+    reason: &str,
+) -> AlertBannerModel {
+    let clean_label = sanitize_pty_inline(task_label, MAX_PTY_TAB_LABEL_CHARS, "task");
+    let clean_cmd = sanitize_pty_inline(command_preview, MAX_PTY_PANEL_LINE_CHARS, "");
+    let preview = if clean_cmd.is_empty() {
+        clean_label
+    } else {
+        format!("{clean_label} ({clean_cmd})")
+    };
+    let clean_reason = sanitize_pty_inline(
+        reason,
+        MAX_PTY_PANEL_LINE_CHARS,
+        "Workspace trust confirmation required.",
+    );
+    AlertBannerModel::new(
+        20,
+        ToastSeverity::Warn,
+        format!("Confirm trust to run: {preview}"),
+        clean_reason,
+    )
+}
 
 /// Inner padding around the terminal cell grid in pixels.
 pub const TERM_PAD_PX: f32 = 8.0;
@@ -615,6 +667,8 @@ pub fn render_terminal_pane(
     let chrome_bg = morph_chrome_bg_palette(spec, intent);
     let z1_border = zone1_accent_border_ref(theme_id, chrome, intent);
     let kiosk = view.shell.is_kiosk_tv();
+    let widget_style =
+        ControlStyle::from_chrome(chrome, card_r, theme_id.is_high_contrast(), kiosk);
     let is_focused = view.active_input == InputTarget::TerminalLive;
     let sessions = &view.shell.live_state().sessions;
     let (scoped_sessions, hidden_other) =
@@ -643,10 +697,15 @@ pub fn render_terminal_pane(
                 .child("No worktree terminal — click +"),
         );
     }
-    for (idx, sess) in scoped_sessions.into_iter().enumerate() {
+    for (idx, sess) in scoped_sessions
+        .into_iter()
+        .take(MAX_PTY_SESSION_TABS)
+        .enumerate()
+    {
         let sid = sess.session_id.clone();
         let is_sel = selected.as_deref() == Some(sess.session_id.as_str());
-        let label = view
+        let fallback_label = format!("sh #{}", idx + 1);
+        let raw_label = view
             .terminal_emulators
             .get(&sess.session_id)
             .map(TerminalScreen::title)
@@ -659,6 +718,7 @@ pub fn render_terminal_pane(
                     .unwrap_or("sh");
                 format!("{short} #{}", idx + 1)
             });
+        let label = sanitize_pty_inline(&raw_label, MAX_PTY_TAB_LABEL_CHARS, &fallback_label);
         let dot_col = if sess.alive {
             chrome.status_pass
         } else {
@@ -907,6 +967,15 @@ pub fn render_terminal_pane(
                 inset_h,
             })
     } else {
+        let (empty_title, empty_body) = if view.shell.live_state().connected {
+            (
+                "No active shell session",
+                "Start an interactive shell to run commands.",
+            )
+        } else {
+            ("Daemon offline", "Start srxd or press Cmd+K.")
+        };
+        let empty_card = pty_empty_card(1, empty_title, empty_body);
         div()
             .flex()
             .flex_col()
@@ -914,13 +983,10 @@ pub fn render_terminal_pane(
             .justify_center()
             .flex_1()
             .gap_3()
-            .child(icon("terminal", 24.0, chrome.fg_muted))
-            .child(div().text_xs().text_color(rgba8(chrome.fg_muted)).child(
-                if view.shell.live_state().connected {
-                    "No active shell session"
-                } else {
-                    "Daemon offline - start srxd or press Cmd+K"
-                },
+            .child(render_empty_state_card_div(
+                "pty-session-empty",
+                &empty_card,
+                &widget_style,
             ))
             .when(!kiosk && view.shell.live_state().connected, |el| {
                 el.child(
@@ -1195,17 +1261,24 @@ pub fn render_terminal_pane(
                     .take(24)
                     .collect();
                 if diags.is_empty() {
-                    body = body.child(
-                        div()
-                            .text_color(rgba8(chrome.fg_muted))
-                            .child("No LSP problems matching filter."),
-                    );
+                    body = body.child(render_empty_state_card_div(
+                        "pty-problems-empty",
+                        &pty_empty_card(
+                            2,
+                            "No LSP problems",
+                            "No diagnostics match the active filter.",
+                        ),
+                        &widget_style,
+                    ));
                 } else {
                     for (idx, d) in diags.into_iter().enumerate() {
                         let d_path = d.path.clone();
                         let d_line = d.line as usize;
                         let can_jump = !d_path.is_empty();
                         let active_rel_row = active_rel.clone();
+                        let clean_path = sanitize_pty_inline(&d.path, 160, "file");
+                        let clean_msg =
+                            sanitize_pty_inline(&d.message, MAX_PTY_PANEL_LINE_CHARS, "");
                         body = body.child(
                             div()
                                 .id(SharedString::from(format!("prob-row-{idx}")))
@@ -1227,11 +1300,9 @@ pub fn render_terminal_pane(
                                     ))
                                 })
                                 .child(format!(
-                                    "{}:{}:{} {}",
-                                    d.path,
+                                    "{clean_path}:{}:{} {clean_msg}",
                                     d.line + 1,
                                     d.character + 1,
-                                    d.message
                                 )),
                         );
                     }
@@ -1264,7 +1335,7 @@ pub fn render_terminal_pane(
                                     ch_click.clone();
                                 cx.notify();
                             }))
-                            .child(ch)
+                            .child(sanitize_pty_inline(&ch, 32, "channel"))
                     }),
                 );
                 let level_bar = div().flex().flex_row().items_center().gap_1().children(
@@ -1305,17 +1376,23 @@ pub fn render_terminal_pane(
                 );
                 let lines = out.visible_lines();
                 if lines.is_empty() {
-                    body = body.child(
-                        div()
-                            .text_color(rgba8(chrome.fg_muted))
-                            .child("No output lines recorded."),
-                    );
+                    body = body.child(render_empty_state_card_div(
+                        "pty-output-empty",
+                        &pty_empty_card(
+                            3,
+                            "No output recorded",
+                            "Select a channel or run a task to inspect logs.",
+                        ),
+                        &widget_style,
+                    ));
                 } else {
                     for line in lines.into_iter().rev().take(24) {
+                        let clean_text =
+                            sanitize_pty_inline(&line.text, MAX_PTY_PANEL_LINE_CHARS, "");
                         body = body.child(
                             div()
                                 .text_color(rgba8(chrome.fg_primary))
-                                .child(format!("[{:?}] {}", line.level, line.text)),
+                                .child(format!("[{:?}] {clean_text}", line.level)),
                         );
                     }
                 }
@@ -1324,17 +1401,21 @@ pub fn render_terminal_pane(
                 let dap_lines = view.zed_dap.console();
                 let sub_lines = &view.shell.subsystems().debug.console_lines;
                 if dap_lines.is_empty() && sub_lines.is_empty() {
-                    body = body.child(
-                        div()
-                            .text_color(rgba8(chrome.fg_muted))
-                            .child("Debug console empty (outputs are secret-scrubbed)."),
-                    );
+                    body = body.child(render_empty_state_card_div(
+                        "pty-debug-empty",
+                        &pty_empty_card(
+                            4,
+                            "Debug console empty",
+                            "Debug outputs are secret-scrubbed.",
+                        ),
+                        &widget_style,
+                    ));
                 } else if !dap_lines.is_empty() {
                     for line in dap_lines.iter().rev().take(24) {
                         body = body.child(
                             div()
                                 .text_color(rgba8(chrome.fg_primary))
-                                .child(line.clone()),
+                                .child(sanitize_pty_inline(line, MAX_PTY_PANEL_LINE_CHARS, "")),
                         );
                     }
                 } else {
@@ -1342,7 +1423,7 @@ pub fn render_terminal_pane(
                         body = body.child(
                             div()
                                 .text_color(rgba8(chrome.fg_primary))
-                                .child(line.clone()),
+                                .child(sanitize_pty_inline(line, MAX_PTY_PANEL_LINE_CHARS, "")),
                         );
                     }
                 }
@@ -1364,11 +1445,11 @@ pub fn render_terminal_pane(
                         }),
                 );
                 if let Some(prompt) = &tasks.pending_trust_prompt {
-                    let preview = if prompt.command_preview.is_empty() {
-                        prompt.task_label.clone()
-                    } else {
-                        format!("{} ({})", prompt.task_label, prompt.command_preview)
-                    };
+                    let banner = build_task_trust_banner(
+                        &prompt.task_label,
+                        &prompt.command_preview,
+                        &prompt.reason,
+                    );
                     body = body.child(
                         div()
                             .id("task-trust-prompt")
@@ -1378,13 +1459,11 @@ pub fn render_terminal_pane(
                             .p_2()
                             .rounded(px(chip_r))
                             .bg(rgba8(chrome.bg_elevated))
-                            .text_color(rgba8(chrome.status_warn))
-                            .child(format!("Confirm trust to run: {preview}"))
-                            .child(
-                                div()
-                                    .text_color(rgba8(chrome.fg_muted))
-                                    .child(prompt.reason.clone()),
-                            )
+                            .child(render_alert_banner_div(
+                                "task-trust-banner",
+                                &banner,
+                                &widget_style,
+                            ))
                             .when(!kiosk, |el| {
                                 el.child(
                                     div()
@@ -1427,13 +1506,29 @@ pub fn render_terminal_pane(
                             }),
                     );
                 }
+                if tasks.tasks.is_empty() && tasks.pending_trust_prompt.is_none() {
+                    body = body.child(render_empty_state_card_div(
+                        "pty-tasks-empty",
+                        &pty_empty_card(
+                            5,
+                            "No workspace tasks",
+                            "Define tasks in workspace configuration to run them here.",
+                        ),
+                        &widget_style,
+                    ));
+                }
                 for (idx, task) in tasks.tasks.iter().take(24).enumerate() {
                     let lbl_run = task.label.clone();
-                    let cmd_preview = task.command_preview();
-                    let cmd_suffix = if cmd_preview.is_empty() {
+                    let clean_task_label =
+                        sanitize_pty_inline(&task.label, MAX_PTY_TAB_LABEL_CHARS, "task");
+                    let clean_group = sanitize_pty_inline(&task.group, 32, "group");
+                    let clean_source = sanitize_pty_inline(&task.source, 32, "source");
+                    let clean_cmd =
+                        sanitize_pty_inline(&task.command_preview(), MAX_PTY_PANEL_LINE_CHARS, "");
+                    let cmd_suffix = if clean_cmd.is_empty() {
                         String::new()
                     } else {
-                        format!(" · {cmd_preview}")
+                        format!(" · {clean_cmd}")
                     };
                     let run_suffix = match tasks.latest_run(&task.label) {
                         Some(run) if run.alive => " · running".to_owned(),
@@ -1451,17 +1546,12 @@ pub fn render_terminal_pane(
                             .justify_between()
                             .text_color(rgba8(chrome.fg_primary))
                             .child(format!(
-                                "{} [{}] · {}{}{}{}",
-                                task.label,
-                                task.group,
-                                task.source,
-                                cmd_suffix,
+                                "{clean_task_label} [{clean_group}] · {clean_source}{cmd_suffix}{}{run_suffix}",
                                 if task.auto_run_denied {
                                     " · review required"
                                 } else {
                                     ""
                                 },
-                                run_suffix
                             ))
                             .when(!kiosk, |el| {
                                 el.child(
@@ -1486,15 +1576,22 @@ pub fn render_terminal_pane(
             BottomPanelTab::Processes => {
                 let procs = &view.shell.subsystems().processes.processes;
                 if procs.is_empty() {
-                    body = body.child(
-                        div()
-                            .text_color(rgba8(chrome.fg_muted))
-                            .child("No managed worker processes registered."),
-                    );
+                    body = body.child(render_empty_state_card_div(
+                        "pty-processes-empty",
+                        &pty_empty_card(
+                            6,
+                            "No managed workers",
+                            "No managed worker processes registered.",
+                        ),
+                        &widget_style,
+                    ));
                 } else {
                     for proc_entry in procs.iter().take(24) {
                         let pid = proc_entry.pid;
                         let protected = proc_entry.protected_daemon;
+                        let clean_name =
+                            sanitize_pty_inline(&proc_entry.name, MAX_PTY_TAB_LABEL_CHARS, "proc");
+                        let clean_kind = sanitize_pty_inline(&proc_entry.kind, 32, "worker");
                         body = body.child(
                             div()
                                 .flex()
@@ -1503,10 +1600,8 @@ pub fn render_terminal_pane(
                                 .justify_between()
                                 .text_color(rgba8(chrome.fg_primary))
                                 .child(format!(
-                                    "PID {} · {} ({}) · {} KiB{}",
+                                    "PID {} · {clean_name} ({clean_kind}) · {} KiB{}",
                                     proc_entry.pid,
-                                    proc_entry.name,
-                                    proc_entry.kind,
                                     proc_entry.rss_kib,
                                     if protected { " · protected" } else { "" }
                                 ))
@@ -1741,5 +1836,43 @@ mod tests {
         assert!(!line_text.contains('\t'));
         assert!(!line_text.contains('\x07'));
         assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), line_text.len());
+    }
+
+    #[test]
+    fn pty_panel_helpers_sanitize_hostile_strings_and_render_widgets() {
+        let dirty = "\x1b[31mRed\x1b[0m\x1b]0;title\x07\u{202E}txt\x1b\n";
+        assert_eq!(sanitize_pty_inline(dirty, 0, "fb"), "");
+        assert_eq!(sanitize_pty_inline("\x1b[0m\u{202E}", 16, "fb"), "fb");
+        assert_eq!(sanitize_pty_inline(dirty, 5, "fb"), "Redt…");
+
+        let banner = build_task_trust_banner(dirty, dirty, dirty);
+        assert_eq!(banner.severity(), ToastSeverity::Warn);
+        assert!(!banner.title().contains('\x1b'));
+        assert!(!banner.title().contains('\u{202E}'));
+        assert!(
+            banner
+                .title()
+                .contains("Confirm trust to run: Redtxt (Redtxt)")
+        );
+        assert_eq!(banner.message(), "Redtxt");
+
+        let empty_banner = build_task_trust_banner("\x1b[0m", "\u{202E}", "\n");
+        assert_eq!(empty_banner.title(), "Confirm trust to run: task");
+        assert_eq!(
+            empty_banner.message(),
+            "Workspace trust confirmation required."
+        );
+
+        let palette = srx_icons::community::palette_for(
+            srx_icons::community::ThemeRef::Builtin(ThemeId::SharbhDark),
+            false,
+        );
+        let style = ControlStyle::from_chrome(palette.chrome(), 6.0, false, false);
+        let _ = render_alert_banner_div("task-trust-banner-test", &banner, &style);
+        let _ = render_empty_state_card_div(
+            "pty-empty-test",
+            &pty_empty_card(1, "Empty", "Body"),
+            &style,
+        );
     }
 }

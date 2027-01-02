@@ -1,18 +1,22 @@
 //! Zed-native right-click context menu state, dispatch, and GPUI presenter
 //! (`EditorTab`, `EditorCanvas`, and `FileTreeRow`).
 
-use crate::gpui::tokens::{allows_elevation_shadow_ref, rgba8, surface_overlay_hairline_ref};
+use crate::gpui::tokens::{
+    allows_elevation_shadow_ref, morph_card_radius_px, morph_control_radius_px, rgba8,
+    surface_overlay_hairline_ref,
+};
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
-use srx_kit::{PaneSplitAxis, SurfaceError};
+use srx_kit::{ContextMenuModel, MenuItem, PaneSplitAxis, SurfaceError, sanitize_presenter_text};
 
 const MENU_WIDTH_PX: f32 = 232.0;
 const MENU_ROW_EST_H_PX: f32 = 28.0;
 const MENU_CHROME_PAD_PX: f32 = 16.0;
 const MENU_MARGIN_PX: f32 = 8.0;
+const MAX_CONTEXT_MENU_ITEMS: usize = 32;
 
 /// Target surface that opened a context menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,15 +214,56 @@ pub fn clamp_context_menu_origin(
     viewport_h: u32,
     item_count: usize,
 ) -> (f32, f32) {
+    let safe_x = if x_px.is_finite() {
+        x_px
+    } else {
+        MENU_MARGIN_PX
+    };
+    let safe_y = if y_px.is_finite() {
+        y_px
+    } else {
+        MENU_MARGIN_PX
+    };
+    let bounded_items = item_count.min(MAX_CONTEXT_MENU_ITEMS);
     let vw = viewport_w as f32;
     let vh = viewport_h as f32;
-    let est_h = (item_count as f32) * MENU_ROW_EST_H_PX + MENU_CHROME_PAD_PX;
+    let est_h = (bounded_items as f32) * MENU_ROW_EST_H_PX + MENU_CHROME_PAD_PX;
     let max_x = (vw - MENU_WIDTH_PX - MENU_MARGIN_PX).max(MENU_MARGIN_PX);
     let max_y = (vh - est_h - MENU_MARGIN_PX).max(MENU_MARGIN_PX);
     (
-        x_px.clamp(MENU_MARGIN_PX, max_x),
-        y_px.clamp(MENU_MARGIN_PX, max_y),
+        safe_x.clamp(MENU_MARGIN_PX, max_x),
+        safe_y.clamp(MENU_MARGIN_PX, max_y),
     )
+}
+
+pub(crate) fn build_context_menu_model(
+    menu: &ContextMenuState,
+    viewport_w: u32,
+    viewport_h: u32,
+) -> ContextMenuModel {
+    let (left, top) = clamp_context_menu_origin(
+        menu.x_px,
+        menu.y_px,
+        viewport_w,
+        viewport_h,
+        menu.items.len(),
+    );
+    let mut items = Vec::with_capacity(menu.items.len().min(MAX_CONTEXT_MENU_ITEMS) * 2);
+    let mut next_id = 1u64;
+    for row in menu.items.iter().take(MAX_CONTEXT_MENU_ITEMS) {
+        if row.separator_before {
+            items.push(MenuItem::separator(next_id));
+            next_id = next_id.saturating_add(1);
+        }
+        let mut entry = MenuItem::action(next_id, sanitize_presenter_text(row.label));
+        next_id = next_id.saturating_add(1);
+        let shortcut = sanitize_presenter_text(row.shortcut);
+        if !shortcut.is_empty() {
+            entry = entry.with_shortcut(shortcut);
+        }
+        items.push(entry);
+    }
+    ContextMenuModel::new(1, "Context Menu", items, left as i32, top as i32, true)
 }
 
 impl SharbhDesktopView {
@@ -385,13 +430,12 @@ pub fn render_context_menu(
     let palette = view.shell.active_palette();
     let chrome = palette.chrome();
     let hairline = surface_overlay_hairline_ref(theme_id, chrome);
-    let (left, top) = clamp_context_menu_origin(
-        menu.x_px,
-        menu.y_px,
-        viewport_w,
-        viewport_h,
-        menu.items.len(),
-    );
+    let intent = view.shell.active_effect_intent();
+    let card_r = morph_card_radius_px(intent);
+    let ctrl_r = morph_control_radius_px(intent);
+    let menu_model = build_context_menu_model(menu, viewport_w, viewport_h);
+    let (ax, ay) = menu_model.anchor();
+    let (left, top) = (ax as f32, ay as f32);
     let mut panel = div()
         .id("editor-context-menu")
         .debug_selector(|| "editor-context-menu".to_owned())
@@ -402,7 +446,7 @@ pub fn render_context_menu(
         .py_1()
         .flex()
         .flex_col()
-        .rounded(px(6.0))
+        .rounded(px(card_r))
         .bg(rgba8(chrome.bg_overlay))
         .border_1()
         .border_color(hairline)
@@ -414,11 +458,13 @@ pub fn render_context_menu(
             }),
         );
 
-    for (idx, row) in menu.items.iter().enumerate() {
+    for (idx, row) in menu.items.iter().take(MAX_CONTEXT_MENU_ITEMS).enumerate() {
         if row.separator_before {
             panel = panel.child(div().my_1().mx_2().h(px(1.0)).bg(hairline));
         }
         let is_selected = idx == menu.selected;
+        let clean_label = sanitize_presenter_text(row.label);
+        let clean_shortcut = sanitize_presenter_text(row.shortcut);
         panel = panel.child(
             div()
                 .id(SharedString::from(format!("ctx-menu-item-{idx}")))
@@ -430,7 +476,7 @@ pub fn render_context_menu(
                 .px_3()
                 .py_1()
                 .mx_1()
-                .rounded(px(4.0))
+                .rounded(px(ctrl_r))
                 .text_xs()
                 .when(is_selected, |el| {
                     el.bg(rgba8(chrome.bg_selection))
@@ -448,16 +494,67 @@ pub fn render_context_menu(
                     this.apply_action_status(res);
                     cx.notify();
                 }))
-                .child(row.label)
-                .when(!row.shortcut.is_empty(), |el| {
+                .child(SharedString::from(clean_label))
+                .when(!clean_shortcut.is_empty(), |el| {
                     el.child(
                         div()
                             .text_xs()
                             .text_color(rgba8(chrome.fg_muted))
-                            .child(row.shortcut),
+                            .child(SharedString::from(clean_shortcut)),
                     )
                 }),
         );
     }
     Some(panel.into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_context_menu_origin_guards_non_finite_and_oversized_counts() {
+        let (x, y) = clamp_context_menu_origin(f32::NAN, f32::INFINITY, 1000, 800, 999);
+        assert!(x.is_finite());
+        assert!(y.is_finite());
+        assert_eq!(x, MENU_MARGIN_PX);
+        assert_eq!(y, MENU_MARGIN_PX);
+
+        let (nx, ny) = clamp_context_menu_origin(f32::NEG_INFINITY, f32::NAN, 1000, 800, 4);
+        assert_eq!(nx, MENU_MARGIN_PX);
+        assert_eq!(ny, MENU_MARGIN_PX);
+    }
+
+    #[test]
+    fn context_menu_model_builds_bounded_sanitized_items_with_separators() {
+        let target = ContextMenuTarget::EditorTab {
+            rel_path: "src/lib.rs".to_owned(),
+            pane_id: None,
+        };
+        let state = ContextMenuState {
+            target,
+            x_px: f32::NAN,
+            y_px: 120.0,
+            selected: 0,
+            items: build_context_menu_items(
+                &ContextMenuTarget::EditorTab {
+                    rel_path: "src/lib.rs".to_owned(),
+                    pane_id: None,
+                },
+                false,
+            ),
+        };
+        let model = build_context_menu_model(&state, 1024, 768);
+        assert_eq!(model.anchor(), (MENU_MARGIN_PX as i32, 120));
+        assert!(!model.items().is_empty());
+
+        let kiosk_items = build_context_menu_items(
+            &ContextMenuTarget::FileTreeRow {
+                rel_path: "src/lib.rs".to_owned(),
+                is_dir: false,
+            },
+            true,
+        );
+        assert!(kiosk_items.iter().all(|row| !row.mutating));
+    }
 }
