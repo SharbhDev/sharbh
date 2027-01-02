@@ -1847,6 +1847,34 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Enforces Wave 2B secondary pure seams in wall.rs and CI with Verification Plan sign-off in design/apps.md (fc857b727, cfdd744c6), enforces RFC 9728 exact resource path match and delivery status reconciliation in ingress (ac381a079), rolls out dark-default nx.css and softened SVG elevation across Tantrh sites (71f89e423, dc014cb54, 49969282b), hardens Shulni sn-shader SPIR-V 1.3 headers and non-zero BLAKE3 digests (5ae97f49b), and ships Prangri Wave 45 Prism Flip Kata 51 (f020627de, 204 games).",
         local_cmd: "cargo xtask wall check",
     },
+    Act1ProofAnchor {
+        title: "668 Verified Research Papers (456 PR / 788 Claims), 1,264 Dossiers (Wave 127), Wave 46 Lock (208 Games) & Mandrh K43",
+        commit_ref: "83382caa9",
+        anchor_rel: "research/catalog.yaml",
+        boundary: "Admits 12 peer-reviewed T1 threat DOIs to reach 668 verified research papers (456 peer-reviewed, 788 claims, >=52 papers per domain; 83382caa9, fe1c08b68), adds Wave 127 Core 4 ./apps/ rival dossiers raising the catalog to 1,264 dossiers (c90430a7d), ships Wave 46 Cyber Lock Kata 52 for 208-game quartet parity (8db4851c0), and bumps mandrh to K43 EL2 twe/ttlb/tsw/tacr traps (603496810).",
+        local_cmd: "cargo xtask research check",
+    },
+    Act1ProofAnchor {
+        title: "108/108 Prangri shadcn Kit TUI Presenters, RSCode Phases 4-5 & Pi Roam Multi-Surface Workbench",
+        commit_ref: "8d15c4f29",
+        anchor_rel: "crates/srx-tui/src/lib.rs",
+        boundary: "Ships hardened Ratatui presenters for all 30 Prangri shadcn kit models achieving 108/108 parity (8d15c4f29, bca732aca), completes RSCode Phases 4-5 with Quick Access, LSP hover, live Git SCM, status bar branch/jump, and Run/Debug/Testing views (2954819ef, acc196330), adds live Sublime Find/Replace/Goto bars and Web /editor workbench (d4fb5f6b7), renders zero-JS Web markdown transcript, thinking disclosure, and Build/Plan toggle (9f6fb2d26), adds Desktop/TUI/Web/Mobile Pi Roam workbench and Orchestrator composer dropdowns (d9440a676, ab4aa0130, b79387d80, 299e4dc7c, 4761682ad), and adds design/orca.md parity brief (0f996410c).",
+        local_cmd: "cargo test -p srx-tui --lib",
+    },
+    Act1ProofAnchor {
+        title: "Secondary Engines apps/{shakh,shodh,suchi}, Pure-Rust crc32c LUT (ADR-0057), Dynamic Ratchet & ffi_header Emitter",
+        commit_ref: "ef6944428",
+        anchor_rel: "tools/srx-xtask/src/wall.rs",
+        boundary: "Path-links secondary engines from apps/{shakh,shodh,suchi} in CI (ef6944428, 05468daa5), restores K-INV-15 wall and green cargo deny sign-off (59c5742fc, 7c3c99ca2, a1fc12d21), replaces crc32c with pure-Rust LUT reconciling ADR-0057 and wires dynamic cargo xtask ratchet cold-start gate (4c9586811, 34bb649cb), adds *-ffi boundary checks, pure-Rust ffi_header C11/Swift emitter, and post-M3 graduation partitions (0a7a58551, 5b982fc50, e5d7f226e), and adds 3-OS bench budgets for srxd and srx-pty (b74cc8574).",
+        local_cmd: "cargo xtask wall check",
+    },
+    Act1ProofAnchor {
+        title: "Native qwen2vl/qwen3vl/chameleon/grok GGUF, SHM_REF Viewport PNGs, FencedSessionPivot & Live SSE Rollups",
+        commit_ref: "54b28c557",
+        anchor_rel: "crates/srx-llm/src/lib.rs",
+        boundary: "Adds Wave 7A native qwen2vl, qwen3vl, and qwen3vlmoe plus pure-Rust chameleon, grok, and ricursive GGUF support (54b28c557, 7193a552a), streams Tier A viewport PNGs via SHM_REF EXT_TAG_VIEWPORT_PNG (7a34360b4), implements FencedSessionPivot handoff to srx-pty --resume (5ce8bc699), wires live host_usage_rollup.updated SSE v2 auto-refresh across UI, TUI, and Mobile with E2E coverage (23654dc8c, 2fcc7a451, d82a8c43f), adds CMD_CONFINEMENT_ACK_RECORD and wrap TMPDIR isolation (3b8dc5a90, c0c90a3d2, 0ea3b60c1), and validates SPIR-V 1.3 headers in srx-kernel (870297c49).",
+        local_cmd: "cargo test -p srx-llm --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1893,7 +1921,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 262);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 266);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -2218,6 +2246,10 @@ mod tests {
             "baichuan, mpt, and refact",
             "durable chat session lifecycle",
             "RFC 9728 exact resource path match",
+            "668 verified research papers",
+            "1,264 dossiers",
+            "ADR-0057",
+            "qwen2vl, qwen3vl, and qwen3vlmoe",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
