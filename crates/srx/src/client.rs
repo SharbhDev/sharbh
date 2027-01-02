@@ -816,7 +816,7 @@ pub fn ensure_daemon_running_with_egress(
                 }
             }
             Err(e) => {
-                let msg = format!("failed to spawn {}: {e}", srxd_bin.display());
+                let msg = format_missing_srxd_error(&srxd_bin, &e);
                 let _ = log.append_line(&msg, Some(&scrub));
                 Err(srx_sys::SysError::Io(msg))
             }
@@ -827,6 +827,17 @@ pub fn ensure_daemon_running_with_egress(
         let _ = log.append_line("reaped stale srxd sockets before start", Some(&scrub));
     }
     Ok(sock)
+}
+
+fn format_missing_srxd_error(srxd_bin: &Path, err: &std::io::Error) -> String {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        format!(
+            "missing helper binary '{}': {err}. Searched next to the `srx` executable and on `PATH`. Build all required binaries with: cargo build -p srxd --bin srxd -p srx-agent --bin srx-agent -p srx --bin srx",
+            srxd_bin.display()
+        )
+    } else {
+        format!("failed to spawn {}: {err}", srxd_bin.display())
+    }
 }
 
 fn probe_daemon_ready(state_dir: &Path) -> bool {
@@ -969,6 +980,26 @@ fn read_srxd_log_tail(state_dir: &Path, from_offset: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_srxd_error_names_helper_search_paths_and_build_command() {
+        let not_found = std::io::Error::new(std::io::ErrorKind::NotFound, "No such file");
+        let msg = format_missing_srxd_error(Path::new("/bin/srxd"), &not_found);
+        assert!(msg.contains("srxd"), "{msg}");
+        assert!(msg.contains("PATH"), "{msg}");
+        assert!(
+            msg.contains(
+                "cargo build -p srxd --bin srxd -p srx-agent --bin srx-agent -p srx --bin srx"
+            ),
+            "{msg}"
+        );
+        let perm = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        let perm_msg = format_missing_srxd_error(Path::new("/bin/srxd"), &perm);
+        assert!(
+            perm_msg.starts_with("failed to spawn /bin/srxd:"),
+            "{perm_msg}"
+        );
+    }
 
     #[cfg(unix)]
     #[test]

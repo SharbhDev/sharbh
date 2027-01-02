@@ -1047,11 +1047,15 @@ pub fn run_chat_prompt(
         .and_then(|b| String::from_utf8(b).ok())
         .unwrap_or_default();
     turn_started = turn_started || turn_write_seen(stream_baseline, stream_identity());
-    print!(
-        "{}",
-        finish_headless_text(turn_started, &streamed, shown, &resp.assistant_text)
-    );
-    let _ = std::io::stdout().flush();
+    let model_failed = dir.join("cuj1").join(&sid).join("model-error").is_file();
+    let final_text = finish_headless_text(turn_started, &streamed, shown, &resp.assistant_text);
+    if model_failed {
+        eprint!("{final_text}");
+        let _ = std::io::stderr().flush();
+    } else {
+        print!("{final_text}");
+        let _ = std::io::stdout().flush();
+    }
     Ok(())
 }
 
@@ -6933,6 +6937,13 @@ mod headless_resume_tests {
     fn fully_streamed_answer_adds_no_duplicate() {
         let out = finish_headless_text(true, "DONE", 4, "DONE");
         assert_eq!(out, "\n");
+    }
+
+    #[test]
+    fn headless_model_failure_routes_to_stderr() {
+        let out = super::finish_headless_text(false, "", 0, "The model request failed (HTTP 404).");
+        assert!(out.contains("HTTP 404"));
+        assert!(out.ends_with('\n'));
     }
 
     #[test]

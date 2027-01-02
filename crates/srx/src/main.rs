@@ -2776,16 +2776,19 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     } else {
                         String::new()
                     };
-                    print!(
-                        "{}",
-                        opencode_cli::finish_headless_text(
-                            turn_started,
-                            &streamed,
-                            shown,
-                            &assistant_text,
-                        )
+                    let final_text = opencode_cli::finish_headless_text(
+                        turn_started,
+                        &streamed,
+                        shown,
+                        &assistant_text,
                     );
-                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                    if model_failed {
+                        eprint!("{final_text}");
+                        let _ = std::io::Write::flush(&mut std::io::stderr());
+                    } else {
+                        print!("{final_text}");
+                        let _ = std::io::Write::flush(&mut std::io::stdout());
+                    }
                 }
             }
             // A signal stopped the one-shot: exit 128 + signal (130 for SIGINT,
