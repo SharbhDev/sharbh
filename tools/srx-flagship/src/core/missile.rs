@@ -160,10 +160,10 @@ impl<W: WorldPack> MissileGame<W> {
     fn pick_target_x(&mut self) -> f32 {
         let live: Vec<usize> = (0..6).filter(|&i| self.cities[i]).collect();
         if !live.is_empty() && !self.rng.next_u64().is_multiple_of(4) {
-            let pick = live[(self.rng.next_u64() as usize) % live.len()];
+            let pick = live[self.rng.draw_index(live.len())];
             CITY_XS[pick]
         } else {
-            SILO_XS[(self.rng.next_u64() as usize) % SILO_XS.len()]
+            SILO_XS[self.rng.draw_index(SILO_XS.len())]
         }
     }
 

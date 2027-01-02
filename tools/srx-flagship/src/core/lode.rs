@@ -369,7 +369,7 @@ impl<W: WorldPack> FlagshipGame for LodeGame<W> {
                     self.grid[i] = Tile::Brick;
                     for g in &mut self.guards {
                         if g.x == px && g.y == py {
-                            g.x = 1 + (self.rng.next_u64() as usize % (COLS - 2));
+                            g.x = 1 + self.rng.draw_index(COLS - 2);
                             g.y = 1;
                             g.trap_t = 0.0;
                         }

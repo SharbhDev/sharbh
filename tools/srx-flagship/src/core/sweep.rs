@@ -140,8 +140,8 @@ impl<W: WorldPack> SweepGame<W> {
         (self.cx, self.cy, self.revealed, self.flagged, self.mut_t) = (0, 0, 0, 0, 0.0);
         let (target, mut placed) = (8 + u32::from(self.stage) * 2, 0u32);
         while placed < target {
-            let x = (self.rng.next_u64() as usize) % GRID;
-            let y = (self.rng.next_u64() as usize) % GRID;
+            let x = self.rng.draw_index(GRID);
+            let y = self.rng.draw_index(GRID);
             if (x <= 1 && y <= 1) || self.cells[Self::idx(x, y)].mine {
                 continue;
             }
@@ -457,5 +457,36 @@ impl<W: WorldPack> FlagshipGame for SweepGame<W> {
             self.mutator_active(),
             false,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::webgl2::encoder::tests::TestWorld;
+
+    #[test]
+    fn sweep_daily_board_matches_on_native_and_wasm32() {
+        let game = SweepGame::new(TestWorld, 20_818, 0, 0);
+        let mines: Vec<_> = game
+            .cells
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| cell.mine)
+            .map(|(i, _)| (i % GRID, i / GRID))
+            .collect();
+        assert_eq!(
+            mines,
+            [
+                (5, 0),
+                (2, 1),
+                (4, 2),
+                (5, 2),
+                (0, 3),
+                (0, 4),
+                (1, 5),
+                (2, 5)
+            ]
+        );
     }
 }

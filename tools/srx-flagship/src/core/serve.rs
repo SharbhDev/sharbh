@@ -177,7 +177,7 @@ impl<W: WorldPack> ServeGame<W> {
     }
 
     fn spawn_patron(&mut self) {
-        let lane = (self.rng.next_u64() as usize) % LANES;
+        let lane = self.rng.draw_index(LANES);
         let speed = 1.55 + f32::from(self.stage) * 0.4 + ((self.rng.next_u64() % 4) as f32) * 0.18;
         self.patrons.push(Patron {
             lane,

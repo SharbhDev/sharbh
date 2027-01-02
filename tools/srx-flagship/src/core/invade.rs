@@ -537,7 +537,7 @@ impl<W: WorldPack> InvadeGame<W> {
                 }
             }
             if count > 0 {
-                let pick = shooters[(self.rng.next_u64() as usize) % count];
+                let pick = shooters[self.rng.draw_index(count)];
                 let p = self.inv_pos(pick);
                 self.bolts.push(Bolt {
                     x: p[0],
@@ -554,7 +554,7 @@ impl<W: WorldPack> InvadeGame<W> {
         self.dive_cd -= dt_s;
         if self.raider.is_none() && self.dive_cd <= 0.0 {
             for r in (0..ROWS).rev() {
-                let start = (self.rng.next_u64() as usize) % COLS;
+                let start = self.rng.draw_index(COLS);
                 for off in 0..COLS {
                     let idx = r * COLS + ((start + off) % COLS);
                     if self.alive[idx] {

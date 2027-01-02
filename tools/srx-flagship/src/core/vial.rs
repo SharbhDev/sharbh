@@ -204,8 +204,8 @@ impl<W: WorldPack> VialGame<W> {
         let mut guard = 0usize;
         while placed < target && guard < 256 {
             guard += 1;
-            let x = (self.rng.next_u64() as usize) % COLS;
-            let y = 6 + (self.rng.next_u64() as usize) % (ROWS - 6);
+            let x = self.rng.draw_index(COLS);
+            let y = 6 + self.rng.draw_index(ROWS - 6);
             let idx = cell_idx(x, y);
             if self.grid[idx] != Cell::Empty {
                 continue;

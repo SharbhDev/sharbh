@@ -405,7 +405,13 @@ impl SplitMix64 {
         if bound <= 1 {
             return 0;
         }
-        (self.next_u64() as usize) % bound
+        self.draw_index(bound)
+    }
+
+    /// Draw once for a nonempty collection, even if only one choice remains.
+    pub(crate) fn draw_index(&mut self, bound: usize) -> usize {
+        // Keep all seed bits until the result fits on wasm32.
+        (self.next_u64() % bound as u64) as usize
     }
 }
 
@@ -480,6 +486,23 @@ pub fn simulate_machado_deutan(rgb: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_draws_match_full_width_remainders_and_preserve_rng_progress() {
+        let mut rng = SplitMix64::new(20_818);
+        let mut reference = rng;
+        assert_eq!(rng.next_range(0), 0);
+        assert_eq!(rng.next_range(1), 0);
+        for bound in [1, 2, 3, 5, 6, 7, 8, 10, 12, 15, 100] {
+            let expected = (reference.next_u64() % bound as u64) as usize;
+            assert_eq!(rng.draw_index(bound), expected);
+            if bound > 1 {
+                let expected = (reference.next_u64() % bound as u64) as usize;
+                assert_eq!(rng.next_range(bound), expected);
+            }
+        }
+        assert_eq!(rng.next_u64(), reference.next_u64());
+    }
 
     #[test]
     fn guards_non_finite_and_degenerate_vectors_matrices_and_colors() {

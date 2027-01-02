@@ -702,6 +702,7 @@ fn page_shell_with_meta(
         "/learn/play/beam/" => Some(53u32),
         "/learn/play/sort/" => Some(54u32),
         "/learn/play/peg/" => Some(55u32),
+        "/learn/play/pair/" => Some(56u32),
         _ => None,
     };
     let (flagship_css_link, flagship_script_tag) = if target == SiteTarget::Website
@@ -2235,6 +2236,10 @@ fn build_llms_txt(data: &SiteData, p: &DocPrefix, resolver: &UrlResolver) -> Str
         (
             "/learn/play/peg/",
             "Cyber Peg — Bitmask Peg Solitaire Trainer (WebGL2 PBR)",
+        ),
+        (
+            "/learn/play/pair/",
+            "Cyber Pair — Memory Pair-Match Matrix Trainer (WebGL2 PBR)",
         ),
     ] {
         llms.push_str(&format!("- [{label}]({})\n", resolver.canonical(route)));
@@ -4734,6 +4739,12 @@ srx acp --state-dir ~/.srx</code></pre>\n\
         "Cyber Peg (Flagship Neon Peg)",
         "Tier-2 WebGL2 PBR 3D 5x5 peg solitaire jump-capture puzzle with bitmask state and Cedar Jump.",
         &render_flagship_page("peg", &href_fn, flagship_on),
+    );
+    insert(
+        "/learn/play/pair/",
+        "Cyber Pair (Flagship Neon Pair)",
+        "Tier-2 WebGL2 PBR 3D 4x3/4x4 memory pair-match matrix with deterministic shuffle and Cedar Scan.",
+        &render_flagship_page("pair", &href_fn, flagship_on),
     );
 
     let zed_body = render_zed_delta_page(resolver, &p, mode);

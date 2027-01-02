@@ -499,7 +499,7 @@ impl<W: WorldPack> BomberGame<W> {
                     }
                 }
                 if cnt > 0 {
-                    d.dir = opts[(self.rng.next_u64() as usize) % cnt];
+                    d.dir = opts[self.rng.draw_index(cnt)];
                 } else {
                     d.dir ^= 1;
                 }

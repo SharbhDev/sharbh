@@ -59,6 +59,7 @@ pub const GAME_ID_LOCK: u32 = 52;
 pub const GAME_ID_BEAM: u32 = 53;
 pub const GAME_ID_SORT: u32 = 54;
 pub const GAME_ID_PEG: u32 = 55;
+pub const GAME_ID_PAIR: u32 = 56;
 
 pub const CMD_INIT_CAP: usize = 1_048_576; // 1 MiB init buffer
 pub const CMD_FRAME_CAP: usize = 262_144; // 256 KiB per-frame buffer

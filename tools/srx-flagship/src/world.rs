@@ -6,10 +6,10 @@ use crate::core::sim::{
     DiscMutator, DiveMutator, DomeMutator, DriftMutator, FlipMutator, FortMutator, GolfMutator,
     HeliMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator,
     LiftMutator, LockMutator, LodeMutator, Match3Mutator, MazeMutator, MeteorMutator,
-    MissileMutator, PegMutator, PinballMutator, PipeMutator, PoolMutator, PushMutator, RaidMutator,
-    RallyMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator, SliceMutator,
-    SlideMutator, SortMutator, StackMutator, StarMutator, SweepMutator, TankMutator, TowerMutator,
-    VialMutator, ViperMutator, VortexMutator, WorldPack,
+    MissileMutator, PairMutator, PegMutator, PinballMutator, PipeMutator, PoolMutator, PushMutator,
+    RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator,
+    SliceMutator, SlideMutator, SortMutator, StackMutator, StarMutator, SweepMutator, TankMutator,
+    TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
 };
 
 /// Clean-room Sharbh biome definitions for `metro` and `vault`.
@@ -237,6 +237,10 @@ impl WorldPack for SharbhWorld {
         "CYBER PEG"
     }
 
+    fn pair_title(self) -> &'static str {
+        "CYBER PAIR"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::SwitchTracks
     }
@@ -455,6 +459,10 @@ impl WorldPack for SharbhWorld {
 
     fn peg_mutator(self) -> PegMutator {
         PegMutator::CedarJump
+    }
+
+    fn pair_mutator(self) -> PairMutator {
+        PairMutator::CedarScan
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -746,6 +754,10 @@ impl WorldPack for SharbhWorld {
 
     fn peg_caption_start(self) -> &'static str {
         "WASD/Arrows cursor, Space/E select or jump peg, B triggers Cedar Jump."
+    }
+
+    fn pair_caption_start(self) -> &'static str {
+        "WASD/Arrows cursor, Space/E flip tile, B triggers Cedar Scan."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

@@ -194,8 +194,8 @@ impl<W: WorldPack> ViperGame<W> {
             self.crystals.clear();
             let count = 24usize + usize::from(self.stage) * 5;
             for idx in 0..count {
-                let col = (self.rng.next_u64() as usize) % COLS;
-                let row = 1 + ((self.rng.next_u64() as usize) % (PLAYER_MIN_ROW - 2));
+                let col = self.rng.draw_index(COLS);
+                let row = 1 + self.rng.draw_index(PLAYER_MIN_ROW - 2);
                 if !self.crystals.iter().any(|c| c.col == col && c.row == row) {
                     let poisoned = self.stage > 0 && idx.is_multiple_of(9);
                     self.crystals.push(Crystal {

@@ -371,4 +371,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Open Proof Studio",
         "srx verify"
     ),
+    rec!(
+        "pair",
+        Flagship,
+        "Deterministic Pair Match Matrix",
+        "Policy and Invariants",
+        "Shuffles symbol pairs consistently across native and wasm32 with Cedar Scan.",
+        "P-02",
+        "principles/confinement.md",
+        "specs/sandbox.md",
+        "adr/0042-bootstrap.md",
+        "crates/srx-policy/src/lib.rs",
+        "security",
+        "10.1145/3649835",
+        "Cedar (2024)",
+        [
+            ("Width-safe RNG", "draw_index preserves 64-bit seed"),
+            ("Pair guard", "Rejects self-match and out-of-bounds"),
+            ("Cedar Scan", "Locks pair containing cursor tile")
+        ],
+        "/learn/studio/",
+        "Open Proof Studio",
+        "srx verify"
+    ),
 ];

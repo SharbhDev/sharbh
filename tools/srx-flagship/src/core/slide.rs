@@ -472,7 +472,7 @@ impl<W: WorldPack> SlideGame<W> {
                 d.x = nx as usize;
                 d.y = ny as usize;
             } else {
-                d.dir = ((usize::from(d.dir) + 1 + (self.rng.next_u64() as usize % 3)) % 4) as u8;
+                d.dir = ((usize::from(d.dir) + 1 + self.rng.draw_index(3)) % 4) as u8;
             }
             if d.x == self.px && d.y == self.py {
                 hit = true;

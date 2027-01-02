@@ -17,13 +17,13 @@ use crate::core::protocol::{
     GAME_ID_DIG, GAME_ID_DISC, GAME_ID_DIVE, GAME_ID_DOME, GAME_ID_DRIFT, GAME_ID_FLIP,
     GAME_ID_FORT, GAME_ID_GOLF, GAME_ID_HELI, GAME_ID_HOCKEY, GAME_ID_HOP, GAME_ID_INVADE,
     GAME_ID_JOUST, GAME_ID_LANDER, GAME_ID_LIFT, GAME_ID_LOCK, GAME_ID_LODE, GAME_ID_MAZE,
-    GAME_ID_METEOR, GAME_ID_METRO, GAME_ID_MISSILE, GAME_ID_PEG, GAME_ID_PINBALL, GAME_ID_PIPE,
-    GAME_ID_POOL, GAME_ID_PUSH, GAME_ID_RAID, GAME_ID_RALLY, GAME_ID_ROLL, GAME_ID_ROVER,
-    GAME_ID_SERVE, GAME_ID_SLICE, GAME_ID_SLIDE, GAME_ID_SORT, GAME_ID_STACK, GAME_ID_STAR,
-    GAME_ID_SWEEP, GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT, GAME_ID_VIAL, GAME_ID_VIPER,
-    GAME_ID_VORTEX, HEADER_SIZE, InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE,
-    OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK, RC_OVERFLOW,
-    push_f32, push_mat4, push_u32,
+    GAME_ID_METEOR, GAME_ID_METRO, GAME_ID_MISSILE, GAME_ID_PAIR, GAME_ID_PEG, GAME_ID_PINBALL,
+    GAME_ID_PIPE, GAME_ID_POOL, GAME_ID_PUSH, GAME_ID_RAID, GAME_ID_RALLY, GAME_ID_ROLL,
+    GAME_ID_ROVER, GAME_ID_SERVE, GAME_ID_SLICE, GAME_ID_SLIDE, GAME_ID_SORT, GAME_ID_STACK,
+    GAME_ID_STAR, GAME_ID_SWEEP, GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT, GAME_ID_VIAL,
+    GAME_ID_VIPER, GAME_ID_VORTEX, HEADER_SIZE, InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId,
+    OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK,
+    RC_OVERFLOW, push_f32, push_mat4, push_u32,
 };
 
 const ALL_INIT_OPT_FLAGS: u32 = OPT_CVD_SAFE | OPT_HIGH_CONTRAST | OPT_REDUCED_MOTION;
@@ -52,6 +52,7 @@ use crate::core::lode::LodeGame;
 use crate::core::maze::MazeGame;
 use crate::core::meteor::MeteorGame;
 use crate::core::missile::MissileGame;
+use crate::core::pair::PairGame;
 use crate::core::peg::PegGame;
 use crate::core::pinball::PinballGame;
 use crate::core::pipe::PipeGame;
@@ -137,6 +138,7 @@ enum ActiveGame<W: WorldPack> {
     Beam(Box<BeamGame<W>>),
     Sort(Box<SortGame<W>>),
     Peg(Box<PegGame<W>>),
+    Pair(Box<PairGame<W>>),
 }
 
 macro_rules! dispatch_game {
@@ -197,6 +199,7 @@ macro_rules! dispatch_game {
             Self::Beam($g) => $body,
             Self::Sort($g) => $body,
             Self::Peg($g) => $body,
+            Self::Pair($g) => $body,
         }
     };
 }
@@ -393,6 +396,9 @@ impl<W: WorldPack> FlagshipEngine<W> {
                 ActiveGame::Sort(Box::new(SortGame::new(world, utc_day, 0, safe_flags)))
             }
             GAME_ID_PEG => ActiveGame::Peg(Box::new(PegGame::new(world, utc_day, 0, safe_flags))),
+            GAME_ID_PAIR => {
+                ActiveGame::Pair(Box::new(PairGame::new(world, utc_day, 0, safe_flags)))
+            }
             _ => return Err(RC_INVALID_GAME),
         };
         Ok(Self {
@@ -785,7 +791,7 @@ impl<W: WorldPack> FlagshipEngine<W> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::core::protocol::{AudioCue, IN_LEFT};
     use crate::core::sim::{
@@ -794,15 +800,15 @@ mod tests {
         DigMutator, DiscMutator, DiveMutator, DomeMutator, DriftMutator, FlipMutator, FortMutator,
         GolfMutator, HeliMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator,
         LanderMutator, LiftMutator, LockMutator, LodeMutator, Match3Mutator, MazeMutator,
-        MeteorMutator, MissileMutator, PegMutator, PinballMutator, PipeMutator, PoolMutator,
-        PushMutator, RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator,
-        ServeMutator, SliceMutator, SlideMutator, SortMutator, StackMutator, StarMutator,
-        SweepMutator, TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator,
-        WorldPack,
+        MeteorMutator, MissileMutator, PairMutator, PegMutator, PinballMutator, PipeMutator,
+        PoolMutator, PushMutator, RaidMutator, RallyMutator, RollMutator, RoverMutator,
+        RunnerMutator, ServeMutator, SliceMutator, SlideMutator, SortMutator, StackMutator,
+        StarMutator, SweepMutator, TankMutator, TowerMutator, VialMutator, ViperMutator,
+        VortexMutator, WorldPack,
     };
 
     #[derive(Clone, Copy)]
-    struct TestWorld;
+    pub(crate) struct TestWorld;
 
     impl WorldPack for TestWorld {
         fn runner_title(self) -> &'static str {
@@ -970,6 +976,9 @@ mod tests {
         fn peg_title(self) -> &'static str {
             "TEST"
         }
+        fn pair_title(self) -> &'static str {
+            "TEST"
+        }
         fn runner_mutator(self) -> RunnerMutator {
             RunnerMutator::SwitchTracks
         }
@@ -1134,6 +1143,9 @@ mod tests {
         }
         fn peg_mutator(self) -> PegMutator {
             PegMutator::CedarJump
+        }
+        fn pair_mutator(self) -> PairMutator {
+            PairMutator::CedarScan
         }
         fn runner_bg_fog(self) -> [f32; 3] {
             [0.1; 3]
@@ -1337,6 +1349,9 @@ mod tests {
             "start"
         }
         fn peg_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn pair_caption_start(self) -> &'static str {
             "start"
         }
         fn runner_easter_egg_label(self) -> &'static str {

@@ -110,3 +110,5 @@ kata: 54-hanoi-min-moves|developer|beginner|rustc_test|main.rs|computes_minimum_
 hint: 54-hanoi-min-moves|Guard disks == 0 and subtract 1 from checked_shl(disks), defaulting to u64::MAX.
 kata: 55-peg-jump-valid|developer|beginner|rustc_test|main.rs|validates_orthogonal_peg_solitaire_jump_fail_closed|Validate Peg Solitaire Jump|Return true only for in-bounds orthogonal 2-cell jumps over an occupied midpoint into an empty cell.
 hint: 55-peg-jump-valid|Check bounds, abs_diff == 2 on one axis, occupied src and mid, and empty dst.
+kata: 56-pair-match-check|developer|beginner|rustc_test|main.rs|validates_distinct_in_bounds_matching_symbol_pair|Validate Memory Pair Match|Return true only when a != b, both indices are in bounds, and symbols[a] == symbols[b].
+hint: 56-pair-match-check|Check a != b and compare symbols.get(a) with symbols.get(b).

@@ -608,6 +608,17 @@ pub enum PegMutator {
     PrismPair,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Pair memory matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairMutator {
+    /// Sharbh `pair`: `B` matches the pair under cursor, else first unmatched.
+    CedarScan,
+    /// Shulni `slagpair`: `B` matches the first unmatched pair on the board.
+    SlagMatch,
+    /// Prangri `prismpair`: `B` matches one pair and briefly reveals all tiles.
+    PrismReveal,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -665,6 +676,7 @@ pub trait WorldPack: Copy {
     fn beam_title(self) -> &'static str;
     fn sort_title(self) -> &'static str;
     fn peg_title(self) -> &'static str;
+    fn pair_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -720,6 +732,7 @@ pub trait WorldPack: Copy {
     fn beam_mutator(self) -> BeamMutator;
     fn sort_mutator(self) -> SortMutator;
     fn peg_mutator(self) -> PegMutator;
+    fn pair_mutator(self) -> PairMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -788,6 +801,7 @@ pub trait WorldPack: Copy {
     fn beam_caption_start(self) -> &'static str;
     fn sort_caption_start(self) -> &'static str;
     fn peg_caption_start(self) -> &'static str;
+    fn pair_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

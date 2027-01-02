@@ -190,7 +190,7 @@ impl<W: WorldPack> BurstGame<W> {
             }
         }
         if count > 0 {
-            let target = (self.rng.next_u64() as usize) % count;
+            let target = self.rng.draw_index(count);
             let mut seen = 0usize;
             for (i, &p) in present.iter().enumerate() {
                 if p {
