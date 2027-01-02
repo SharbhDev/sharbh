@@ -10,12 +10,13 @@ use srx_pair::{
     server_config,
 };
 use std::env;
-use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+
+const MAX_COLLECT_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 
 fn main() -> ExitCode {
     match run() {
@@ -99,14 +100,17 @@ fn run() -> Result<(), String> {
         if collect_web {
             return collect_lan_web(&peer, &state_dir, &rel);
         }
-        let original = fs::read_to_string(&rel)
-            .or_else(|_| {
-                std::env::current_dir()
-                    .map(|cwd| cwd.join(&rel))
-                    .map_err(|e| e.to_string())
-                    .and_then(|p| fs::read_to_string(p).map_err(|e| e.to_string()))
-            })
-            .map_err(|e| format!("Cannot read {rel}: {e}"))?;
+        let original =
+            srx_pair::tls::read_regular_utf8_capped(Path::new(&rel), MAX_COLLECT_SOURCE_BYTES)
+                .or_else(|_| {
+                    std::env::current_dir()
+                        .map(|cwd| cwd.join(&rel))
+                        .map_err(|e| e.to_string())
+                        .and_then(|p| {
+                            srx_pair::tls::read_regular_utf8_capped(&p, MAX_COLLECT_SOURCE_BYTES)
+                        })
+                })
+                .map_err(|e| format!("Cannot read {rel}: {e}"))?;
         let surface = if collect_tablet { "tablet" } else { "phone" };
         return collect_mobile(&peer, &state_dir, surface, &rel, &original);
     }

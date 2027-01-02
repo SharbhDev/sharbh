@@ -2,7 +2,6 @@
 
 use crate::{client_config, host_server_name, load_host_tls};
 use srx_mobile::{EditorFrameRequest, EditorFrameResponse, MobileRequest, MobileResponse};
-use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
@@ -282,7 +281,6 @@ fn write_hop(
     result: &str,
 ) -> Result<(), String> {
     let dir = state_dir.join("receipts");
-    fs::create_dir_all(&dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -293,5 +291,6 @@ fn write_hop(
         std::env::consts::OS,
         started.elapsed().as_millis()
     );
-    fs::write(&path, body).map_err(|e| format!("Cannot write {}: {e}", path.display()))
+    crate::tls::write_private(&path, body.as_bytes())
+        .map_err(|e| format!("Cannot write {}: {e}", path.display()))
 }
