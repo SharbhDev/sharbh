@@ -903,6 +903,9 @@ fn handle_sse_connection(
 const MAX_CHAT_SSE_EVENTS: usize = 64;
 const MAX_CHAT_SSE_NODES: usize = 32;
 const MAX_CHAT_SSE_NODE_BYTES: usize = 4_096;
+const MAX_CHAT_SSE_LIVE_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_CHAT_SSE_TOOL_NAME_CHARS: usize = 64;
+const MAX_CHAT_SSE_TOOL_FIELD_CHARS: usize = 256;
 const MAX_CHAT_SSE_AFTER_TURN: u32 = 1_000_000;
 const MIN_CHAT_SSE_POLL_MS: u64 = 50;
 const MAX_CHAT_SSE_POLL_MS: u64 = 1_000;
@@ -1005,6 +1008,241 @@ fn format_chat_sse_node(node: &srx_proto::ChatNodeRecord) -> serde_json::Value {
         "content": &clean[..end],
         "tainted": node.tainted,
     })
+}
+
+fn is_safe_cuj1_session_id(sid: &str) -> bool {
+    !sid.is_empty()
+        && sid.len() <= 128
+        && sid != "."
+        && !sid.contains("..")
+        && sid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn truncate_sanitized_chars(raw: &str, max_chars: usize) -> String {
+    let clean = sanitize_terminal_output(raw);
+    let trimmed = clean.trim_end();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    trimmed.chars().take(max_chars).collect()
+}
+
+fn parse_live_cuj1_tool_event(raw_line: &str, session_id: &str) -> Option<serde_json::Value> {
+    let val: serde_json::Value = serde_json::from_str(raw_line.trim()).ok()?;
+    let kind = val.get("kind")?.as_str()?;
+    let raw_name = val.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+    let name = truncate_sanitized_chars(raw_name, MAX_CHAT_SSE_TOOL_NAME_CHARS);
+    match kind {
+        "tool_start" => {
+            let args_preview = val
+                .get("args_preview")
+                .and_then(|v| v.as_str())
+                .map(|s| truncate_sanitized_chars(s, MAX_CHAT_SSE_TOOL_FIELD_CHARS))
+                .unwrap_or_default();
+            Some(json!({
+                "session_id": session_id,
+                "kind": "tool_start",
+                "name": name,
+                "args_preview": args_preview,
+            }))
+        }
+        "tool_done" => {
+            let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            let summary = val
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .map(|s| truncate_sanitized_chars(s, MAX_CHAT_SSE_TOOL_FIELD_CHARS))
+                .unwrap_or_default();
+            Some(json!({
+                "session_id": session_id,
+                "kind": "tool_done",
+                "name": name,
+                "ok": ok,
+                "summary": summary,
+            }))
+        }
+        "tool_denied" => {
+            let reason = val
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(|s| truncate_sanitized_chars(s, MAX_CHAT_SSE_TOOL_FIELD_CHARS))
+                .unwrap_or_default();
+            Some(json!({
+                "session_id": session_id,
+                "kind": "tool_denied",
+                "name": name,
+                "reason": reason,
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn cuj1_file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn cuj1_bucket_is_active(state_dir: &Path, session_id: &str) -> bool {
+    if !is_safe_cuj1_session_id(session_id) {
+        return false;
+    }
+    let path = state_dir.join("cuj1").join(session_id).join("bucket");
+    srx_sys::read_regular_file_capped(&path, 4096, "cuj1-bucket")
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .is_some_and(|s| s.trim() == "active")
+}
+
+struct LiveCuj1Cursor {
+    session_id: String,
+    stream_baseline: Option<(std::time::SystemTime, u64)>,
+    events_baseline: Option<(std::time::SystemTime, u64)>,
+    stream_active: bool,
+    events_active: bool,
+    stream_shown: usize,
+    events_shown: usize,
+}
+
+impl LiveCuj1Cursor {
+    fn init(state_dir: &Path, session_id: &str) -> Self {
+        if session_id.is_empty() || !is_safe_cuj1_session_id(session_id) {
+            return Self {
+                session_id: String::new(),
+                stream_baseline: None,
+                events_baseline: None,
+                stream_active: false,
+                events_active: false,
+                stream_shown: 0,
+                events_shown: 0,
+            };
+        }
+        if cuj1_bucket_is_active(state_dir, session_id) {
+            return Self {
+                session_id: session_id.to_owned(),
+                stream_baseline: None,
+                events_baseline: None,
+                stream_active: true,
+                events_active: true,
+                stream_shown: 0,
+                events_shown: 0,
+            };
+        }
+        let dir = state_dir.join("cuj1").join(session_id);
+        Self {
+            session_id: session_id.to_owned(),
+            stream_baseline: cuj1_file_stamp(&dir.join("stream.txt")),
+            events_baseline: cuj1_file_stamp(&dir.join("events.jsonl")),
+            stream_active: false,
+            events_active: false,
+            stream_shown: 0,
+            events_shown: 0,
+        }
+    }
+
+    fn sync_session(&mut self, state_dir: &Path, session_id: &str) {
+        if !session_id.is_empty() && session_id != self.session_id {
+            *self = Self::init(state_dir, session_id);
+        }
+    }
+
+    fn poll_live_frames(
+        &mut self,
+        state_dir: &Path,
+        max_frames: usize,
+    ) -> Vec<(&'static str, serde_json::Value)> {
+        if max_frames == 0 || !is_safe_cuj1_session_id(&self.session_id) {
+            return Vec::new();
+        }
+        let mut frames = Vec::new();
+        let dir = state_dir.join("cuj1").join(&self.session_id);
+        let bucket_active = cuj1_bucket_is_active(state_dir, &self.session_id);
+
+        let stream_path = dir.join("stream.txt");
+        if !self.stream_active {
+            let cur = cuj1_file_stamp(&stream_path);
+            if bucket_active || (cur.is_some() && cur != self.stream_baseline) {
+                self.stream_active = true;
+                self.stream_shown = 0;
+            }
+        }
+        if self.stream_active
+            && let Some(text) = srx_sys::read_regular_file_capped(
+                &stream_path,
+                MAX_CHAT_SSE_LIVE_FILE_BYTES,
+                "cuj1-stream",
+            )
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+        {
+            if text.len() < self.stream_shown || !text.is_char_boundary(self.stream_shown) {
+                self.stream_shown = 0;
+            }
+            while self.stream_shown < text.len() && frames.len() < max_frames {
+                let mut end = (self.stream_shown + MAX_CHAT_SSE_NODE_BYTES).min(text.len());
+                while end > self.stream_shown && !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                if end == self.stream_shown {
+                    break;
+                }
+                let chunk = &text[self.stream_shown..end];
+                self.stream_shown = end;
+                let clean = sanitize_terminal_output(chunk);
+                if !clean.is_empty() {
+                    frames.push((
+                        "delta",
+                        json!({
+                            "session_id": self.session_id,
+                            "text": clean,
+                            "offset": self.stream_shown,
+                        }),
+                    ));
+                }
+            }
+        }
+
+        let events_path = dir.join("events.jsonl");
+        if !self.events_active {
+            let cur = cuj1_file_stamp(&events_path);
+            if bucket_active || (cur.is_some() && cur != self.events_baseline) {
+                self.events_active = true;
+                self.events_shown = 0;
+            }
+        }
+        if self.events_active
+            && frames.len() < max_frames
+            && let Some(text) = srx_sys::read_regular_file_capped(
+                &events_path,
+                MAX_CHAT_SSE_LIVE_FILE_BYTES,
+                "cuj1-events",
+            )
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+        {
+            if text.len() < self.events_shown || !text.is_char_boundary(self.events_shown) {
+                self.events_shown = 0;
+            }
+            while self.events_shown < text.len() && frames.len() < max_frames {
+                let rest = &text[self.events_shown..];
+                let Some(rel_nl) = rest.find('\n') else {
+                    break;
+                };
+                let line = &rest[..rel_nl];
+                self.events_shown += rel_nl + 1;
+                if let Some(ev) = parse_live_cuj1_tool_event(line, &self.session_id) {
+                    frames.push(("tool", ev));
+                }
+            }
+        }
+
+        frames
+    }
 }
 
 fn fetch_chat_sse_detail(
@@ -1157,13 +1395,14 @@ fn handle_chat_sse_connection(
         return;
     }
 
-    let mut emitted_nodes = 0usize;
+    let mut emitted_events = 0usize;
     if let Some(state_dir) = cfg.state_dir.as_deref() {
         let started = Instant::now();
         let timeout = Duration::from_millis(opts.timeout_ms);
         let poll_interval = Duration::from_millis(opts.poll_ms);
         let mut last_auth_check = Instant::now();
         let mut current_detail = detail;
+        let mut live_cursor = LiveCuj1Cursor::init(state_dir, &resolved_sid);
         loop {
             if let Some(ref d) = current_detail {
                 connected = true;
@@ -1171,7 +1410,7 @@ fn handle_chat_sse_connection(
                     resolved_sid = d.session.session_id.clone();
                 }
                 for node in &d.nodes {
-                    if emitted_nodes >= opts.max_events {
+                    if emitted_events >= opts.max_events {
                         break;
                     }
                     let is_new = match last_turn {
@@ -1186,10 +1425,21 @@ fn handle_chat_sse_connection(
                         return;
                     }
                     last_turn = Some(node.turn_index);
-                    emitted_nodes = emitted_nodes.saturating_add(1);
+                    emitted_events = emitted_events.saturating_add(1);
                 }
             }
-            if emitted_nodes >= opts.max_events {
+            if emitted_events < opts.max_events && !resolved_sid.is_empty() {
+                live_cursor.sync_session(state_dir, &resolved_sid);
+                let live_frames = live_cursor
+                    .poll_live_frames(state_dir, opts.max_events.saturating_sub(emitted_events));
+                for (event_name, payload) in live_frames {
+                    if write_sse_frame(stream, event_name, &payload.to_string()).is_err() {
+                        return;
+                    }
+                    emitted_events = emitted_events.saturating_add(1);
+                }
+            }
+            if emitted_events >= opts.max_events {
                 break;
             }
             let remaining = timeout.saturating_sub(started.elapsed());
@@ -1222,7 +1472,7 @@ fn handle_chat_sse_connection(
         "connected": connected,
         "bounded": true,
         "followed": true,
-        "events_emitted": emitted_nodes,
+        "events_emitted": emitted_events,
         "last_turn": last_turn,
     });
     let _ = write_sse_frame(stream, "done", &done.to_string());
@@ -37044,6 +37294,118 @@ mod antigravity_workbench_tests {
         stop.store(true, Ordering::Release);
         let _ = http_handle.join();
         let _ = daemon_handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chat_sse_follow_streams_live_cuj1_deltas_and_tool_events() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-web-live-sse-{}-{}",
+            std::process::id(),
+            system_now_ns()
+        ));
+        let cuj_dir = dir.join("cuj1").join("live-sid-1");
+        std::fs::create_dir_all(&cuj_dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        std::fs::write(cuj_dir.join("bucket"), "active").unwrap_or_else(|e| panic!("bucket: {e}"));
+        std::fs::write(cuj_dir.join("stream.txt"), "Hello \x1b[31mworld\x1b[0m")
+            .unwrap_or_else(|e| panic!("stream: {e}"));
+        std::fs::write(
+            cuj_dir.join("events.jsonl"),
+            concat!(
+                "{\"kind\":\"tool_start\",\"name\":\"read_file\",\"args_preview\":\"src/lib.rs\"}\n",
+                "{\"kind\":\"unknown_ignored\",\"name\":\"noop\"}\n",
+                "{\"kind\":\"tool_done\",\"name\":\"read_file\",\"ok\":true,\"summary\":\"ok 12 lines\"}\n",
+                "{\"kind\":\"tool_denied\",\"name\":\"shell\",\"reason\":\"cedar denied\"}\n",
+            ),
+        )
+        .unwrap_or_else(|e| panic!("events: {e}"));
+
+        let cfg = WebSecurityConfig {
+            bind: "127.0.0.1:0".to_owned(),
+            egress: EgressTier::AirgapLocal,
+            state_dir: Some(dir.clone()),
+            ..WebSecurityConfig::default()
+        };
+        let server = Arc::new(WebServer::bind(cfg).unwrap_or_else(|e| panic!("bind: {e}")));
+        let addr = server.local_addr();
+        let srv = Arc::clone(&server);
+        let http_handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let _ = srv.serve_once();
+            }
+        });
+
+        let tok = pair_local(addr);
+        let (status, hdrs, body) = http_get(
+            addr,
+            "/api/v1/chat/stream?session_id=live-sid-1&follow=1&poll_ms=50&timeout_ms=250",
+            Some(&tok),
+        );
+        assert_eq!(status, 200);
+        let hdrs_l = hdrs.to_ascii_lowercase();
+        assert!(hdrs_l.contains("content-type: text/event-stream; charset=utf-8"));
+        assert!(hdrs_l.contains("default-src 'none'"));
+        assert!(!hdrs_l.contains("set-cookie:"));
+        assert!(body.contains("event: snapshot\n"));
+        assert!(body.contains("event: delta\n"));
+        assert!(body.contains("\"text\":\"Hello world\""));
+        assert!(!body.contains('\x1b'));
+        assert!(body.contains("event: tool\n"));
+        assert!(body.contains("\"kind\":\"tool_start\""));
+        assert!(body.contains("\"kind\":\"tool_done\""));
+        assert!(body.contains("\"kind\":\"tool_denied\""));
+        assert!(!body.contains("unknown_ignored"));
+        assert!(body.contains("event: done\n"));
+        assert!(body.contains("\"followed\":true"));
+        assert!(body.contains("\"events_emitted\":4"));
+
+        let _ = http_handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_cuj1_cursor_skips_stale_idle_files_and_rejects_traversal_and_symlinks() {
+        for bad in ["", ".", "../etc", "a/b", "a\\b", "bad\nid"] {
+            assert!(!is_safe_cuj1_session_id(bad), "should reject {bad:?}");
+        }
+        assert!(is_safe_cuj1_session_id("live-sid_1.0"));
+
+        let dir = std::env::temp_dir().join(format!(
+            "srx-web-live-cursor-{}-{}",
+            std::process::id(),
+            system_now_ns()
+        ));
+        let cuj_dir = dir.join("cuj1").join("idle-sid-1");
+        std::fs::create_dir_all(&cuj_dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        std::fs::write(cuj_dir.join("bucket"), "ready").unwrap_or_else(|e| panic!("bucket: {e}"));
+        std::fs::write(cuj_dir.join("stream.txt"), "stale previous turn")
+            .unwrap_or_else(|e| panic!("stream: {e}"));
+
+        let mut cursor = LiveCuj1Cursor::init(&dir, "idle-sid-1");
+        assert!(cursor.poll_live_frames(&dir, 8).is_empty());
+
+        std::fs::write(cuj_dir.join("stream.txt"), "fresh turn output now")
+            .unwrap_or_else(|e| panic!("rewrite: {e}"));
+        let frames = cursor.poll_live_frames(&dir, 8);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].0, "delta");
+        assert_eq!(frames[0].1["text"], "fresh turn output now");
+
+        #[cfg(unix)]
+        {
+            let sym_dir = dir.join("cuj1").join("sym-sid-1");
+            std::fs::create_dir_all(&sym_dir).unwrap_or_else(|e| panic!("mkdir sym: {e}"));
+            std::fs::write(sym_dir.join("bucket"), "active")
+                .unwrap_or_else(|e| panic!("bucket sym: {e}"));
+            let secret = dir.join("secret.txt");
+            std::fs::write(&secret, "do not leak").unwrap_or_else(|e| panic!("secret: {e}"));
+            std::os::unix::fs::symlink(&secret, sym_dir.join("stream.txt"))
+                .unwrap_or_else(|e| panic!("symlink: {e}"));
+
+            let mut sym_cursor = LiveCuj1Cursor::init(&dir, "sym-sid-1");
+            assert!(sym_cursor.poll_live_frames(&dir, 8).is_empty());
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
