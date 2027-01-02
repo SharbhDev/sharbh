@@ -1,5 +1,6 @@
 //! Byte-identical engine core synced across Trinity repositories.
 
+pub mod beam;
 pub mod blitz;
 pub mod bomber;
 pub mod bowl;

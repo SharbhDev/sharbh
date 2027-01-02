@@ -670,4 +670,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Open Proof Studio",
         "srx status"
     ),
+    rec!(
+        "beam",
+        Flagship,
+        "Optical Mirror Beam Router",
+        "Transport and Air-Gap",
+        "Routes laser beams across fail-closed 6x6 mirror benches with XOR reflection and Cedar Align.",
+        "P-08",
+        "principles/offline.md",
+        "specs/proto.md",
+        "adr/0035-protocols.md",
+        "crates/srx-proto/src/lib.rs",
+        "transport",
+        "10.17487/RFC9000",
+        "QUIC RFC 9000",
+        [
+            ("XOR reflect", "Fail-closed cardinal beam turns"),
+            ("Step guard", "Bounded 36-cell raytrace loop"),
+            ("Cedar Align", "Locks one mirror into phase")
+        ],
+        "/learn/studio/",
+        "Open Proof Studio",
+        "srx status"
+    ),
 ];

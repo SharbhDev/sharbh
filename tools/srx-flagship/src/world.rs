@@ -1,15 +1,15 @@
 //! Sharbh-specific `WorldPack` implementation (`metro` runner + `vault` Match-3).
 
 use crate::core::sim::{
-    BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ChefMutator,
-    ClimbMutator, CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiscMutator,
-    DiveMutator, DomeMutator, DriftMutator, FlipMutator, FortMutator, GolfMutator, HeliMutator,
-    HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator,
-    LockMutator, LodeMutator, Match3Mutator, MazeMutator, MeteorMutator, MissileMutator,
-    PinballMutator, PipeMutator, PoolMutator, PushMutator, RaidMutator, RallyMutator, RollMutator,
-    RoverMutator, RunnerMutator, ServeMutator, SliceMutator, SlideMutator, StackMutator,
-    StarMutator, SweepMutator, TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator,
-    WorldPack,
+    BeamMutator, BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator,
+    ChefMutator, ClimbMutator, CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator,
+    DiscMutator, DiveMutator, DomeMutator, DriftMutator, FlipMutator, FortMutator, GolfMutator,
+    HeliMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator,
+    LiftMutator, LockMutator, LodeMutator, Match3Mutator, MazeMutator, MeteorMutator,
+    MissileMutator, PinballMutator, PipeMutator, PoolMutator, PushMutator, RaidMutator,
+    RallyMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator, SliceMutator,
+    SlideMutator, StackMutator, StarMutator, SweepMutator, TankMutator, TowerMutator, VialMutator,
+    ViperMutator, VortexMutator, WorldPack,
 };
 
 /// Clean-room Sharbh biome definitions for `metro` and `vault`.
@@ -225,6 +225,10 @@ impl WorldPack for SharbhWorld {
         "CYBER LOCK"
     }
 
+    fn beam_title(self) -> &'static str {
+        "CYBER BEAM"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::SwitchTracks
     }
@@ -431,6 +435,10 @@ impl WorldPack for SharbhWorld {
 
     fn lock_mutator(self) -> LockMutator {
         LockMutator::CedarPin
+    }
+
+    fn beam_mutator(self) -> BeamMutator {
+        BeamMutator::CedarAlign
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -710,6 +718,10 @@ impl WorldPack for SharbhWorld {
 
     fn lock_caption_start(self) -> &'static str {
         "W/S ring, A/D rotate, Space/E 180 flip, B triggers Cedar Pin."
+    }
+
+    fn beam_caption_start(self) -> &'static str {
+        "WASD/Arrows cursor, Space/E flip mirror, B triggers Cedar Align."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

@@ -104,3 +104,5 @@ kata: 51-relay-cross-flip|developer|beginner|rustc_test|main.rs|toggles_relay_cr
 hint: 51-relay-cross-flip|Guard col >= 5 or row >= 5 first, then XOR bits at (nr * 5 + nc) for each in-bounds neighbor.
 kata: 52-tumbler-ring-step|developer|beginner|rustc_test|main.rs|rotates_coupled_tumbler_rings_modulo_eight|Rotate Coupled Tumbler Rings|Rotate ring by delta mod 8 and also rotate (ring + 1) % 4 when coupled is true, guarding ring >= 4.
 hint: 52-tumbler-ring-step|Guard ring >= 4 first and use (i32::from(v) + i32::from(d)).rem_euclid(8) for wraparound.
+kata: 53-mirror-reflect-dir|developer|beginner|rustc_test|main.rs|reflects_beam_off_slash_and_backslash_mirrors_fail_closed|Reflect Beam Off Mirror|Return Some(dir ^ 3) for '/' (1), Some(dir ^ 1) for '\\' (2), Some(dir) for empty (0), else None.
+hint: 53-mirror-reflect-dir|Guard dir > 3 first and match mirror 0..=2 with XOR reflection.

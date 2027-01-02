@@ -575,6 +575,17 @@ pub enum LockMutator {
     PrismPhase,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Beam optical table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeamMutator {
+    /// Sharbh `beam`: `B` aligns the first misaligned mirror to target angle.
+    CedarAlign,
+    /// Shulni `slagbeam`: `B` aligns the focused mirror (or first misaligned).
+    SlagFocus,
+    /// Prangri `prismbeam`: `B` aligns up to two misaligned mirrors at once.
+    PrismSplit,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -629,6 +640,7 @@ pub trait WorldPack: Copy {
     fn push_title(self) -> &'static str;
     fn flip_title(self) -> &'static str;
     fn lock_title(self) -> &'static str;
+    fn beam_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -681,6 +693,7 @@ pub trait WorldPack: Copy {
     fn push_mutator(self) -> PushMutator;
     fn flip_mutator(self) -> FlipMutator;
     fn lock_mutator(self) -> LockMutator;
+    fn beam_mutator(self) -> BeamMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -746,6 +759,7 @@ pub trait WorldPack: Copy {
     fn push_caption_start(self) -> &'static str;
     fn flip_caption_start(self) -> &'static str;
     fn lock_caption_start(self) -> &'static str;
+    fn beam_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).
