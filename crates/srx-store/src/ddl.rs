@@ -168,17 +168,53 @@ fn reject_sidecars(base: &Path) -> Result<(), KernelError> {
     Ok(())
 }
 
-fn resolve_and_check_db_path(path: &Path) -> Result<PathBuf, KernelError> {
+pub(crate) fn validate_no_symlink_ancestors(dir: &Path, label: &str) -> Result<(), KernelError> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty()
+            || ancestor == Path::new("/")
+            || ancestor == Path::new(".")
+        {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(ancestor)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+        {
+            return Err(KernelError::Storage(format!(
+                "{label} '{}' must be a real non-symlink directory",
+                ancestor.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn resolve_and_check_db_path(path: &Path) -> Result<PathBuf, KernelError> {
+    let raw = path.to_string_lossy();
+    let untrimmed_leaf = path.file_name().is_some_and(|n| {
+        let s = n.to_string_lossy();
+        s.trim() != s
+    });
     if path.as_os_str().is_empty()
+        || raw.trim() != raw
+        || untrimmed_leaf
         || path.components().any(|c| matches!(c, Component::ParentDir))
-        || path
-            .to_string_lossy()
+        || raw
             .chars()
             .any(|c| c.is_control() || is_invisible_format(c))
     {
         return Err(KernelError::Storage(
-            "db path must be non-empty without traversal, control, or BiDi characters".to_owned(),
+            "db path must be non-empty, trimmed, and free of traversal, control, or BiDi characters"
+                .to_owned(),
         ));
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        validate_no_symlink_ancestors(parent, "db parent")?;
     }
     reject_sidecars(path)?;
     let resolved = match (path.parent(), path.file_name()) {
@@ -2517,5 +2553,23 @@ mod ddl_hardening_tests {
         assert!(!is_invisible_format('a'));
         assert!(resolve_and_check_db_path(Path::new("/tmp/srx\u{E0020}.db")).is_err());
         assert!(resolve_and_check_db_path(Path::new("/tmp/srx\u{034F}.db")).is_err());
+        assert!(resolve_and_check_db_path(Path::new(" /tmp/srx.db")).is_err());
+        assert!(resolve_and_check_db_path(Path::new("/tmp/srx.db ")).is_err());
+        assert!(resolve_and_check_db_path(Path::new("/tmp/ srx.db")).is_err());
+
+        #[cfg(unix)]
+        {
+            let dir = std::env::temp_dir()
+                .join(format!("srx-ddl-symlink-ancestor-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let real_sub = dir.join("real").join("sub");
+            let sym = dir.join("sym");
+            std::fs::create_dir_all(&real_sub).unwrap_or_else(|e| panic!("mkdir real_sub: {e}"));
+            std::os::unix::fs::symlink(dir.join("real"), &sym)
+                .unwrap_or_else(|e| panic!("symlink real: {e}"));
+            assert!(resolve_and_check_db_path(&sym.join("srx.db")).is_err());
+            assert!(resolve_and_check_db_path(&sym.join("sub").join("srx.db")).is_err());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

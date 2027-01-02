@@ -703,3 +703,46 @@ fn kernel_store_rejects_bidi_traversal_and_invalid_v2_v4_inputs() {
             .is_err()
     );
 }
+
+#[test]
+fn db_open_and_cas_eviction_reject_symlink_ancestors_and_padded_paths() {
+    let dir = temp_dir("ancestor-pad");
+    let padded_root = PathBuf::from(format!(" {}", dir.display()));
+    let padded_k = padded_root.join("kernel.db");
+    let padded_leaf_k = dir.join(" kernel.db");
+    assert!(KernelStore::open(&padded_k).is_err());
+    assert!(KernelStore::open(&padded_leaf_k).is_err());
+    assert!(AuditStore::open(&padded_root.join("audit.db"), BreakerConfig::default()).is_err());
+    assert!(AuditStore::open(&dir.join(" audit.db"), BreakerConfig::default()).is_err());
+    assert!(srx_store::collab::CollabDb::open(&padded_root.join("collab.db")).is_err());
+    assert!(srx_store::collab::CollabDb::open(&dir.join(" collab.db")).is_err());
+
+    #[cfg(unix)]
+    {
+        let real = dir.join("real");
+        let sub = real.join("sub");
+        let sym = dir.join("sym");
+        fs::create_dir_all(&sub).unwrap_or_else(|e| panic!("mkdir sub: {e}"));
+        std::os::unix::fs::symlink(&real, &sym).unwrap_or_else(|e| panic!("symlink: {e}"));
+
+        assert!(KernelStore::open(&sym.join("k.db")).is_err());
+        assert!(KernelStore::open(&sym.join("sub").join("k.db")).is_err());
+        assert!(AuditStore::open(&sym.join("sub").join("a.db"), BreakerConfig::default()).is_err());
+        assert!(srx_store::collab::CollabDb::open(&sym.join("sub").join("c.db")).is_err());
+
+        let kernel =
+            KernelStore::open_in_memory().unwrap_or_else(|e| panic!("open_in_memory: {e}"));
+        assert!(
+            kernel
+                .evict_unpinned_blake3_artifacts(&sym.join("sub"), 0)
+                .is_err()
+        );
+        assert!(
+            kernel
+                .evict_unpinned_blake3_artifacts(&PathBuf::from(format!(" {}", real.display())), 0)
+                .is_err()
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

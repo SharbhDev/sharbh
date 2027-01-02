@@ -4,22 +4,7 @@ use crate::{KernelStore, SyncQueueEntry, SyncQueueState, SyncQueueStore};
 use rusqlite::{Connection, OpenFlags, params};
 use srx_kernel::collab::{CollabError, OfflineMutationKind, OfflineSyncReplay};
 use srx_proto::{ConflictPolicy, ContentDigest, EgressTier, IdempotencyKey, is_invisible_format};
-use std::path::{Path, PathBuf};
-
-/// Canonicalizes an existing parent directory (so OS symlinks like macOS `/var -> /private/var`
-/// work under `SQLITE_OPEN_NOFOLLOW`) while keeping the leaf filename untouched.
-fn resolve_nofollow_db_path(path: &Path) -> PathBuf {
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
-            if let Ok(canon_parent) = std::fs::canonicalize(parent) {
-                canon_parent.join(name)
-            } else {
-                path.to_path_buf()
-            }
-        }
-        _ => path.to_path_buf(),
-    }
-}
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -106,7 +91,8 @@ impl CollabDb {
             crate::DbCustodyLock::acquire(path).map_err(|e| CollabError::Storage(e.to_string()))?;
         crate::prepare_db_and_sidecars_0600(path)
             .map_err(|e| CollabError::Storage(e.to_string()))?;
-        let resolved = resolve_nofollow_db_path(path);
+        let resolved = crate::ddl::resolve_and_check_db_path(path)
+            .map_err(|e| CollabError::Storage(e.to_string()))?;
         let conn = Connection::open_with_flags(
             &resolved,
             OpenFlags::SQLITE_OPEN_READ_WRITE

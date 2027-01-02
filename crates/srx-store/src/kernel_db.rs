@@ -590,15 +590,16 @@ fn validate_migration_backup_path(
     path: &Path,
     expected_db_path: Option<&Path>,
 ) -> Result<(), KernelError> {
+    let raw = path.to_string_lossy();
     if path.as_os_str().is_empty()
-        || path
-            .to_string_lossy()
+        || raw.trim() != raw
+        || raw
             .chars()
             .any(|c| c.is_control() || is_invisible_format(c))
         || path.components().any(|c| matches!(c, Component::ParentDir))
     {
         return Err(KernelError::Storage(
-            "migration backup path is empty, contains control/BiDi chars, or traverses '..'"
+            "migration backup path is empty, padded, contains control/BiDi chars, or traverses '..'"
                 .to_owned(),
         ));
     }
@@ -607,6 +608,11 @@ fn validate_migration_backup_path(
             "migration backup path has invalid filename".to_owned(),
         ));
     };
+    if file_name.trim() != file_name {
+        return Err(KernelError::Storage(
+            "migration backup filename must be trimmed".to_owned(),
+        ));
+    }
     let Some(target_ver) = parse_backup_target_version(file_name) else {
         return Err(KernelError::Storage(format!(
             "migration backup filename must end with '.pre-vN.bak' (2..={KERNEL_SCHEMA_VERSION})"
@@ -614,16 +620,8 @@ fn validate_migration_backup_path(
     };
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
-        && let Ok(parent_meta) = std::fs::symlink_metadata(parent)
-        && (parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir())
     {
-        // Allow OS root symlinked temp directories (e.g., macOS `/var -> /private/var`)
-        // only when canonicalizing matches the expected backup path below.
-        if expected_db_path.is_none() {
-            return Err(KernelError::Storage(
-                "migration backup parent must be a real directory".to_owned(),
-            ));
-        }
+        crate::ddl::validate_no_symlink_ancestors(parent, "migration backup parent")?;
     }
     if let Some(db) = expected_db_path {
         let raw_expected = migration_backup_path_for(db, target_ver);
@@ -3617,6 +3615,22 @@ impl KernelStore {
         cas_dir: &Path,
         max_bytes: u64,
     ) -> Result<Vec<ContentDigest>, KernelError> {
+        let raw_cas = cas_dir.to_string_lossy();
+        if cas_dir.as_os_str().is_empty()
+            || raw_cas.trim() != raw_cas
+            || cas_dir
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+            || raw_cas
+                .chars()
+                .any(|c| c.is_control() || is_invisible_format(c))
+        {
+            return Err(KernelError::Storage(
+                "cas_dir must be non-empty, trimmed, and free of traversal, control, or BiDi characters"
+                    .to_owned(),
+            ));
+        }
+        crate::ddl::validate_no_symlink_ancestors(cas_dir, "cas_dir")?;
         let dir_meta = match std::fs::symlink_metadata(cas_dir) {
             Ok(meta) => meta,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
