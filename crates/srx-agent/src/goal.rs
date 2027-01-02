@@ -202,6 +202,8 @@ pub enum GoalHaltReason {
     CompactionSpiral { count: u8 },
     Cancelled,
     TransportError { detail: String },
+    CutToolCall,
+    UnreadableToolCall,
 }
 
 /// Final structured outcome of `AgentLoopRunner::run_goal` (`FF-023`).

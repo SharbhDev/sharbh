@@ -2668,6 +2668,9 @@ fn normalize_rel_label(rel: &str) -> String {
 pub struct ToolCallExtraction {
     pub calls: Vec<AgentToolCall>,
     pub total_parsed: usize,
+    /// Count of list entries that did not parse (a missing name or a string
+    /// arguments field that is not valid JSON). The good calls still ran.
+    pub unreadable: usize,
 }
 
 /// Reads one JSON value from the start of `after` and returns it with the text behind the
@@ -2721,14 +2724,15 @@ fn is_known_builtin_tool_name(name: &str) -> bool {
 }
 
 /// Parses every tool call in `assistant_text` with no per-reply cap.
-fn extract_all_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
+fn extract_all_tool_calls(assistant_text: &str) -> (Vec<AgentToolCall>, usize) {
     let trimmed = assistant_text.trim();
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
-        && let Some(calls) = parse_tool_call_value(&val)
+        && let Some((calls, unreadable)) = parse_tool_call_value(&val)
     {
-        return calls;
+        return (calls, unreadable);
     }
     let mut out = Vec::new();
+    let mut unreadable = 0usize;
     let mut rest = assistant_text;
     let fence = "```srx-tool";
     while let Some(start) = rest.find(fence) {
@@ -2744,8 +2748,9 @@ fn extract_all_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
         // The JSON value sets where the block ends. The arguments can contain a Markdown
         // code fence, so the first "```" is not always the closing fence.
         if let Some((val, tail)) = json_before_closing_fence(after) {
-            if let Some(mut parsed) = parse_tool_call_value(&val) {
+            if let Some((mut parsed, dropped)) = parse_tool_call_value(&val) {
                 out.append(&mut parsed);
+                unreadable += dropped;
             }
             rest = tail;
             continue;
@@ -2756,7 +2761,7 @@ fn extract_all_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
         rest = &after[end + 3..];
     }
     if !out.is_empty() {
-        return out;
+        return (out, unreadable);
     }
     // Fallback for local/open-weights models that emit standard ```json or bare ```
     // Markdown code blocks containing a known built-in tool call.
@@ -2785,10 +2790,11 @@ fn extract_all_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
             if !rest[..start].ends_with('`')
                 && let Some((val, tail)) = json_before_closing_tag(after)
             {
-                if let Some(mut parsed) = parse_tool_call_value(&val)
+                if let Some((mut parsed, dropped)) = parse_tool_call_value(&val)
                     && parsed.iter().all(|c| is_known_builtin_tool_name(&c.name))
                 {
                     out.append(&mut parsed);
+                    unreadable += dropped;
                 }
                 rest = tail;
             } else {
@@ -2817,10 +2823,11 @@ fn extract_all_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
             break;
         };
         if let Some((val, tail)) = json_before_closing_fence(after_tag) {
-            if let Some(mut parsed) = parse_tool_call_value(&val)
+            if let Some((mut parsed, dropped)) = parse_tool_call_value(&val)
                 && parsed.iter().all(|c| is_known_builtin_tool_name(&c.name))
             {
                 out.append(&mut parsed);
+                unreadable += dropped;
             }
             rest = tail;
             continue;
@@ -2830,18 +2837,19 @@ fn extract_all_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
         };
         rest = &after_tag[end + 3..];
     }
-    out
+    (out, unreadable)
 }
 
 /// Parses tool calls and caps them at [`MAX_TOOL_CALLS_PER_TURN`] in one place,
 /// recording how many the model sent.
 pub fn extract_tool_calls_counted(assistant_text: &str) -> ToolCallExtraction {
-    let mut all = extract_all_tool_calls(assistant_text);
+    let (mut all, unreadable) = extract_all_tool_calls(assistant_text);
     let total_parsed = all.len();
     all.truncate(MAX_TOOL_CALLS_PER_TURN);
     ToolCallExtraction {
         calls: all,
         total_parsed,
+        unreadable,
     }
 }
 
@@ -2854,7 +2862,7 @@ pub fn extract_tool_calls(assistant_text: &str) -> Vec<AgentToolCall> {
 
 const CUT_TOOL_CALL_RETRY_NOTE: &str = "[system-note] Your last reply was cut off in the middle of a tool call. Send one shorter tool call.";
 
-const CUT_TOOL_CALL_FINAL_MESSAGE: &str = "The model reply was cut off in the middle of a tool call twice. The last step did not run. Try a smaller step.";
+const UNREADABLE_TOOL_CALL_RETRY_NOTE: &str = "[system-note] Your last reply was a tool call that could not be read. Send it again as valid JSON.";
 
 /// Builds the fixed over-cap note from counts only. It never copies text from
 /// the model reply, so no model-authored string reaches this trusted entry.
@@ -2862,6 +2870,15 @@ fn over_cap_note(total_parsed: usize) -> String {
     let dropped = total_parsed.saturating_sub(MAX_TOOL_CALLS_PER_TURN);
     format!(
         "[system-note] Your last reply had {total_parsed} tool calls. Only the first {MAX_TOOL_CALLS_PER_TURN} ran; the last {dropped} did not run. Send them again."
+    )
+}
+
+/// Builds the fixed note for list entries that did not parse, from the count
+/// only. Like [`over_cap_note`], it copies no text from the model reply, so no
+/// model-authored string reaches this trusted entry.
+fn unreadable_calls_note(unreadable: usize) -> String {
+    format!(
+        "[system-note] Your last reply had {unreadable} tool call(s) that could not be read. They did not run. Send them again."
     )
 }
 
@@ -2910,30 +2927,68 @@ fn reply_is_cut_tool_call(assistant_text: &str, finish: srx_proto::FinishReason)
     false
 }
 
-fn parse_tool_call_value(val: &serde_json::Value) -> Option<Vec<AgentToolCall>> {
+/// Returns true when one JSON value has a tool-call shape that names a known
+/// built-in tool: a `tool_calls` array, a bare array of calls, or one call
+/// object, where at least one entry names a built-in. It checks the shape only,
+/// not whether the arguments parse.
+fn json_names_known_builtin_call(val: &serde_json::Value) -> bool {
+    fn entry_names_known(item: &serde_json::Value) -> bool {
+        item.get("function")
+            .and_then(|f| f.get("name"))
+            .or_else(|| item.get("name"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(is_known_builtin_tool_name)
+    }
+    if let Some(arr) = val.get("tool_calls").and_then(serde_json::Value::as_array) {
+        return arr.iter().any(entry_names_known);
+    }
+    if let Some(arr) = val.as_array() {
+        return arr.iter().any(entry_names_known);
+    }
+    entry_names_known(val)
+}
+
+/// Returns true when the whole trimmed reply is one complete JSON tool call that
+/// names a known built-in tool but parses to no runnable call. The caller checks
+/// this only when no call was extracted, so a true result means the model tried
+/// a call that could not be read. A JSON answer that only lists or describes
+/// tools is not this shape and stays the answer.
+fn reply_is_unreadable_tool_call(assistant_text: &str) -> bool {
+    let t = assistant_text.trim();
+    serde_json::from_str::<serde_json::Value>(t)
+        .ok()
+        .as_ref()
+        .is_some_and(json_names_known_builtin_call)
+}
+
+fn parse_tool_call_value(val: &serde_json::Value) -> Option<(Vec<AgentToolCall>, usize)> {
     if let Some(arr) = val.get("tool_calls").and_then(serde_json::Value::as_array) {
         let mut calls = Vec::new();
+        let mut unreadable = 0usize;
         for (idx, item) in arr.iter().enumerate() {
-            if let Some(call) = parse_one_call(item, idx) {
-                calls.push(call);
+            match parse_one_call(item, idx) {
+                Some(call) => calls.push(call),
+                None => unreadable += 1,
             }
         }
         if !calls.is_empty() {
-            return Some(calls);
+            return Some((calls, unreadable));
         }
     }
     if let Some(arr) = val.as_array() {
         let mut calls = Vec::new();
+        let mut unreadable = 0usize;
         for (idx, item) in arr.iter().enumerate() {
-            if let Some(call) = parse_one_call(item, idx) {
-                calls.push(call);
+            match parse_one_call(item, idx) {
+                Some(call) => calls.push(call),
+                None => unreadable += 1,
             }
         }
         if !calls.is_empty() {
-            return Some(calls);
+            return Some((calls, unreadable));
         }
     }
-    parse_one_call(val, 0).map(|c| vec![c])
+    parse_one_call(val, 0).map(|c| (vec![c], 0))
 }
 
 fn parse_one_call(item: &serde_json::Value, idx: usize) -> Option<AgentToolCall> {
@@ -5176,7 +5231,14 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             };
             add_llm_usage(&mut turn_usage, &attempt_usage);
             let extraction = extract_tool_calls_counted(&text);
-            if extraction.calls.is_empty() && reply_is_cut_tool_call(&text, finish) {
+            let cut = reply_is_cut_tool_call(&text, finish);
+            // The last #2134 shape: the whole reply is one complete JSON tool call
+            // that names a known tool but does not parse (a list with no readable
+            // entry, or invalid arguments). It is not cut, so route it through the
+            // same one-retry-then-fail path instead of letting the raw JSON pass as
+            // a successful answer. A JSON answer that only looks similar is kept.
+            let unreadable_call = !cut && reply_is_unreadable_tool_call(&text);
+            if extraction.calls.is_empty() && (cut || unreadable_call) {
                 if cut_attempt == 0 {
                     // Check the spend cap before the retry, as before any request.
                     if let Some(cap) = spend_cap {
@@ -5195,9 +5257,14 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                         }
                     }
                     cut_attempt = 1;
+                    let retry_note = if cut {
+                        CUT_TOOL_CALL_RETRY_NOTE
+                    } else {
+                        UNREADABLE_TOOL_CALL_RETRY_NOTE
+                    };
                     self.transcript.push(TranscriptEntry {
                         role: "user".to_owned(),
-                        content: CUT_TOOL_CALL_RETRY_NOTE.to_owned(),
+                        content: retry_note.to_owned(),
                         pinned_zone0: false,
                         taint_lane: TaintLane::LaneA,
                         trust_rank: TrustRank::OperatorSigned,
@@ -5205,14 +5272,18 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                     });
                     continue;
                 }
-                let done_ev = AgentTurnEvent::TurnFinished {
-                    turn,
-                    final_text: CUT_TOOL_CALL_FINAL_MESSAGE.to_owned(),
-                };
-                on_event(&done_ev);
-                events.push(done_ev);
-                return Ok(TurnExecution::Finished {
-                    text: CUT_TOOL_CALL_FINAL_MESSAGE.to_owned(),
+                // The second reply was still cut or unreadable. Halt the turn with a
+                // typed reason, so the daemon reports a failed turn (empty final
+                // text, a Halted event, the model-error flag). The user-facing note
+                // lives in the daemon, keyed on this reason, like every other halt.
+                // Tool edits from earlier steps already ran; this halt leaves them
+                // untouched, exactly as the old Finished path did.
+                return Ok(TurnExecution::Halted {
+                    reason: if cut {
+                        GoalHaltReason::CutToolCall
+                    } else {
+                        GoalHaltReason::UnreadableToolCall
+                    },
                     tool_calls_executed: 0,
                     spent_usd_micros: turn_usage.estimated_usd_micros,
                 });
@@ -5528,6 +5599,19 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             self.transcript.push(TranscriptEntry {
                 role: "user".to_owned(),
                 content: over_cap_note(extraction.total_parsed),
+                pinned_zone0: false,
+                taint_lane: TaintLane::LaneA,
+                trust_rank: TrustRank::OperatorSigned,
+                cas_digest: None,
+            });
+        }
+        if extraction.unreadable > 0 {
+            // Some entries in the tool_calls list did not parse. The good calls
+            // already ran this step; add one fixed note next to their results so
+            // the model learns the count and can send the unreadable ones again.
+            self.transcript.push(TranscriptEntry {
+                role: "user".to_owned(),
+                content: unreadable_calls_note(extraction.unreadable),
                 pinned_zone0: false,
                 taint_lane: TaintLane::LaneA,
                 trust_rank: TrustRank::OperatorSigned,
@@ -9030,6 +9114,262 @@ mod cut_tool_call_tests {
         assert!(note.contains("Send them again."));
         // No per-call detail: a dropped tool name could carry injected text.
         assert!(!note.contains("read_file"));
+    }
+
+    #[test]
+    fn unreadable_entries_run_good_calls_and_count_the_rest() {
+        let good = "{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}";
+        let missing_name = "{\"arguments\":{}}";
+        let broken_args = "{\"name\":\"list_dir\",\"arguments\":\"{not json\"}";
+        // good, bad (no name), good, bad (broken args): two run, two counted.
+        let txt = format!("{{\"tool_calls\":[{good},{missing_name},{good},{broken_args}]}}");
+        let ex = extract_tool_calls_counted(&txt);
+        assert_eq!(ex.calls.len(), 2, "the two good calls run");
+        assert_eq!(ex.unreadable, 2, "missing-name and broken-args count");
+        // A bad entry first still runs the good one and counts the bad.
+        let first_bad = format!("{{\"tool_calls\":[{missing_name},{good}]}}");
+        let ex = extract_tool_calls_counted(&first_bad);
+        assert_eq!(ex.calls.len(), 1);
+        assert_eq!(ex.unreadable, 1);
+        // A bad entry last, same result.
+        let last_bad = format!("{{\"tool_calls\":[{good},{broken_args}]}}");
+        let ex = extract_tool_calls_counted(&last_bad);
+        assert_eq!(ex.calls.len(), 1);
+        assert_eq!(ex.unreadable, 1);
+        // All good: no note.
+        let all_good = format!("{{\"tool_calls\":[{good},{good}]}}");
+        let ex = extract_tool_calls_counted(&all_good);
+        assert_eq!(ex.calls.len(), 2);
+        assert_eq!(ex.unreadable, 0);
+    }
+
+    #[test]
+    fn unreadable_entries_in_a_tool_call_tag_also_count() {
+        // A <tool_call> tag holds a list with a good call and a broken-args one.
+        // The good call runs and the unreadable one counts, same as a bare list.
+        let txt = "<tool_call>{\"tool_calls\":[{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}},{\"name\":\"list_dir\",\"arguments\":\"{not json\"}]}</tool_call>";
+        let ex = extract_tool_calls_counted(txt);
+        assert_eq!(ex.calls.len(), 1);
+        assert_eq!(ex.unreadable, 1);
+    }
+
+    #[test]
+    fn unknown_tool_name_is_not_unreadable() {
+        // An unknown name still parses. It runs and a dispatch denial returns as
+        // a tool result, so the model already hears about it. Not "unreadable".
+        let txt = "{\"tool_calls\":[{\"name\":\"frobnicate\",\"arguments\":{}}]}";
+        let ex = extract_tool_calls_counted(txt);
+        assert_eq!(ex.calls.len(), 1);
+        assert_eq!(ex.unreadable, 0);
+    }
+
+    #[test]
+    fn unreadable_calls_note_reports_only_the_count() {
+        let note = unreadable_calls_note(3);
+        assert!(note.starts_with("[system-note]"));
+        assert!(note.contains("3 tool call(s)"));
+        assert!(note.contains("could not be read"));
+        assert!(note.contains("Send them again."));
+        // Counts only: no model-authored tool name reaches the note.
+        assert!(!note.contains("read_file"));
+        assert!(!note.contains("frobnicate"));
+    }
+
+    #[test]
+    fn unreadable_complete_tool_call_is_detected_but_json_answers_are_kept() {
+        // A complete JSON call: a known name with invalid string arguments.
+        assert!(reply_is_unreadable_tool_call(
+            "{\"name\":\"read_file\",\"arguments\":\"{not json\"}"
+        ));
+        // A tool_calls list that names a known tool but has no readable entry.
+        assert!(reply_is_unreadable_tool_call(
+            "{\"tool_calls\":[{\"arguments\":{}},{\"name\":\"list_dir\",\"arguments\":\"{bad\"}]}"
+        ));
+        // JSON answers that only look similar stay answers (not this shape).
+        assert!(!reply_is_unreadable_tool_call(
+            "[\"read_file\",\"list_dir\"]"
+        ));
+        assert!(!reply_is_unreadable_tool_call(
+            "{\"tools\":[{\"name\":\"read_file\",\"description\":\"reads a file\"}]}"
+        ));
+        assert!(!reply_is_unreadable_tool_call("{\"status\":\"ok\"}"));
+        // Not valid JSON (a placeholder) is not this shape.
+        assert!(!reply_is_unreadable_tool_call(
+            "{\"name\":\"edit_file\",\"arguments\":{\"line\": <n>}}"
+        ));
+        // The guard needs a known tool name: an unknown name is not this shape.
+        assert!(!reply_is_unreadable_tool_call(
+            "{\"name\":\"frobnicate\",\"arguments\":\"{bad\"}"
+        ));
+        // The look-alike answers also extract to zero calls, so the loop keeps them.
+        assert!(
+            extract_tool_calls_counted("[\"read_file\",\"list_dir\"]")
+                .calls
+                .is_empty()
+        );
+        assert!(
+            extract_tool_calls_counted("{\"tools\":[{\"name\":\"read_file\"}]}")
+                .calls
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn unreadable_tool_call_messages_differ_from_cut_and_name_the_cause() {
+        assert!(UNREADABLE_TOOL_CALL_RETRY_NOTE.starts_with("[system-note]"));
+        assert!(UNREADABLE_TOOL_CALL_RETRY_NOTE.contains("could not be read"));
+        assert!(CUT_TOOL_CALL_RETRY_NOTE.starts_with("[system-note]"));
+        assert!(CUT_TOOL_CALL_RETRY_NOTE.contains("cut off"));
+        assert_ne!(UNREADABLE_TOOL_CALL_RETRY_NOTE, CUT_TOOL_CALL_RETRY_NOTE);
+    }
+
+    /// Scripts replies for a turn that writes a file, then sends a complete but
+    /// `kind` reply on every later call. `kind` is "unreadable" (a known tool
+    /// with a bad string argument) or "cut" (a truncated tool-call envelope).
+    struct EditThenBadReply {
+        turn: std::sync::atomic::AtomicUsize,
+        kind: &'static str,
+    }
+    #[async_trait::async_trait]
+    impl LlmTransport for EditThenBadReply {
+        async fn complete(
+            &self,
+            _a: &AccountHandle,
+            _r: LlmRequest,
+        ) -> Result<(String, crate::LlmUsage), crate::LlmError> {
+            Err(crate::LlmError::TransportFailed {
+                detail: "unused".to_owned(),
+            })
+        }
+        async fn stream(
+            &self,
+            _a: &AccountHandle,
+            _r: LlmRequest,
+            _c: CancelToken,
+        ) -> Result<(Vec<crate::StreamChunk>, crate::LlmUsage), crate::LlmError> {
+            Err(crate::LlmError::TransportFailed {
+                detail: "unused".to_owned(),
+            })
+        }
+        async fn stream_events(
+            &self,
+            _a: &AccountHandle,
+            _r: LlmRequest,
+            cancel: CancelToken,
+        ) -> Result<crate::AgentStreamHandle, crate::LlmError> {
+            let n = self.turn.fetch_add(1, Ordering::SeqCst);
+            let (text, finish) = if n == 0 {
+                (
+                    "{\"tool_calls\":[{\"name\":\"write_file\",\"arguments\":{\"path\":\"out.txt\",\"content\":\"survive\\n\"}}]}"
+                        .to_owned(),
+                    srx_proto::FinishReason::Stop,
+                )
+            } else if self.kind == "cut" {
+                (
+                    "{\"tool_calls\":[{\"name\":\"read\",\"arguments\":{\"path\":\"a".to_owned(),
+                    srx_proto::FinishReason::Stop,
+                )
+            } else {
+                (
+                    "{\"name\":\"read_file\",\"arguments\":\"{bad\"}".to_owned(),
+                    srx_proto::FinishReason::Stop,
+                )
+            };
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            tokio::spawn(async move {
+                let _ = tx
+                    .send(Ok(srx_proto::StreamEvent::Delta(crate::StreamChunk {
+                        seq: 1,
+                        text_delta: text,
+                        done: false,
+                        usage: None,
+                    })))
+                    .await;
+                let _ = tx.send(Ok(srx_proto::StreamEvent::Done(finish))).await;
+            });
+            Ok(crate::AgentStreamHandle::new(rx, cancel))
+        }
+        async fn soft_unload(&self, _t: u64) -> Result<(), crate::LlmError> {
+            Ok(())
+        }
+    }
+
+    async fn run_edit_then_two_bad_replies(
+        tag: &str,
+        kind: &'static str,
+    ) -> (AgentRunOutcome, String) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root =
+            std::env::temp_dir().join(format!("srx-agent-a3-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let cfg = AgentLoopConfig::for_workspace(root.clone(), "test-model");
+        let mut runner = AgentLoopRunner::new(
+            EditThenBadReply {
+                turn: std::sync::atomic::AtomicUsize::new(0),
+                kind,
+            },
+            cfg,
+        )
+        .unwrap_or_else(|e| panic!("runner: {e}"));
+        let outcome = runner
+            .run_prompt("write it", CancelToken::new(), |_| {})
+            .await
+            .unwrap_or_else(|e| panic!("run_prompt: {e}"));
+        let written = std::fs::read_to_string(root.join("out.txt")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&root);
+        (outcome, written)
+    }
+
+    #[tokio::test]
+    async fn a_second_unreadable_reply_halts_the_turn_and_keeps_an_earlier_edit() {
+        // A second unreadable tool-call reply must halt the turn with a typed
+        // reason, not pass the raw JSON as a successful answer. The file the first
+        // step wrote must survive the halt untouched, exactly as on the old path.
+        let (outcome, written) =
+            run_edit_then_two_bad_replies("unreadable-halt", "unreadable").await;
+        assert!(
+            outcome.halted,
+            "a second unreadable reply must halt the turn"
+        );
+        assert!(
+            outcome.final_text.is_empty(),
+            "a halted turn carries no final text: {:?}",
+            outcome.final_text
+        );
+        let last = outcome.events.last();
+        assert!(
+            matches!(last, Some(AgentTurnEvent::Halted { reason, .. }) if reason.contains("UnreadableToolCall")),
+            "expected an UnreadableToolCall halt, got {last:?}"
+        );
+        assert_eq!(written, "survive\n", "the earlier edit must be kept");
+    }
+
+    #[tokio::test]
+    async fn a_second_cut_reply_halts_the_turn_and_keeps_an_earlier_edit() {
+        // The same guarantee for a reply cut inside a tool call: halt with
+        // CutToolCall, and keep the file the first step wrote.
+        assert!(
+            reply_is_cut_tool_call(
+                "{\"tool_calls\":[{\"name\":\"read\",\"arguments\":{\"path\":\"a",
+                srx_proto::FinishReason::Stop,
+            ),
+            "test precondition: the scripted reply must read as cut",
+        );
+        let (outcome, written) = run_edit_then_two_bad_replies("cut-halt", "cut").await;
+        assert!(outcome.halted, "a second cut reply must halt the turn");
+        assert!(
+            outcome.final_text.is_empty(),
+            "a halted turn carries no final text"
+        );
+        let last = outcome.events.last();
+        assert!(
+            matches!(last, Some(AgentTurnEvent::Halted { reason, .. }) if reason.contains("CutToolCall")),
+            "expected a CutToolCall halt, got {last:?}"
+        );
+        assert_eq!(written, "survive\n", "the earlier edit must be kept");
     }
 
     #[tokio::test]

@@ -912,6 +912,23 @@ fn halt_limit_note(reason: &str) -> Option<String> {
                 .to_owned(),
         );
     }
+    // The model reply was cut inside a tool call twice in one turn. The agent
+    // retried once, then halted. This text copies the agent retry-then-fail
+    // wording one-for-one, so the user reads the same sentence as before, once.
+    if reason.starts_with("CutToolCall") {
+        return Some(
+            "The model reply was cut off in the middle of a tool call twice. The last step did not run. Try a smaller step."
+                .to_owned(),
+        );
+    }
+    // The model reply was one complete but unreadable tool call twice in one
+    // turn. Same retry-then-fail path; the user reads the same sentence as before.
+    if reason.starts_with("UnreadableToolCall") {
+        return Some(
+            "The model reply was a tool call that could not be read twice. The last step did not run. Send the call again as valid JSON."
+                .to_owned(),
+        );
+    }
     None
 }
 
@@ -4735,6 +4752,10 @@ mod tests {
         assert!(model_failure_note("RoundCapExceeded").is_none());
         assert!(model_failure_note("Cancelled").is_none());
         assert!(model_failure_note("StallCapExceeded { rounds: 3 }").is_none());
+        // A cut or unreadable tool-call halt is a turn-shape stop, not a
+        // model-call failure, so it takes the limit-note path, not this one.
+        assert!(model_failure_note("CutToolCall").is_none());
+        assert!(model_failure_note("UnreadableToolCall").is_none());
         assert!(transport_detail("Cancelled").is_none());
     }
 
@@ -4750,6 +4771,20 @@ mod tests {
         assert!(halt_limit_note("RoundCapExceeded { max_rounds: 40 }").is_some());
         assert!(halt_limit_note("SpendCapExceeded { spent_micros: 1, cap_micros: 2 }").is_some());
         assert!(halt_limit_note("BreakerTripped { reason: \"x\" }").is_some());
+        // A cut or unreadable tool-call halt reads as a clear failed turn, not an
+        // empty success. The text matches the agent retry-then-fail wording.
+        let cut = halt_limit_note("CutToolCall").unwrap_or_default();
+        assert!(cut.contains("cut off"), "cut: {cut}");
+        assert!(cut.contains("did not run"), "cut: {cut}");
+        let unreadable = halt_limit_note("UnreadableToolCall").unwrap_or_default();
+        assert!(
+            unreadable.contains("could not be read"),
+            "unreadable: {unreadable}"
+        );
+        assert!(
+            unreadable.contains("valid JSON"),
+            "unreadable: {unreadable}"
+        );
         // A transport halt keeps its own note path, not this one.
         assert!(halt_limit_note("TransportError { detail: \"x\" }").is_none());
         // The note copies no detail from the reason, so no untrusted text leaks.
