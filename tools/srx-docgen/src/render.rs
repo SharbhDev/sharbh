@@ -196,7 +196,8 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * [design/graphics-review.md](./design/graphics-review.md) — Consolidated 5-stage review report for graphics policy.\n\
              * [design/rewrite.md](./design/rewrite.md) — Clean-room rewrite boundary and composite surface ratchet (draft).\n\
              * [design/audit.md](./design/audit.md) — Consolidated 5-stage review report for clean-room rewrite boundary.\n\
-             * [design/apps.md](./design/apps.md) — Modular headless application engine architecture and standalone graduation (draft).\n\
+             * [design/apps.md](./design/apps.md) — Modular headless application engine architecture and standalone graduation (ADR-0056).\n\
+             * [design/catalog.md](./design/catalog.md) — Five-site feature and design audit and modular apps showcase (draft).\n\
              * [design/verdict.md](./design/verdict.md) — Consolidated 5-stage review report for modular headless application engines.\n\
              * [design/grounding.md](./design/grounding.md) — Reply grounding, typed presentations, condition restarts, and mandatory tool why (draft).\n\
              * [design/html.md](./design/html.md) — First-party agent HTML engine, license-clean CSS subset, and Cedar inv-19c (ADR-0057).\n\
@@ -342,7 +343,8 @@ pub fn render_block(id: &str, facts: &RepoFacts) -> Option<String> {
              * **Graphics policy review report:** [design/graphics-review.md](./design/graphics-review.md)\n\
              * **Clean-room rewrite boundary (draft):** [design/rewrite.md](./design/rewrite.md)\n\
              * **Rewrite boundary review report:** [design/audit.md](./design/audit.md)\n\
-             * **Modular headless application engines (draft):** [design/apps.md](./design/apps.md)\n\
+             * **Modular headless application engines (ADR-0056):** [design/apps.md](./design/apps.md)\n\
+             * **Five-site audit and modular apps showcase (draft):** [design/catalog.md](./design/catalog.md)\n\
              * **Modular engines review report:** [design/verdict.md](./design/verdict.md)\n\
              * **Reply grounding and typed presentations (draft):** [design/grounding.md](./design/grounding.md)\n\
              * **First-party agent HTML engine (ADR-0057):** [design/html.md](./design/html.md)\n\

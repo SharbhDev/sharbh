@@ -640,7 +640,8 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 * [design/graphics-review.md](./design/graphics-review.md) — Consolidated 5-stage review report for graphics policy.
 * [design/rewrite.md](./design/rewrite.md) — Clean-room rewrite boundary and composite surface ratchet (draft).
 * [design/audit.md](./design/audit.md) — Consolidated 5-stage review report for clean-room rewrite boundary.
-* [design/apps.md](./design/apps.md) — Modular headless application engine architecture and standalone graduation (draft).
+* [design/apps.md](./design/apps.md) — Modular headless application engine architecture and standalone graduation (ADR-0056).
+* [design/catalog.md](./design/catalog.md) — Five-site feature and design audit and modular apps showcase (draft).
 * [design/verdict.md](./design/verdict.md) — Consolidated 5-stage review report for modular headless application engines.
 * [design/grounding.md](./design/grounding.md) — Reply grounding, typed presentations, condition restarts, and mandatory tool why (draft).
 * [design/html.md](./design/html.md) — First-party agent HTML engine, license-clean CSS subset, and Cedar inv-19c (ADR-0057).
