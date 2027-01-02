@@ -11675,13 +11675,13 @@ fn render_host_discovery_card(
     let usage_section = match daemon.host_usage_rollup.as_ref() {
         Some(ur) if !ur.enabled => "<h4 data-host-usage-rollup=\"true\">Offline Usage Rollups</h4>\
 <div class=\"audit-list\"><div class=\"audit-row\"><span class=\"badge\">\
-Disabled (opt in via [host_discovery].allow_session_usage_scan = true)</span></div></div>"
+Disabled (run srx auth usage --enable or set [host_discovery].allow_session_usage_scan = true)</span></div></div>"
             .to_owned(),
         Some(ur) => {
             let mut rows = String::new();
             if ur.providers.is_empty() {
                 rows.push_str(
-                    "<div class=\"audit-row\"><span class=\"badge\">No local Claude Code or Codex CLI JSONL usage found</span></div>",
+                    "<div class=\"audit-row\"><span class=\"badge\">No local session usage logs found</span></div>",
                 );
             } else {
                 for p in &ur.providers {
@@ -11704,6 +11704,32 @@ Disabled (opt in via [host_discovery].allow_session_usage_scan = true)</span></d
                     ));
                 }
             }
+            let models_html = if ur.models.is_empty() {
+                String::new()
+            } else {
+                let mut mrows = String::new();
+                for m in ur.models.iter().take(8) {
+                    mrows.push_str(&format!(
+                        "<div class=\"audit-row\"><span>{}/{}</span>\
+<span class=\"badge\">reqs: {}</span>\
+<span class=\"badge\">in/out: {}/{}</span>\
+<span class=\"badge\">cache: {}/{}</span>\
+<span class=\"badge\">reason: {}</span></div>",
+                        html_escape(&m.provider),
+                        html_escape(&m.model),
+                        m.request_count,
+                        m.input_tokens,
+                        m.output_tokens,
+                        m.cache_read_tokens,
+                        m.cache_write_tokens,
+                        m.reasoning_tokens,
+                    ));
+                }
+                format!(
+                    "<h5 data-host-usage-models=\"true\">Top Models (Estimated)</h5>\
+<div class=\"audit-list\">{mrows}</div>"
+                )
+            };
             let usage_rescan = if is_operator {
                 format!(
                     "<form class=\"btn-row\" method=\"post\" action=\"/workspace/daemon/host-discovery/usage/rescan\">\
@@ -11716,7 +11742,7 @@ Disabled (opt in via [host_discovery].allow_session_usage_scan = true)</span></d
             };
             format!(
                 "<h4 data-host-usage-rollup=\"true\">Offline Usage Rollups (Estimated)</h4>\
-<div class=\"audit-list\">{rows}</div>{usage_rescan}"
+<div class=\"audit-list\">{rows}</div>{models_html}{usage_rescan}"
             )
         }
         None => String::new(),
@@ -13265,15 +13291,28 @@ mod chat_text_wrap_tests {
                 last_30d_output_tokens: 20,
                 last_event_epoch_ms: None,
             }],
-            models: Vec::new(),
+            models: vec![srx_proto::OfflineModelUsageDto {
+                provider: "moonshot".to_owned(),
+                model: "kimi-k2<script>bad()</script>".to_owned(),
+                input_tokens: 100,
+                output_tokens: 20,
+                cache_read_tokens: 10,
+                cache_write_tokens: 5,
+                reasoning_tokens: 4,
+                request_count: 1,
+                last_event_epoch_ms: None,
+            }],
         });
         let ur_op = render_host_discovery_card(&daemon, "tok123", "", true);
         assert!(ur_op.contains("Offline Usage Rollups (Estimated)"));
+        assert!(ur_op.contains("data-host-usage-models=\"true\""));
+        assert!(ur_op.contains("kimi-k2&lt;script&gt;bad()&lt;/script&gt;"));
         assert!(ur_op.contains("&lt;img src=x onerror=alert(1)&gt;"));
         assert!(ur_op.contains("/workspace/daemon/host-discovery/usage/rescan"));
         assert!(!ur_op.to_ascii_lowercase().contains("<script"));
         assert!(!ur_op.to_ascii_lowercase().contains("style="));
         let ur_viewer = render_host_discovery_card(&daemon, "tok123", "", false);
+        assert!(ur_viewer.contains("data-host-usage-models=\"true\""));
         assert!(!ur_viewer.contains("/workspace/daemon/host-discovery/usage/rescan"));
         assert!(daemon.for_kiosk().host_usage_rollup.is_none());
     }

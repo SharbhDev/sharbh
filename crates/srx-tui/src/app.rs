@@ -2217,7 +2217,7 @@ impl TuiApp {
         if let Some(ref rollup) = self.host_usage_rollup {
             if !rollup.enabled {
                 lines.push(
-                    "Offline Usage Rollups: disabled (opt in via [host_discovery].allow_session_usage_scan = true)"
+                    "Offline Usage Rollups: disabled (run `srx auth usage --enable` or set [host_discovery].allow_session_usage_scan = true)"
                         .to_owned(),
                 );
             } else {
@@ -2226,8 +2226,7 @@ impl TuiApp {
                     rollup.rollup_epoch, rollup.files_tracked
                 ));
                 if rollup.providers.is_empty() {
-                    lines
-                        .push("  (no local Claude Code or Codex CLI JSONL usage found)".to_owned());
+                    lines.push("  (no local session usage logs found)".to_owned());
                 } else {
                     for p in &rollup.providers {
                         lines.push(format!(
@@ -2243,6 +2242,23 @@ impl TuiApp {
                             p.last_7d_output_tokens,
                             p.last_30d_input_tokens,
                             p.last_30d_output_tokens,
+                        ));
+                    }
+                }
+                if !rollup.models.is_empty() {
+                    let shown = rollup.models.len().min(8);
+                    lines.push(format!("  Top Models ({shown}):"));
+                    for m in rollup.models.iter().take(8) {
+                        lines.push(format!(
+                            "    {}/{} | reqs={} | in={} out={} | cache={}/{} reason={}",
+                            self.scrub_text(&m.provider),
+                            self.scrub_text(&m.model),
+                            m.request_count,
+                            m.input_tokens,
+                            m.output_tokens,
+                            m.cache_read_tokens,
+                            m.cache_write_tokens,
+                            m.reasoning_tokens,
                         ));
                     }
                 }
@@ -4630,7 +4646,17 @@ foreground = "#f0f0f8"
                 last_30d_output_tokens: 30,
                 last_event_epoch_ms: None,
             }],
-            models: Vec::new(),
+            models: vec![srx_proto::OfflineModelUsageDto {
+                provider: "github-copilot".to_owned(),
+                model: "gpt-4.1\u{001b}[31m".to_owned(),
+                input_tokens: 120,
+                output_tokens: 30,
+                cache_read_tokens: 10,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                request_count: 2,
+                last_event_epoch_ms: None,
+            }],
         };
         assert!(app.apply_host_usage_rollup(enabled_rollup.clone()));
         let mut stale = enabled_rollup;
@@ -4646,6 +4672,12 @@ foreground = "#f0f0f8"
             rollup_lines
                 .iter()
                 .any(|l| l.contains("anthropic (claude_jsonl)") && l.contains("today=60/15"))
+        );
+        assert!(rollup_lines.iter().any(|l| l.contains("Top Models (1):")));
+        assert!(
+            rollup_lines
+                .iter()
+                .any(|l| { l.contains("github-copilot/gpt-4.1") && !l.contains('\u{001b}') })
         );
     }
 }

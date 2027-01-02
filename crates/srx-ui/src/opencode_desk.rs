@@ -980,7 +980,7 @@ impl OpenCodeDeskState {
                 if let Some(ref rollup) = self.host_usage_rollup {
                     if !rollup.enabled {
                         rows.push(
-                            "Offline Usage Rollups: disabled (opt in via [host_discovery].allow_session_usage_scan = true)"
+                            "Offline Usage Rollups: disabled (run `srx auth usage --enable` or set [host_discovery].allow_session_usage_scan = true)"
                                 .to_owned(),
                         );
                     } else {
@@ -1003,6 +1003,23 @@ impl OpenCodeDeskState {
                                 p.last_30d_input_tokens,
                                 p.last_30d_output_tokens,
                             ));
+                        }
+                        if !rollup.models.is_empty() {
+                            let shown = rollup.models.len().min(8);
+                            rows.push(format!("Top Models (Estimated, {shown}):"));
+                            for m in rollup.models.iter().take(8) {
+                                let prov = srx_proto::sanitize_discovery_text(&m.provider, 64);
+                                let model = srx_proto::sanitize_discovery_text(&m.model, 64);
+                                rows.push(format!(
+                                    "  {prov}/{model} | reqs={} | in={} out={} | cache={}/{} | reason={}",
+                                    m.request_count,
+                                    m.input_tokens,
+                                    m.output_tokens,
+                                    m.cache_read_tokens,
+                                    m.cache_write_tokens,
+                                    m.reasoning_tokens,
+                                ));
+                            }
                         }
                     }
                 }
@@ -2160,7 +2177,17 @@ mod tests {
                 last_30d_output_tokens: 30,
                 last_event_epoch_ms: None,
             }],
-            models: Vec::new(),
+            models: vec![srx_proto::OfflineModelUsageDto {
+                provider: "moonshot\u{202e}".to_owned(),
+                model: "kimi-k2\ninjected".to_owned(),
+                input_tokens: 90,
+                output_tokens: 30,
+                cache_read_tokens: 15,
+                cache_write_tokens: 0,
+                reasoning_tokens: 10,
+                request_count: 1,
+                last_event_epoch_ms: None,
+            }],
         };
         assert!(desk.apply_host_usage_rollup(enabled_rollup.clone()));
         let mut stale = enabled_rollup;
@@ -2177,6 +2204,14 @@ mod tests {
                 .iter()
                 .any(|r| r.contains("openai (codex_jsonl)") && r.contains("today=90/30"))
         );
+        assert!(
+            prov_rows
+                .iter()
+                .any(|r| r.contains("Top Models (Estimated, 1):"))
+        );
+        assert!(prov_rows.iter().any(|r| {
+            r.contains("moonshot/kimi-k2injected") && !r.contains('\n') && !r.contains('\u{202e}')
+        }));
 
         let mentions = OpenCodeDeskState::parse_at_mentions("Check @src/lib.rs, and @README.md.");
         assert_eq!(mentions, vec!["src/lib.rs", "README.md"]);
