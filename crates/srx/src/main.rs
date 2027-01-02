@@ -2997,7 +2997,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Worktree { action } => {
-                orca_cli::cmd_worktree(*action)?;
+                orca_cli::cmd_worktree(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Wakeup { action } => {
@@ -3029,37 +3029,37 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Run { action } => {
-                orca_cli::cmd_run(*action)?;
+                orca_cli::cmd_run(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Task { action } => {
-                orca_cli::cmd_task(*action)?;
+                orca_cli::cmd_task(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
             CoreCommands::Worker { action } => {
-                orca_cli::cmd_worker(*action)?;
+                orca_cli::cmd_worker(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
         },
         Commands::Orch(orch) => match orch {
             OrchCommands::Inbox { action } => {
-                orca_cli::cmd_inbox(*action)?;
+                orca_cli::cmd_inbox(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
             OrchCommands::Gate { action } => {
-                orca_cli::cmd_gate(*action)?;
+                orca_cli::cmd_gate(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
             OrchCommands::Session { action } => {
-                orca_cli::cmd_session(*action)?;
+                orca_cli::cmd_session(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
             OrchCommands::Approval { action } => {
-                orca_cli::cmd_approval(*action)?;
+                orca_cli::cmd_approval(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
             OrchCommands::Pair { action } => {
-                orca_cli::cmd_pair(*action)?;
+                orca_cli::cmd_pair(*action, cli.state_dir.clone())?;
                 Ok(ExitCode::SUCCESS)
             }
             OrchCommands::Bots { action } => Ok(bots::handle_bots_command(

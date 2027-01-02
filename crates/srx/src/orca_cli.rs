@@ -13,8 +13,11 @@ fn parse_pair_device_id(raw: &str) -> Result<[u8; 16], String> {
     Ok(*parsed.as_bytes())
 }
 
-fn resolve_state_dir(state_dir: Option<PathBuf>) -> Result<PathBuf, String> {
-    let Some(dir) = state_dir else {
+fn resolve_state_dir(
+    state_dir: Option<PathBuf>,
+    global: Option<PathBuf>,
+) -> Result<PathBuf, String> {
+    let Some(dir) = state_dir.or(global) else {
         return Ok(default_state_dir());
     };
     let raw = dir.to_string_lossy();
@@ -524,7 +527,7 @@ pub enum PairAction {
     },
 }
 
-pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
+pub fn cmd_worktree(action: WorktreeAction, global: Option<PathBuf>) -> Result<(), String> {
     match action {
         WorktreeAction::Create {
             slug,
@@ -535,7 +538,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             json,
         } => {
             let slug = require_non_empty(&slug, "worktree slug")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: WorktreeRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -557,7 +560,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             )
         }
         WorktreeAction::List { state_dir, json } => {
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let items: Vec<WorktreeRecord> =
                 rpc_call_empty(&dir, SocketPlane::Client, CMD_WORKTREE_LIST)?;
             let human = items
@@ -589,7 +592,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             json,
         } => {
             let id = require_non_empty(&id, "worktree id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let st: WorktreeStatusResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -616,7 +619,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
         } => {
             let id = require_non_empty(&id, "worktree id")?;
             let card_state = parse_card_state(&state)?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: WorktreeRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -636,7 +639,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             json,
         } => {
             let id = require_non_empty(&id, "worktree id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let val: serde_json::Value = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -655,7 +658,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             json,
         } => {
             let id = require_non_empty(&id, "worktree id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let resp: WorktreeDiffResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -681,7 +684,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
         } => {
             let id = require_non_empty(&id, "worktree id")?;
             let message = require_non_empty(&message, "commit message")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let resp: WorktreeCommitResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -710,7 +713,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             json,
         } => {
             let id = require_non_empty(&id, "worktree id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let resp: WorktreePushResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -736,7 +739,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
             json,
         } => {
             let id = require_non_empty(&id, "worktree id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let resp: WorktreePrDraftResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -756,7 +759,7 @@ pub fn cmd_worktree(action: WorktreeAction) -> Result<(), String> {
     }
 }
 
-pub fn cmd_run(action: RunAction) -> Result<(), String> {
+pub fn cmd_run(action: RunAction, global: Option<PathBuf>) -> Result<(), String> {
     match action {
         RunAction::Create {
             name,
@@ -766,7 +769,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             json,
         } => {
             let name = require_non_empty(&name, "run name")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: RunRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -784,7 +787,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             )
         }
         RunAction::List { state_dir, json } => {
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let items: Vec<RunRecord> = rpc_call_empty(&dir, SocketPlane::Client, CMD_RUN_LIST)?;
             let human = items
                 .iter()
@@ -814,7 +817,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
         } => {
             let id = require_non_empty(&id, "run id")?;
             let status = parse_run_status(&status)?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: RunRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -829,7 +832,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             json,
         } => {
             let id = require_non_empty(&id, "run id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: RunRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -851,7 +854,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             json,
         } => {
             let id = require_non_empty(&id, "run id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: RunRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -873,7 +876,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
             json,
         } => {
             let id = require_non_empty(&id, "run id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: RunRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -892,7 +895,7 @@ pub fn cmd_run(action: RunAction) -> Result<(), String> {
     }
 }
 
-pub fn cmd_task(action: TaskAction) -> Result<(), String> {
+pub fn cmd_task(action: TaskAction, global: Option<PathBuf>) -> Result<(), String> {
     match action {
         TaskAction::Create {
             run,
@@ -904,7 +907,7 @@ pub fn cmd_task(action: TaskAction) -> Result<(), String> {
         } => {
             let run = require_non_empty(&run, "run id")?;
             let title = require_non_empty(&title, "task title")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: TaskRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -930,7 +933,7 @@ pub fn cmd_task(action: TaskAction) -> Result<(), String> {
             json,
         } => {
             let id = require_non_empty(&id, "task id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: TaskRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -956,7 +959,7 @@ pub fn cmd_task(action: TaskAction) -> Result<(), String> {
             json,
         } => {
             let run = require_non_empty(&run, "run id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let items: Vec<TaskRecord> = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -981,7 +984,7 @@ pub fn cmd_task(action: TaskAction) -> Result<(), String> {
     }
 }
 
-pub fn cmd_worker(action: WorkerAction) -> Result<(), String> {
+pub fn cmd_worker(action: WorkerAction, global: Option<PathBuf>) -> Result<(), String> {
     match action {
         WorkerAction::Start {
             run,
@@ -998,7 +1001,7 @@ pub fn cmd_worker(action: WorkerAction) -> Result<(), String> {
             let run = require_non_empty(&run, "run id")?;
             let task = require_non_empty(&task, "task id")?;
             let agent = require_non_empty(&agent, "agent")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: DispatchRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1033,7 +1036,7 @@ pub fn cmd_worker(action: WorkerAction) -> Result<(), String> {
         } => {
             let task = require_non_empty(&task, "task id")?;
             let dispatch = require_non_empty(&dispatch, "dispatch id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: DispatchRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1060,7 +1063,7 @@ pub fn cmd_worker(action: WorkerAction) -> Result<(), String> {
             json,
         } => {
             let run = require_non_empty(&run, "run id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let workers: Vec<DispatchRecord> = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1082,7 +1085,7 @@ pub fn cmd_worker(action: WorkerAction) -> Result<(), String> {
     }
 }
 
-pub fn cmd_inbox(action: InboxAction) -> Result<(), String> {
+pub fn cmd_inbox(action: InboxAction, global: Option<PathBuf>) -> Result<(), String> {
     match action {
         InboxAction::Send {
             run,
@@ -1096,7 +1099,7 @@ pub fn cmd_inbox(action: InboxAction) -> Result<(), String> {
             let from = require_non_empty(&from, "sender")?;
             let to = require_non_empty(&to, "recipient")?;
             let body = require_non_empty(&body, "message body")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let msg: MailboxMessage = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1123,7 +1126,7 @@ pub fn cmd_inbox(action: InboxAction) -> Result<(), String> {
         } => {
             let run = require_non_empty(&run, "run id")?;
             let recipient = require_non_empty(&recipient, "recipient")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let msgs: Vec<MailboxMessage> = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1163,7 +1166,7 @@ pub fn cmd_inbox(action: InboxAction) -> Result<(), String> {
             let from = require_non_empty(&from, "sender")?;
             let to = require_non_empty(&to, "recipient")?;
             let question = require_non_empty(&question, "question")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let sent: MailboxMessage = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1219,7 +1222,7 @@ pub fn cmd_inbox(action: InboxAction) -> Result<(), String> {
     }
 }
 
-pub fn cmd_gate(action: GateAction) -> Result<(), String> {
+pub fn cmd_gate(action: GateAction, global: Option<PathBuf>) -> Result<(), String> {
     match action {
         GateAction::Create {
             run,
@@ -1231,7 +1234,7 @@ pub fn cmd_gate(action: GateAction) -> Result<(), String> {
         } => {
             let run = require_non_empty(&run, "run id")?;
             let question = require_non_empty(&question, "gate question")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: GateRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1256,7 +1259,7 @@ pub fn cmd_gate(action: GateAction) -> Result<(), String> {
             let id = require_non_empty(&id, "gate id")?;
             let actor = require_non_empty(&actor, "gate actor")?;
             let decision = require_non_empty(&decision, "gate decision")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let resp: GateResolveResp = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1285,7 +1288,7 @@ pub fn cmd_gate(action: GateAction) -> Result<(), String> {
             json,
         } => {
             let run = require_non_empty(&run, "run id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let items: Vec<GateRecord> = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1310,7 +1313,7 @@ pub fn cmd_gate(action: GateAction) -> Result<(), String> {
     }
 }
 
-pub fn cmd_session(action: SessionAction) -> Result<(), String> {
+pub fn cmd_session(action: SessionAction, global: Option<PathBuf>) -> Result<(), String> {
     match action {
         SessionAction::Spawn {
             worktree,
@@ -1320,7 +1323,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             state_dir,
             json,
         } => {
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let info: LiveSessionInfo = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1341,7 +1344,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             )
         }
         SessionAction::List { state_dir, json } => {
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let items: Vec<LiveSessionInfo> =
                 rpc_call_empty(&dir, SocketPlane::Client, CMD_SESSION_LIST)?;
             let human = items
@@ -1371,7 +1374,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             json,
         } => {
             let id = require_non_empty(&id, "session id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let val: serde_json::Value = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1391,7 +1394,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             json,
         } => {
             let id = require_non_empty(&id, "session id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let resp = read_session_v2_cli(&dir, &id, after, generation)?;
             if !json {
                 for notice in session_read_diagnostics(&resp) {
@@ -1406,7 +1409,7 @@ pub fn cmd_session(action: SessionAction) -> Result<(), String> {
             json,
         } => {
             let id = require_non_empty(&id, "session id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let val: serde_json::Value = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1507,10 +1510,10 @@ fn read_session_v2_cli(
     Err("live UDS CLI session read requires Unix".to_owned())
 }
 
-pub fn cmd_approval(action: ApprovalAction) -> Result<(), String> {
+pub fn cmd_approval(action: ApprovalAction, global: Option<PathBuf>) -> Result<(), String> {
     match action {
         ApprovalAction::List { state_dir, json } => {
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let items: Vec<PendingApprovalRecord> =
                 rpc_call_empty(&dir, SocketPlane::Client, CMD_APPROVAL_LIST)?;
             let human = items
@@ -1542,7 +1545,7 @@ pub fn cmd_approval(action: ApprovalAction) -> Result<(), String> {
             }
             let id = require_non_empty(&id, "approval id")?;
             let actor = require_non_empty(&actor, "actor")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: PendingApprovalRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1564,7 +1567,7 @@ pub fn cmd_approval(action: ApprovalAction) -> Result<(), String> {
     }
 }
 
-pub fn cmd_pair(action: PairAction) -> Result<(), String> {
+pub fn cmd_pair(action: PairAction, global: Option<PathBuf>) -> Result<(), String> {
     match action {
         PairAction::Create {
             surface,
@@ -1577,7 +1580,7 @@ pub fn cmd_pair(action: PairAction) -> Result<(), String> {
             let surface = require_non_empty(&surface, "surface")?;
             let mesh_flags =
                 crate::mesh::parse_pair_mesh_flags(trust.as_deref(), capabilities.as_deref())?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: PairedDeviceRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1609,7 +1612,7 @@ pub fn cmd_pair(action: PairAction) -> Result<(), String> {
             )
         }
         PairAction::List { state_dir, json } => {
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let items: Vec<PairedDeviceRecord> =
                 rpc_call_empty(&dir, SocketPlane::Client, CMD_PAIR_LIST)?;
             let human = items
@@ -1638,7 +1641,7 @@ pub fn cmd_pair(action: PairAction) -> Result<(), String> {
             json,
         } => {
             let id = require_non_empty(&id, "device id")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let val: serde_json::Value = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -1658,7 +1661,7 @@ pub fn cmd_pair(action: PairAction) -> Result<(), String> {
         } => {
             let id = require_non_empty(&id, "device id")?;
             let actor = require_non_empty(&actor, "actor")?;
-            let dir = resolve_state_dir(state_dir)?;
+            let dir = resolve_state_dir(state_dir, global.clone())?;
             let rec: PairedDeviceRecord = rpc_call(
                 &dir,
                 SocketPlane::Client,
@@ -2161,12 +2164,15 @@ mod approval_binding_tests {
         assert!(require_non_empty("   ", "run id").is_err());
 
         let missing = PathBuf::from("/nonexistent/srx-orca-w36-never-dial");
-        let err = cmd_run(RunAction::Update {
-            id: "r1".to_owned(),
-            status: "bogus".to_owned(),
-            state_dir: Some(missing.clone()),
-            json: false,
-        })
+        let err = cmd_run(
+            RunAction::Update {
+                id: "r1".to_owned(),
+                status: "bogus".to_owned(),
+                state_dir: Some(missing.clone()),
+                json: false,
+            },
+            None,
+        )
         .err()
         .unwrap_or_else(|| panic!("expected invalid run status"));
         assert!(err.contains("invalid run status"), "{err}");
@@ -2174,83 +2180,107 @@ mod approval_binding_tests {
         for (label, res) in [
             (
                 "run resume",
-                cmd_run(RunAction::Resume {
-                    id: "   ".to_owned(),
-                    state_dir: Some(missing.clone()),
-                    json: false,
-                }),
+                cmd_run(
+                    RunAction::Resume {
+                        id: "   ".to_owned(),
+                        state_dir: Some(missing.clone()),
+                        json: false,
+                    },
+                    None,
+                ),
             ),
             (
                 "task list",
-                cmd_task(TaskAction::List {
-                    run: "  ".to_owned(),
-                    state_dir: Some(missing.clone()),
-                    json: false,
-                }),
+                cmd_task(
+                    TaskAction::List {
+                        run: "  ".to_owned(),
+                        state_dir: Some(missing.clone()),
+                        json: false,
+                    },
+                    None,
+                ),
             ),
             (
                 "worker start",
-                cmd_worker(WorkerAction::Start {
-                    run: "r1".to_owned(),
-                    task: "t1".to_owned(),
-                    worktree: None,
-                    agent: "  ".to_owned(),
-                    command: Vec::new(),
-                    parent_depth: 0,
-                    target_server: None,
-                    inject_prompt: None,
-                    state_dir: Some(missing.clone()),
-                    json: false,
-                }),
+                cmd_worker(
+                    WorkerAction::Start {
+                        run: "r1".to_owned(),
+                        task: "t1".to_owned(),
+                        worktree: None,
+                        agent: "  ".to_owned(),
+                        command: Vec::new(),
+                        parent_depth: 0,
+                        target_server: None,
+                        inject_prompt: None,
+                        state_dir: Some(missing.clone()),
+                        json: false,
+                    },
+                    None,
+                ),
             ),
             (
                 "inbox check",
-                cmd_inbox(InboxAction::Check {
-                    run: " ".to_owned(),
-                    recipient: "@all".to_owned(),
-                    mark_read: false,
-                    state_dir: Some(missing.clone()),
-                    json: false,
-                }),
+                cmd_inbox(
+                    InboxAction::Check {
+                        run: " ".to_owned(),
+                        recipient: "@all".to_owned(),
+                        mark_read: false,
+                        state_dir: Some(missing.clone()),
+                        json: false,
+                    },
+                    None,
+                ),
             ),
             (
                 "gate resolve",
-                cmd_gate(GateAction::Resolve {
-                    id: "g1".to_owned(),
-                    actor: "op".to_owned(),
-                    decision: "  ".to_owned(),
-                    note: None,
-                    state_dir: Some(missing.clone()),
-                    json: false,
-                }),
+                cmd_gate(
+                    GateAction::Resolve {
+                        id: "g1".to_owned(),
+                        actor: "op".to_owned(),
+                        decision: "  ".to_owned(),
+                        note: None,
+                        state_dir: Some(missing.clone()),
+                        json: false,
+                    },
+                    None,
+                ),
             ),
             (
                 "session kill",
-                cmd_session(SessionAction::Kill {
-                    id: "  ".to_owned(),
-                    state_dir: Some(missing.clone()),
-                    json: false,
-                }),
+                cmd_session(
+                    SessionAction::Kill {
+                        id: "  ".to_owned(),
+                        state_dir: Some(missing.clone()),
+                        json: false,
+                    },
+                    None,
+                ),
             ),
             (
                 "approval decide",
-                cmd_approval(ApprovalAction::Decide {
-                    id: "  ".to_owned(),
-                    allow: true,
-                    deny: false,
-                    actor: "op".to_owned(),
-                    note: None,
-                    state_dir: Some(missing.clone()),
-                    json: false,
-                }),
+                cmd_approval(
+                    ApprovalAction::Decide {
+                        id: "  ".to_owned(),
+                        allow: true,
+                        deny: false,
+                        actor: "op".to_owned(),
+                        note: None,
+                        state_dir: Some(missing.clone()),
+                        json: false,
+                    },
+                    None,
+                ),
             ),
             (
                 "pair revoke",
-                cmd_pair(PairAction::Revoke {
-                    id: "  ".to_owned(),
-                    state_dir: Some(missing),
-                    json: false,
-                }),
+                cmd_pair(
+                    PairAction::Revoke {
+                        id: "  ".to_owned(),
+                        state_dir: Some(missing),
+                        json: false,
+                    },
+                    None,
+                ),
             ),
         ] {
             let err = res
@@ -2270,8 +2300,10 @@ mod approval_binding_tests {
             Ok(*valid_uuid.as_bytes())
         );
 
-        assert!(super::resolve_state_dir(None).is_ok());
-        assert!(super::resolve_state_dir(Some(PathBuf::from("/tmp/srx-valid-state"))).is_ok());
+        assert!(super::resolve_state_dir(None, None).is_ok());
+        assert!(
+            super::resolve_state_dir(Some(PathBuf::from("/tmp/srx-valid-state")), None).is_ok()
+        );
         for bad in [
             "",
             "   ",
@@ -2282,7 +2314,7 @@ mod approval_binding_tests {
             "/tmp/\u{E0061}bad",
         ] {
             assert!(
-                super::resolve_state_dir(Some(PathBuf::from(bad))).is_err(),
+                super::resolve_state_dir(Some(PathBuf::from(bad)), None).is_err(),
                 "expected rejection for state_dir {bad:?}"
             );
         }
