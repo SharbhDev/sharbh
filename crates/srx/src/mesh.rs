@@ -20,25 +20,46 @@ use std::path::{Component, Path, PathBuf};
 pub const MAX_PAUSE_DURATION_SECS: u64 = 86_400;
 
 const MAX_MESH_IDENT_BYTES: usize = 256;
+const MAX_TENSOR_SOCK_PATH_BYTES: usize = 4_096;
 const MAX_DIAG_JSON_DEPTH: usize = 64;
 
 const fn is_invisible_format(ch: char) -> bool {
+    srx_proto::is_invisible_format(ch)
+        || matches!(ch, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
+fn is_windows_reserved_stem(segment: &str) -> bool {
+    let trimmed = segment.trim_end_matches([' ', '.']);
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    let upper = stem.to_ascii_uppercase();
     matches!(
-        ch,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'..='\u{1160}'
-            | '\u{17B4}'..='\u{17B5}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{3164}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{E0000}'..='\u{E007F}'
+        upper.as_str(),
+        "CON"
+            | "CONIN$"
+            | "CONOUT$"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
     )
 }
 
@@ -130,14 +151,20 @@ fn validate_mesh_ident<'a>(label: &str, raw: &'a str) -> Result<&'a str, String>
 fn validate_tensor_sock(path: &Path) -> Result<(), String> {
     let raw = path.to_string_lossy();
     if path.as_os_str().is_empty()
-        || raw.starts_with('-')
+        || raw.trim().is_empty()
+        || raw.len() > MAX_TENSOR_SOCK_PATH_BYTES
+        || raw.trim_start().starts_with('-')
         || raw
             .chars()
             .any(|c| c == '\0' || c.is_control() || is_invisible_format(c))
-        || path.components().any(|c| matches!(c, Component::ParentDir))
+        || path.components().any(|c| match c {
+            Component::ParentDir => true,
+            Component::Normal(seg) => seg.to_str().is_some_and(is_windows_reserved_stem),
+            _ => false,
+        })
     {
         return Err(format!(
-            "invalid --tensor-sock '{}': empty, leading '-', control/invisible chars, or '..' traversal rejected",
+            "invalid --tensor-sock '{}': empty, oversized, leading '-', control/invisible chars, reserved device name, or '..' traversal rejected",
             path.display()
         ));
     }
@@ -585,11 +612,28 @@ mod tests {
         assert!(validate_mesh_ident("trace_id", " trace-1 ").is_err());
         assert!(validate_mesh_ident("trace_id", "trace\x1b[31m").is_err());
         assert!(validate_mesh_ident("trace_id", "trace\u{202E}").is_err());
+        assert!(validate_mesh_ident("trace_id", "trace\u{0600}").is_err());
+        assert!(validate_mesh_ident("trace_id", "trace\u{FE0F}").is_err());
+        assert!(validate_mesh_ident("trace_id", "trace\u{E0100}").is_err());
         assert!(validate_mesh_ident("trace_id", "trace-123").is_ok());
 
         assert!(validate_tensor_sock(Path::new("")).is_err());
+        assert!(validate_tensor_sock(Path::new("   \t  ")).is_err());
         assert!(validate_tensor_sock(Path::new("../evil.sock")).is_err());
         assert!(validate_tensor_sock(Path::new("-evil.sock")).is_err());
+        assert!(validate_tensor_sock(Path::new("  -evil.sock")).is_err());
+        assert!(validate_tensor_sock(Path::new("a\u{0600}.sock")).is_err());
+        assert!(validate_tensor_sock(Path::new("a\u{180B}.sock")).is_err());
+        assert!(validate_tensor_sock(Path::new("a\u{FE0F}.sock")).is_err());
+        assert!(validate_tensor_sock(Path::new("a\u{E0100}.sock")).is_err());
+        for reserved in ["CON", "NUL.sock", "COM0.sock", "LPT9.sock", "CONIN$.sock"] {
+            assert!(
+                validate_tensor_sock(Path::new(reserved)).is_err(),
+                "expected reserved rejection for {reserved}"
+            );
+        }
+        let oversized = format!("/tmp/{}.sock", "a".repeat(MAX_TENSOR_SOCK_PATH_BYTES));
+        assert!(validate_tensor_sock(Path::new(&oversized)).is_err());
         assert!(validate_tensor_sock(Path::new("/tmp/tensor.sock")).is_ok());
     }
 }
