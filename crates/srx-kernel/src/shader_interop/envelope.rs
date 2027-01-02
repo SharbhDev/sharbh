@@ -351,12 +351,7 @@ fn extract_and_validate_payload(
             let decoded = decode_base64_bounded(b64, MAX_SN_SHADER_PAYLOAD_BYTES).map_err(|e| {
                 KernelError::PolicyDenied(format!("invalid shader payload_b64: {e}"))
             })?;
-            if decoded.is_empty() || !decoded.len().is_multiple_of(4) {
-                return Err(KernelError::PolicyDenied(
-                    "shader envelope payload_b64 must be non-empty 4-byte aligned SPIR-V"
-                        .to_owned(),
-                ));
-            }
+            validate_spirv_header(&decoded)?;
             (ShaderPayloadKind::Base64Spv, decoded)
         }
         (Some(_), Some(_)) => {
@@ -377,6 +372,60 @@ fn extract_and_validate_payload(
         ));
     }
     Ok((kind, bytes))
+}
+
+fn validate_spirv_header(bytes: &[u8]) -> Result<(), KernelError> {
+    const SPIRV_MAGIC_LE: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
+    const MIN_SPIRV_BYTES: usize = 20;
+    const SPIRV_VER_MIN: u32 = 0x0001_0000;
+    const SPIRV_VER_MAX: u32 = 0x0001_0300;
+    const SPIRV_VER_RESERVED_MASK: u32 = 0xFF00_00FF;
+    const MAX_SPIRV_ID_BOUND: u32 = 65_536;
+
+    if bytes.len() < MIN_SPIRV_BYTES
+        || !bytes.len().is_multiple_of(4)
+        || !bytes.starts_with(&SPIRV_MAGIC_LE)
+    {
+        return Err(KernelError::PolicyDenied(
+            "shader envelope payload_b64 has invalid SPIR-V header or alignment".to_owned(),
+        ));
+    }
+    let version = u32::from_le_bytes(
+        bytes
+            .get(4..8)
+            .and_then(|s| s.try_into().ok())
+            .ok_or_else(|| KernelError::PolicyDenied("truncated SPIR-V version word".to_owned()))?,
+    );
+    if (version & SPIRV_VER_RESERVED_MASK) != 0
+        || !(SPIRV_VER_MIN..=SPIRV_VER_MAX).contains(&version)
+    {
+        return Err(KernelError::PolicyDenied(
+            "shader envelope payload_b64 has unsupported SPIR-V version word".to_owned(),
+        ));
+    }
+    let bound = u32::from_le_bytes(
+        bytes
+            .get(12..16)
+            .and_then(|s| s.try_into().ok())
+            .ok_or_else(|| KernelError::PolicyDenied("truncated SPIR-V bound word".to_owned()))?,
+    );
+    if bound == 0 || bound > MAX_SPIRV_ID_BOUND {
+        return Err(KernelError::PolicyDenied(
+            "shader envelope payload_b64 SPIR-V ID bound out of range".to_owned(),
+        ));
+    }
+    let schema = u32::from_le_bytes(
+        bytes
+            .get(16..20)
+            .and_then(|s| s.try_into().ok())
+            .ok_or_else(|| KernelError::PolicyDenied("truncated SPIR-V schema word".to_owned()))?,
+    );
+    if schema != 0 {
+        return Err(KernelError::PolicyDenied(
+            "shader envelope payload_b64 SPIR-V reserved schema word must be zero".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_cost_receipt(receipt: ShaderCostReceipt) -> Result<(), KernelError> {

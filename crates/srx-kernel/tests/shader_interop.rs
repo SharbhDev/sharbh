@@ -47,6 +47,58 @@ fn write_file_mode(path: &Path, content: &[u8], mode: u32) {
     let _ = mode;
 }
 
+fn valid_spirv_header() -> [u8; 20] {
+    let mut out = [0u8; 20];
+    out[0..4].copy_from_slice(&[0x03, 0x02, 0x23, 0x07]);
+    out[4..8].copy_from_slice(&0x0001_0300u32.to_le_bytes());
+    out[12..16].copy_from_slice(&1u32.to_le_bytes());
+    out
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(TABLE[((n >> 18) & 0x3F) as usize]));
+        out.push(char::from(TABLE[((n >> 12) & 0x3F) as usize]));
+        if chunk.len() > 1 {
+            out.push(char::from(TABLE[((n >> 6) & 0x3F) as usize]));
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(char::from(TABLE[(n & 0x3F) as usize]));
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn sample_spv_envelope(source_hex: &str, spv_bytes: &[u8]) -> String {
+    let spv_b64 = encode_base64(spv_bytes);
+    let spv_hex = blake3::hash(spv_bytes).to_hex().to_string();
+    format!(
+        "{{\"schema_ver\":1,\"no_fast_math\":true,\"profile_tier\":\"layer0_bg_v1\",\
+\"target\":\"spv\",\"source_blake3\":\"{source_hex}\",\"payload_blake3\":\"{spv_hex}\",\
+\"payload_b64\":\"{spv_b64}\",\
+\"cost_receipt\":{{\"source_bytes\":128,\"weighted_ir_ops\":16,\"texture_samples\":0,\
+\"uniform_bytes\":16,\"local_bytes\":0,\"max_loop_trip\":0}}}}"
+    )
+}
+
 fn sample_utf8_envelope(source_hex: &str, payload: &str, source_bytes: u64) -> String {
     let payload_hex = blake3::hash(payload.as_bytes()).to_hex().to_string();
     let escaped = serde_json::to_string(payload).unwrap_or_else(|e| panic!("escape payload: {e}"));
@@ -276,21 +328,84 @@ fn validate_shader_envelope_accepts_canonical_utf8_and_spv_b64_and_rejects_viola
     assert_eq!(env.payload_bytes, b"@fragment fn main() {}\n");
     assert_eq!(env.cost_receipt.texture_samples, 0);
 
-    // Valid SPV base64 envelope (`"SPV!"` -> `"U1BWIQ=="`).
-    let spv_bytes = b"SPV!";
-    let spv_b64 = "U1BWIQ==";
-    let spv_hex = blake3::hash(spv_bytes).to_hex().to_string();
-    let spv_json = format!(
-        "{{\"schema_ver\":1,\"no_fast_math\":true,\"profile_tier\":\"layer0_bg_v1\",\
-\"target\":\"spv\",\"source_blake3\":\"{source_hex}\",\"payload_blake3\":\"{spv_hex}\",\
-\"payload_b64\":\"{spv_b64}\",\
-\"cost_receipt\":{{\"source_bytes\":128,\"weighted_ir_ops\":16,\"texture_samples\":0,\
-\"uniform_bytes\":16,\"local_bytes\":0,\"max_loop_trip\":0}}}}"
-    );
+    // Valid SPIR-V 1.3 header base64 envelope.
+    let spv_bytes = valid_spirv_header();
+    let spv_json = sample_spv_envelope(&source_hex, &spv_bytes);
     let spv_env = validate_sn_shader_envelope_json(&spv_json, &source_hex)
         .unwrap_or_else(|e| panic!("valid spv envelope rejected: {e}"));
     assert_eq!(spv_env.payload_kind, ShaderPayloadKind::Base64Spv);
     assert_eq!(spv_env.payload_bytes, spv_bytes);
+
+    // Accepted SPIR-V header boundaries (version 1.0 and max ID bound 65_536).
+    let mut boundary_spv = spv_bytes;
+    boundary_spv[4..8].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+    boundary_spv[12..16].copy_from_slice(&65_536u32.to_le_bytes());
+    assert!(
+        validate_sn_shader_envelope_json(
+            &sample_spv_envelope(&source_hex, &boundary_spv),
+            &source_hex
+        )
+        .is_ok()
+    );
+
+    // Invalid SPIR-V headers (truncated, unaligned, magic, version/reserved, bound, schema).
+    assert!(matches!(
+        validate_sn_shader_envelope_json(
+            &sample_spv_envelope(&source_hex, &spv_bytes[..16]),
+            &source_hex
+        ),
+        Err(KernelError::PolicyDenied(_))
+    ));
+    let mut unaligned_spv = spv_bytes.to_vec();
+    unaligned_spv.push(0);
+    assert!(matches!(
+        validate_sn_shader_envelope_json(
+            &sample_spv_envelope(&source_hex, &unaligned_spv),
+            &source_hex
+        ),
+        Err(KernelError::PolicyDenied(_))
+    ));
+    let mut bad_magic = spv_bytes;
+    bad_magic[0] = 0x00;
+    assert!(matches!(
+        validate_sn_shader_envelope_json(
+            &sample_spv_envelope(&source_hex, &bad_magic),
+            &source_hex
+        ),
+        Err(KernelError::PolicyDenied(_))
+    ));
+    for bad_ver in [
+        0u32,
+        0x0001_0001u32,
+        0x0002_0000u32,
+        0x0001_0301u32,
+        0x0101_0300u32,
+        0x0001_0400u32,
+    ] {
+        let mut bad = spv_bytes;
+        bad[4..8].copy_from_slice(&bad_ver.to_le_bytes());
+        assert!(matches!(
+            validate_sn_shader_envelope_json(&sample_spv_envelope(&source_hex, &bad), &source_hex),
+            Err(KernelError::PolicyDenied(_))
+        ));
+    }
+    for bad_bound in [0u32, 65_537u32] {
+        let mut bad = spv_bytes;
+        bad[12..16].copy_from_slice(&bad_bound.to_le_bytes());
+        assert!(matches!(
+            validate_sn_shader_envelope_json(&sample_spv_envelope(&source_hex, &bad), &source_hex),
+            Err(KernelError::PolicyDenied(_))
+        ));
+    }
+    let mut bad_schema = spv_bytes;
+    bad_schema[16..20].copy_from_slice(&1u32.to_le_bytes());
+    assert!(matches!(
+        validate_sn_shader_envelope_json(
+            &sample_spv_envelope(&source_hex, &bad_schema),
+            &source_hex
+        ),
+        Err(KernelError::PolicyDenied(_))
+    ));
 
     // Tampered payload_blake3 must be rejected.
     let tampered_hex = "d".repeat(64);
@@ -600,6 +715,46 @@ fn live_sn_shader_binary_rejects_over_budget_shader() {
                 if msg.contains("confined command exited with")
         ),
         "expected sn-shader subprocess rejection (not temp-dir/path denial), got: {err:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn confined_stdio_command_times_out_when_grandchild_holds_pipe_after_child_exit() {
+    let dir = make_temp_dir("grandchild-after-exit");
+    let pidfile = dir.0.join("grandchild.pid");
+    let script = dir.0.join("spawn-and-exit.sh");
+    // Leader exits immediately while background grandchild inherits stdout/stderr.
+    // Record PID so the test cleans up the orphan process on exit.
+    let body = format!(
+        "#!/bin/sh\n/bin/sleep 10 &\necho $! > '{}'\nexit 0\n",
+        pidfile.display()
+    );
+    write_file_mode(&script, body.as_bytes(), 0o700);
+    let start = Instant::now();
+    let err = match run_confined_stdio_command(&script, &[], b"", 500) {
+        Ok(out) => panic!(
+            "must time out when grandchild holds pipe open, got {} bytes",
+            out.len()
+        ),
+        Err(err) => err,
+    };
+    let elapsed_ms = start.elapsed().as_millis();
+    if let Ok(pid_text) = std::fs::read_to_string(&pidfile) {
+        let pid = pid_text.trim();
+        if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) {
+            let _ = std::process::Command::new("/bin/kill")
+                .args(["-9", pid])
+                .status();
+        }
+    }
+    assert!(
+        matches!(err, KernelError::PolicyDenied(ref msg) if msg.contains("pipe held open after exit")),
+        "unexpected error: {err:?}"
+    );
+    assert!(
+        elapsed_ms < 1_500,
+        "pipe deadline took too long: {elapsed_ms} ms"
     );
 }
 
