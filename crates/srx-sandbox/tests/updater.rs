@@ -945,3 +945,130 @@ fn ocpatch_bundle_rejects_symlink_roots_aliasing_oversized_zstd_and_sanitizes_er
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn apply_ocpatch_bundle_rejects_symlink_ancestors_padded_and_traversal_roots() {
+    use std::fs;
+    let sk = SigningKey::from_bytes(&[13u8; 32]);
+    let policy = UpdaterPolicy {
+        enabled_by_opt_in: true,
+        proxy_endpoint: "http://127.0.0.1:8080".to_owned(),
+        pinned_verifying_keys: vec![sk.verifying_key().to_bytes()],
+    };
+    let root =
+        std::env::temp_dir().join(format!("srx-updater-ancestor-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let base_root = root.join("base");
+    let patch_dir = root.join("patch");
+    let stage_root = root.join("stage");
+    fs::create_dir_all(base_root.join("bin")).unwrap_or_else(|e| panic!("mkdir base: {e}"));
+    fs::create_dir_all(&patch_dir).unwrap_or_else(|e| panic!("mkdir patch: {e}"));
+    fs::create_dir_all(&stage_root).unwrap_or_else(|e| panic!("mkdir stage: {e}"));
+
+    let base_bytes = b"srx-v1";
+    let tgt_bytes = b"srx-v2";
+    fs::write(base_root.join("bin/srx"), base_bytes).unwrap_or_else(|e| panic!("write base: {e}"));
+    let patch = encode_ocpatch_v1(&[DeltaOp::Insert(tgt_bytes.to_vec())])
+        .unwrap_or_else(|e| panic!("encode: {e}"));
+    fs::write(patch_dir.join("srx.ocpatch"), &patch).unwrap_or_else(|e| panic!("write patch: {e}"));
+    let mut manifest = OcpatchManifest {
+        version: "9.2.0".to_owned(),
+        base_sha256: sha256_bytes(base_bytes),
+        target_sha256: sha256_bytes(tgt_bytes),
+        patch_sha256: sha256_bytes(&patch),
+        target_len: tgt_bytes.len() as u64,
+        compression: OcpatchCompression::Identity,
+        ed25519_sig: [0u8; 64],
+    };
+    sign_ocpatch_manifest(&mut manifest, &sk);
+    let bundle = srx_sandbox::OcpatchBundleManifest {
+        schema_version: srx_sandbox::OCPATCH_BUNDLE_SCHEMA_VERSION,
+        version: "9.2.0".to_owned(),
+        target: "aarch64-apple-darwin".to_owned(),
+        entries: vec![srx_sandbox::OcpatchBinaryEntry {
+            rel_path: "bin/srx".to_owned(),
+            patch_filename: "srx.ocpatch".to_owned(),
+            manifest,
+        }],
+    };
+
+    let padded_base = std::path::PathBuf::from(format!(" {}", base_root.display()));
+    let traversal_base = base_root.join("..").join("base");
+    let invisible_stage = root.join("stage\u{200B}");
+
+    for (b, p, s) in [
+        (
+            padded_base.as_path(),
+            patch_dir.as_path(),
+            stage_root.as_path(),
+        ),
+        (
+            traversal_base.as_path(),
+            patch_dir.as_path(),
+            stage_root.as_path(),
+        ),
+        (
+            base_root.as_path(),
+            patch_dir.as_path(),
+            invisible_stage.as_path(),
+        ),
+    ] {
+        assert!(matches!(
+            srx_sandbox::apply_ocpatch_bundle_v1(
+                &policy,
+                &bundle,
+                srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+                b,
+                p,
+                s,
+                &IdentityDecompressor,
+            ),
+            Err(OcpatchError::InvalidPatch { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    {
+        let link_parent =
+            std::env::temp_dir().join(format!("srx-updater-link-parent-{}", std::process::id()));
+        let _ = fs::remove_file(&link_parent);
+        std::os::unix::fs::symlink(&root, &link_parent)
+            .unwrap_or_else(|e| panic!("symlink parent: {e}"));
+        let sym_base = link_parent.join("base");
+        let sym_patch = link_parent.join("patch");
+        let sym_stage = link_parent.join("stage");
+        for (b, p, s) in [
+            (
+                sym_base.as_path(),
+                patch_dir.as_path(),
+                stage_root.as_path(),
+            ),
+            (
+                base_root.as_path(),
+                sym_patch.as_path(),
+                stage_root.as_path(),
+            ),
+            (
+                base_root.as_path(),
+                patch_dir.as_path(),
+                sym_stage.as_path(),
+            ),
+        ] {
+            assert!(matches!(
+                srx_sandbox::apply_ocpatch_bundle_v1(
+                    &policy,
+                    &bundle,
+                    srx_sandbox::OcpatchFetchMode::OfflineFromDir,
+                    b,
+                    p,
+                    s,
+                    &IdentityDecompressor,
+                ),
+                Err(OcpatchError::InvalidPatch { .. })
+            ));
+        }
+        let _ = fs::remove_file(&link_parent);
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

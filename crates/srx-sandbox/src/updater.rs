@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
@@ -423,7 +423,12 @@ fn is_loopback_proxy_url(url: &str, expected_endpoint: &str) -> bool {
     let Some(after) = lower.strip_prefix(&expected) else {
         return false;
     };
-    if after.starts_with("//") || after.contains('#') {
+    if after.starts_with("//")
+        || after.contains('#')
+        || after.contains("%0a")
+        || after.contains("%0d")
+        || after.contains("%00")
+    {
         return false;
     }
     let path_part = after.split('?').next().unwrap_or(after);
@@ -802,20 +807,67 @@ fn sanitize_updater_detail(raw: &str) -> String {
 }
 
 fn validate_bundle_root_dir(root: &Path, label: &str) -> Result<fs::Metadata, OcpatchError> {
-    let meta = fs::symlink_metadata(root).map_err(|e| OcpatchError::InvalidPatch {
-        detail: format!("cannot stat {label}: {e}"),
-    })?;
-    if meta.file_type().is_symlink() {
+    let raw = root.to_string_lossy();
+    if root.as_os_str().is_empty()
+        || raw.trim().is_empty()
+        || raw.trim() != raw.as_ref()
+        || root.components().any(|c| matches!(c, Component::ParentDir))
+        || raw
+            .chars()
+            .any(|c| c.is_control() || crate::broker::is_bidi_or_invisible_control(c))
+    {
         return Err(OcpatchError::InvalidPatch {
-            detail: format!("refusing symlinked {label}"),
+            detail: format!("unsafe or padded {label} path"),
         });
     }
-    if !meta.file_type().is_dir() {
-        return Err(OcpatchError::InvalidPatch {
-            detail: format!("{label} must be a directory"),
-        });
+    let mut root_meta: Option<fs::Metadata> = None;
+    for ancestor in root.ancestors() {
+        if ancestor.as_os_str().is_empty()
+            || ancestor == Path::new("/")
+            || ancestor == Path::new(".")
+        {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
+        let meta = fs::symlink_metadata(ancestor).map_err(|e| OcpatchError::InvalidPatch {
+            detail: format!("cannot stat {label}: {e}"),
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(OcpatchError::InvalidPatch {
+                detail: format!("refusing symlinked {label}"),
+            });
+        }
+        if !meta.file_type().is_dir() {
+            return Err(OcpatchError::InvalidPatch {
+                detail: format!("{label} must be a directory"),
+            });
+        }
+        if root_meta.is_none() {
+            root_meta = Some(meta);
+        }
     }
-    Ok(meta)
+    match root_meta {
+        Some(meta) => Ok(meta),
+        None => {
+            let meta = fs::symlink_metadata(root).map_err(|e| OcpatchError::InvalidPatch {
+                detail: format!("cannot stat {label}: {e}"),
+            })?;
+            if meta.file_type().is_symlink() {
+                return Err(OcpatchError::InvalidPatch {
+                    detail: format!("refusing symlinked {label}"),
+                });
+            }
+            if !meta.file_type().is_dir() {
+                return Err(OcpatchError::InvalidPatch {
+                    detail: format!("{label} must be a directory"),
+                });
+            }
+            Ok(meta)
+        }
+    }
 }
 
 fn same_directory(a: &Path, a_meta: &fs::Metadata, b: &Path, b_meta: &fs::Metadata) -> bool {
@@ -1163,6 +1215,7 @@ fn write_staged_delta_file(
             detail: format!("refusing to overwrite existing staged target '{safe_rel}'"),
         });
     }
+    let _ = validate_bundle_root_dir(staging_root, "staging_root")?;
     let mode = if executable { 0o755 } else { 0o644 };
     let mut file = srx_sys::open_new_file_nofollow(&dst, mode, "staged target").map_err(|e| {
         OcpatchError::InvalidPatch {
@@ -1273,5 +1326,18 @@ mod tests {
             verify_ocpatch_manifest(&policy, &manifest, "http://127.0.0.1:8080//evil"),
             Err(OcpatchError::ProxyRequired { .. })
         ));
+        for bad_url in [
+            "http://127.0.0.1:8080/patch%0aX-Injected:1",
+            "http://127.0.0.1:8080/patch?k=v%0d%0a",
+            "http://127.0.0.1:8080/patch?k=%00",
+        ] {
+            assert!(
+                matches!(
+                    verify_ocpatch_manifest(&policy, &manifest, bad_url),
+                    Err(OcpatchError::ProxyRequired { .. })
+                ),
+                "expected ProxyRequired for {bad_url:?}"
+            );
+        }
     }
 }
