@@ -668,9 +668,25 @@ fn cmd_advisory_import(src: &Path, state_dir: &Path, json: bool) -> Result<(), S
 
     fs::create_dir_all(state_dir)
         .map_err(|e| format!("cannot create state_dir '{}': {e}", state_dir.display()))?;
+    let state_meta = fs::symlink_metadata(state_dir)
+        .map_err(|e| format!("cannot stat state_dir '{}': {e}", state_dir.display()))?;
+    if state_meta.file_type().is_symlink() || !state_meta.file_type().is_dir() {
+        return Err(format!(
+            "state_dir '{}' must not be a symlink or non-directory",
+            state_dir.display()
+        ));
+    }
     let cas_dir = state_dir.join("advisory-cas");
     fs::create_dir_all(&cas_dir)
         .map_err(|e| format!("cannot create advisory-cas '{}': {e}", cas_dir.display()))?;
+    let cas_dir_meta = fs::symlink_metadata(&cas_dir)
+        .map_err(|e| format!("cannot stat advisory-cas '{}': {e}", cas_dir.display()))?;
+    if cas_dir_meta.file_type().is_symlink() || !cas_dir_meta.file_type().is_dir() {
+        return Err(format!(
+            "advisory-cas '{}' must not be a symlink or non-directory",
+            cas_dir.display()
+        ));
+    }
 
     let active_path = state_dir.join("srx-advisory.db");
     match fs::symlink_metadata(&active_path) {
@@ -688,9 +704,16 @@ fn cmd_advisory_import(src: &Path, state_dir: &Path, json: bool) -> Result<(), S
     let nonce = Uuid::now_v7();
     let cas_tmp = cas_dir.join(format!(".tmp-{nonce}"));
     let stream_res = (|| -> Result<(String, u64), String> {
-        let mut out = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let mut out_opts = fs::OpenOptions::new();
+        out_opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            out_opts
+                .mode(0o600)
+                .custom_flags(srx_sys::UNIX_O_NOFOLLOW | srx_sys::UNIX_O_NONBLOCK);
+        }
+        let mut out = out_opts
             .open(&cas_tmp)
             .map_err(|e| format!("create temp CAS file '{}': {e}", cas_tmp.display()))?;
         let mut hasher = Sha256::new();
@@ -734,29 +757,63 @@ fn cmd_advisory_import(src: &Path, state_dir: &Path, json: bool) -> Result<(), S
     };
 
     let cas_path = cas_dir.join(format!("{sha256}.db"));
-    if cas_path.exists() {
-        let _ = fs::remove_file(&cas_tmp);
-    } else if let Err(e) = fs::rename(&cas_tmp, &cas_path) {
-        let _ = fs::remove_file(&cas_tmp);
-        return Err(format!("commit CAS file '{}': {e}", cas_path.display()));
+    match fs::symlink_metadata(&cas_path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            let _ = fs::remove_file(&cas_tmp);
+            return Err(format!(
+                "CAS advisory path '{}' must not be a symlink or non-file",
+                cas_path.display()
+            ));
+        }
+        Ok(_) => {
+            let _ = fs::remove_file(&cas_tmp);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Err(err) = fs::rename(&cas_tmp, &cas_path) {
+                let _ = fs::remove_file(&cas_tmp);
+                return Err(format!("commit CAS file '{}': {err}", cas_path.display()));
+            }
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&cas_tmp);
+            return Err(format!(
+                "cannot stat CAS file '{}': {e}",
+                cas_path.display()
+            ));
+        }
     }
 
     // Stage an atomic copy in state_dir so rename replaces srx-advisory.db in one step.
     let active_tmp = state_dir.join(format!(".srx-advisory.{nonce}.tmp"));
     let swap_res = (|| -> Result<(), String> {
-        let mut reader = fs::File::open(&cas_path).map_err(|e| format!("reopen CAS file: {e}"))?;
-        let mut writer = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let (mut reader, _) =
+            open_regular_nofollow(&cas_path, "CAS advisory file", MAX_ADVISORY_DB_BYTES)?;
+        let mut writer_opts = fs::OpenOptions::new();
+        writer_opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            writer_opts
+                .mode(0o600)
+                .custom_flags(srx_sys::UNIX_O_NOFOLLOW | srx_sys::UNIX_O_NONBLOCK);
+        }
+        let mut writer = writer_opts
             .open(&active_tmp)
             .map_err(|e| format!("create active temp file: {e}"))?;
         let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
+        let mut copied = 0u64;
         loop {
             let n = reader
                 .read(&mut buf)
                 .map_err(|e| format!("read CAS file: {e}"))?;
             if n == 0 {
                 break;
+            }
+            copied = copied.saturating_add(n as u64);
+            if copied > MAX_ADVISORY_DB_BYTES {
+                return Err(format!(
+                    "CAS advisory file exceeds {MAX_ADVISORY_DB_BYTES} byte limit"
+                ));
             }
             writer
                 .write_all(&buf[..n])
@@ -774,6 +831,17 @@ fn cmd_advisory_import(src: &Path, state_dir: &Path, json: bool) -> Result<(), S
                 .map_err(|e| format!("chmod active temp file: {e}"))?;
         }
         drop(writer);
+        match fs::symlink_metadata(&active_path) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+                return Err(format!(
+                    "active advisory path '{}' changed to symlink or non-file",
+                    active_path.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot stat '{}': {e}", active_path.display())),
+        }
         fs::rename(&active_tmp, &active_path)
             .map_err(|e| format!("swap active advisory DB: {e}"))?;
         Ok(())
@@ -2214,9 +2282,10 @@ pub fn cmd_policy_import(args: PolicyImportArgs) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        PolicyImportArgs, cmd_policy_import, ensure_non_symlink_dir, validate_path_clean,
-        write_bytes_atomic_0600,
+        PolicyImportArgs, cmd_advisory_import, cmd_policy_import, ensure_non_symlink_dir,
+        hex_lower, validate_path_clean, write_bytes_atomic_0600,
     };
+    use sha2::{Digest, Sha256};
     use std::fs;
     use std::path::PathBuf;
     use uuid::Uuid;
@@ -2314,5 +2383,75 @@ mod tests {
                 ch as u32
             );
         }
+    }
+
+    #[test]
+    fn hardening_cmd_advisory_import_enforces_0400_and_rejects_symlinks() -> Result<(), String> {
+        let base = std::env::temp_dir().join(format!("srx-org-advisory-{}", Uuid::now_v7()));
+        let state_dir = base.join("state");
+        fs::create_dir_all(&base).map_err(|e| format!("mkdir base: {e}"))?;
+        let src = base.join("advisory.db");
+        let payload = b"srx-advisory-fixture-payload";
+        fs::write(&src, payload).map_err(|e| format!("write src: {e}"))?;
+        let digest = hex_lower(&Sha256::digest(payload));
+
+        cmd_advisory_import(&src, &state_dir, false)?;
+        let active_path = state_dir.join("srx-advisory.db");
+        let cas_path = state_dir.join("advisory-cas").join(format!("{digest}.db"));
+        assert_eq!(
+            fs::read(&active_path).map_err(|e| format!("read active: {e}"))?,
+            payload
+        );
+        assert_eq!(
+            fs::read(&cas_path).map_err(|e| format!("read cas: {e}"))?,
+            payload
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let active_mode = fs::symlink_metadata(&active_path)
+                .map_err(|e| format!("stat active: {e}"))?
+                .permissions()
+                .mode()
+                & 0o777;
+            let cas_mode = fs::symlink_metadata(&cas_path)
+                .map_err(|e| format!("stat cas: {e}"))?
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(active_mode, 0o400);
+            assert_eq!(cas_mode, 0o400);
+
+            let sentinel = base.join("sentinel.txt");
+            let sentinel_body = b"DO-NOT-TOUCH";
+            fs::write(&sentinel, sentinel_body).map_err(|e| format!("write sentinel: {e}"))?;
+
+            // Symlinked active advisory DB must be rejected without touching sentinel.
+            let sym_active_state = base.join("state-sym-active");
+            fs::create_dir_all(&sym_active_state)
+                .map_err(|e| format!("mkdir sym_active_state: {e}"))?;
+            std::os::unix::fs::symlink(&sentinel, sym_active_state.join("srx-advisory.db"))
+                .map_err(|e| format!("symlink active: {e}"))?;
+            assert!(cmd_advisory_import(&src, &sym_active_state, false).is_err());
+            assert_eq!(
+                fs::read(&sentinel).map_err(|e| format!("read sentinel: {e}"))?,
+                sentinel_body
+            );
+
+            // Symlinked CAS advisory file must be rejected without touching sentinel.
+            let sym_cas_state = base.join("state-sym-cas");
+            let sym_cas_dir = sym_cas_state.join("advisory-cas");
+            fs::create_dir_all(&sym_cas_dir).map_err(|e| format!("mkdir sym_cas_dir: {e}"))?;
+            std::os::unix::fs::symlink(&sentinel, sym_cas_dir.join(format!("{digest}.db")))
+                .map_err(|e| format!("symlink cas: {e}"))?;
+            assert!(cmd_advisory_import(&src, &sym_cas_state, false).is_err());
+            assert_eq!(
+                fs::read(&sentinel).map_err(|e| format!("read sentinel: {e}"))?,
+                sentinel_body
+            );
+        }
+
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
     }
 }

@@ -5,6 +5,8 @@
 //! ONLY a static CLI flag manifest (zero subprocess execution under `AirgapLocal` / `OQ-GRD-1`).
 
 use crate::scip::{MAX_SCIP_FILE_BYTES, ScipDocument};
+#[cfg(unix)]
+use crate::store::{UNIX_O_NOFOLLOW, UNIX_O_NONBLOCK};
 use srx_proto::{
     DEFAULT_GROUNDING_BUDGET_MS, GroundingCandidate, GroundingCandidateKind, GroundingFinding,
     GroundingFindingKind, MAX_GROUNDING_CANDIDATES, MAX_GROUNDING_DETAIL_BYTES,
@@ -223,13 +225,69 @@ fn check_path_candidate(
                     format!("file exceeds {MAX_SCIP_FILE_BYTES}-byte grounding limit"),
                 ));
             }
-            let Ok(file) = fs::File::open(&abs) else {
+            let Ok(pre_meta) = fs::symlink_metadata(&abs) else {
+                return Some(finding(
+                    cand,
+                    GroundingFindingKind::Unverified,
+                    "unable to stat file for line check",
+                ));
+            };
+            if pre_meta.file_type().is_symlink() || !pre_meta.file_type().is_file() {
+                return Some(finding(
+                    cand,
+                    GroundingFindingKind::Unverified,
+                    "symlink or non-regular file excluded from grounding",
+                ));
+            }
+            if pre_meta.len() > MAX_SCIP_FILE_BYTES {
+                return Some(finding(
+                    cand,
+                    GroundingFindingKind::Unverified,
+                    format!("file exceeds {MAX_SCIP_FILE_BYTES}-byte grounding limit"),
+                ));
+            }
+            #[cfg(unix)]
+            let opened = {
+                use std::os::unix::fs::OpenOptionsExt;
+                fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK)
+                    .open(&abs)
+            };
+            #[cfg(not(unix))]
+            let opened = fs::File::open(&abs);
+            let Ok(file) = opened else {
                 return Some(finding(
                     cand,
                     GroundingFindingKind::Unverified,
                     "unable to open file for line check",
                 ));
             };
+            let Ok(open_meta) = file.metadata() else {
+                return Some(finding(
+                    cand,
+                    GroundingFindingKind::Unverified,
+                    "unable to stat opened file for line check",
+                ));
+            };
+            if !open_meta.file_type().is_file() || open_meta.len() > MAX_SCIP_FILE_BYTES {
+                return Some(finding(
+                    cand,
+                    GroundingFindingKind::Unverified,
+                    "non-regular or oversized file excluded from grounding",
+                ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if (open_meta.dev(), open_meta.ino()) != (pre_meta.dev(), pre_meta.ino()) {
+                    return Some(finding(
+                        cand,
+                        GroundingFindingKind::Unverified,
+                        "file changed while opening for line check",
+                    ));
+                }
+            }
             let mut buf = Vec::new();
             if file
                 .take(MAX_SCIP_FILE_BYTES.saturating_add(1))
@@ -524,5 +582,45 @@ mod tests {
             assert!(f.detail.len() <= MAX_GROUNDING_DETAIL_BYTES);
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hardening_file_line_rejects_oversized_and_symlink_targets() -> Result<(), String> {
+        let root = temp_workspace();
+        let huge = root.join("src/huge.rs");
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&huge)
+            .map_err(|e| format!("create huge: {e}"))?;
+        f.set_len(MAX_SCIP_FILE_BYTES + 1)
+            .map_err(|e| format!("set_len huge: {e}"))?;
+        drop(f);
+
+        let cfg = GroundingIndexConfig::new(root.clone());
+        let resp = check_grounding_candidates(
+            &cfg,
+            &[cand(GroundingCandidateKind::FileLine, "src/huge.rs:1")],
+            None,
+        );
+        assert_eq!(resp.findings.len(), 1);
+        assert_eq!(resp.findings[0].kind, GroundingFindingKind::Unverified);
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("src/lib.rs"), root.join("src/link.rs"))
+                .map_err(|e| format!("symlink: {e}"))?;
+            let sym_resp = check_grounding_candidates(
+                &cfg,
+                &[cand(GroundingCandidateKind::FileLine, "src/link.rs:1")],
+                None,
+            );
+            assert_eq!(sym_resp.findings.len(), 1);
+            assert_eq!(sym_resp.findings[0].kind, GroundingFindingKind::Unverified);
+        }
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 }

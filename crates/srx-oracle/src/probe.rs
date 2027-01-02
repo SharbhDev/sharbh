@@ -158,10 +158,11 @@ pub fn resolve_and_hash_holdout_program(program: &str) -> Result<(PathBuf, [u8; 
         })?
     };
 
-    let meta = std::fs::metadata(&canonical).map_err(|e| OracleError::IsolationCheckFailed {
-        reason: format!("inspect holdout program '{safe_prog}' failed: {e}"),
-    })?;
-    if !meta.is_file() {
+    let meta =
+        std::fs::symlink_metadata(&canonical).map_err(|e| OracleError::IsolationCheckFailed {
+            reason: format!("inspect holdout program '{safe_prog}' failed: {e}"),
+        })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(OracleError::IsolationCheckFailed {
             reason: format!("holdout program '{safe_prog}' must be a regular file"),
         });
@@ -183,10 +184,56 @@ pub fn resolve_and_hash_holdout_program(program: &str) -> Result<(PathBuf, [u8; 
         }
     }
 
+    #[cfg(unix)]
+    let mut file = {
+        use rustix::fs::{Mode, OFlags, openat};
+        let fd = openat(
+            rustix::fs::CWD,
+            &canonical,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|e| OracleError::IsolationCheckFailed {
+            reason: format!("open holdout program '{safe_prog}' failed: {e}"),
+        })?;
+        std::fs::File::from(fd)
+    };
+    #[cfg(not(unix))]
     let mut file =
         std::fs::File::open(&canonical).map_err(|e| OracleError::IsolationCheckFailed {
             reason: format!("open holdout program '{safe_prog}' failed: {e}"),
         })?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| OracleError::IsolationCheckFailed {
+            reason: format!("fstat holdout program '{safe_prog}' failed: {e}"),
+        })?;
+    if !fmeta.file_type().is_file() {
+        return Err(OracleError::IsolationCheckFailed {
+            reason: format!("holdout program '{safe_prog}' must be a regular file"),
+        });
+    }
+    if fmeta.len() == 0 || fmeta.len() > MAX_HOLDOUT_PROGRAM_BYTES {
+        return Err(OracleError::IsolationCheckFailed {
+            reason: format!(
+                "holdout program '{safe_prog}' size must be in 1..={MAX_HOLDOUT_PROGRAM_BYTES} bytes"
+            ),
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (fmeta.dev(), fmeta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(OracleError::IsolationCheckFailed {
+                reason: format!("holdout program '{safe_prog}' changed while opening"),
+            });
+        }
+        if (fmeta.permissions().mode() & 0o002) != 0 {
+            return Err(OracleError::IsolationCheckFailed {
+                reason: format!("probe program '{safe_prog}' must not be world-writable"),
+            });
+        }
+    }
     let mut hasher = Sha256::new();
     let mut buf = [0u8; STREAM_CHUNK_BYTES];
     let mut total = 0u64;
@@ -211,6 +258,11 @@ pub fn resolve_and_hash_holdout_program(program: &str) -> Result<(PathBuf, [u8; 
                 });
             }
         }
+    }
+    if total == 0 {
+        return Err(OracleError::IsolationCheckFailed {
+            reason: format!("holdout program '{safe_prog}' is empty"),
+        });
     }
     let digest = hasher.finalize();
     let mut out = [0u8; 32];
@@ -607,6 +659,62 @@ mod tests {
         let res = probe.run_probe(&dir, &dummy_view());
         let _ = std::fs::remove_dir_all(&dir);
         assert!(matches!(res, Err(OracleError::IsolationCheckFailed { .. })));
+        Ok(())
+    }
+
+    #[test]
+    fn hardening_resolve_and_hash_rejects_empty_oversized_and_hashes_valid() -> Result<(), String> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-probe-hardening-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+
+        let empty = dir.join("empty.sh");
+        std::fs::write(&empty, b"").map_err(|e| format!("write empty: {e}"))?;
+        let empty_res = resolve_and_hash_holdout_program(&empty.to_string_lossy());
+        assert!(matches!(
+            empty_res,
+            Err(OracleError::IsolationCheckFailed { .. })
+        ));
+
+        let oversized = dir.join("huge.sh");
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&oversized)
+            .map_err(|e| format!("create oversized: {e}"))?;
+        f.set_len(MAX_HOLDOUT_PROGRAM_BYTES + 1)
+            .map_err(|e| format!("set_len oversized: {e}"))?;
+        drop(f);
+        let oversized_res = resolve_and_hash_holdout_program(&oversized.to_string_lossy());
+        assert!(matches!(
+            oversized_res,
+            Err(OracleError::IsolationCheckFailed { .. })
+        ));
+
+        let valid = dir.join("ok.sh");
+        let body = b"#!/bin/sh\nexit 0\n";
+        std::fs::write(&valid, body).map_err(|e| format!("write valid: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&valid, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("chmod valid: {e}"))?;
+        }
+        let (_, hash) = resolve_and_hash_holdout_program(&valid.to_string_lossy())
+            .map_err(|e| format!("hash valid failed: {e}"))?;
+        let expected: [u8; 32] = Sha256::digest(body).into();
+        assert_eq!(hash, expected);
+
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }
