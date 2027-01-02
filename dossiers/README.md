@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1266 (7 manual source-level audits + 1259 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 282 | `Foundation`: 67 | `Interop`: 778 | `Disqualified`: 139
+* **Total Tool Dossiers:** 1274 (7 manual source-level audits + 1267 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 287 | `Foundation`: 67 | `Interop`: 778 | `Disqualified`: 142
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 57 ADRs | 38 feature docs (34 subsystem) | 668 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -1477,3 +1477,11 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | mods | [mods](./mods/README.md) | Open-source, **MIT** *(Archived 2026-03-09 Go pipe AI chat CLI -> apps/sutrh; superseded by crush run)* | **Disqualified** |
 | kakoune | [kakoune](./kakoune/README.md) | Open-source, **Unlicense** *(C++ selection-first modal editor -> apps/granth; v2026.05.21, CVE-2026-48120 RCE)* | **Supersede** |
 | micro | [micro](./micro/README.md) | Open-source, **MIT** *(Go 1.19 terminal editor -> apps/granth; v2.0.15, formerly zyedidia/micro)* | **Supersede** |
+| appflowy | [appflowy](./appflowy/README.md) | Strong copyleft, **`AGPL-3.0`** *(Dart/Flutter + Rust wiki/outliner -> apps/kramh; 0.16.0, #9213, #9206, excluded license)* | **Disqualified** |
+| silverbullet | [silverbullet](./silverbullet/README.md) | Open-source, **MIT** *(TypeScript + Rust v3 Markdown/Lua PKM -> apps/kramh; 3.0.1, server-mcp, #2483)* | **Supersede** |
+| difftastic | [difftastic](./difftastic/README.md) | Open-source, **MIT** *(Rust tree-sitter AST diff -> apps/bhedh; 0.72.0, #1133 OOB, #1123 panic)* | **Supersede** |
+| meld | [meld](./meld/README.md) | Strong copyleft, **`GPL-2.0-or-later`** *(Python/GTK4 visual 2/3-way merge -> apps/bhedh; 3.99.0, excluded license)* | **Disqualified** |
+| dbeaver | [dbeaver](./dbeaver/README.md) | Open-source, **Apache-2.0** *(Java universal SQL/JDBC client -> apps/sarni; 26.3.1, 4 Dec 2026 GHSAs)* | **Supersede** |
+| rainfrog | [rainfrog](./rainfrog/README.md) | Open-source, **MIT** *(Rust edition 2024 ratatui DB TUI -> apps/sarni; v0.4.7, #355, #364)* | **Supersede** |
+| excalidraw | [excalidraw](./excalidraw/README.md) | Open-source, **MIT** *(TypeScript whiteboard -> apps/chitr; v0.18.1, 3 XSS CVEs incl. CVE-2025-54881)* | **Supersede** |
+| d2 | [d2](./d2/README.md) | Weak copyleft, **`MPL-2.0`** *(Go 1.27.5 diagram compiler/LSP/MCP -> apps/chitr; v0.12.2, excluded license)* | **Disqualified** |

@@ -564,6 +564,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: appflowy
+    name: appflowy
+    track: Secondary Apps — Outliner & Notes (apps/kramh)
+    verdict: Disqualified
+    license: "Strong copyleft, AGPL-3.0 (LICENSE)"
+    dossier_path: dossiers/appflowy/README.md
+    local_checkout: null
+    upstream_repo: AppFlowy-IO/AppFlowy
+    poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: apple-containerization
     name: Apple Containerization
     track: "Section 5. Cloud ADEs, Sandboxes & Local OS Isolation Primitives"
@@ -3828,6 +3840,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: d2
+    name: d2
+    track: Host Apps — Doc & Diagram Preview (apps/chitr)
+    verdict: Disqualified
+    license: "Weak copyleft, MPL-2.0 (LICENSE.txt, THIRD_PARTY_NOTICES.txt)"
+    dossier_path: dossiers/d2/README.md
+    local_checkout: null
+    upstream_repo: d2lang/d2
+    poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: dafny
     name: Dafny
     track: "Section 14. Formal Verification, Proof Assistants & Static Analysis (Domain F)"
@@ -3933,6 +3957,18 @@ sources:
     local_checkout: null
     upstream_repo: daytonaio/daytona
     poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: dbeaver
+    name: dbeaver
+    track: Host Apps — DB & Tabular Explorer (apps/sarni)
+    verdict: Supersede
+    license: "Open-source permissive, Apache-2.0 (LICENSE.md)"
+    dossier_path: dossiers/dbeaver/README.md
+    local_checkout: null
+    upstream_repo: dbeaver/dbeaver
+    poll_tier: tier2-supersede
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -4197,6 +4233,18 @@ sources:
     local_checkout: null
     upstream_repo: diesel-rs/diesel
     poll_tier: tier3-foundation
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: difftastic
+    name: difftastic
+    track: Secondary Apps — Diff & Review (apps/bhedh)
+    verdict: Supersede
+    license: "Open-source permissive, MIT (LICENSE)"
+    dossier_path: dossiers/difftastic/README.md
+    local_checkout: null
+    upstream_repo: Wilfred/difftastic
+    poll_tier: tier2-supersede
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -4713,6 +4761,18 @@ sources:
     local_checkout: null
     upstream_repo: evidence-dev/evidence
     poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: excalidraw
+    name: excalidraw
+    track: Host Apps — Doc & Diagram Preview (apps/chitr)
+    verdict: Supersede
+    license: "Open-source permissive, MIT (LICENSE)"
+    dossier_path: dossiers/excalidraw/README.md
+    local_checkout: null
+    upstream_repo: excalidraw/excalidraw
+    poll_tier: tier2-supersede
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -8928,6 +8988,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: meld
+    name: meld
+    track: Secondary Apps — Diff & Merge (apps/bhedh)
+    verdict: Disqualified
+    license: "Strong copyleft, GPL-2.0-or-later (COPYING)"
+    dossier_path: dossiers/meld/README.md
+    local_checkout: null
+    upstream_repo: GNOME/meld
+    poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: meltano
     name: Meltano
     track: "Section 10. Database, Schema, Migration & Data-Engineering Agents (Domain B)"
@@ -11724,6 +11796,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: rainfrog
+    name: rainfrog
+    track: Host Apps — DB & Tabular Explorer (apps/sarni)
+    verdict: Supersede
+    license: "Open-source permissive, MIT (LICENSE)"
+    dossier_path: dossiers/rainfrog/README.md
+    local_checkout: null
+    upstream_repo: achristmascarl/rainfrog
+    poll_tier: tier2-supersede
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: ramalama
     name: RamaLama
     track: Section 8A. Local LLM Inference Engines
@@ -12681,6 +12765,18 @@ sources:
     local_checkout: null
     upstream_repo: snakers4/silero-vad
     poll_tier: tier3-foundation
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: silverbullet
+    name: silverbullet
+    track: Secondary Apps — Outliner & Notes (apps/kramh)
+    verdict: Supersede
+    license: "Open-source permissive, MIT (LICENSE.md)"
+    dossier_path: dossiers/silverbullet/README.md
+    local_checkout: null
+    upstream_repo: silverbulletmd/silverbullet
+    poll_tier: tier2-supersede
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -30033,6 +30129,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: aa193df0df0a4cc4
+  - id: FEAT-APPFLOWY-001
+    kind: feature
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: License exclusion gate
+    summary: "AGPL-3.0 fails the Sharbh Cargo license allowlist in AGENTS.md, which mandates Disqualified."
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L43
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a524f99e35d36b61
+  - id: FEAT-APPFLOWY-002
+    kind: feature
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Hybrid Flutter and Rust client
+    summary: Uses Dart/Flutter UI (frontend/) backed by native workspace logic rather than pure-Rust srx-ui.
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L44
+    sharbh_owner: srx-ui
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7d8e398786b06d37
+  - id: FEAT-APPFLOWY-003
+    kind: feature
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: CI and release pipeline
+    summary: Uses codemagic.yaml for multi-platform builds and commitlint.config.js for commit hygiene.
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L45
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e3d47b96ed81010f
+  - id: FEAT-APPFLOWY-004
+    kind: feature
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Localization pipeline
+    summary: Configures internationalization catalogs through project.inlang.json and project.inlang/.
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L46
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 50581460920d9a04
+  - id: FEAT-APPFLOWY-005
+    kind: feature
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Documentation and roadmap
+    summary: "Maintains CHANGELOG.md, ROADMAP.md, CODE_OF_CONDUCT.md, and doc/."
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L47
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8ffd4f40694caefa
+  - id: FEAT-APPFLOWY-006
+    kind: feature
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Database and wiki positioning
+    summary: "Targets notion-alternative, confluence-alternative, project-management, and team-collaboration workflows."
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L48
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b11f9413c5d24a60
+  - id: FEAT-APPFLOWY-007
+    kind: feature
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Table attachment bug (#9214)
+    summary: Open issue (2027-01-02) reports users cannot copy a file into a table.
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L49
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1ee599b1251fa4f6
+  - id: FEAT-APPFLOWY-008
+    kind: feature
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Form paywall bug (#9213)
+    summary: Open issue (2026-12-31) reports deleting a Form leaves a Respondent column and blocks creating a new one without paying.
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L50
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2f9960d1afea3f6c
+  - id: FEAT-APPFLOWY-009
+    kind: feature
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: macOS panel reopen bug (#9207)
+    summary: Open issue (2026-12-29) reports reopening on macOS displays hidden spelling and substitutions panels.
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L51
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 71164ca72410e37d
+  - id: FEAT-APPFLOWY-010
+    kind: feature
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Code-block copy bug (#9206)
+    summary: Open issue (2026-12-29) reports copying part of a code block adds Markdown fences to the plain-text clipboard.
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L52
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a2a4415a930b4c9f
+  - id: FEAT-APPFLOWY-011
+    kind: feature
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Why Sharbh disqualifies it
+    summary: "Beyond AGPL-3.0 and commercial form gating (#9213), Flutter runtime weight does not fit Sharbh; apps/kramh (srx-editor) delivers clean dual-grammar outlining."
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L53
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a84105a5fc5ae2ef
+  - id: FEAT-APPFLOWY-012
+    kind: feature
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "High community reach (81,183 stars), active 0.16.0 cadence, cross-OS Flutter desktop an..."
+    summary: "High community reach (81,183 stars), active 0.16.0 cadence, cross-OS Flutter desktop and mobile apps, and rich database/wiki UX."
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L207
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 994cef7b788d6e3e
   - id: FEAT-APPLE-CONTAINERIZATION-001
     kind: feature
     source_slug: apple-containerization
@@ -107153,6 +107489,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: db069d02d3e60c62
+  - id: FEAT-D2-001
+    kind: feature
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: License exclusion gate
+    summary: "MPL-2.0 fails the Sharbh Cargo license allowlist in AGENTS.md, which mandates Disqualified."
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L43
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f519dfa959a9cbf5
+  - id: FEAT-D2-002
+    kind: feature
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Full compiler pipeline
+    summary: "Separates d2ast, d2parser, d2compiler, d2ir, d2graph, d2format, and d2oracle Go packages."
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L44
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 730e4f0a99ba9c3f
+  - id: FEAT-D2-003
+    kind: feature
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Layout and rendering engines
+    summary: "Modularizes d2layouts, d2renderers, d2target, d2themes, d2exporter, and d2js."
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L45
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: acea7110ea413ac7
+  - id: FEAT-D2-004
+    kind: feature
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Built-in LSP and linter
+    summary: Ships d2lsp and d2lint alongside d2lib for programmatic embedding.
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L46
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6d8b344406a4ad08
+  - id: FEAT-D2-005
+    kind: feature
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Go 1.27.5 ecosystem deps
+    summary: "go.mod wires goldmark/v2, chroma/v2, go-pdf/fpdf, d2lang/mathjax-go, d2lang/rough-go, goquery, coder/websocket, and go-text/typesetting."
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L47
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 210bdcd6ead9918c
+  - id: FEAT-D2-006
+    kind: feature
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: MCP and agent packaging
+    summary: "Includes github.com/modelcontextprotocol/go-sdk v1.9.1, server.json, .claude-plugin/, and skills/."
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L48
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a440673adf9d76b6
+  - id: FEAT-D2-007
+    kind: feature
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Tala layout slowness (#3617)
+    summary: Open issue (2027-01-01) reports Tala is 55x slower than ELK on tested diagrams.
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L49
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d4846862aa7fcd60
+  - id: FEAT-D2-008
+    kind: feature
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Glob expansion limit (#3599)
+    summary: "Open issue (2026-12-28) asks why v0.12.1 fails with \"glob expansion exceeds limit of 65536 work units\"."
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L50
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 42d7aedd454a52fb
+  - id: FEAT-D2-009
+    kind: feature
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Strict compiler request (#3534)
+    summary: Open issue (2026-12-24) requests opt-in strict mode reporting undeclared shapes.
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L51
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5cbd77c359948925
+  - id: FEAT-D2-010
+    kind: feature
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Theme override request (#3253)
+    summary: Open issue (2026-12-07) asks to expose theme-overrides via CLI flag and env var.
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L52
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ef386349921ed432
+  - id: FEAT-D2-011
+    kind: feature
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Why Sharbh disqualifies it
+    summary: "MPL-2.0 prohibits linking d2 into Sharbh's Apache-2.0 core; apps/chitr delivers clean-room Rust diagram rendering without Go/MPL baggage."
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L53
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 522b069385181c4b
+  - id: FEAT-D2-012
+    kind: feature
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "High-craft MPL-2.0 diagram compiler (26,340 stars, 0 GHSAs, v0.12.2 cadence) with modul..."
+    summary: "High-craft MPL-2.0 diagram compiler (26,340 stars, 0 GHSAs, v0.12.2 cadence) with modular d2ast/d2ir/d2lsp/d2lint stages and built-in MCP (server.json)."
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L206
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: df12b0298fa4681f
   - id: FEAT-DAFNY-001
     kind: feature
     source_slug: dafny
@@ -110233,6 +110809,266 @@ items:
     approved_at: 2026-12-20
     decision_note: Deferred optional Interop capability; Sharbh invokes external targets out-of-process.
     fingerprint: 401d6d7c41f7d2d1
+  - id: FEAT-DBEAVER-001
+    kind: feature
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Universal JDBC plugin model
+    summary: "Eclipse RCP plugins/, features/, and product/ load database drivers dynamically across SQL and NoSQL targets."
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L43
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2f7ab2d5692f0b88
+  - id: FEAT-DBEAVER-002
+    kind: feature
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Broad dialect coverage
+    summary: "Repository topics cover PostgreSQL, MySQL, SQLite, SQL Server, Oracle, DB2, Redshift, Snowflake, and Databricks."
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L44
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d859b6be79df2428
+  - id: FEAT-DBEAVER-003
+    kind: feature
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Permissive Community license
+    summary: Core repository ships under Apache-2.0 (LICENSE.md) with root SECURITY.md and AGENTS.md.
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L45
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2864f02542b3868d
+  - id: FEAT-DBEAVER-004
+    kind: feature
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Built-in ERD and export
+    summary: "Provides entity-relationship diagrams, data import/export, and XMLPanelEditor."
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L46
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 714754c65d2cfb9f
+  - id: FEAT-DBEAVER-005
+    kind: feature
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Shell-auth advisory (GHSA-g3wj-8cg8-xf44)
+    summary: High advisory (2026-12-23) reports missing command confirmation in shell-based authentication.
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L47
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 873a82885bb7937d
+  - id: FEAT-DBEAVER-006
+    kind: feature
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Unsafe Doris properties (GHSA-v8r9-gh6w-39vg)
+    summary: Medium advisory (2026-12-23) reports inconsistent restriction of unsafe Apache Doris connection properties.
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L48
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9ba7d57d02f0c541
+  - id: FEAT-DBEAVER-007
+    kind: feature
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Unsafe MySQL properties (GHSA-gvjw-6x36-9v7c)
+    summary: Medium advisory (2026-12-18) reports inconsistent restriction of unsafe MySQL connection properties.
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L49
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f3a1f3334172633e
+  - id: FEAT-DBEAVER-008
+    kind: feature
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: XML XXE advisory (CVE-2026-59824)
+    summary: "GHSA-fjgx-27v4-9fhf (LOW, 2026-12-02) reports XXE vulnerability in XMLPanelEditor."
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L50
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d7fa74c90994882d
+  - id: FEAT-DBEAVER-009
+    kind: feature
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: SQL editor typing bug (#43721)
+    summary: Open issue (2026-12-30) reports fast keystrokes insert out of order while the completion popup is open.
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L51
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f43de268d2b6d5a5
+  - id: FEAT-DBEAVER-010
+    kind: feature
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: XLSX header export bug (#43712)
+    summary: Open issue (2026-12-30) reports XLSX export silently omits column headers.
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L52
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 53267ce95ce83d05
+  - id: FEAT-DBEAVER-011
+    kind: feature
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "Navigator and Excel requests (#43740, #43732)"
+    summary: Open issues ask for an internal Excel table loader and configurable Database Navigator auto-expansion.
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L53
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 31cfc543d7788d5e
+  - id: FEAT-DBEAVER-012
+    kind: feature
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Why Sharbh supersedes it
+    summary: "Heavy JVM/Eclipse RCP memory use and JDBC property injection advisories fail Sharbh's lightweight fail-closed bar; apps/sarni (srx-mcp + srx-kit) replaces daily exploration."
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L54
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 478dc19be0d33632
+  - id: FEAT-DBEAVER-013
+    kind: feature
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "Universal Apache-2.0 JDBC database client (52,870 stars, 26.3.1 cadence) with root SECU..."
+    summary: "Universal Apache-2.0 JDBC database client (52,870 stars, 26.3.1 cadence) with root SECURITY.md, AGENTS.md, ERD views, and wide dialect support."
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L209
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1fa79ab7841dfd8a
   - id: FEAT-DBHUB-001
     kind: feature
     source_slug: dbhub
@@ -117093,6 +117929,246 @@ items:
     approved_at: 2026-12-20
     decision_note: Approved Foundation capability reused behind a first-party Sharbh trait.
     fingerprint: 9da329189b6cb40d
+  - id: FEAT-DIFFTASTIC-001
+    kind: feature
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Syntax-aware AST diffing
+    summary: "Compares tree-sitter syntax trees instead of raw text lines, ignoring pure whitespace or formatting churn."
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L43
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: edaabed3eb609338
+  - id: FEAT-DIFFTASTIC-002
+    kind: feature
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Vendored C parser set
+    summary: "vendored_parsers/ bundles C grammar sources (*-src//*.c, *.h) and highlight queries (highlights/*.scm) compiled via build.rs."
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L44
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6634dd09278ee57d
+  - id: FEAT-DIFFTASTIC-003
+    kind: feature
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Rust toolchain floor
+    summary: "Cargo.toml pins edition = \"2021\" and rust-version = \"1.85.0\" to match Debian stable packaging."
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L45
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c17abddbae72b1d7
+  - id: FEAT-DIFFTASTIC-004
+    kind: feature
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Structured JSON output
+    summary: "--display json exports structural diff hunks for downstream review tools and scripts."
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L46
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ca992f0239741f80
+  - id: FEAT-DIFFTASTIC-005
+    kind: feature
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Side-by-side renderer
+    summary: side_by_side.rs formats aligned two-column terminal comparisons with syntax highlights.
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L47
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8f6444236275d5f6
+  - id: FEAT-DIFFTASTIC-006
+    kind: feature
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Repository governance files
+    summary: "Includes AI_POLICY.md, CITATION.cff, AGENTS.md, CLAUDE.md, difft.1.md, and .typos.toml."
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L48
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0abb02f764820e6b
+  - id: FEAT-DIFFTASTIC-007
+    kind: feature
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Containerfile OOB panic (#1133)
+    summary: Open issue (2026-12-21) reports diffing Containerfiles in directories can trigger an index OOB in side_by_side.rs.
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L49
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f320da77bc905552
+  - id: FEAT-DIFFTASTIC-008
+    kind: feature
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: JSON display panic (#1123)
+    summary: "Open issue (2026-12-08) reports --display json panics with \"Hunk lines should be present in matched lines\" on a 3-line file in 0.72.0."
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L50
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7742b9540be4c6f8
+  - id: FEAT-DIFFTASTIC-009
+    kind: feature
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "Missing language grammars (#1132, #1122)"
+    summary: Open requests ask for Odin (#1132) and .vue (#1122) parser support.
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L51
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 075f0531095a6bd7
+  - id: FEAT-DIFFTASTIC-010
+    kind: feature
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Multi-line test fixtures
+    summary: "Ships demo_files/, sample_files/, manual/, tests/, and translation/ suites."
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L52
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3c1bf88ec6e72d5b
+  - id: FEAT-DIFFTASTIC-011
+    kind: feature
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Why Sharbh supersedes it
+    summary: "difftastic is a read-only CLI printer with vendored C parsers and open panics (#1133, #1123); apps/bhedh (srx-editor::diff) provides interactive, rope-backed review across six s..."
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L53
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c5124a3ef2ff5486
+  - id: FEAT-DIFFTASTIC-012
+    kind: feature
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "High-signal MIT structural AST diff (26,444 stars, 0 GHSAs) with tree-sitter awareness,..."
+    summary: "High-signal MIT structural AST diff (26,444 stars, 0 GHSAs) with tree-sitter awareness, --display json, AI_POLICY.md, and Debian-friendly rust-version = \"1.85.0\"."
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L207
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 97da6620399ea6bd
   - id: FEAT-DIFY-001
     kind: feature
     source_slug: dify
@@ -128813,6 +129889,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 98512329c4223936
+  - id: FEAT-EXCALIDRAW-001
+    kind: feature
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Hand-drawn vector canvas
+    summary: Renders sketches in TypeScript/React with collaborative whiteboard editing and export support.
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L43
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6db5a755e20d0321
+  - id: FEAT-EXCALIDRAW-002
+    kind: feature
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Embeddable React monorepo
+    summary: pnpm-workspace.yaml separates reusable packages/ (@excalidraw/excalidraw) from hosted excalidraw-app/.
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L44
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b39b0b6d9bd6f554
+  - id: FEAT-EXCALIDRAW-003
+    kind: feature
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Collaboration backend
+    summary: "Root includes firebase-project/ alongside Dockerfile, docker-compose.yml, and vercel.json."
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L45
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4a428dbfeb4292aa
+  - id: FEAT-EXCALIDRAW-004
+    kind: feature
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Localization and docs
+    summary: Uses crowdin.yml for translations and dev-docs/ for contributor references.
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L46
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 314d38b8d6634948
+  - id: FEAT-EXCALIDRAW-005
+    kind: feature
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Agent guidance files
+    summary: Root ships AGENTS.md and CLAUDE.md alongside CONTRIBUTING.md and vitest.config.mts.
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L47
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d19fdda39718469f
+  - id: FEAT-EXCALIDRAW-006
+    kind: feature
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Permissive license baseline
+    summary: "Ships under MIT (LICENSE) with 138,485 stars and 16,841 forks."
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L48
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 292d09e1a0b00da0
+  - id: FEAT-EXCALIDRAW-007
+    kind: feature
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Mermaid XSS (CVE-2025-54881)
+    summary: "GHSA-39h7-pwv7-rc3x (MEDIUM, 2026-04-21) reports XSS during Mermaid-to-Excalidraw conversion."
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L49
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7e1d6f11201efd2d
+  - id: FEAT-EXCALIDRAW-008
+    kind: feature
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Web embed XSS (CVE-2024-32472)
+    summary: "GHSA-m64q-4jqh-f72f (MEDIUM, 2024-04-17) reports stored XSS inside the web embed component."
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L50
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5d14242b1b4621ac
+  - id: FEAT-EXCALIDRAW-009
+    kind: feature
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Canvas link XSS (CVE-2023-26140)
+    summary: "GHSA-v7v8-gjv7-ffmr (MEDIUM, 2023-08-16) reports improper neutralization of canvas element links."
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L51
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3cc4246cd23bdf01
+  - id: FEAT-EXCALIDRAW-010
+    kind: feature
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "Open UX issues (#13222, #13217)"
+    summary: Recent reports track missing Chinese localization pain (#13222) and AI Frame scrolling (#13217).
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L52
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 35c685995462a4aa
+  - id: FEAT-EXCALIDRAW-011
+    kind: feature
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Security and Sandboxing
+    title: Why Sharbh supersedes it
+    summary: "Repeated XSS across HTML/SVG/Mermaid paths (CVE-2025-54881, CVE-2024-32472, CVE-2023-26140) and JS/React weight do not match Sharbh; apps/chitr renders safe, sandboxed plates in..."
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L53
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 931a70397934502b
+  - id: FEAT-EXCALIDRAW-012
+    kind: feature
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "Iconic MIT virtual whiteboard (138,485 stars, 16,841 forks) with zero-friction web sket..."
+    summary: "Iconic MIT virtual whiteboard (138,485 stars, 16,841 forks) with zero-friction web sketching, tablet support, and broad @excalidraw/excalidraw embedding."
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L206
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 670c65bf56c72986
   - id: FEAT-EXO-001
     kind: feature
     source_slug: exo
@@ -226213,6 +227529,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: c1645bae383aceef
+  - id: FEAT-MELD-001
+    kind: feature
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: License exclusion gate
+    summary: "GPL-2.0-or-later fails the Sharbh Cargo license allowlist in AGENTS.md, which mandates Disqualified."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L43
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 45e0cab93def5b25
+  - id: FEAT-MELD-002
+    kind: feature
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: GTK4 modernization (3.99.0)
+    summary: "meson.build requires gtk4 >= 4.20, glib-2.0 >= 2.80, gtksourceview-5 >= 5.0, and libadwaita-1 >= 1.8."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L44
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 93f0969c292b942f
+  - id: FEAT-MELD-003
+    kind: feature
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Python runtime stack
+    summary: Requires python3 >= 3.10 and pygobject-3.0 >= 3.46 alongside pyproject.toml.
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L45
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ddf2f7360b0d964d
+  - id: FEAT-MELD-004
+    kind: feature
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Meson build graph
+    summary: "Uses meson.build (>= 1.2.0), meson_options.txt, and meson_shebang_normalisation.py."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L46
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: dfc28620613df2bf
+  - id: FEAT-MELD-005
+    kind: feature
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Visual comparison modes
+    summary: "Supports 2-way, 3-way, directory, and VCS diff/merge windows inside meld/."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L47
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d8ca1e606fe9de34
+  - id: FEAT-MELD-006
+    kind: feature
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Windows packaging directory
+    summary: Root maintains windows/ build assets beside build-aux/ and data/.
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L48
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e71484cdf7805f0c
+  - id: FEAT-MELD-007
+    kind: feature
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Localization and docs
+    summary: "Includes gettext/, po/, help/, docs/, and NEWS."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L49
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6ac90ee4bc29f82a
+  - id: FEAT-MELD-008
+    kind: feature
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Read-only GitHub mirror
+    summary: "Primary issues, merge requests, and CI run on gitlab.gnome.org/GNOME/meld (.gitlab-ci.yml)."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L50
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 339f742d71518601
+  - id: FEAT-MELD-009
+    kind: feature
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Test and hygiene config
+    summary: "Root provides .editorconfig, .pre-commit-config.yaml, meld.doap, and test/."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L51
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7e3ff7bf800f0cf5
+  - id: FEAT-MELD-010
+    kind: feature
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: No headless engine split
+    summary: "Couples diff/merge logic directly to Python PyGObject, GTK4, and GtkSourceView 5 widgets."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L52
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5996054896c1564b
+  - id: FEAT-MELD-011
+    kind: feature
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Why Sharbh disqualifies it
+    summary: "Strong copyleft (GPL-2.0-or-later) and Python/GTK4 desktop coupling violate Sharbh's pure-Rust Layer 0 architecture; apps/bhedh (srx-editor::diff) replaces it cleanly."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L53
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6bd4f0692f6b8a3b
+  - id: FEAT-MELD-012
+    kind: feature
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "Trusted visual 2-way, 3-way, and directory diff/merge UX actively modernized to GTK4 >=..."
+    summary: "Trusted visual 2-way, 3-way, and directory diff/merge UX actively modernized to GTK4 >= 4.20 and libadwaita-1 >= 1.8 (3.99.0)."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L205
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 767753d6088fef12
   - id: FEAT-MELTANO-001
     kind: feature
     source_slug: meltano
@@ -295433,6 +296989,266 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 6d3f81ba091c82a4
+  - id: FEAT-RAINFROG-001
+    kind: feature
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Modern Rust baseline
+    summary: "Cargo.toml targets edition = \"2024\", rust-version = \"1.89\", and version = \"0.4.7\" under MIT."
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L43
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 79c57b550d75b003
+  - id: FEAT-RAINFROG-002
+    kind: feature
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Aggressive release profile
+    summary: "Enables strip = \"debuginfo\", lto = \"fat\", and codegen-units = 1 for compact fast binaries."
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L44
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 820cc0c86d4b8c35
+  - id: FEAT-RAINFROG-003
+    kind: feature
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Ratatui terminal shell
+    summary: "Pairs ratatui with crossterm = \"0.29.0\" (event-stream, bracketed-paste, serde, libc)."
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L45
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f0df74471ed9ebe3
+  - id: FEAT-RAINFROG-004
+    kind: feature
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: CLI and config crates
+    summary: "Combines clap = \"4.4.5\" (derive, wrap_help, unicode, unstable-styles) with config = \"0.14.1\"."
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L46
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0cab7081ea6f7dfa
+  - id: FEAT-RAINFROG-005
+    kind: feature
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Error diagnostics
+    summary: "Uses color-eyre = \"0.6.2\" and better-panic = \"0.3.0\" for readable crash reports."
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L47
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8fe9ded9a8dd6f01
+  - id: FEAT-RAINFROG-006
+    kind: feature
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Multi-DB focus
+    summary: "Repository topics highlight postgresql, mysql, sqlite, sql, and database-management."
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L48
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5a64ccd2e0674a54
+  - id: FEAT-RAINFROG-007
+    kind: feature
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Demo and container assets
+    summary: "Ships vhs/ terminal demo tapes, Dockerfile, docker-compose.yml, and tests/."
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L49
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: aad9833e14d4f285
+  - id: FEAT-RAINFROG-008
+    kind: feature
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: SQL formatting gap (#367)
+    summary: Open request (2026-12-04) asks for built-in SQL formatting inside the query editor.
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L50
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 17589a0b58054398
+  - id: FEAT-RAINFROG-009
+    kind: feature
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: OracleDB password bug (#364)
+    summary: Open issue (2026-12-01) reports login failure when connecting to OracleDB with complex passwords.
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L51
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ddde4c9c86fdf027
+  - id: FEAT-RAINFROG-010
+    kind: feature
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Editor search request (#358)
+    summary: "Open request (2026-11-11) asks for Vim-style /, n, and N search in the query editor."
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L52
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 70df24a6119223e9
+  - id: FEAT-RAINFROG-011
+    kind: feature
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: History scoping gap (#355)
+    summary: Open issue (2026-11-06) requests scoping query history and favorites to the active connection.
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L53
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4c0bc2044cebbd3b
+  - id: FEAT-RAINFROG-012
+    kind: feature
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Security and Sandboxing
+    title: Why Sharbh supersedes it
+    summary: "rainfrog is a standalone TUI-only client with no ADE integration, DbIntrospect MCP surface, or Cedar policy wall; apps/sarni covers all six surfaces."
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L54
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c9de1e6a6067fb9f
+  - id: FEAT-RAINFROG-013
+    kind: feature
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "Crisp MIT Rust 2024 TUI (5,457 stars, 0 GHSAs, 22 open issues) built on ratatui, crosst..."
+    summary: "Crisp MIT Rust 2024 TUI (5,457 stars, 0 GHSAs, 22 open issues) built on ratatui, crossterm 0.29, lto = \"fat\", and vhs/ visual demos."
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L208
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 14d3fdf30bc7c4ab
   - id: FEAT-RAMALAMA-001
     kind: feature
     source_slug: ramalama
@@ -319113,6 +320929,266 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: b74895dfff329348
+  - id: FEAT-SILVERBULLET-001
+    kind: feature
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Hybrid Rust and TypeScript v3 stack
+    summary: "Cargo.toml (edition = \"2021\", resolver = \"2\", MIT) pairs a Rust server workspace with a TypeScript client/."
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L43
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 020becd1860414e5
+  - id: FEAT-SILVERBULLET-002
+    kind: feature
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Modular server crates
+    summary: "Workspace defines server-common, server, server-mcp, server-space-tools, server-search, server-runtime-chrome, and server-merge."
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L44
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 032622ba105508b9
+  - id: FEAT-SILVERBULLET-003
+    kind: feature
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Dual binaries
+    summary: "Root workspace emits bin/silverbullet and bin/sb with default-members = [\"bin/silverbullet\"]."
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L45
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0f4310811f734f9d
+  - id: FEAT-SILVERBULLET-004
+    kind: feature
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Static-musl TLS choice
+    summary: "Pins reqwest = \"0.12\" intentionally for ring compatibility across static musl targets (avoiding aws-lc-rs C/CMake fragility)."
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L46
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f819a87883c814d7
+  - id: FEAT-SILVERBULLET-005
+    kind: feature
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Authentication and filesystem crates
+    summary: "Workspace includes argon2 = \"0.6\", walkdir = \"2\", ignore = \"0.4\", serde_json (preserve_order), and thiserror = \"2\"."
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L47
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d4cacf6708cb958a
+  - id: FEAT-SILVERBULLET-006
+    kind: feature
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Built-in MCP server
+    summary: server-mcp exposes knowledge-base spaces over Model Context Protocol.
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L48
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 869c2c68148c87bc
+  - id: FEAT-SILVERBULLET-007
+    kind: feature
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Lua malleability model
+    summary: "Supports user scripting and extensions via plugs/, plug-api/, libraries/, and starter-kits/."
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L49
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 200e4a0d080bde00
+  - id: FEAT-SILVERBULLET-008
+    kind: feature
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Strict Clippy lints
+    summary: "Root [workspace.lints.clippy] sets all = \"warn\", and CI enforces -D warnings."
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L50
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c526b12ddcbe66e2
+  - id: FEAT-SILVERBULLET-009
+    kind: feature
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Tag schema clash bug (#2483)
+    summary: Open issue (2027-01-02) reports users can add clashing attributes to a tag schema.
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L51
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 12c200c695679719
+  - id: FEAT-SILVERBULLET-010
+    kind: feature
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Custom View reload bug (#2482)
+    summary: Open issue (2027-01-02) reports Custom View hides page decorations on links after page reload.
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L52
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a06e07c3c644f267
+  - id: FEAT-SILVERBULLET-011
+    kind: feature
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "Space Tree navigation gaps (#2481, #2480)"
+    summary: Open issues ask to make Space Tree items real links and add filtering for Library/Space Tree Outline.
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L53
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 394f8450b5e50d92
+  - id: FEAT-SILVERBULLET-012
+    kind: feature
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Why Sharbh supersedes it
+    summary: "SilverBullet is a web-first Markdown/Lua PKM server; apps/kramh (srx-editor) adds dual Markdown/Org-mode parsing, WASI 0.3 safety, and native ADE integration across six surfaces."
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L54
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e6823ca6fb497210
+  - id: FEAT-SILVERBULLET-013
+    kind: feature
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "Clean MIT Rust + TypeScript v3 architecture (6,954 stars, 0 GHSAs, SECURITY.md), built-..."
+    summary: "Clean MIT Rust + TypeScript v3 architecture (6,954 stars, 0 GHSAs, SECURITY.md), built-in server-mcp, server-merge, static-musl ring discipline, and plain Markdown files."
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L208
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0859e3e05b6c1d6c
   - id: FEAT-SIMONW-LLM-001
     kind: feature
     source_slug: simonw-llm
@@ -386173,6 +388249,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: d2284016b4f55332
+  - id: PAIN-APPFLOWY-001
+    kind: pain-point
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Copyleft license
+    summary: "AGPL-3.0 creates network-copyleft risk incompatible with Sharbh's Apache-2.0 core."
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L112
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a1bd519c66c0e69b
+  - id: PAIN-APPFLOWY-002
+    kind: pain-point
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Dual-runtime stack
+    summary: Dart/Flutter plus native libraries complicate build chains (codemagic.yaml) compared with single-language Rust.
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L113
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cfa37e698d70051e
+  - id: PAIN-APPFLOWY-003
+    kind: pain-point
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Commercial entitlement drift
+    summary: Paid Form limits (#9213) introduce friction inside an open-source workspace.
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L114
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 84fae65420c7ddc6
+  - id: PAIN-APPFLOWY-004
+    kind: pain-point
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Desktop polish bugs
+    summary: Clipboard formatting (#9206) and macOS panel persistence (#9207) remain open.
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L115
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 958f3d75955bbe30
+  - id: PAIN-APPFLOWY-005
+    kind: pain-point
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: AGPL-3.0 network-copyleft license and heavy Dart/Flutter build pipeline.
+    summary: AGPL-3.0 network-copyleft license and heavy Dart/Flutter build pipeline.
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L217
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d14d0b447d634d23
+  - id: PAIN-APPFLOWY-006
+    kind: pain-point
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Commercial gating leaks on deleted local workspace objects (#9213).
+    summary: Commercial gating leaks on deleted local workspace objects (#9213).
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L218
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 92c1b42fac4e0593
+  - id: PAIN-APPFLOWY-007
+    kind: pain-point
+    source_slug: appflowy
+    source_name: appflowy
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Code-block plain-text clipboard corruption (#9206) and macOS panel glitches (#9207).
+    summary: Code-block plain-text clipboard corruption (#9206) and macOS panel glitches (#9207).
+    origin: dossier
+    origin_ref: dossiers/appflowy/README.md#L219
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e4bd1f0837b24cb0
   - id: PAIN-APPLE-CONTAINERIZATION-001
     kind: pain-point
     source_slug: apple-containerization
@@ -428493,6 +430709,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: f54ee8aaeda839e8
+  - id: PAIN-D2-001
+    kind: pain-point
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Copyleft license
+    summary: MPL-2.0 blocks clean linking inside Apache-2.0 core crates.
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L110
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9f6a5355d58cf40b
+  - id: PAIN-D2-002
+    kind: pain-point
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Go + JS runtime
+    summary: Requires Go 1.27.5 plus embedded JS layout dependencies (d2js) instead of pure-Rust wasm32.
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L111
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 968b53c6c77e3dbd
+  - id: PAIN-D2-003
+    kind: pain-point
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Layout engine performance variance
+    summary: Wide spread between ELK and Tala runtimes (#3617).
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L112
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e73f41a8e50c036d
+  - id: PAIN-D2-004
+    kind: pain-point
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Silent undeclared shapes
+    summary: Lack of strict compiler mode (#3534) hides typos in text-to-diagram files.
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L113
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 224bc8bda8dece50
+  - id: PAIN-D2-005
+    kind: pain-point
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: MPL-2.0 copyleft obligations and Go 1.27.5 + d2js dependency stack.
+    summary: MPL-2.0 copyleft obligations and Go 1.27.5 + d2js dependency stack.
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L216
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a04829c7b4c72422
+  - id: PAIN-D2-006
+    kind: pain-point
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "Severe layout latency disparity (#3617, Tala 55x slower than ELK)."
+    summary: "Severe layout latency disparity (#3617, Tala 55x slower than ELK)."
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L217
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: df8f51345be29b57
+  - id: PAIN-D2-007
+    kind: pain-point
+    source_slug: d2
+    source_name: d2
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Missing strict shape checking (#3534) and CLI/env theme override controls (#3253).
+    summary: Missing strict shape checking (#3534) and CLI/env theme override controls (#3253).
+    origin: dossier
+    origin_ref: dossiers/d2/README.md#L218
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f7370f695a69c949
   - id: PAIN-DAFNY-001
     kind: pain-point
     source_slug: dafny
@@ -430073,6 +432429,146 @@ items:
     approved_at: 2026-12-20
     decision_note: Tracked as structural weakness that Sharbh avoids.
     fingerprint: 1f52df48d2a7bafd
+  - id: PAIN-DBEAVER-001
+    kind: pain-point
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: JVM and Eclipse RCP overhead
+    summary: High memory footprint and slower cold start compared with pure-Rust ADE panels.
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L113
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 17aa874a41110653
+  - id: PAIN-DBEAVER-002
+    kind: pain-point
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: JDBC attack surface
+    summary: "Supporting dozens of arbitrary driver connection strings multiplies property-injection flaws (Doris, MySQL)."
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L114
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8c3663ac1b48c863
+  - id: PAIN-DBEAVER-003
+    kind: pain-point
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Large backlog
+    summary: "3,254 open issues reflect wide driver sprawl and export edge cases (#43712)."
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L115
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ffc6fcc878142673
+  - id: PAIN-DBEAVER-004
+    kind: pain-point
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Desktop-only core
+    summary: "Requires separate tooling for CLI, TUI, or agent-invoked DbIntrospect workflows."
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L116
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3b2c7a45ffe455b6
+  - id: PAIN-DBEAVER-005
+    kind: pain-point
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "4 December 2026 security advisories across shell auth, JDBC properties, and XML XXE."
+    summary: "4 December 2026 security advisories across shell auth, JDBC properties, and XML XXE."
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L219
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 20a84a425fd7dcb3
+  - id: PAIN-DBEAVER-006
+    kind: pain-point
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "Heavy JVM/Eclipse RCP memory use and 3,254 open issues."
+    summary: "Heavy JVM/Eclipse RCP memory use and 3,254 open issues."
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L220
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 02ff705542edfd66
+  - id: PAIN-DBEAVER-007
+    kind: pain-point
+    source_slug: dbeaver
+    source_name: dbeaver
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: SQL editor typing glitches (#43721) and silent XLSX header loss (#43712).
+    summary: SQL editor typing glitches (#43721) and silent XLSX header loss (#43712).
+    origin: dossier
+    origin_ref: dossiers/dbeaver/README.md#L221
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 213696bb193776eb
   - id: PAIN-DBHUB-001
     kind: pain-point
     source_slug: dbhub
@@ -433793,6 +436289,146 @@ items:
     approved_at: 2026-12-20
     decision_note: Tracked as structural weakness that Sharbh avoids.
     fingerprint: e402e2f18ffa2a8c
+  - id: PAIN-DIFFTASTIC-001
+    kind: pain-point
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Vendored C grammar bloat
+    summary: Shipping raw C sources in vendored_parsers/ expands compile times and native parser attack surface.
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L111
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a4d91a51c3b7aafe
+  - id: PAIN-DIFFTASTIC-002
+    kind: pain-point
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Print-only scope
+    summary: "Cannot interactively accept/reject hunks, resolve 3-way merges, or drive GUI review panes."
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L112
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: fc123609f49b72d0
+  - id: PAIN-DIFFTASTIC-003
+    kind: pain-point
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Panic-on-edge-case logic
+    summary: Both side_by_side.rs (#1133) and --display json (#1123) panic rather than returning typed fallback errors.
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L113
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b2f91405bfedb71e
+  - id: PAIN-DIFFTASTIC-004
+    kind: pain-point
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Graph search limits
+    summary: Syntax diffing inherently trades speed for accuracy on large generated files compared with Myers/histogram line diffs.
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L114
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b988fc9df41e0b2d
+  - id: PAIN-DIFFTASTIC-005
+    kind: pain-point
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Read-only CLI scope lacking interactive hunk editing or 3-way merge workflows.
+    summary: Read-only CLI scope lacking interactive hunk editing or 3-way merge workflows.
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L217
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7494f2639c03a8df
+  - id: PAIN-DIFFTASTIC-006
+    kind: pain-point
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Vendored C parser sprawl inside vendored_parsers/.
+    summary: Vendored C parser sprawl inside vendored_parsers/.
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L218
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 04b186f208fb4cc6
+  - id: PAIN-DIFFTASTIC-007
+    kind: pain-point
+    source_slug: difftastic
+    source_name: difftastic
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Unchecked panics on Containerfiles (#1133) and 3-line JSON diffs (#1123).
+    summary: Unchecked panics on Containerfiles (#1133) and 3-line JSON diffs (#1123).
+    origin: dossier
+    origin_ref: dossiers/difftastic/README.md#L219
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 02b608a5eabca5a3
   - id: PAIN-DIFY-001
     kind: pain-point
     source_slug: dify
@@ -439553,6 +442189,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 6abe30703cf3d1bd
+  - id: PAIN-EXCALIDRAW-001
+    kind: pain-point
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Recurring XSS surface
+    summary: "Rendering rich text, links, embeds, and Mermaid inside a browser DOM produced three CVEs in three years."
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L110
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 39d5782443fef3f4
+  - id: PAIN-EXCALIDRAW-002
+    kind: pain-point
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Slow npm release tags
+    summary: Roughly one tagged release per year (v0.17.3 -> v0.18.0 -> v0.18.1) lags daily master work.
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L111
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8d7b856afbac6e78
+  - id: PAIN-EXCALIDRAW-003
+    kind: pain-point
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: JavaScript/React runtime
+    summary: Cannot run natively inside pure-Rust srx-ui or CLI/TUI surfaces without a browser shell.
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L112
+    sharbh_owner: srx-ui
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 94ab4c98b93e9086
+  - id: PAIN-EXCALIDRAW-004
+    kind: pain-point
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Firebase coupling
+    summary: "Collaboration example infrastructure (firebase-project/) contrasts with Sharbh's encrypted P2P apps/sabha (iroh + loro)."
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L113
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 63565ea0f218e856
+  - id: PAIN-EXCALIDRAW-005
+    kind: pain-point
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "Three recurring XSS CVEs (CVE-2025-54881, CVE-2024-32472, CVE-2023-26140)."
+    summary: "Three recurring XSS CVEs (CVE-2025-54881, CVE-2024-32472, CVE-2023-26140)."
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L216
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 432385be74b8add3
+  - id: PAIN-EXCALIDRAW-006
+    kind: pain-point
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: JavaScript/React DOM coupling that excludes native CLI/TUI rendering.
+    summary: JavaScript/React DOM coupling that excludes native CLI/TUI rendering.
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L217
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: fbc6898fe3a30d54
+  - id: PAIN-EXCALIDRAW-007
+    kind: pain-point
+    source_slug: excalidraw
+    source_name: excalidraw
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "Slow annual tagged releases alongside a 3,996-issue backlog."
+    summary: "Slow annual tagged releases alongside a 3,996-issue backlog."
+    origin: dossier
+    origin_ref: dossiers/excalidraw/README.md#L218
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cb8f4aa3ea3fb120
   - id: PAIN-EXO-001
     kind: pain-point
     source_slug: exo
@@ -491873,6 +494649,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 100f9a7882771f5f
+  - id: PAIN-MELD-001
+    kind: pain-point
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Copyleft license
+    summary: "GPL-2.0-or-later prohibits direct integration into Sharbh's Apache-2.0 core."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L109
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d3c849993ac4cecb
+  - id: PAIN-MELD-002
+    kind: pain-point
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Heavy GTK4/Python dependency tree
+    summary: "Requires system GTK4 4.20, gtksourceview-5, libadwaita-1, and pygobject-3.0."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L110
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b143933c3e58f202
+  - id: PAIN-MELD-003
+    kind: pain-point
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "No TUI, Web, or agent API"
+    summary: Built strictly as a human desktop GUI with zero headless wasm32 or structured JSON mode.
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L111
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f3e91733290a9ab1
+  - id: PAIN-MELD-004
+    kind: pain-point
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: GitHub mirror opacity
+    summary: "Read-only mirror shows 0 issues, hiding live GitLab backlog."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L112
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5fb46ba9c4183f17
+  - id: PAIN-MELD-005
+    kind: pain-point
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: GPL-2.0-or-later copyleft licensing obligations.
+    summary: GPL-2.0-or-later copyleft licensing obligations.
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L215
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e9a426bcce439d43
+  - id: PAIN-MELD-006
+    kind: pain-point
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Heavy Python >= 3.10 + GTK4 >= 4.20 + libadwaita-1 >= 1.8 runtime coupling.
+    summary: Heavy Python >= 3.10 + GTK4 >= 4.20 + libadwaita-1 >= 1.8 runtime coupling.
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L216
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 07e4fe489dcd9500
+  - id: PAIN-MELD-007
+    kind: pain-point
+    source_slug: meld
+    source_name: meld
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "Lack of TUI, Web, or structured machine-readable diff interfaces."
+    summary: "Lack of TUI, Web, or structured machine-readable diff interfaces."
+    origin: dossier
+    origin_ref: dossiers/meld/README.md#L217
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 46a65b1141bf1da0
   - id: PAIN-MELTANO-001
     kind: pain-point
     source_slug: meltano
@@ -529313,6 +532229,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 6c8876047d4a7af7
+  - id: PAIN-RAINFROG-001
+    kind: pain-point
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: TUI-only scope
+    summary: "No desktop GUI, Web wasm32, or structured MCP DbIntrospect tool surface."
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L112
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 35008961637bf60e
+  - id: PAIN-RAINFROG-002
+    kind: pain-point
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Standalone query editor
+    summary: "Re-implements text editing inside ratatui, leading to missing search (#358) and formatting (#367)."
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L113
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c405430461a50376
+  - id: PAIN-RAINFROG-003
+    kind: pain-point
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Limited enterprise DB breadth
+    summary: "Narrower dialect coverage than dbeaver (OracleDB password edge case #364)."
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L114
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3536bc1dde8233a5
+  - id: PAIN-RAINFROG-004
+    kind: pain-point
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: No daemon vault
+    summary: Lacks TrustedChromeVault / srxd separation of credentials from interactive panes.
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L115
+    sharbh_owner: srxd
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 616cd3e73084bcfb
+  - id: PAIN-RAINFROG-005
+    kind: pain-point
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Unscoped query history and favorites across active DB connections (#355).
+    summary: Unscoped query history and favorites across active DB connections (#355).
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L218
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 067b6d5ea5971a9c
+  - id: PAIN-RAINFROG-006
+    kind: pain-point
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Complex password authentication edge cases (#364).
+    summary: Complex password authentication edge cases (#364).
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L219
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b847faed370599bc
+  - id: PAIN-RAINFROG-007
+    kind: pain-point
+    source_slug: rainfrog
+    source_name: rainfrog
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: TUI-only isolation without DbIntrospect MCP integration.
+    summary: TUI-only isolation without DbIntrospect MCP integration.
+    origin: dossier
+    origin_ref: dossiers/rainfrog/README.md#L220
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8070cb2029006b41
   - id: PAIN-RAMALAMA-001
     kind: pain-point
     source_slug: ramalama
@@ -541793,6 +544849,146 @@ items:
     approved_at: 2026-12-20
     decision_note: Tracked as structural weakness that Sharbh avoids.
     fingerprint: 7039d8439d8fb67e
+  - id: PAIN-SILVERBULLET-001
+    kind: pain-point
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Browser-centric UX
+    summary: Requires running a server and web UI (client/) rather than sharing a headless native rope with desktop/TUI panes.
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L112
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 20c3412cdadd415c
+  - id: PAIN-SILVERBULLET-002
+    kind: pain-point
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Security and Sandboxing
+    title: Lua scripting trust boundary
+    summary: Malleable Lua plugs increase flexibility while exposing spaces to script bugs without WASI 0.3 sandboxing.
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L113
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 515451f997771120
+  - id: PAIN-SILVERBULLET-003
+    kind: pain-point
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Markdown-only grammar
+    summary: "Does not natively support dual Markdown and Org-mode outlining like Sharbh's design/outliner.md."
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L114
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d2c0bd076c3cbb33
+  - id: PAIN-SILVERBULLET-004
+    kind: pain-point
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: v3 transition churn
+    summary: Rapid 3.0.0/3.0.1 migration leaves open Space Tree and Custom View regressions (#2480–#2483).
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L115
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b1762b3da1a7f093
+  - id: PAIN-SILVERBULLET-005
+    kind: pain-point
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Web-server-first coupling that separates notes from native terminal/editor ropes.
+    summary: Web-server-first coupling that separates notes from native terminal/editor ropes.
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L218
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: bcaca3c28f74e2aa
+  - id: PAIN-SILVERBULLET-006
+    kind: pain-point
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Clashing tag schema attributes (#2483) and reload decoration loss (#2482).
+    summary: Clashing tag schema attributes (#2483) and reload decoration loss (#2482).
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L219
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b8d43dfe0023579c
+  - id: PAIN-SILVERBULLET-007
+    kind: pain-point
+    source_slug: silverbullet
+    source_name: silverbullet
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Markdown-only grammar lacking first-class Org-mode support.
+    summary: Markdown-only grammar lacking first-class Org-mode support.
+    origin: dossier
+    origin_ref: dossiers/silverbullet/README.md#L220
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2ff72834a5339da0
   - id: PAIN-SIMONW-LLM-001
     kind: pain-point
     source_slug: simonw-llm
