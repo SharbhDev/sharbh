@@ -1924,6 +1924,27 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Bumps mandrh submodule for K49 virtio-balloon Stage-2 reclaim and rogue PFN guard (030a0b156, 171379294), measured K32 preemption wait before guest completion (#61, b24535fba), and bounded K46 SGI waits with per-event observations (#62, a29e17abd).",
         local_cmd: "cargo test -p srx-proto --lib",
     },
+    Act1ProofAnchor {
+        title: "Wave 128 Secondary & Host Rivals (1,274 Dossiers), Catalog EGM Review & Wave 49 Forge Peg",
+        commit_ref: "32eb89a96",
+        anchor_rel: "dossiers/README.md",
+        boundary: "Adds Wave 128 ./apps/ secondary and host rival dossiers (appflowy, d2, dbeaver, difftastic, excalidraw, meld, rainfrog, silverbullet) reaching 1,274 dossiers (32eb89a96), resolves 5-stage EGM review findings for design/catalog.md (55df35d6f), and tracks Wave 49 Forge Peg Kata 55 toward 220-game Vyuha parity (cd52a80bb).",
+        local_cmd: "cargo xtask docs check",
+    },
+    Act1ProofAnchor {
+        title: "GPUI Plugins Pane Prangri Presenters, File-Open Hardening & SQLite Symlink-Ancestor Guards",
+        commit_ref: "63aa20bb0",
+        anchor_rel: "crates/srx-ui/src/gpui/plugins.rs",
+        boundary: "Hardens the GPUI plugins pane and adopts Prangri empty and alert presenters (63aa20bb0), hardens app-mode, task manifest, and skill summary file opens across srx, srx-ui, and srx-tui (3d0e7c292), and rejects symlink ancestors and padded paths across SQLite opens, backups, and CAS eviction in srx-store (d278060f1).",
+        local_cmd: "cargo test -p srx-ui --lib",
+    },
+    Act1ProofAnchor {
+        title: "Mandrh K50 VirtIO-FS FUSE Guard, Shulni ProofCertificateV1 & Prangri #403-#413 Hardening",
+        commit_ref: "fa94e85d7",
+        anchor_rel: "crates/srx-ui/src/app_mode.rs",
+        boundary: "Bumps mandrh for K50 virtio-fs chained FUSE traversal RO and replay guard (fa94e85d7, 71ae19ebd) plus mn-init, mn-k, and mn-xtask hardening (#54, #63, 8bcad5c1e..c7b9ce959), syncs Shulni ProofCertificateV1, comment-preserving formatting, and scalar-projection guards (#424, #468, #469, 7437fc1b5..0dff8584a), and tracks Prangri 11-commit pn-sbc, pn-web, and pn-shell rendering, IME, overlay, and glyph-buffer hardening (#403-#413, 725c6af5f..e81d35cdc).",
+        local_cmd: "cargo test -p srx-ui --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1970,7 +1991,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 273);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 276);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -2306,6 +2327,9 @@ mod tests {
             "Roam overlay",
             "Cyber Peg",
             "K49 virtio-balloon",
+            "1,274 dossiers",
+            "Prangri empty and alert presenters",
+            "K50 virtio-fs",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
