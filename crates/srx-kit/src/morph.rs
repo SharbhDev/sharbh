@@ -1848,6 +1848,9 @@ pub struct UserSurfaceConfig {
     pub chrome_opacity_pct: Option<u8>,
 }
 
+/// Default Zone 2 chrome opacity percentage on translucent-capable desktop platforms.
+pub const DEFAULT_CHROME_OPACITY_PCT: u8 = 80;
+
 /// Clamps an integer chrome opacity percentage to the valid `0..=100` range.
 #[must_use]
 pub const fn clamp_chrome_opacity_pct(pct: u8) -> u8 {

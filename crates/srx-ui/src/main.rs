@@ -620,6 +620,10 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
     let backend = Box::new(HeadlessDesktopBackend::default());
     let mut shell = DesktopShell::new(backend, kiosk_tv, theme_id);
     shell.set_theme(theme_id, resolved_cvd_safe);
+    let kill_switches = srx_kernel::shader_interop::GraphicsKillSwitches::from_process_env(
+        surface_cfg.safe_graphics,
+    );
+    let _ = shell.set_graphics_kill_switches(kill_switches, 0);
     if !kiosk_tv {
         shell
             .set_backdrop_mode(backdrop_mode, 0)
@@ -627,7 +631,7 @@ fn run_with_args(args: &[String]) -> Result<(), String> {
         let _ = shell.set_chrome_opacity_pct(
             surface_cfg.chrome_opacity_pct,
             surface_cfg.org_mdm_min_opacity_pct,
-            surface_cfg.safe_graphics,
+            kill_switches.safe_graphics,
         );
         if let Some(profile) = requested_profile {
             let pct = requested_level_pct.unwrap_or_else(|| level_pct_for_profile(profile));

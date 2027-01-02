@@ -3,9 +3,10 @@
 use crate::gpui::assets::{icon, icon_id_styled, resolve_icon_id};
 use crate::gpui::tokens::{
     MACOS_TRAFFIC_LIGHT_INSET, STATUSBAR_H, TITLEBAR_H, allows_elevation_shadow_ref,
-    cedar_capsule_palette, morph_chip_radius_px, morph_chrome_bg_palette, morph_control_radius_px,
-    morph_inner_radius_px, morph_pill_radius_px, pill_padding_metrics, rgba8, surface_divider_ref,
-    surface_overlay_hairline_ref, tv_capsule_palette, zone1_accent_border_ref,
+    cedar_capsule_palette, morph_chip_radius_px, morph_chrome_bg_palette_opacity,
+    morph_control_radius_px, morph_inner_radius_px, morph_pill_radius_px, pill_padding_metrics,
+    rgba8, surface_divider_ref, surface_overlay_hairline_ref, tv_capsule_palette,
+    zone1_accent_border_ref,
 };
 use crate::gpui::widgets::{OverflowBarEntry, hover_tooltip, render_overflow_bar};
 use crate::gpui_app::{ReviewSubTab, SettingsSection, SharbhDesktopView, native_backend_label};
@@ -298,7 +299,11 @@ pub fn render_titlebar(
         .overflow_hidden()
         .pl(px(left_pad))
         .when(platform_win_controls.is_none(), |el| el.pr_3())
-        .bg(morph_chrome_bg_palette(spec, intent))
+        .bg(morph_chrome_bg_palette_opacity(
+            spec,
+            intent,
+            view.shell.chrome_opacity_effective_pct,
+        ))
         .when(theme_id.is_high_contrast(), |el| {
             el.border_b_1()
                 .border_color(rgba8(zone1_accent_border_ref(theme_id, chrome, intent)))
@@ -1230,7 +1235,11 @@ pub fn render_status_bar(
         .min_w_0()
         .overflow_hidden()
         .px_3()
-        .bg(rgba8(chrome.bg_recessed))
+        .bg(morph_chrome_bg_palette_opacity(
+            &view.shell.active_palette(),
+            view.shell.active_effect_intent(),
+            view.shell.chrome_opacity_effective_pct,
+        ))
         .border_t_1()
         .border_color(rgba8(border))
         .text_xs()
@@ -2139,7 +2148,8 @@ pub fn render_canvas_drag_strip(
         .gap_1p5()
         .flex_shrink_0();
     let intent = view.shell.active_effect_intent();
-    let pill_bg = morph_chrome_bg_palette(&spec, intent);
+    let pill_bg =
+        morph_chrome_bg_palette_opacity(&spec, intent, view.shell.chrome_opacity_effective_pct);
     let pill_border = surface_overlay_hairline_ref(theme_id, chrome);
     if !kiosk && view.window_controls_revealed() {
         anchors = anchors

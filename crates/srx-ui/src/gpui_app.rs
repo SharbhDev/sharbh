@@ -1561,14 +1561,10 @@ impl Render for SharbhDesktopView {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .bg(if blur_active {
-                crate::gpui::tokens::morph_chrome_bg_palette(
-                    &self.shell.active_palette(),
-                    self.shell.active_effect_intent(),
-                )
-            } else {
-                rgba8_to_gpui(chrome.bg_recessed)
-            })
+            .when(
+                !blur_active || self.shell.chrome_opacity_effective_pct >= 100,
+                |el| el.bg(rgba8_to_gpui(chrome.bg_recessed)),
+            )
             .child(center);
         let _ = self.drain_chat_stream_into_timeline();
         let show_left_rail = if self.shell.layout.mode == WorkspaceMode::ThreadFirst {

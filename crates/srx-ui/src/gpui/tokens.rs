@@ -323,15 +323,34 @@ pub fn morph_chrome_bg(theme_id: ThemeId, spec: &ThemeSpec, intent: srx_kit::Eff
     with_alpha(base, alpha_u8)
 }
 
-/// Computes Zone-1 chrome bar background fill for any [`ThemePalette`].
-pub fn morph_chrome_bg_palette(palette: &ThemePalette, intent: srx_kit::EffectIntent) -> Rgba {
+/// Hard minimum opacity percentage for translucent desktop surfaces.
+pub const MIN_TRANSLUCENT_SURFACE_OPACITY_PCT: u8 = 50;
+
+fn surface_opacity_alpha_u8(chrome_opacity_effective_pct: u8) -> u8 {
+    let clamped = chrome_opacity_effective_pct.clamp(MIN_TRANSLUCENT_SURFACE_OPACITY_PCT, 100);
+    ((u16::from(clamped) * 255 + 50) / 100) as u8
+}
+
+/// Computes Zone-1 chrome bar background fill using explicit effective opacity.
+pub fn morph_chrome_bg_palette_opacity(
+    palette: &ThemePalette,
+    intent: srx_kit::EffectIntent,
+    chrome_opacity_effective_pct: u8,
+) -> Rgba {
     let base = palette.chrome().bg_recessed;
-    if !intent.blur_enabled || palette.is_high_contrast || palette.theme_ref.true_black_canvas() {
+    if !intent.blur_enabled
+        || palette.is_high_contrast
+        || palette.theme_ref.true_black_canvas()
+        || chrome_opacity_effective_pct >= 100
+    {
         return rgba8(base);
     }
-    let alpha_f = srx_icons::community::zone1_scrim_alpha_min_palette(palette, 4.5);
-    let alpha_u8 = (alpha_f * 255.0).ceil().clamp(0.0, 255.0) as u8;
-    with_alpha(base, alpha_u8)
+    with_alpha(base, surface_opacity_alpha_u8(chrome_opacity_effective_pct))
+}
+
+/// Computes Zone-1 chrome bar background fill for any [`ThemePalette`] at default opacity (`80%`).
+pub fn morph_chrome_bg_palette(palette: &ThemePalette, intent: srx_kit::EffectIntent) -> Rgba {
+    morph_chrome_bg_palette_opacity(palette, intent, srx_kit::DEFAULT_CHROME_OPACITY_PCT)
 }
 
 fn translucent_surface_rgba(
@@ -340,18 +359,14 @@ fn translucent_surface_rgba(
     intent: srx_kit::EffectIntent,
     chrome_opacity_effective_pct: u8,
 ) -> Rgba {
-    if !intent.blur_enabled || palette.is_high_contrast || palette.theme_ref.true_black_canvas() {
+    if !intent.blur_enabled
+        || palette.is_high_contrast
+        || palette.theme_ref.true_black_canvas()
+        || chrome_opacity_effective_pct >= 100
+    {
         return rgba8(base);
     }
-    let min_alpha = srx_icons::community::zone1_scrim_alpha_min_palette(palette, 4.5);
-    let target = if chrome_opacity_effective_pct < 100 {
-        f64::from(chrome_opacity_effective_pct) / 100.0
-    } else {
-        0.84
-    };
-    let alpha_f = target.max(min_alpha).clamp(0.0, 1.0);
-    let alpha_u8 = (alpha_f * 255.0).ceil().clamp(0.0, 255.0) as u8;
-    with_alpha(base, alpha_u8)
+    with_alpha(base, surface_opacity_alpha_u8(chrome_opacity_effective_pct))
 }
 
 /// Computes translucent canvas background fill when compositor vibrancy is active.
@@ -673,10 +688,23 @@ mod tests {
         let blur = intent_for(FidelityProfile::Layered, true);
         let solid = intent_for(FidelityProfile::Balanced, false);
 
-        assert!(morph_canvas_bg_palette(&dark, blur, 100).a < 1.0);
-        assert!(morph_terminal_bg_palette(&dark, blur, 100).a < 1.0);
-        assert_eq!(morph_canvas_bg_palette(&dark, solid, 100).a, 1.0);
-        assert_eq!(morph_terminal_bg_palette(&dark, solid, 100).a, 1.0);
+        let default_pct = srx_kit::DEFAULT_CHROME_OPACITY_PCT;
+        assert_eq!(default_pct, 80);
+        let canvas_80 = morph_canvas_bg_palette(&dark, blur, default_pct);
+        let term_80 = morph_terminal_bg_palette(&dark, blur, default_pct);
+        let chrome_80 = morph_chrome_bg_palette_opacity(&dark, blur, default_pct);
+        assert_eq!((canvas_80.a * 255.0).round() as u8, 204);
+        assert_eq!((term_80.a * 255.0).round() as u8, 204);
+        assert_eq!((chrome_80.a * 255.0).round() as u8, 204);
+        assert_eq!(
+            (morph_canvas_bg_palette(&dark, blur, 30).a * 255.0).round() as u8,
+            128
+        );
+        assert_eq!(morph_canvas_bg_palette(&dark, blur, 100).a, 1.0);
+        assert_eq!(morph_terminal_bg_palette(&dark, blur, 100).a, 1.0);
+        assert_eq!(morph_chrome_bg_palette_opacity(&dark, blur, 100).a, 1.0);
+        assert_eq!(morph_canvas_bg_palette(&dark, solid, 80).a, 1.0);
+        assert_eq!(morph_terminal_bg_palette(&dark, solid, 80).a, 1.0);
         assert_eq!(morph_canvas_bg_palette(&hc, blur, 80).a, 1.0);
         assert_eq!(morph_terminal_bg_palette(&hc, blur, 80).a, 1.0);
         assert_eq!(morph_canvas_bg_palette(&oled, blur, 80).a, 1.0);

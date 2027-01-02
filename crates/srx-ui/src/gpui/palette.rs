@@ -5410,7 +5410,10 @@ pub fn render_morph_popover(
     let phase_b_line = format!(
         "Pass: {pass_label} · Breaker: {breaker_label} · Offscreen: {offscreen_kib} KiB (reclaims: {reclaims})"
     );
-    let requested_opacity = view.shell.chrome_opacity_requested_pct.unwrap_or(100);
+    let requested_opacity = view
+        .shell
+        .chrome_opacity_requested_pct
+        .unwrap_or(srx_kit::DEFAULT_CHROME_OPACITY_PCT);
     let effective_opacity = view.shell.chrome_opacity_effective_pct;
     let opacity_reason = view
         .shell

@@ -2,8 +2,9 @@
 
 use crate::gpui::assets::{file_icon, icon};
 use crate::gpui::tokens::{
-    TERM_FONT_PX, hsla8, morph_card_radius_px, morph_chip_radius_px, morph_chrome_bg_palette,
-    resolve_mono_font, rgba8, surface_pane_border_ref, zone1_accent_border_ref,
+    TERM_FONT_PX, hsla8, morph_card_radius_px, morph_chip_radius_px,
+    morph_chrome_bg_palette_opacity, resolve_mono_font, rgba8, surface_pane_border_ref,
+    zone1_accent_border_ref,
 };
 use crate::gpui::widgets::SrxTextInput;
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
@@ -1148,7 +1149,8 @@ pub fn render_code_pane(
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
-    let chrome_bg = morph_chrome_bg_palette(spec, intent);
+    let chrome_bg =
+        morph_chrome_bg_palette_opacity(spec, intent, view.shell.chrome_opacity_effective_pct);
     let z1_border = zone1_accent_border_ref(theme_id, chrome, intent);
     let is_code_focused = matches!(
         view.active_input,

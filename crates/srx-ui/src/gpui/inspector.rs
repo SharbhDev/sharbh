@@ -3,8 +3,9 @@
 use crate::antigravity::format_short_change_id;
 use crate::gpui::assets::{file_icon, icon, icon_id_styled, resolve_icon_id};
 use crate::gpui::tokens::{
-    cedar_capsule_palette, morph_card_radius_px, morph_chip_radius_px, morph_chrome_bg_palette,
-    morph_control_radius_px, rgba8, surface_divider_ref, zone1_accent_border_ref,
+    cedar_capsule_palette, morph_card_radius_px, morph_chip_radius_px,
+    morph_chrome_bg_palette_opacity, morph_control_radius_px, rgba8, surface_divider_ref,
+    zone1_accent_border_ref,
 };
 use crate::gpui::widgets::SrxTextInput;
 use crate::gpui_app::{ReviewSubTab, SharbhDesktopView};
@@ -215,7 +216,11 @@ pub fn render_inspector(
         .flex_shrink_0()
         .min_h_0()
         .overflow_hidden()
-        .bg(morph_chrome_bg_palette(spec, intent))
+        .bg(morph_chrome_bg_palette_opacity(
+            spec,
+            intent,
+            view.shell.chrome_opacity_effective_pct,
+        ))
         .child(seg)
         .child(body_wrap)
 }

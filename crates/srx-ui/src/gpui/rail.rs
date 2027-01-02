@@ -2,7 +2,7 @@
 
 use crate::gpui::assets::{file_icon, icon};
 use crate::gpui::tokens::{
-    morph_card_radius_px, morph_chip_radius_px, morph_chrome_bg_palette, rgba8,
+    morph_card_radius_px, morph_chip_radius_px, morph_chrome_bg_palette_opacity, rgba8,
     surface_divider_ref, surface_pane_border_ref,
 };
 use crate::gpui::widgets::SrxTextInput;
@@ -2283,7 +2283,6 @@ pub fn render_rail(
         .flex_shrink_0()
         .py_2()
         .gap_1()
-        .bg(rgba8(chrome.bg_recessed))
         .border_r_1()
         .border_color(rgba8(border));
     for item in ActivityBarView::ALL {
@@ -4081,7 +4080,11 @@ pub fn render_rail(
         .h_full()
         .flex_shrink_0()
         .min_h_0()
-        .bg(morph_chrome_bg_palette(spec, intent))
+        .bg(morph_chrome_bg_palette_opacity(
+            spec,
+            intent,
+            view.shell.chrome_opacity_effective_pct,
+        ))
         .child(activity_bar)
         .child(
             div()

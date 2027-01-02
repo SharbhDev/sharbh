@@ -226,9 +226,14 @@ pub fn resolve_reopen_effective_backdrop(
     if locked_opaque {
         return srx_kit::BackdropMode::Opaque;
     }
+    if snapshot.chrome_opacity_requested_pct.is_none()
+        && snapshot.backdrop_mode == srx_kit::BackdropMode::Opaque
+    {
+        return srx_kit::BackdropMode::Opaque;
+    }
     let effective_opacity = snapshot
         .chrome_opacity_requested_pct
-        .unwrap_or(100)
+        .unwrap_or(srx_kit::DEFAULT_CHROME_OPACITY_PCT)
         .max(snapshot.org_mdm_min_opacity_pct.unwrap_or(0));
     if effective_opacity < 100 {
         srx_kit::BackdropMode::Vibrancy
@@ -310,11 +315,16 @@ pub fn reopen_native_window_preserving_sessions(
                 view.attach_native_platform_probes(window, cx);
                 if !snap.kiosk_tv {
                     view.set_surface_config_path(srx_kit::user_global_surface_config_path());
+                    let kill_switches =
+                        srx_kernel::shader_interop::GraphicsKillSwitches::from_process_env(
+                            snap.safe_graphics,
+                        );
+                    let _ = view.shell.set_graphics_kill_switches(kill_switches, 0);
                     let _ = view.shell.set_backdrop_mode(effective_backdrop, 0);
                     let _ = view.shell.set_chrome_opacity_pct(
                         snap.chrome_opacity_requested_pct,
                         snap.org_mdm_min_opacity_pct,
-                        snap.safe_graphics,
+                        kill_switches.safe_graphics,
                     );
                     view.shell.latch_chrome_opacity_on_window_open();
                     if let Some(profile) = snap.requested_profile {
@@ -604,11 +614,16 @@ pub fn run_native_window_with_app_mode(
                             view.set_surface_config_path(
                                 srx_kit::user_global_surface_config_path(),
                             );
+                            let kill_switches =
+                                srx_kernel::shader_interop::GraphicsKillSwitches::from_process_env(
+                                    safe_graphics,
+                                );
+                            let _ = view.shell.set_graphics_kill_switches(kill_switches, 0);
                             let _ = view.shell.set_backdrop_mode(effective_backdrop, 0);
                             let _ = view.shell.set_chrome_opacity_pct(
                                 chrome_opacity_pct,
                                 org_mdm_min_opacity_pct,
-                                safe_graphics,
+                                kill_switches.safe_graphics,
                             );
                             view.shell.latch_chrome_opacity_on_window_open();
                             if let Some(profile) = requested_profile {

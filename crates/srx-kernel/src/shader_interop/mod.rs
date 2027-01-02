@@ -111,6 +111,161 @@ fn is_env_flag_enabled(value: Option<&str>) -> bool {
     trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
 }
 
+/// Maximum accepted byte size for a `Vault 0` preset-only shader sync TOML payload (`16 KiB`).
+pub const MAX_VAULT0_SYNC_TOML_BYTES: usize = 16_384;
+
+/// Maximum accepted bracket/brace nesting depth inside `Vault 0` sync TOML.
+const MAX_VAULT0_SYNC_TOML_DEPTH: usize = 16;
+
+const ALLOWED_VAULT0_PRESET_KEYS: &[&str] = &[
+    "preset_id",
+    "label",
+    "profile_tier",
+    "chrome_opacity_pct",
+    "hdr_policy",
+];
+
+fn check_toml_nesting_depth(raw_toml: &str) -> Result<(), KernelError> {
+    let mut depth = 0usize;
+    let mut in_comment = false;
+    let mut in_basic_str = false;
+    let mut in_lit_str = false;
+    let mut escaped = false;
+    for ch in raw_toml.chars() {
+        if in_comment {
+            if ch == '\n' || ch == '\r' {
+                in_comment = false;
+            }
+            continue;
+        }
+        if in_basic_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_basic_str = false;
+            }
+            continue;
+        }
+        if in_lit_str {
+            if ch == '\'' {
+                in_lit_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '#' => in_comment = true,
+            '"' => in_basic_str = true,
+            '\'' => in_lit_str = true,
+            '[' | '{' => {
+                depth = depth.saturating_add(1);
+                if depth > MAX_VAULT0_SYNC_TOML_DEPTH {
+                    return Err(KernelError::PolicyDenied(format!(
+                        "vault0 shader sync TOML exceeds nesting depth {MAX_VAULT0_SYNC_TOML_DEPTH}"
+                    )));
+                }
+            }
+            ']' | '}' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn is_safe_preset_string(key: &str, value: &str) -> bool {
+    if value.is_empty() || value.len() > 64 {
+        return false;
+    }
+    if value
+        .chars()
+        .any(|c| c == '\n' || c == '\r' || c == '\t' || is_disallowed_path_char(c))
+    {
+        return false;
+    }
+    match key {
+        "profile_tier" => value == SN_SHADER_PROFILE_TIER,
+        "hdr_policy" => matches!(value, "off" | "auto"),
+        "preset_id" => value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "label" => !value
+            .chars()
+            .any(|c| matches!(c, '{' | '}' | ';' | '/' | '\\')),
+        _ => false,
+    }
+}
+
+/// Filters a `Vault 0` shader sync TOML document down to safe preset metadata only.
+///
+/// Rejects oversized or deeply nested documents, malformed TOML, and decoded control/BiDi
+/// characters. Reconstructs canonical values to strip inline comments and non-preset data.
+pub fn filter_vault0_shader_sync_toml(raw_toml: &str) -> Result<String, KernelError> {
+    if raw_toml.len() > MAX_VAULT0_SYNC_TOML_BYTES {
+        return Err(KernelError::PolicyDenied(format!(
+            "vault0 shader sync TOML exceeds {MAX_VAULT0_SYNC_TOML_BYTES} byte limit"
+        )));
+    }
+    if raw_toml
+        .chars()
+        .any(|c| c != '\n' && c != '\r' && c != '\t' && is_disallowed_path_char(c))
+    {
+        return Err(KernelError::PolicyDenied(
+            "vault0 shader sync TOML contains disallowed control or invisible characters"
+                .to_owned(),
+        ));
+    }
+    check_toml_nesting_depth(raw_toml)?;
+    let doc: toml_edit::DocumentMut = raw_toml.parse().map_err(|_| {
+        KernelError::PolicyDenied("vault0 shader sync TOML failed to parse".to_owned())
+    })?;
+    let mut out = toml_edit::DocumentMut::new();
+    let Some(presets_item) = doc.get("shader_presets") else {
+        return Ok(out.to_string());
+    };
+    let Some(presets_table) = presets_item.as_table() else {
+        return Err(KernelError::PolicyDenied(
+            "vault0 shader_presets must be a TOML table".to_owned(),
+        ));
+    };
+    let mut filtered = toml_edit::Table::new();
+    for (key, item) in presets_table.iter() {
+        if key.chars().any(is_disallowed_path_char) || !ALLOWED_VAULT0_PRESET_KEYS.contains(&key) {
+            continue;
+        }
+        let Some(value) = item.as_value() else {
+            continue;
+        };
+        if key == "chrome_opacity_pct" {
+            if let Some(v) = value.as_integer().filter(|v| (0..=100).contains(v)) {
+                filtered.insert(key, toml_edit::value(v));
+            }
+            continue;
+        }
+        let Some(raw_str) = value.as_str() else {
+            continue;
+        };
+        if raw_str
+            .chars()
+            .any(|c| c == '\n' || c == '\r' || c == '\t' || is_disallowed_path_char(c))
+        {
+            return Err(KernelError::PolicyDenied(
+                "vault0 shader sync TOML contains disallowed decoded control or invisible characters"
+                    .to_owned(),
+            ));
+        }
+        if is_safe_preset_string(key, raw_str) {
+            filtered.insert(key, toml_edit::value(raw_str));
+        }
+    }
+    if !filtered.is_empty() {
+        out.insert("shader_presets", toml_edit::Item::Table(filtered));
+    }
+    Ok(out.to_string())
+}
+
 /// Loads a confined user shader, compiles it via `sn_shader_bin`, and validates the envelope.
 pub fn compile_confined_user_shader_stdio(
     xdg_config_home: &Path,

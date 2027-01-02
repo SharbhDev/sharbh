@@ -124,11 +124,10 @@ fn wrap_stage_surface_card(
 ) -> AnyElement {
     let palette = view.shell.active_palette();
     let intent = view.shell.active_effect_intent();
-    let stage_bg = if intent.blur_enabled {
-        crate::gpui::tokens::morph_chrome_bg_palette(&palette, intent)
-    } else {
-        crate::gpui::tokens::rgba8(chrome.bg_recessed)
-    };
+    let transparent_outer = intent.blur_enabled
+        && !palette.is_high_contrast
+        && !palette.theme_ref.true_black_canvas()
+        && view.shell.chrome_opacity_effective_pct < 100;
     let card_bg = crate::gpui::tokens::morph_canvas_bg_palette(
         &palette,
         intent,
@@ -141,7 +140,9 @@ fn wrap_stage_surface_card(
         .min_h_0()
         .flex_1()
         .p_2()
-        .bg(stage_bg)
+        .when(!transparent_outer, |el| {
+            el.bg(crate::gpui::tokens::rgba8(chrome.bg_recessed))
+        })
         .child(
             div()
                 .flex()
@@ -169,8 +170,17 @@ fn render_split_stage_with_terminal(
 ) -> AnyElement {
     let palette = view.shell.active_palette();
     let intent = view.shell.active_effect_intent();
-    let stage_bg = if intent.blur_enabled {
-        crate::gpui::tokens::morph_chrome_bg_palette(&palette, intent)
+    let transparent_outer = intent.blur_enabled
+        && !palette.is_high_contrast
+        && !palette.theme_ref.true_black_canvas()
+        && view.shell.chrome_opacity_effective_pct < 100;
+    let stage_bg = if transparent_outer {
+        gpui::Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        }
     } else {
         crate::gpui::tokens::rgba8(chrome.bg_recessed)
     };

@@ -18358,6 +18358,24 @@ fn gfx_m1_pause_chip_and_reopen_required_preserve_session_ids() {
         resolve_reopen_effective_backdrop(&mdm_90, "macos"),
         srx_kit::BackdropMode::Vibrancy
     );
+
+    // Default (requested = None, Auto) resolves to 80% Vibrancy on macOS when unlocked.
+    let mut default_mac = mdm_90;
+    default_mac.chrome_opacity_requested_pct = None;
+    default_mac.org_mdm_min_opacity_pct = None;
+    default_mac.backdrop_mode = srx_kit::BackdropMode::Auto;
+    assert_eq!(
+        resolve_reopen_effective_backdrop(&default_mac, "macos"),
+        srx_kit::BackdropMode::Vibrancy
+    );
+
+    // Explicit BackdropMode::Opaque with requested = None stays Opaque on macOS.
+    let mut opaque_mac = default_mac;
+    opaque_mac.backdrop_mode = srx_kit::BackdropMode::Opaque;
+    assert_eq!(
+        resolve_reopen_effective_backdrop(&opaque_mac, "macos"),
+        srx_kit::BackdropMode::Opaque
+    );
 }
 
 #[test]

@@ -2225,4 +2225,67 @@ fn gfx_m1_zone1_opaque_win_linux_fail_closed_and_honest_zero_yield_ack() {
             "theme {locked_theme:?} must not loop reopen"
         );
     }
+
+    // Default chrome opacity is 80% on macOS (unlocked) and 100% elsewhere.
+    let mut default_shell = DesktopShell::new(
+        Box::new(HeadlessDesktopBackend::default()),
+        false,
+        ThemeId::SharbhDark,
+    );
+    let expected_default = if cfg!(target_os = "macos") { 80 } else { 100 };
+    assert_eq!(default_shell.chrome_opacity_effective_pct, expected_default);
+
+    // Kill-switches force shaders off and lock safe_graphics to 100%.
+    let _ = default_shell.set_graphics_kill_switches(
+        srx_kernel::shader_interop::GraphicsKillSwitches {
+            disable_shaders: true,
+            disable_hdr: true,
+            safe_graphics: false,
+        },
+        1_000,
+    );
+    let _ = default_shell.set_phase_b_optical_enabled(true, 1_010);
+    assert!(!default_shell.phase_b_optical_enabled);
+
+    let _ = default_shell.set_graphics_kill_switches(
+        srx_kernel::shader_interop::GraphicsKillSwitches {
+            disable_shaders: false,
+            disable_hdr: false,
+            safe_graphics: true,
+        },
+        1_020,
+    );
+    assert_eq!(default_shell.chrome_opacity_effective_pct, 100);
+    assert_eq!(
+        default_shell.chrome_opacity_clamp_reason.as_deref(),
+        Some("safe_graphics")
+    );
+    // Kill-switches latch monotonically; a later all-false call cannot clear them.
+    let _ = default_shell.set_graphics_kill_switches(
+        srx_kernel::shader_interop::GraphicsKillSwitches::default(),
+        1_030,
+    );
+    assert!(default_shell.graphics_kill_switches.disable_shaders);
+    assert!(default_shell.graphics_kill_switches.disable_hdr);
+    assert!(default_shell.graphics_kill_switches.safe_graphics);
+    assert_eq!(default_shell.chrome_opacity_effective_pct, 100);
+
+    // Switching theme at runtime to ShunyaDark or HcDark updates opacity lock immediately.
+    let mut switch_shell = DesktopShell::new(
+        Box::new(HeadlessDesktopBackend::default()),
+        false,
+        ThemeId::SharbhDark,
+    );
+    switch_shell.set_theme(ThemeId::ShunyaDark, false);
+    assert_eq!(switch_shell.chrome_opacity_effective_pct, 100);
+    assert_eq!(
+        switch_shell.chrome_opacity_clamp_reason.as_deref(),
+        Some("theme_opaque_locked")
+    );
+    switch_shell.set_theme(ThemeId::HcDark, false);
+    assert_eq!(switch_shell.chrome_opacity_effective_pct, 100);
+    assert_eq!(
+        switch_shell.chrome_opacity_clamp_reason.as_deref(),
+        Some("theme_opaque_locked")
+    );
 }

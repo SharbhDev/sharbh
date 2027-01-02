@@ -4,7 +4,7 @@
 //! `evaluate_two_finger_swipe`) so desktop, web, mobile, and TUI share one source of truth.
 
 use crate::gpui::assets::icon;
-use crate::gpui::tokens::{morph_chrome_bg_palette, rgba8, surface_divider_ref};
+use crate::gpui::tokens::{morph_chrome_bg_palette_opacity, rgba8, surface_divider_ref};
 use crate::gpui::widgets::hover_tooltip;
 use crate::gpui_app::SharbhDesktopView;
 use gpui::{
@@ -913,9 +913,10 @@ pub fn render_integrated_top_bar(
         .w_full()
         .pl(px(layout.left_inset_px))
         .when(platform_win_controls.is_none(), |el| el.pr_3())
-        .bg(morph_chrome_bg_palette(
+        .bg(morph_chrome_bg_palette_opacity(
             &spec,
             view.shell.active_effect_intent(),
+            view.shell.chrome_opacity_effective_pct,
         ))
         .border_b_1()
         .border_color(rgba8(border))

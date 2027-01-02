@@ -7,7 +7,7 @@
 use crate::gpui::assets::icon;
 use crate::gpui::tokens::{
     TERM_CELL_W_APPROX, TERM_FONT_PX, TERM_LINE_H, hsla8, morph_card_radius_px,
-    morph_chip_radius_px, morph_chrome_bg_palette, morph_terminal_bg_palette,
+    morph_chip_radius_px, morph_chrome_bg_palette_opacity, morph_terminal_bg_palette,
     pty_padding_insets_px, resolve_terminal_mono_font, rgba8, surface_pane_border_ref,
     zone1_accent_border_ref,
 };
@@ -416,7 +416,6 @@ struct TerminalGridElement {
     current_dims: Option<(u16, u16)>,
     pending_rows: Option<Vec<TerminalRenderRow>>,
     needs_emulator_bootstrap: bool,
-    term_bg: gpui::Rgba,
     pad_x: f32,
     pad_y: f32,
     inset_w: f32,
@@ -594,8 +593,6 @@ impl Element for TerminalGridElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.paint_quad(fill(bounds, self.term_bg));
-
         let origin_x = bounds.origin.x + px(self.pad_x);
         let origin_y = bounds.origin.y + px(self.pad_y);
         let cache = self.cache.borrow();
@@ -664,7 +661,8 @@ pub fn render_terminal_pane(
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
-    let chrome_bg = morph_chrome_bg_palette(spec, intent);
+    let chrome_bg =
+        morph_chrome_bg_palette_opacity(spec, intent, view.shell.chrome_opacity_effective_pct);
     let z1_border = zone1_accent_border_ref(theme_id, chrome, intent);
     let kiosk = view.shell.is_kiosk_tv();
     let widget_style =
@@ -960,7 +958,6 @@ pub fn render_terminal_pane(
                 current_dims: view.recorded_term_dims(sid),
                 pending_rows,
                 needs_emulator_bootstrap,
-                term_bg,
                 pad_x,
                 pad_y,
                 inset_w,

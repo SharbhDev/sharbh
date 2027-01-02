@@ -106,6 +106,7 @@ pub struct DesktopShell {
     pub shader_breaker: ShaderFaultBreaker,
     pub offscreen_targets: OffscreenTargetBudget,
     pub phase_b_optical_enabled: bool,
+    pub graphics_kill_switches: srx_kernel::shader_interop::GraphicsKillSwitches,
     pub optical_pipeline: crate::optical::OpticalBlurPipeline,
     pub last_ui_pressure: Option<UiPressurePush>,
     ui_pressure_dropped_total: u64,
@@ -216,6 +217,15 @@ impl DesktopShell {
             probe_health_mask: srx_kit::probe_health_mask(&host_snapshot.health),
             timestamp_ms: 0,
         });
+        let default_chrome_opacity_pct = if cfg!(target_os = "macos")
+            && !kiosk_tv
+            && !theme_id.is_high_contrast()
+            && theme_id != ThemeId::ShunyaDark
+        {
+            srx_kit::DEFAULT_CHROME_OPACITY_PCT
+        } else {
+            100
+        };
         let layout = LayoutTree::new(1440);
         let parts = PartViewHost::for_layout(&layout, kiosk_tv);
         let focus_ring = FocusRegionRing::from_host(&parts);
@@ -250,11 +260,12 @@ impl DesktopShell {
             shader_breaker: ShaderFaultBreaker::new(),
             offscreen_targets: OffscreenTargetBudget::new(),
             phase_b_optical_enabled: false,
+            graphics_kill_switches: srx_kernel::shader_interop::GraphicsKillSwitches::default(),
             optical_pipeline: crate::optical::OpticalBlurPipeline::new(),
             last_ui_pressure: None,
             ui_pressure_dropped_total: 0,
             chrome_opacity_requested_pct: None,
-            chrome_opacity_effective_pct: 100,
+            chrome_opacity_effective_pct: default_chrome_opacity_pct,
             chrome_opacity_clamp_reason: None,
             chrome_opacity_reopen_required: false,
             latched_chrome_translucent: false,
@@ -1017,12 +1028,20 @@ impl DesktopShell {
                 now_ms,
             )
         };
+        let allow_phase_b = self.phase_b_optical_enabled
+            && !self.graphics_kill_switches.disable_shaders
+            && !self.graphics_kill_switches.safe_graphics;
         intent.shader_pass = srx_kit::evaluate_phase_b_shader_pass(
             &intent,
-            self.phase_b_optical_enabled,
+            allow_phase_b,
             self.active_theme_apca_lc(),
             &self.shader_breaker,
         );
+        if (self.graphics_kill_switches.disable_hdr || self.graphics_kill_switches.safe_graphics)
+            && intent.color_space == srx_kit::DisplayColorSpace::HdrEdr
+        {
+            intent.color_space = srx_kit::DisplayColorSpace::DisplayP3;
+        }
         self.morph_slider.active_profile = intent.profile;
         self.morph_slider.clamped_ceiling = self.morph_engine.last_clamped_ceiling();
         self.morph_slider.clamp_reason = self.morph_engine.last_clamp_reason();
@@ -1043,8 +1062,38 @@ impl DesktopShell {
 
     /// Enables or disables Phase-B `F5 Optical` shader execution (purging scratch when disabling).
     pub fn set_phase_b_optical_enabled(&mut self, enabled: bool, now_ms: u64) -> EffectIntent {
-        self.phase_b_optical_enabled = enabled;
-        if !enabled {
+        let effective = enabled
+            && !self.graphics_kill_switches.disable_shaders
+            && !self.graphics_kill_switches.safe_graphics;
+        self.phase_b_optical_enabled = effective;
+        if !effective {
+            let _ = self
+                .optical_pipeline
+                .purge_targets(&mut self.offscreen_targets);
+        }
+        self.evaluate_morph(now_ms)
+    }
+
+    /// Applies graphics kill-switches monotonically (`SRX_DISABLE_SHADERS`, `SRX_DISABLE_HDR`, `--safe-graphics`).
+    pub fn set_graphics_kill_switches(
+        &mut self,
+        kill_switches: srx_kernel::shader_interop::GraphicsKillSwitches,
+        now_ms: u64,
+    ) -> EffectIntent {
+        self.graphics_kill_switches.disable_shaders |= kill_switches.disable_shaders;
+        self.graphics_kill_switches.disable_hdr |= kill_switches.disable_hdr;
+        self.graphics_kill_switches.safe_graphics |= kill_switches.safe_graphics;
+        if self.graphics_kill_switches.safe_graphics {
+            self.safe_graphics = true;
+            let _ = self.set_chrome_opacity_pct(
+                self.chrome_opacity_requested_pct,
+                self.org_mdm_min_opacity_pct,
+                true,
+            );
+        }
+        if self.graphics_kill_switches.disable_shaders || self.graphics_kill_switches.safe_graphics
+        {
+            self.phase_b_optical_enabled = false;
             let _ = self
                 .optical_pipeline
                 .purge_targets(&mut self.offscreen_targets);
@@ -1063,9 +1112,12 @@ impl DesktopShell {
         fullscreen: bool,
         requested_tearing: srx_kit::VrrTearingMode,
     ) -> crate::optical::OpticalPassPlan {
+        let allow_phase_b = self.phase_b_optical_enabled
+            && !self.graphics_kill_switches.disable_shaders
+            && !self.graphics_kill_switches.safe_graphics;
         self.optical_pipeline.plan_modal_pass(
             &self.last_effect_intent,
-            self.phase_b_optical_enabled,
+            allow_phase_b,
             modal_rect,
             viewport_w,
             viewport_h,
@@ -1418,10 +1470,18 @@ impl DesktopShell {
         safe_graphics: bool,
     ) -> (u8, Option<&str>, bool) {
         self.chrome_opacity_requested_pct = requested.map(srx_kit::clamp_chrome_opacity_pct);
-        self.org_mdm_min_opacity_pct = org_mdm_min_pct.map(srx_kit::clamp_chrome_opacity_pct);
-        self.safe_graphics = safe_graphics;
-        let base = self.chrome_opacity_requested_pct.unwrap_or(100);
-        let (effective, reason) = if safe_graphics {
+        let next_mdm = org_mdm_min_pct.map(srx_kit::clamp_chrome_opacity_pct);
+        self.org_mdm_min_opacity_pct = match (self.org_mdm_min_opacity_pct, next_mdm) {
+            (Some(prev), Some(next)) => Some(prev.max(next)),
+            (prev, next) => prev.or(next),
+        };
+        let locked_safe =
+            self.safe_graphics || safe_graphics || self.graphics_kill_switches.safe_graphics;
+        self.safe_graphics = locked_safe;
+        let base = self
+            .chrome_opacity_requested_pct
+            .unwrap_or(srx_kit::DEFAULT_CHROME_OPACITY_PCT);
+        let (effective, reason) = if locked_safe {
             (100, Some("safe_graphics".to_owned()))
         } else if self.kiosk_tv {
             (100, Some("tv_kiosk_locked".to_owned()))
@@ -2187,6 +2247,11 @@ impl DesktopShell {
         self.host_snapshot.high_contrast = theme_ref.is_high_contrast();
         self.host_snapshot.true_black_oled =
             theme_ref == srx_icons::community::ThemeRef::Builtin(ThemeId::ShunyaDark);
+        let _ = self.set_chrome_opacity_pct(
+            self.chrome_opacity_requested_pct,
+            self.org_mdm_min_opacity_pct,
+            self.safe_graphics,
+        );
         self.parts.mark_all_dirty();
         let message = if cvd_safe {
             format!("Theme: {} (CVD)", theme_ref.slug())
