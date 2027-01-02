@@ -1889,6 +1889,27 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Adds clean-HOME doctor and 3-OS sandbox confinement CI gate (f2589a7b3), prunes orphaned migration backup sidecars on open in srx-store (dc5db7c74), bumps mandrh to K45 PSCI 1.0 cpu_suspend and cntv wakeup (253a958a5, 35a1eb4e7) and K46 SMP vgicd cross-vCPU SGI IPI relay (95a56b32b, 2f901db0e), and syncs Shulni redacted fix-plan withholding (#422, 0f24cb5c3).",
         local_cmd: "cargo test -p srx-store --lib",
     },
+    Act1ProofAnchor {
+        title: "Pure-Rust IEEE CRC32 LUT, ADR-0056 Zone 2 Retirement, 1,266 Dossiers & Five-Site Catalog",
+        commit_ref: "7a0c68dd2",
+        anchor_rel: "crates/srx-proto/src/codec.rs",
+        boundary: "Replaces crc32fast in srx-proto with a pure-Rust IEEE CRC32 LUT (7a0c68dd2), retires extracted srx-editor Zone 2 paths under ADR-0056 (fcb0fbd38), publishes design/catalog.md five-site audit and modular apps showcase (fb00def12), covers ADR-0057 across docs (d7a361088), aligns EngineClock to u64 with suchi wasm32 fs guards (1e52f8a2d), and grows the dossier catalog to 1,266 dossiers (purple, sculta; da3c231af).",
+        local_cmd: "cargo test -p srx-proto --lib",
+    },
+    Act1ProofAnchor {
+        title: "WASI 0.3 v0.4.0 Signed Plugin Gate, Blob/Airgap Hardening & Wave 48 216-Game Quartet",
+        commit_ref: "703d38a9b",
+        anchor_rel: "crates/srx-wasm/src/aot.rs",
+        boundary: "Aligns ADR-0007 WASI 0.3 plugin gate to v0.4.0 and verifies a signed sample plugin (703d38a9b), enforces srxd blob path dash, length, and VS-supplement checks (f36dbf5e5) plus srx airgap path and non-zero Cargo.lock checksum guards (06b75f90b), bumps mandrh for K48 virtio-vsock CID spoof and credit guard (ea4ef7714, 58bf5a647), and completes the Wave 48 Sort 216-game quartet across all four pillars (Summit Sort 07c4f551a, Prism Sort 4ec581a61).",
+        local_cmd: "cargo test -p srx-wasm --test wasm_host",
+    },
+    Act1ProofAnchor {
+        title: "Roam Overlay Actions, Core Runtime Fixes, Mandrh Hardening & Shulni Verifier Fixes",
+        commit_ref: "198e55fa4",
+        anchor_rel: "crates/srx-tui/src/app.rs",
+        boundary: "Wires direct Inbox, Plugin, Docs, and Chat Mode actions inside the srx-tui Roam overlay (198e55fa4), preserves stopped command output in srx-agent (78673758b), fixes srx-lint no. boundaries (ebbf4d7cd), srx-webview relative query redirects (12329b2df), srx-kernel repeated Codex token_count deduplication (931b399c0), and srx-ui native-window polarity pin (03fced270), and syncs Mandrh 14-commit security hardening (aecdcf252..6eaeee8c1) plus Shulni #424-#467 repo-map, formatting, bridge, and interval-evaluation fixes (1ad2a5341..f0f9a070d).",
+        local_cmd: "cargo test -p srx-tui --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1935,7 +1956,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 268);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 271);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -2266,6 +2287,9 @@ mod tests {
             "qwen2vl, qwen3vl, and qwen3vlmoe",
             "EXT_CAP_XR_PEER_V1",
             "3-OS sandbox confinement CI gate",
+            "IEEE CRC32 LUT",
+            "WASI 0.3 plugin gate to v0.4.0",
+            "Roam overlay",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
