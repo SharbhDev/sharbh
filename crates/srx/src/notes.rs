@@ -5,6 +5,7 @@
 use crate::client::rpc_call_structured;
 use crate::{default_state_dir, print_or_json};
 use clap::Subcommand;
+use srx_editor::outliner::normalize_page_slug;
 use srx_proto::{
     CMD_GRAPH_BACKLINKS, CMD_GRAPH_DATALOG_QUERY, CMD_GRAPH_FORCE_LAYOUT, CMD_GRAPH_NEIGHBORS,
     CMD_GRAPH_PAGE_LIST, CMD_GRAPH_QUERY, CMD_GRAPH_REINDEX_PATH, CMD_GRAPH_RESOLVE_REF,
@@ -1425,6 +1426,114 @@ fn warn_if_unmarked_vault(root: &Path, empty_result: bool) {
     }
 }
 
+/// Upper bound on vault note files scanned for the case-collision check.
+///
+/// Matches the index vault cap (`srx-index` DEFAULT_MAX_VAULT_FILES).
+const VAULT_COLLISION_SCAN_LIMIT: usize = 10_000;
+
+/// Derives the bare page slug for a vault note path, mirroring the index.
+///
+/// See `srx-index` `page_slug_from_rel_path` and `design/outliner.md` section 3.
+fn cli_page_slug_from_rel(rel_path: &str, pages_dir: &str, journals_dir: &str) -> Option<String> {
+    let normalized = rel_path.replace('\\', "/");
+    let stripped = normalized
+        .strip_prefix("./")
+        .or_else(|| normalized.strip_prefix('/'))
+        .unwrap_or(&normalized);
+    let pages_prefix = format!("{pages_dir}/");
+    let journals_prefix = format!("{journals_dir}/");
+    let stripped_root = stripped
+        .strip_prefix(pages_prefix.as_str())
+        .or_else(|| stripped.strip_prefix(journals_prefix.as_str()))
+        .unwrap_or(stripped);
+    let no_ext = stripped_root
+        .strip_suffix(".md")
+        .or_else(|| stripped_root.strip_suffix(".org"))
+        .unwrap_or(stripped_root);
+    let base = no_ext.rsplit('/').next().unwrap_or(no_ext);
+    normalize_page_slug(no_ext)
+        .or_else(|_| normalize_page_slug(base))
+        .ok()
+}
+
+/// Collects vault-relative `.md` and `.org` note paths under `dir`, symlink-safe and capped.
+fn collect_cli_note_rel_paths(dir: &Path, prefix: &str, depth: u8, out: &mut Vec<String>) {
+    if out.len() >= VAULT_COLLISION_SCAN_LIMIT || depth > 16 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= VAULT_COLLISION_SCAN_LIMIT {
+            break;
+        }
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        if name.starts_with('.') || name == "target" || name == "node_modules" {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let rel = if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if meta.file_type().is_dir() {
+            collect_cli_note_rel_paths(&entry.path(), &rel, depth.saturating_add(1), out);
+        } else if meta.file_type().is_file() && (name.ends_with(".md") || name.ends_with(".org")) {
+            out.push(rel);
+        }
+    }
+}
+
+/// Finds vault note files whose derived slug collides case-insensitively.
+///
+/// Returns `(slug, sorted distinct rel_paths)` for each slug that two or more files share.
+/// On a case-sensitive disk all these files exist, but the index keeps one page only
+/// (`UNIQUE (vault_id, slug)`, `design/outliner.md` Cross-OS slug hygiene).
+fn vault_slug_collisions(root: &Path) -> Vec<(String, Vec<String>)> {
+    let (pages_dir, journals_dir, _) = read_cli_vault_dirs(root);
+    let mut rels: Vec<String> = Vec::new();
+    collect_cli_note_rel_paths(&root.join(&pages_dir), &pages_dir, 0, &mut rels);
+    if !journals_dir.eq_ignore_ascii_case(&pages_dir) {
+        collect_cli_note_rel_paths(&root.join(&journals_dir), &journals_dir, 0, &mut rels);
+    }
+    let mut groups: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for rel in rels {
+        if let Some(slug) = cli_page_slug_from_rel(&rel, &pages_dir, &journals_dir) {
+            groups.entry(slug).or_default().insert(rel);
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|(_, paths)| paths.len() >= 2)
+        .map(|(slug, paths)| (slug, paths.into_iter().collect()))
+        .collect()
+}
+
+/// Writes case-collision diagnostics to `stderr`, so `stdout` keeps valid `--json`.
+///
+/// The index stores one page per slug, so it drops the other files without a message.
+fn warn_if_slug_collisions(root: &Path) {
+    for (slug, paths) in vault_slug_collisions(root) {
+        eprintln!(
+            "note: slug collision. {} files share slug '{}'; the index keeps one page only: {}",
+            paths.len(),
+            slug,
+            paths.join(", ")
+        );
+    }
+}
+
 fn emit_json_or_text<T: serde::Serialize>(resp: &T, json: bool, human: &str) -> Result<(), String> {
     let val = serde_json::to_value(resp).map_err(|e| e.to_string())?;
     print_or_json(&val, json, human)
@@ -1769,6 +1878,7 @@ pub fn cmd_notes(action: NotesAction, global_json: bool) -> Result<ExitCode, Str
             emit_json_or_text(&resp, json || global_json, &human)?;
             warn_if_unmarked_vault(&root, resp.page_count == 0);
             warn_if_oversized_pages(&root);
+            warn_if_slug_collisions(&root);
             Ok(ExitCode::SUCCESS)
         }
         NotesAction::List {
@@ -5469,6 +5579,53 @@ mod tests {
         let _exit = cmd_journal(action, true)
             .unwrap_or_else(|e| panic!("journal open failed on large journal: {e}"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vault_slug_collisions_detects_files_that_share_one_slug() {
+        // Note.md and note.md map to one slug, so a case-sensitive disk holds both
+        // while the index keeps one page only.
+        assert_eq!(
+            cli_page_slug_from_rel("pages/Note.md", "pages", "journals").as_deref(),
+            Some("note")
+        );
+        assert_eq!(
+            cli_page_slug_from_rel("pages/note.md", "pages", "journals").as_deref(),
+            Some("note")
+        );
+
+        let base = std::env::temp_dir().join(format!(
+            "srx-cli-slug-collision-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let vault = base.join("vault");
+        std::fs::create_dir_all(vault.join("pages")).unwrap_or_else(|e| panic!("mkdir pages: {e}"));
+        // note.md and note.org are distinct files on any disk, yet share slug "note".
+        std::fs::write(vault.join("pages/note.md"), "- md body\n")
+            .unwrap_or_else(|e| panic!("write note.md: {e}"));
+        std::fs::write(vault.join("pages/note.org"), "* org body\n")
+            .unwrap_or_else(|e| panic!("write note.org: {e}"));
+        // alpha.md stands alone and must not report a collision.
+        std::fs::write(vault.join("pages/alpha.md"), "- alpha\n")
+            .unwrap_or_else(|e| panic!("write alpha: {e}"));
+
+        let collisions = vault_slug_collisions(&vault);
+        assert_eq!(
+            collisions.len(),
+            1,
+            "exactly one colliding slug: {collisions:?}"
+        );
+        let (slug, paths) = &collisions[0];
+        assert_eq!(slug, "note");
+        assert_eq!(paths.len(), 2, "both files reported: {paths:?}");
+        assert!(paths.iter().any(|p| p == "pages/note.md"), "{paths:?}");
+        assert!(paths.iter().any(|p| p == "pages/note.org"), "{paths:?}");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
