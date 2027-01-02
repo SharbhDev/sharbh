@@ -975,6 +975,18 @@ fn cuj1_dir(state_dir: &Path, session_id: &str) -> PathBuf {
     state_dir.join("cuj1").join(session_id)
 }
 
+fn turn_paths(state_dir: &Path, session_id: &str, btw_nonce: Option<&str>) -> (PathBuf, PathBuf) {
+    let session = cuj1_dir(state_dir, session_id);
+    // The session owns the offline flag. Only turn controls use the temporary directory.
+    let offline_flag = session.join("offline");
+    let dir = if let Some(nonce) = btw_nonce {
+        cuj1_dir(state_dir, &format!("{session_id}-btw-{nonce}"))
+    } else {
+        session
+    };
+    (dir, offline_flag)
+}
+
 pub(crate) fn write_regular_atomic(
     path: &Path,
     bytes: &[u8],
@@ -3029,12 +3041,8 @@ impl DaemonRuntime {
             }
         }
 
-        let dir = if ephemeral_btw {
-            let nonce = uuid::Uuid::now_v7().simple();
-            cuj1_dir(&self.config.state_dir, &format!("{session_id}-btw-{nonce}"))
-        } else {
-            cuj1_dir(&self.config.state_dir, session_id)
-        };
+        let nonce = ephemeral_btw.then(|| uuid::Uuid::now_v7().simple().to_string());
+        let (dir, offline_flag) = turn_paths(&self.config.state_dir, session_id, nonce.as_deref());
         let _ephemeral_dir_guard = EphemeralDirGuard(ephemeral_btw.then(|| dir.clone()));
         srx_sys::ensure_clean_dir(&dir, "cuj1 session dir")
             .map_err(|e| DaemonError::Io(e.to_string()))?;
@@ -3071,7 +3079,7 @@ impl DaemonRuntime {
             });
         };
         let airgap = env_flag_truthy("SRX_AIRGAP");
-        let session_offline = dir.join("offline").is_file();
+        let session_offline = offline_flag.is_file();
         let offline_mode = saved_mode_is_offline(&self.config.state_dir)
             || session_offline
             || airgap
@@ -5821,6 +5829,18 @@ mod tests {
         assert!(out.contains("cargo: command not found"), "fallback: {out}");
         // Empty output still yields a non-empty message.
         assert!(!super::quick_check_worker_reason(b"", b"").is_empty());
+    }
+
+    #[test]
+    fn btw_inherits_session_offline_flag_but_isolates_controls() {
+        let state = std::path::Path::new("state");
+        let (session, flag) = super::turn_paths(state, "parent", None);
+        let (side, side_flag) = super::turn_paths(state, "parent", Some("one"));
+        assert_eq!(flag, state.join("cuj1").join("parent").join("offline"));
+        assert_ne!(side, session);
+        assert_eq!(side_flag, flag);
+        assert_ne!(super::turn_paths(state, "other", Some("one")).1, flag);
+        assert_ne!(super::turn_paths(state, "parent", Some("two")).0, side);
     }
 
     #[test]
