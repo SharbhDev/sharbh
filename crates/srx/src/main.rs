@@ -6379,8 +6379,31 @@ struct ConfigShowReport {
     provenance: ConfigProvenanceMap,
     sources: Vec<String>,
     rejected_repo_keys: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_config: Option<WorkspaceConfigNotice>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     sync_scopes: std::collections::BTreeMap<String, &'static str>,
+}
+
+/// Tells the user that `.srx/config.toml` exists but does not set the security values.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct WorkspaceConfigNotice {
+    path: String,
+    in_effect: bool,
+    note: &'static str,
+}
+
+/// Looks for the `.srx/config.toml` that `srx init` writes. Its security values wait for
+/// the trust check of repositories, so `srx` and `srxd` do not apply them yet. This does
+/// not read the file.
+fn workspace_config_notice(base: &Path) -> Option<WorkspaceConfigNotice> {
+    let path = base.join(".srx").join("config.toml");
+    std::fs::symlink_metadata(&path).ok()?;
+    Some(WorkspaceConfigNotice {
+        path: path.display().to_string(),
+        in_effect: false,
+        note: "not in effect: srx does not apply the security values of this file yet",
+    })
 }
 
 fn collect_config_sync_scopes(
@@ -6583,6 +6606,7 @@ fn resolve_config_with_provenance(
         },
         sources,
         rejected_repo_keys,
+        workspace_config: None,
         sync_scopes: std::collections::BTreeMap::new(),
     })
 }
@@ -6614,6 +6638,8 @@ fn cmd_config(
                 report.sync_scopes =
                     collect_config_sync_scopes(defaults, resolved_cfg_path.as_deref())?;
             }
+            let ws_base = repo.clone().or_else(|| std::env::current_dir().ok());
+            report.workspace_config = ws_base.as_deref().and_then(workspace_config_notice);
             if json {
                 println!(
                     "{}",
@@ -6643,6 +6669,9 @@ fn cmd_config(
                 rejected.extend(theme_ctx.rejected_repo_style_keys.iter().cloned());
                 if !rejected.is_empty() {
                     println!("rejected_repo_keys: {}", rejected.join(", "));
+                }
+                if let Some(ws) = &report.workspace_config {
+                    println!("workspace_config: {} ({})", ws.path, ws.note);
                 }
                 if !report.sync_scopes.is_empty() {
                     println!("\nSync Scopes:");
@@ -9673,6 +9702,28 @@ mod tests {
             parse_egress("AirgapLocal").ok(),
             Some(EgressTier::AirgapLocal)
         );
+    }
+
+    #[test]
+    fn workspace_config_notice_says_that_the_file_is_not_in_effect() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("srx-ws-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".srx")).map_err(|e| e.to_string())?;
+        assert!(workspace_config_notice(&dir).is_none());
+
+        std::fs::write(dir.join(".srx/config.toml"), "autonomy = \"Manual\"\n")
+            .map_err(|e| e.to_string())?;
+        // A config.json that srx applies must not make the notice say that config.toml is used.
+        std::fs::write(
+            dir.join(".srx/config.json"),
+            r#"{"security":{"autonomy":"Manual"}}"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let notice = workspace_config_notice(&dir).ok_or("expected a notice")?;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!notice.in_effect);
+        assert!(notice.path.ends_with("config.toml"), "{}", notice.path);
+        Ok(())
     }
 
     #[test]
