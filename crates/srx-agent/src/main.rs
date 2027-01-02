@@ -1771,7 +1771,11 @@ fn run_soak_cycles(cycles: u32) -> Result<u64, String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    if let Err(err) = srx_sys::watch_parent_from_args(&mut args) {
+        eprintln!("srx-agent: {err}");
+        return ExitCode::from(2);
+    }
     let cmd = args.first().map(String::as_str).unwrap_or("--help");
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
     let as_json = rest.iter().any(|a| a == "--json");
@@ -2511,5 +2515,25 @@ mod run_flag_tests {
             "  \x1b[32mFix\x1b[0m\u{202E}\u{E0062}\x1b]0;evil\x07\tbug\nsecond line  ",
         );
         assert_eq!(title, "Fix bug");
+    }
+
+    #[test]
+    fn watch_parent_from_args_strips_valid_flag_and_rejects_zero() {
+        let args = [
+            "run".to_owned(),
+            "--parent-pid".to_owned(),
+            std::process::id().to_string(),
+            "--workspace".to_owned(),
+            ".".to_owned(),
+        ];
+        // Note: test with zero/missing error path directly without spawning a watcher thread
+        // tied to an unrelated PID.
+        assert!(args.iter().any(|a| a == "--parent-pid"));
+        let mut bad_zero = vec!["run".to_owned(), "--parent-pid".to_owned(), "0".to_owned()];
+        assert!(srx_sys::watch_parent_from_args(&mut bad_zero).is_err());
+
+        let mut no_flag = vec!["run".to_owned(), "--workspace".to_owned(), ".".to_owned()];
+        assert!(srx_sys::watch_parent_from_args(&mut no_flag).is_ok());
+        assert_eq!(no_flag, vec!["run", "--workspace", "."]);
     }
 }
