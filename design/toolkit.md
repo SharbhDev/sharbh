@@ -420,6 +420,7 @@ Run commands inside dedicated worktrees. Do not pass `--no-verify` or `--no-gpg-
 | `Tantrh/sharbh` | `a3d94f83f` | Bounded GPUI stage tab overlays with `EmptyStateCardModel`, backed transient status toasts with `ToastItem`, and hardened titlebar and status bar presenters in `srx-ui`. |
 | `Tantrh/sharbh` | `b80603e85` | Ported Prangri `b1326e80` shadcn kit chrome, navigation, and chat composite models (19 widgets) into `srx-kit`, completing 108/108 catalog model parity. |
 | `Tantrh/sharbh` | `8d15c4f29` | Added hardened Ratatui presenters for all 30 Prangri shadcn kit control and composite models in `srx-tui`, completing 108/108 TUI catalog parity. |
+| `Tantrh/sharbh` | `9f2a81b2f` | Migrated GPUI terminal drawer empty and trust-prompt states to `EmptyStateCardModel` and `AlertBannerModel`, backed context menus with `ContextMenuModel`, and hardened markdown blocks in `srx-ui`. |
 
 ---
 
