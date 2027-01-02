@@ -2280,6 +2280,50 @@ fn bound_command_output(mut text: String, max_output_bytes: usize, non_utf8: boo
     format!("{}\n{text}", notes.join("\n"))
 }
 
+/// Collects what the command pipes still hold after the process group was
+/// stopped, with a short deadline so a process that keeps a pipe open cannot
+/// block the agent. The text passes the same redaction, byte cap, and
+/// control-character handling as a normal command. The return starts with
+/// `reason_line`, which names the command and, for a timeout, the limit. An
+/// empty result says that the command printed nothing.
+fn collect_partial_output(
+    reason_line: &str,
+    stdout_drain: Option<PipeDrain>,
+    stderr_drain: Option<PipeDrain>,
+    max_output_bytes: usize,
+) -> String {
+    let deadline = Instant::now() + PIPE_DRAIN_GRACE;
+    while [&stdout_drain, &stderr_drain]
+        .into_iter()
+        .flatten()
+        .any(|drain| !drain.is_finished())
+    {
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stdout_bytes = stdout_drain.map(PipeDrain::take).unwrap_or_default();
+    let stderr_bytes = stderr_drain.map(PipeDrain::take).unwrap_or_default();
+    let non_utf8 =
+        std::str::from_utf8(&stdout_bytes).is_err() || std::str::from_utf8(&stderr_bytes).is_err();
+    let mut combined = String::new();
+    combined.push_str(&String::from_utf8_lossy(&stdout_bytes));
+    if !stderr_bytes.is_empty() {
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(&String::from_utf8_lossy(&stderr_bytes));
+    }
+    let (combined, _) = cached_secret_matcher().redact(&combined);
+    let combined = bound_command_output(combined, max_output_bytes, non_utf8);
+    if combined.is_empty() {
+        format!("{reason_line}\n[run_command: it printed nothing before it was stopped]")
+    } else {
+        format!("{reason_line}\n{combined}")
+    }
+}
+
 /// Appends one truthful line when the model answer stopped at the output token
 /// limit. The partial answer stays, so the turn still reports success; the line
 /// names the limit and the next step, in the style of the turn-limit notices.
@@ -2459,16 +2503,26 @@ impl CommandRunner for OsCommandRunner {
                             &mut handle,
                             std::time::Duration::from_millis(250),
                         );
-                        return Err(format!("command '{program}' cancelled"));
+                        return Err(collect_partial_output(
+                            &format!("command '{program}' cancelled"),
+                            stdout_drain,
+                            stderr_drain,
+                            max_output_bytes,
+                        ));
                     }
                     if start.elapsed() >= timeout {
                         let _ = srx_sandbox_sys::terminate_process_group(
                             &mut handle,
                             std::time::Duration::from_millis(250),
                         );
-                        return Err(format!(
-                            "command '{program}' timed out after {} ms",
-                            timeout.as_millis()
+                        return Err(collect_partial_output(
+                            &format!(
+                                "command '{program}' timed out after {} ms",
+                                timeout.as_millis()
+                            ),
+                            stdout_drain,
+                            stderr_drain,
+                            max_output_bytes,
                         ));
                     }
                     std::thread::sleep(std::time::Duration::from_millis(10));
@@ -2491,7 +2545,12 @@ impl CommandRunner for OsCommandRunner {
             .any(|drain| !drain.is_finished())
         {
             if cancel.is_cancelled() {
-                return Err(format!("command '{program}' cancelled"));
+                return Err(collect_partial_output(
+                    &format!("command '{program}' cancelled"),
+                    stdout_drain,
+                    stderr_drain,
+                    max_output_bytes,
+                ));
             }
             if start.elapsed() >= drain_limit {
                 output_open = true;
@@ -6505,6 +6564,158 @@ mod batch_ag_tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn run_sh_proof(dir: &Path, script: &str, timeout: Duration) -> Result<String, String> {
+        OsCommandRunner.run(
+            "/bin/sh",
+            &["-c".to_owned(), script.to_owned()],
+            dir,
+            SandboxTier::Tier2OsSandbox,
+            EgressTier::AirgapLocal,
+            64 * 1024,
+            timeout,
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_keeps_partial_stdout_and_stderr() {
+        let dir = temp_dir("partial-both");
+        let started = std::time::Instant::now();
+        let out = run_sh_proof(
+            &dir,
+            "printf 'out-one\\nout-two\\n'; printf 'err-one\\n' 1>&2; sleep 30",
+            Duration::from_millis(300),
+        );
+        let elapsed = started.elapsed();
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = out
+            .err()
+            .unwrap_or_else(|| panic!("a stopped command must fail"));
+        assert!(
+            err.contains("timed out")
+                && err.contains("out-one")
+                && err.contains("out-two")
+                && err.contains("err-one"),
+            "keeps partial stdout and stderr and names the limit: {err}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "must stop early, not wait for sleep: {elapsed:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_with_no_output_says_it_printed_nothing() {
+        let dir = temp_dir("partial-none");
+        let out = run_sh_proof(&dir, "sleep 30", Duration::from_millis(150));
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = out
+            .err()
+            .unwrap_or_else(|| panic!("a stopped command must fail"));
+        assert!(err.contains("timed out"), "names the limit: {err}");
+        assert!(
+            err.contains("printed nothing"),
+            "says it printed nothing: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_redacts_a_secret_in_partial_output() {
+        let dir = temp_dir("partial-secret");
+        let out = run_sh_proof(
+            &dir,
+            "printf 'tok=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\\n'; sleep 30",
+            Duration::from_millis(300),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = out
+            .err()
+            .unwrap_or_else(|| panic!("a stopped command must fail"));
+        assert!(
+            !err.contains("ghp_") && err.contains("[REDACTED"),
+            "the secret must be redacted in partial output: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_returns_fast_when_a_child_ignores_sigterm() {
+        let dir = temp_dir("partial-trap");
+        let started = std::time::Instant::now();
+        let out = run_sh_proof(
+            &dir,
+            "trap '' TERM; printf 'before-trap\\n'; sleep 30",
+            Duration::from_millis(200),
+        );
+        let elapsed = started.elapsed();
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = out
+            .err()
+            .unwrap_or_else(|| panic!("a stopped command must fail"));
+        assert!(
+            err.contains("before-trap"),
+            "keeps output before the kill: {err}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "SIGKILL ends it; no long wait: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn collect_partial_output_does_not_wait_for_a_pipe_held_open() {
+        use std::io::Read;
+        use std::sync::mpsc;
+        // A reader that yields one chunk, then blocks like a pipe that a stray
+        // grandchild keeps open. The gate unblocks it at the end so the drain
+        // thread exits cleanly.
+        struct HeldPipe {
+            first: Option<Vec<u8>>,
+            gate: mpsc::Receiver<()>,
+        }
+        impl Read for HeldPipe {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if let Some(bytes) = self.first.take() {
+                    let n = bytes.len().min(buf.len());
+                    buf[..n].copy_from_slice(&bytes[..n]);
+                    return Ok(n);
+                }
+                let _ = self.gate.recv();
+                Ok(0)
+            }
+        }
+        let (tx, rx) = mpsc::channel::<()>();
+        let held = HeldPipe {
+            first: Some(b"early-line\n".to_vec()),
+            gate: rx,
+        };
+        let drain = PipeDrain::spawn(held, 64 * 1024);
+        let started = std::time::Instant::now();
+        let text = collect_partial_output(
+            "command 'x' timed out after 200 ms",
+            Some(drain),
+            None,
+            64 * 1024,
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            text.contains("timed out after 200 ms"),
+            "names the limit: {text}"
+        );
+        assert!(
+            text.contains("early-line"),
+            "keeps what was read before the block: {text}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the short deadline must return, not block: {elapsed:?}"
+        );
+        drop(tx);
     }
 
     #[cfg(unix)]
