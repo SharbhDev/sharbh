@@ -613,3 +613,435 @@ async fn post_grant(
     // The parser error is dropped on purpose: it can quote token bytes.
     serde_json::from_slice(&body).map_err(|_| Failed("token response is not valid JSON"))
 }
+
+/// Maximum byte size accepted for an IdP JWKS snapshot response (`64 KiB`).
+pub const MAX_JWKS_RESPONSE_BYTES: usize = 64 * 1024;
+/// Maximum number of public JWK entries accepted in one JWKS snapshot.
+pub const MAX_JWKS_KEYS: usize = 32;
+/// Maximum byte length accepted for one base64url JWK field.
+pub const MAX_JWKS_FIELD_BYTES: usize = 2048;
+/// Total deadline for one outbound JWKS snapshot fetch.
+pub const JWKS_SYNC_TIMEOUT: Duration = Duration::from_secs(8);
+/// Built-in IdP JWKS endpoints permitted without an operator-signed issuer manifest.
+pub const OAUTH_JWKS_ENDPOINT_ALLOWLIST: &[&str] = &[
+    "https://auth.openai.com/.well-known/jwks.json",
+    "https://www.googleapis.com/oauth2/v3/certs",
+    "https://token.actions.githubusercontent.com/.well-known/jwks",
+];
+
+/// Request read from stdin for `srx-proxy --oauth-jwks-sync` (contains no secrets).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthJwksSyncRequest {
+    pub jwks_url: String,
+    pub snapshot_path: String,
+    #[serde(default = "airgap")]
+    pub egress_tier: EgressTier,
+    #[serde(default)]
+    pub allow_lan_rfc1918: bool,
+    #[serde(default)]
+    pub signed_issuers_path: Option<String>,
+    #[serde(default)]
+    pub signed_issuers_pubkey_hex: Option<String>,
+}
+
+/// Non-secret receipt emitted after writing a verified JWKS snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthJwksSyncReceipt {
+    pub schema_ver: u16,
+    pub jwks_url: String,
+    pub fetched_utc_secs: u64,
+    pub sha256_hex: String,
+    pub key_count: usize,
+}
+
+fn is_valid_jwks_b64url(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= MAX_JWKS_FIELD_BYTES
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn is_valid_jwks_ident(raw: &str, max_len: usize) -> bool {
+    !raw.is_empty()
+        && raw.len() <= max_len
+        && raw.bytes().all(|b| b.is_ascii_graphic())
+        && !raw.chars().any(srx_proto::is_invisible_or_control)
+}
+
+fn check_jwks_egress(
+    egress_tier: EgressTier,
+    allow_lan_rfc1918: bool,
+) -> Result<(), OAuthRefreshError> {
+    if egress_tier == EgressTier::AirgapLocal {
+        return Err(Failed("JWKS sync blocked in airgap_local"));
+    }
+    if allow_lan_rfc1918 && egress_tier != EgressTier::LanVpnMesh {
+        return Err(Failed("allow_lan_rfc1918 requires the lan_vpn_mesh tier"));
+    }
+    Ok(())
+}
+
+/// Validates a public-only JWKS document and rejects duplicates and private key material.
+pub fn validate_jwks_document(
+    raw: &[u8],
+) -> Result<(serde_json::Value, usize, String), OAuthRefreshError> {
+    use std::collections::BTreeSet;
+    const FORBIDDEN_KEY_FIELDS: &[&str] = &["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
+
+    if raw.is_empty() || raw.len() > MAX_JWKS_RESPONSE_BYTES {
+        return Err(Failed("JWKS document is empty or exceeds size cap"));
+    }
+    let parsed = srx_policy::parse_json_no_duplicate_keys(raw, 8)
+        .map_err(|_| Failed("JWKS document contains duplicate or invalid JSON"))?;
+    let Some(root) = parsed.as_object() else {
+        return Err(Failed("JWKS root must be a JSON object"));
+    };
+    let Some(keys) = root.get("keys").and_then(serde_json::Value::as_array) else {
+        return Err(Failed("JWKS document missing keys array"));
+    };
+    if keys.is_empty() || keys.len() > MAX_JWKS_KEYS {
+        return Err(Failed("JWKS keys count is outside allowed bounds"));
+    }
+    let mut seen_kids = BTreeSet::new();
+    for entry in keys {
+        let Some(obj) = entry.as_object() else {
+            return Err(Failed("JWKS entry must be a JSON object"));
+        };
+        if FORBIDDEN_KEY_FIELDS.iter().any(|f| obj.contains_key(*f)) {
+            return Err(Failed("JWKS entry contains forbidden private key material"));
+        }
+        if let Some(kid_val) = obj.get("kid") {
+            let Some(kid) = kid_val.as_str() else {
+                return Err(Failed("JWKS kid must be a string"));
+            };
+            if !is_valid_jwks_ident(kid, 128) || !seen_kids.insert(kid.to_owned()) {
+                return Err(Failed("JWKS kid is invalid or duplicated"));
+            }
+        }
+        if let Some(use_val) = obj.get("use")
+            && use_val.as_str() != Some("sig")
+        {
+            return Err(Failed("JWKS use field must equal sig"));
+        }
+        if let Some(alg_val) = obj.get("alg") {
+            let Some(alg) = alg_val.as_str() else {
+                return Err(Failed("JWKS alg must be a string"));
+            };
+            if !is_valid_jwks_ident(alg, 64) {
+                return Err(Failed("JWKS alg is invalid"));
+            }
+        }
+        let Some(kty) = obj.get("kty").and_then(serde_json::Value::as_str) else {
+            return Err(Failed("JWKS entry missing kty"));
+        };
+        let req_b64 = |field: &str| {
+            obj.get(field)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(is_valid_jwks_b64url)
+        };
+        match kty {
+            "OKP" => {
+                if obj.get("crv").and_then(serde_json::Value::as_str) != Some("Ed25519")
+                    || !req_b64("x")
+                {
+                    return Err(Failed("JWKS OKP key must use Ed25519 with valid x"));
+                }
+            }
+            "EC" => {
+                let crv_ok = matches!(
+                    obj.get("crv").and_then(serde_json::Value::as_str),
+                    Some("P-256" | "P-384")
+                );
+                if !crv_ok || !req_b64("x") || !req_b64("y") {
+                    return Err(Failed("JWKS EC key must use P-256/P-384 with valid x,y"));
+                }
+            }
+            "RSA" => {
+                if !req_b64("n") || !req_b64("e") {
+                    return Err(Failed("JWKS RSA key must include valid n and e"));
+                }
+            }
+            _ => return Err(Failed("JWKS kty is not permitted")),
+        }
+    }
+    let key_count = keys.len();
+    let canonical = serde_json::to_vec(&parsed).map_err(|_| Failed("JWKS encoding failed"))?;
+    let sha256_hex: String = Sha256::digest(&canonical)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok((parsed, key_count, sha256_hex))
+}
+
+/// Validates a JWKS snapshot destination path, rejecting traversal and symlink ancestors.
+pub fn validate_jwks_snapshot_path(raw_path: &str) -> Result<&Path, OAuthRefreshError> {
+    if raw_path.is_empty()
+        || raw_path.trim() != raw_path
+        || raw_path.chars().any(srx_proto::is_invisible_or_control)
+    {
+        return Err(Failed("JWKS snapshot_path is invalid"));
+    }
+    let dest = Path::new(raw_path);
+    if dest
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(Failed(
+            "JWKS snapshot_path must not contain parent traversal",
+        ));
+    }
+    let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Err(Failed("JWKS snapshot_path must have a parent directory"));
+    };
+    for ancestor in parent.ancestors() {
+        if ancestor.as_os_str().is_empty() || ancestor == Path::new("/") {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(ancestor)
+            .map_err(|_| Failed("JWKS snapshot_path parent cannot be accessed"))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(Failed("JWKS snapshot_path parent must be a real directory"));
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(dest)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(Failed(
+            "JWKS snapshot_path must not be a symlink or special file",
+        ));
+    }
+    if dest.file_name().and_then(|n| n.to_str()).is_none() {
+        return Err(Failed("JWKS snapshot_path filename must be valid UTF-8"));
+    }
+    Ok(dest)
+}
+
+fn write_jwks_snapshot_atomic_0600(
+    dest_path: &Path,
+    payload: &[u8],
+) -> Result<(), OAuthRefreshError> {
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let Some(filename) = dest_path.file_name().and_then(|n| n.to_str()) else {
+        return Err(Failed("JWKS snapshot_path filename must be valid UTF-8"));
+    };
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let mut created = None;
+    for attempt in 0u32..16 {
+        let candidate =
+            dest_path.with_file_name(format!(".{filename}.{pid}.{nanos}.{attempt}.tmp"));
+        match srx_sys::open_new_file_nofollow(&candidate, 0o600, "temp JWKS snapshot") {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(err)
+                if err.to_string().contains("File exists")
+                    || err.to_string().contains("os error 17")
+                    || err.to_string().contains("AlreadyExists") =>
+            {
+                continue;
+            }
+            Err(_) => return Err(Failed("cannot create temp JWKS snapshot")),
+        }
+    }
+    let Some((tmp_path, mut file)) = created else {
+        return Err(Failed("cannot allocate unique temp JWKS snapshot"));
+    };
+    let cleanup = |p: &Path| {
+        let _ = srx_sys::remove_regular_file_nofollow(p, "temp JWKS snapshot");
+    };
+    let meta = match file.metadata() {
+        Ok(m) => m,
+        Err(_) => {
+            cleanup(&tmp_path);
+            return Err(Failed("cannot inspect temp JWKS snapshot"));
+        }
+    };
+    if !meta.file_type().is_file() {
+        cleanup(&tmp_path);
+        return Err(Failed("temp JWKS snapshot must be a regular file"));
+    }
+    if file
+        .write_all(payload)
+        .and_then(|()| file.sync_all())
+        .is_err()
+    {
+        cleanup(&tmp_path);
+        return Err(Failed("cannot write temp JWKS snapshot"));
+    }
+    drop(file);
+    if let Ok(dest_meta) = std::fs::symlink_metadata(dest_path)
+        && (dest_meta.file_type().is_symlink() || !dest_meta.file_type().is_file())
+    {
+        cleanup(&tmp_path);
+        return Err(Failed(
+            "JWKS snapshot_path must not be a symlink or special file",
+        ));
+    }
+    if srx_sys::rename_nofollow(&tmp_path, dest_path, "JWKS snapshot").is_err() {
+        cleanup(&tmp_path);
+        return Err(Failed("cannot finalize JWKS snapshot"));
+    }
+    Ok(())
+}
+
+fn authorize_jwks_url(
+    request: &OAuthJwksSyncRequest,
+    endpoint: &TokenEndpoint,
+    allowed_endpoints: &[&str],
+) -> Result<(), OAuthRefreshError> {
+    if allowed_endpoints.contains(&request.jwks_url.as_str()) {
+        return Ok(());
+    }
+    match (
+        request.signed_issuers_path.as_deref(),
+        request.signed_issuers_pubkey_hex.as_deref(),
+    ) {
+        (Some(path_raw), Some(pk_hex)) => {
+            let pk = crate::proxy_server::decode_hex_32(pk_hex)
+                .map_err(|_| Failed("signed_issuers_pubkey_hex is invalid"))?;
+            let issuers = load_signed_oauth_issuers(Path::new(path_raw), &pk)?;
+            for entry in &issuers {
+                let candidate = match entry.issuer_url.strip_prefix("https://") {
+                    Some(rest) if !rest.contains('/') => format!("{}/", entry.issuer_url),
+                    _ => entry.issuer_url.clone(),
+                };
+                let Ok(issuer_ep) = parse_endpoint(&candidate) else {
+                    continue;
+                };
+                if issuer_ep.host != endpoint.host || issuer_ep.port != endpoint.port {
+                    continue;
+                }
+                let prefix = issuer_ep.path.trim_end_matches('/');
+                if prefix.is_empty()
+                    || endpoint.path == prefix
+                    || endpoint
+                        .path
+                        .strip_prefix(prefix)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                {
+                    return Ok(());
+                }
+            }
+            Err(Failed(
+                "JWKS endpoint is not covered by signed oauth-issuers.json",
+            ))
+        }
+        (Some(_), None) | (None, Some(_)) => Err(Failed(
+            "signed_issuers_path and signed_issuers_pubkey_hex must be supplied together",
+        )),
+        (None, None) => Err(Failed("JWKS endpoint is not on the allowlist")),
+    }
+}
+
+async fn fetch_jwks_get(
+    request: &OAuthJwksSyncRequest,
+    endpoint: &TokenEndpoint,
+    tls_config: Arc<rustls::ClientConfig>,
+    tls_override_addr: Option<SocketAddr>,
+) -> Result<Vec<u8>, OAuthRefreshError> {
+    let dialed: Result<_, SandboxError> = match tls_override_addr {
+        Some(addr) => connect_pinned_tls_to_addr(addr, &endpoint.host, tls_config).await,
+        None => {
+            dial_pinned_outbound_tls(
+                &endpoint.host,
+                endpoint.port,
+                request.egress_tier,
+                request.allow_lan_rfc1918,
+                tls_config,
+            )
+            .await
+        }
+    };
+    let stream =
+        dialed.map_err(|_| Failed("cannot open a verified TLS connection to the JWKS endpoint"))?;
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|_| Failed("JWKS endpoint HTTP handshake failed"))?;
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let host = if endpoint.port == 443 {
+        endpoint.host.clone()
+    } else {
+        format!("{}:{}", endpoint.host, endpoint.port)
+    };
+    let outbound = Request::get(endpoint.path.as_str())
+        .header(hyper::header::HOST, host)
+        .header(hyper::header::ACCEPT, "application/json")
+        .header(hyper::header::CONNECTION, "close")
+        .body(Full::new(Bytes::new()))
+        .map_err(|_| Failed("cannot build the JWKS request"))?;
+    let response = sender
+        .send_request(outbound)
+        .await
+        .map_err(|_| Failed("JWKS request failed"))?;
+    if response.status().as_u16() != 200 {
+        return Err(Failed("JWKS endpoint returned a non-200 status"));
+    }
+    let raw_bytes = Limited::new(response.into_body(), MAX_JWKS_RESPONSE_BYTES)
+        .collect()
+        .await
+        .map_err(|_| Failed("JWKS response is unreadable or too large"))?
+        .to_bytes();
+    Ok(Vec::from(raw_bytes))
+}
+
+/// Fetches, validates, and atomically writes (`0600`) one IdP JWKS snapshot.
+///
+/// `tls_override_addr` dials a fixed address for tests; certificate checks still apply.
+pub async fn sync_oauth_jwks_snapshot(
+    request: &OAuthJwksSyncRequest,
+    allowed_endpoints: &[&str],
+    tls_config: Arc<rustls::ClientConfig>,
+    tls_override_addr: Option<SocketAddr>,
+) -> Result<OAuthJwksSyncReceipt, OAuthRefreshError> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    check_jwks_egress(request.egress_tier, request.allow_lan_rfc1918)?;
+    let endpoint = parse_endpoint(&request.jwks_url)?;
+    authorize_jwks_url(request, &endpoint, allowed_endpoints)?;
+    let dest_path = validate_jwks_snapshot_path(&request.snapshot_path)?;
+
+    let raw = tokio::time::timeout(
+        JWKS_SYNC_TIMEOUT,
+        fetch_jwks_get(request, &endpoint, tls_config, tls_override_addr),
+    )
+    .await
+    .map_err(|_| Failed("JWKS fetch timed out"))??;
+    let (jwks, key_count, sha256_hex) = validate_jwks_document(&raw)?;
+    let fetched_utc_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let envelope = serde_json::json!({
+        "schema_ver": 1u16,
+        "jwks_url": request.jwks_url,
+        "fetched_utc_secs": fetched_utc_secs,
+        "sha256_hex": sha256_hex,
+        "key_count": key_count,
+        "jwks": jwks,
+    });
+    let payload =
+        serde_json::to_vec(&envelope).map_err(|_| Failed("JWKS envelope encode failed"))?;
+    write_jwks_snapshot_atomic_0600(dest_path, &payload)?;
+    Ok(OAuthJwksSyncReceipt {
+        schema_ver: 1,
+        jwks_url: request.jwks_url.clone(),
+        fetched_utc_secs,
+        sha256_hex,
+        key_count,
+    })
+}

@@ -7,8 +7,9 @@ use serde::Deserialize;
 use srx_proto::EgressTier;
 use srx_sandbox::kdf::{MIN_KDF_ITERATIONS, MIN_KDF_PARALLELISM, derive_sync};
 use srx_sandbox::oauth_refresh::{
-    OAUTH_TOKEN_ENDPOINT_ALLOWLIST, OAuthRefreshError, OAuthRefreshRequest,
-    refresh_oauth_tokens_exclusive,
+    OAUTH_JWKS_ENDPOINT_ALLOWLIST, OAUTH_TOKEN_ENDPOINT_ALLOWLIST, OAuthJwksSyncRequest,
+    OAuthRefreshError, OAuthRefreshRequest, refresh_oauth_tokens_exclusive,
+    sync_oauth_jwks_snapshot,
 };
 use srx_sandbox::proxy_server::{
     ProxyRunConfig, build_rustls_client_config, decode_hex_32, run_proxy_with_options,
@@ -47,6 +48,7 @@ fn print_help() {
     println!("  srx-proxy --oci-pull-json <path> [--pqc-strict-tls]");
     println!("  srx-proxy --kdf-helper");
     println!("  srx-proxy --oauth-refresh-stdin");
+    println!("  srx-proxy --oauth-jwks-sync [--pqc-strict-tls]");
     println!("  srx-proxy --hmac-verify-stdin");
     println!("  srx-proxy --keychain-set <keychain://service/account>");
     println!("  srx-proxy --keychain-delete <keychain://service/account>");
@@ -59,6 +61,9 @@ enum ProxyMode {
     Version,
     KdfHelper,
     OAuthRefresh,
+    OAuthJwksSync {
+        pqc_strict_tls: bool,
+    },
     HmacVerify,
     KeychainSet {
         uri: String,
@@ -95,6 +100,32 @@ fn parse_proxy_args(args: &[String]) -> Result<ProxyMode, String> {
             return Err("--hmac-verify-stdin must be invoked alone".to_owned());
         }
         return Ok(ProxyMode::HmacVerify);
+    }
+    if args.iter().any(|a| a == "--oauth-jwks-sync") {
+        let mut seen_sync = false;
+        let mut pqc_strict_tls = false;
+        for arg in args {
+            match arg.as_str() {
+                "--oauth-jwks-sync" => {
+                    if seen_sync {
+                        return Err("duplicate flag: --oauth-jwks-sync".to_owned());
+                    }
+                    seen_sync = true;
+                }
+                "--pqc-strict-tls" => {
+                    if pqc_strict_tls {
+                        return Err("duplicate flag: --pqc-strict-tls".to_owned());
+                    }
+                    pqc_strict_tls = true;
+                }
+                _ => {
+                    return Err(
+                        "--oauth-jwks-sync only accepts optional --pqc-strict-tls".to_owned()
+                    );
+                }
+            }
+        }
+        return Ok(ProxyMode::OAuthJwksSync { pqc_strict_tls });
     }
     let mut help = false;
     let mut version = false;
@@ -779,6 +810,7 @@ fn main() -> ExitCode {
         }
         ProxyMode::KdfHelper => return run_kdf_helper(),
         ProxyMode::OAuthRefresh => return run_oauth_refresh(),
+        ProxyMode::OAuthJwksSync { pqc_strict_tls } => return run_oauth_jwks_sync(pqc_strict_tls),
         ProxyMode::HmacVerify => return run_hmac_verify(),
         ProxyMode::KeychainSet { uri } => {
             let store = OsKeychainStore::new();
@@ -1258,6 +1290,77 @@ fn run_oauth_refresh() -> ExitCode {
                 OAuthRefreshError::LockTimeout => ExitCode::from(75),
                 _ => ExitCode::FAILURE,
             }
+        }
+    }
+}
+
+/// Fetches one allowlisted or signed-issuer IdP JWKS snapshot atomically (`0600`).
+fn run_oauth_jwks_sync(pqc_strict_tls: bool) -> ExitCode {
+    let mut raw = Vec::new();
+    if std::io::stdin()
+        .take(MAX_REFRESH_REQUEST_BYTES.saturating_add(1))
+        .read_to_end(&mut raw)
+        .is_err()
+        || raw.len() as u64 > MAX_REFRESH_REQUEST_BYTES
+    {
+        eprintln!("ERROR: cannot read the JWKS sync request from stdin.");
+        return ExitCode::FAILURE;
+    }
+    if srx_policy::parse_json_no_duplicate_keys(&raw, 8).is_err() {
+        eprintln!("ERROR: stdin is not a valid JWKS sync request.");
+        return ExitCode::FAILURE;
+    }
+    // Drop parser errors so stdin bytes do not leak to stderr.
+    let Ok(request) = serde_json::from_slice::<OAuthJwksSyncRequest>(&raw) else {
+        eprintln!("ERROR: stdin is not a valid JWKS sync request.");
+        return ExitCode::FAILURE;
+    };
+    let tls_config = if pqc_strict_tls {
+        srx_sandbox::proxy_server::build_pqc_required_rustls_client_config()
+    } else {
+        build_rustls_client_config()
+    };
+    let Ok(tls_config) = tls_config else {
+        eprintln!("ERROR: TLS initialization failed.");
+        return ExitCode::FAILURE;
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        eprintln!("ERROR: runtime init failed.");
+        return ExitCode::FAILURE;
+    };
+    match runtime.block_on(sync_oauth_jwks_snapshot(
+        &request,
+        OAUTH_JWKS_ENDPOINT_ALLOWLIST,
+        Arc::new(tls_config),
+        None,
+    )) {
+        Ok(receipt) => {
+            let summary = serde_json::json!({
+                "mode": "oauth_jwks_sync",
+                "schema_ver": receipt.schema_ver,
+                "jwks_url": receipt.jwks_url,
+                "fetched_utc_secs": receipt.fetched_utc_secs,
+                "sha256_hex": receipt.sha256_hex,
+                "key_count": receipt.key_count,
+            });
+            match serde_json::to_string(&summary) {
+                Ok(line) => {
+                    println!("{line}");
+                    let _ = std::io::stdout().flush();
+                    ExitCode::SUCCESS
+                }
+                Err(_) => {
+                    eprintln!("ERROR: failed to encode summary JSON.");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Err(err) => {
+            eprintln!("ERROR: {err}.");
+            ExitCode::FAILURE
         }
     }
 }
@@ -1842,5 +1945,34 @@ mod tests {
             super::verify_hmac_with_store(&serde_json::to_vec(&bad_nonce_json)?, &store).is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn oauth_jwks_sync_arg_parsing_enforces_flag_constraints() {
+        assert!(matches!(
+            parse_proxy_args(&["--oauth-jwks-sync".to_owned()]),
+            Ok(ProxyMode::OAuthJwksSync {
+                pqc_strict_tls: false
+            })
+        ));
+        assert!(matches!(
+            parse_proxy_args(&[
+                "--oauth-jwks-sync".to_owned(),
+                "--pqc-strict-tls".to_owned()
+            ]),
+            Ok(ProxyMode::OAuthJwksSync {
+                pqc_strict_tls: true
+            })
+        ));
+        assert!(
+            parse_proxy_args(&[
+                "--oauth-jwks-sync".to_owned(),
+                "--oauth-jwks-sync".to_owned()
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_proxy_args(&["--oauth-jwks-sync".to_owned(), "--kdf-helper".to_owned()]).is_err()
+        );
     }
 }

@@ -719,3 +719,256 @@ async fn refresh_exclusive_returns_lock_timeout_when_record_lock_held() -> TestR
     assert!(seen.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
     Ok(())
 }
+
+fn valid_jwks_body() -> &'static str {
+    r#"{"keys":[
+      {"kty":"OKP","crv":"Ed25519","kid":"ed-1","use":"sig","alg":"EdDSA","x":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+      {"kty":"EC","crv":"P-256","kid":"ec-1","use":"sig","alg":"ES256","x":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","y":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"},
+      {"kty":"RSA","kid":"rsa-1","use":"sig","alg":"RS256","n":"AQAB","e":"AQAB"}
+    ]}"#
+}
+
+#[tokio::test]
+async fn jwks_sync_persists_valid_snapshot_0600_and_verifies_digest() -> TestResult {
+    use srx_sandbox::oauth_refresh::{OAuthJwksSyncRequest, sync_oauth_jwks_snapshot};
+
+    let jwks_url = "https://auth.example.com/.well-known/jwks.json";
+    let pki = test_pki("auth.example.com")?;
+    let (addr, _seen) = token_server(pki.server, "200 OK", "", valid_jwks_body()).await?;
+    let dir = scratch_lock_dir("jwks-valid")?;
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let snap = dir.join("idp.jwks.json");
+    let req = OAuthJwksSyncRequest {
+        jwks_url: jwks_url.to_owned(),
+        snapshot_path: snap.to_str().ok_or("non-utf8 path")?.to_owned(),
+        egress_tier: EgressTier::InternetRelay,
+        allow_lan_rfc1918: false,
+        signed_issuers_path: None,
+        signed_issuers_pubkey_hex: None,
+    };
+
+    let receipt = sync_oauth_jwks_snapshot(&req, &[jwks_url], pki.client, Some(addr)).await?;
+    assert_eq!(receipt.schema_ver, 1);
+    assert_eq!(receipt.key_count, 3);
+    assert_eq!(receipt.sha256_hex.len(), 64);
+
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&snap)?)?;
+    assert_eq!(saved["key_count"], 3);
+    assert_eq!(saved["sha256_hex"], receipt.sha256_hex);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&snap)?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn jwks_sync_rejects_airgap_unlisted_redirect_invalid_keys_and_symlinks() -> TestResult {
+    use srx_sandbox::oauth_refresh::{
+        MAX_JWKS_KEYS, OAuthJwksSyncRequest, sync_oauth_jwks_snapshot, validate_jwks_document,
+    };
+
+    let jwks_url = "https://auth.example.com/.well-known/jwks.json";
+    let dir = scratch_lock_dir("jwks-reject")?;
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let snap = dir.join("out.json");
+    let snap_str = snap.to_str().ok_or("non-utf8 path")?.to_owned();
+    let pki = test_pki("auth.example.com")?;
+
+    // 1. AirgapLocal fails closed.
+    let airgap_req = OAuthJwksSyncRequest {
+        jwks_url: jwks_url.to_owned(),
+        snapshot_path: snap_str.clone(),
+        egress_tier: EgressTier::AirgapLocal,
+        allow_lan_rfc1918: false,
+        signed_issuers_path: None,
+        signed_issuers_pubkey_hex: None,
+    };
+    assert!(
+        sync_oauth_jwks_snapshot(&airgap_req, &[jwks_url], Arc::clone(&pki.client), None)
+            .await
+            .is_err()
+    );
+
+    // 2. Non-allowlisted URL fails closed.
+    let unlisted_req = OAuthJwksSyncRequest {
+        jwks_url: "https://evil.example.com/.well-known/jwks.json".to_owned(),
+        snapshot_path: snap_str.clone(),
+        egress_tier: EgressTier::InternetRelay,
+        allow_lan_rfc1918: false,
+        signed_issuers_path: None,
+        signed_issuers_pubkey_hex: None,
+    };
+    assert!(
+        sync_oauth_jwks_snapshot(&unlisted_req, &[jwks_url], Arc::clone(&pki.client), None)
+            .await
+            .is_err()
+    );
+
+    // 3. 302 redirect fails closed.
+    let (redir_addr, _seen) = token_server(
+        Arc::clone(&pki.server),
+        "302 Found",
+        "Location: https://other.example.com/jwks\r\n",
+        "",
+    )
+    .await?;
+    let ok_req = OAuthJwksSyncRequest {
+        jwks_url: jwks_url.to_owned(),
+        snapshot_path: snap_str.clone(),
+        egress_tier: EgressTier::InternetRelay,
+        allow_lan_rfc1918: false,
+        signed_issuers_path: None,
+        signed_issuers_pubkey_hex: None,
+    };
+    assert!(
+        sync_oauth_jwks_snapshot(
+            &ok_req,
+            &[jwks_url],
+            Arc::clone(&pki.client),
+            Some(redir_addr)
+        )
+        .await
+        .is_err()
+    );
+
+    // 4. Document validator rejects duplicate keys, private key material, oct, duplicate kid, and > MAX_JWKS_KEYS.
+    assert!(validate_jwks_document(br#"{"keys":[],"keys":[]}"#).is_err());
+    assert!(
+        validate_jwks_document(
+            br#"{"keys":[{"kty":"OKP","crv":"Ed25519","x":"AAAA","d":"BBBB"}]}"#
+        )
+        .is_err()
+    );
+    assert!(validate_jwks_document(br#"{"keys":[{"kty":"oct","k":"AAAA"}]}"#).is_err());
+    assert!(
+        validate_jwks_document(
+            br#"{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"dup","x":"AAAA"},{"kty":"OKP","crv":"Ed25519","kid":"dup","x":"BBBB"}]}"#
+        )
+        .is_err()
+    );
+    let too_many: Vec<serde_json::Value> = (0..=MAX_JWKS_KEYS)
+        .map(|i| serde_json::json!({"kty":"OKP","crv":"Ed25519","kid":format!("k{i}"),"x":"AAAA"}))
+        .collect();
+    let too_many_bytes = serde_json::to_vec(&serde_json::json!({"keys": too_many}))?;
+    assert!(validate_jwks_document(&too_many_bytes).is_err());
+
+    // 5. Symlink destination and parent rejected.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let real_file = dir.join("real.json");
+        std::fs::write(&real_file, b"{}")?;
+        let link_file = dir.join("link.json");
+        symlink(&real_file, &link_file)?;
+        let mut sym_req = ok_req.clone();
+        sym_req.snapshot_path = link_file.to_str().ok_or("non-utf8")?.to_owned();
+        assert!(
+            sync_oauth_jwks_snapshot(&sym_req, &[jwks_url], Arc::clone(&pki.client), None)
+                .await
+                .is_err()
+        );
+        let real_dir = dir.join("realdir");
+        std::fs::create_dir_all(&real_dir)?;
+        let link_dir = dir.join("linkdir");
+        symlink(&real_dir, &link_dir)?;
+        let mut sym_dir_req = ok_req;
+        sym_dir_req.snapshot_path = link_dir
+            .join("out.json")
+            .to_str()
+            .ok_or("non-utf8")?
+            .to_owned();
+        assert!(
+            sync_oauth_jwks_snapshot(&sym_dir_req, &[jwks_url], Arc::clone(&pki.client), None)
+                .await
+                .is_err()
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn jwks_sync_authorizes_signed_oauth_issuers_and_rejects_tampered() -> TestResult {
+    use ed25519_dalek::{Signer, SigningKey};
+    use srx_sandbox::oauth_refresh::{
+        OAuthJwksSyncRequest, SignedOAuthIssuerEntry, SignedOAuthIssuersFile,
+        canonical_oauth_issuers_bytes, sync_oauth_jwks_snapshot,
+    };
+
+    let dir = scratch_lock_dir("jwks-signed")?;
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+
+    let sk = SigningKey::from_bytes(&[0x42u8; 32]);
+    let pk_hex: String = sk
+        .verifying_key()
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let entries = vec![SignedOAuthIssuerEntry {
+        issuer_url: "https://idp.tenant.example.com/t1".to_owned(),
+        token_url: "https://idp.tenant.example.com/t1/oauth/token".to_owned(),
+    }];
+    let msg = canonical_oauth_issuers_bytes(1, &entries);
+    let sig_hex: String = sk
+        .sign(&msg)
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let issuers_path = dir.join("oauth-issuers.json");
+    let issuers_doc = SignedOAuthIssuersFile {
+        schema_ver: 1,
+        issuers: entries.clone(),
+        signature_hex: sig_hex,
+    };
+    std::fs::write(&issuers_path, serde_json::to_vec(&issuers_doc)?)?;
+
+    let pki = test_pki("idp.tenant.example.com")?;
+    let (addr, _seen) = token_server(pki.server, "200 OK", "", valid_jwks_body()).await?;
+    let snap = dir.join("tenant.jwks.json");
+    let ok_req = OAuthJwksSyncRequest {
+        jwks_url: "https://idp.tenant.example.com/t1/.well-known/jwks.json".to_owned(),
+        snapshot_path: snap.to_str().ok_or("non-utf8")?.to_owned(),
+        egress_tier: EgressTier::InternetRelay,
+        allow_lan_rfc1918: false,
+        signed_issuers_path: Some(issuers_path.to_str().ok_or("non-utf8")?.to_owned()),
+        signed_issuers_pubkey_hex: Some(pk_hex.clone()),
+    };
+    let receipt =
+        sync_oauth_jwks_snapshot(&ok_req, &[], Arc::clone(&pki.client), Some(addr)).await?;
+    assert_eq!(receipt.key_count, 3);
+
+    // Sibling prefix (/t10 vs /t1) must be denied.
+    let mut prefix_req = ok_req.clone();
+    prefix_req.jwks_url = "https://idp.tenant.example.com/t10/.well-known/jwks.json".to_owned();
+    assert!(
+        sync_oauth_jwks_snapshot(&prefix_req, &[], Arc::clone(&pki.client), Some(addr))
+            .await
+            .is_err()
+    );
+
+    // Tampered manifest signature must be denied.
+    let bad_doc = SignedOAuthIssuersFile {
+        schema_ver: 1,
+        issuers: entries,
+        signature_hex: "00".repeat(64),
+    };
+    std::fs::write(&issuers_path, serde_json::to_vec(&bad_doc)?)?;
+    assert!(
+        sync_oauth_jwks_snapshot(&ok_req, &[], pki.client, Some(addr))
+            .await
+            .is_err()
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
