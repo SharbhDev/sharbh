@@ -1,0 +1,116 @@
+schema_version: 1
+
+smoke:
+  prebuild: [srxd]
+  targets:
+    - crate: srx-proto
+      test: proto
+    - crate: srx-proto
+      test: wire_freeze
+    - crate: srx-sys
+      test: sys
+    - crate: srx-sys
+      test: confined_io
+    - crate: srx-policy
+      test: policy
+    - crate: srx-editor
+      test: layer0_pure
+      no_default_features: true
+    - crate: srx-kit
+      test: chat_dag_pure
+      no_default_features: true
+    - crate: srx-webview
+      test: browser_core_pure
+      no_default_features: true
+    - crate: srx-store
+      test: store
+    - crate: srx-kernel
+      test: kernel
+    - crate: srxd
+      test: boot
+    - crate: srxd
+      test: handshake_auth
+    - crate: srxd
+      test: handshake_caps
+    - crate: srx-web
+      test: csp_headers
+    - crate: srx-tui
+      test: tui
+    - crate: srx-ui
+      test: ui
+    - crate: srx
+      test: cli
+    - crate: srx-relay
+      test: relay
+    - crate: srx-verify
+      test: verify
+
+sanity:
+  prebuild: [srxd, srx, srx-agent, srx-index, srx-mcp, srx-relay, srx-webview]
+  targets:
+    - crate: srxd
+      test: live_ipc
+      unix_only: true
+    - crate: srx-web
+      test: e2e_live_daemon
+      unix_only: true
+    - crate: srx-web
+      test: web_cdp_live_e2e
+      unix_only: true
+      cdp: true
+    - crate: srx-web
+      test: journeys_web
+    - crate: srx-relay
+      test: e2e_live_daemon
+      unix_only: true
+    - crate: srx-ui
+      test: gpui_headless_e2e
+      features: gpui-headless
+    - crate: srx-ui
+      test: journeys_desktop
+      features: gpui-headless
+    - crate: srx-ui
+      test: desktop_live_e2e
+      features: gpui-headless
+      unix_only: true
+    - crate: srx-ui
+      test: e2e_live_mcp
+      unix_only: true
+    - crate: srx-tui
+      test: tui_live_e2e
+      unix_only: true
+    - crate: srx-tui
+      test: live_control_e2e
+      unix_only: true
+    - crate: srx-tui
+      test: journeys_tui
+    - crate: srx
+      test: cli_live_e2e
+      unix_only: true
+    - crate: srx
+      test: live_cli
+      unix_only: true
+    - crate: srx
+      test: journeys_cli
+    - crate: srx-sandbox
+      test: sandbox
+    - crate: srx-editor
+      test: editor
+    - crate: srx-store
+      test: schema_freeze
+    - crate: srx-verify
+      test: release_gate
+
+regression:
+  default_remainder: true
+  include_lib_tests: true
+  excluded_targets:
+    - crate: srx-ui
+      test: visual_capture
+      reason: opt-in gpui-screenshot harness
+    - crate: srx-collab
+      test: soak
+      reason: scheduled soak workflow
+    - crate: srxd
+      test: soak
+      reason: scheduled soak workflow

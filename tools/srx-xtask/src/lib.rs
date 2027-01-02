@@ -31,6 +31,7 @@ pub mod soak;
 pub mod surface;
 pub mod tdd;
 pub mod tdd_metrics;
+pub mod tiers;
 pub mod validate;
 pub mod wall;
 

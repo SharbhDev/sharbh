@@ -1,7 +1,7 @@
 use srx_xtask::{
     airgap, arcade, arch, backlog, bench, capture_cargo_stdout, claims, dispatch, enterprise,
     ffi_header, flagship, gui, hook, island, journeys, learn, morph, package, pqc, release, site,
-    sn, surface, tdd, tree_contains_crate, validate, wall,
+    sn, surface, tdd, tiers, tree_contains_crate, validate, wall,
 };
 use std::env;
 use std::process::ExitCode;
@@ -118,6 +118,9 @@ fn print_usage() {
     println!(
         "  tdd metrics [--window-days <N>] [--since-ref <ref>] [--base <ref>] [--offline] [--json|--markdown]  Report Phase 4 defect metrics"
     );
+    println!(
+        "  test <smoke|sanity|regression|check|list> [flags]  Run or validate tiered test suites (.srx/test-tiers.yaml)"
+    );
     println!("  check [--offline] --base <sha>  Run local lint, tests, and offline TDD replay");
     println!("  install-hooks          Set core.hooksPath=.githooks");
     println!(
@@ -214,6 +217,7 @@ fn run() -> Result<ExitCode, String> {
     let rest = &args[1..];
     let unit_res = match cmd {
         "tdd" => return tdd::run_cli(&repo_root, rest).map(ExitCode::from),
+        "test" => return tiers::run(&repo_root, rest).map(ExitCode::from),
         "learn" => return learn::run_cli(&repo_root, rest).map(ExitCode::from),
         "check" => return tdd::run_check_cli(&repo_root, rest).map(ExitCode::from),
         "docs" => {

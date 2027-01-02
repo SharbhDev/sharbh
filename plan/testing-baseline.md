@@ -185,3 +185,18 @@ Live `cargo xtask tdd cdp --offline` executed `web_cdp_live_e2e` with `/Applicat
 The `60–90`-day Phase 4 evaluation window continues forward from this checkpoint.
 Maintainers should add `Regressed-Commit:` trailers on regression fixes so future `tdd metrics` runs track escaped defects with full fidelity.
 Gate `CDP_GATE_MODE` stays `warn` until `50` CI runs hold `< 2%` flake rate.
+
+## 10. Test Tier Segregation (`smoke`, `sanity`, `regression`)
+
+File `.srx/test-tiers.yaml` (`schema_version: 1`) partitions every `crates/*/tests/*.rs` integration test target into three active tiers plus an explicit exclusion list:
+
+| Tier | Command | Contents | Execution Cadence |
+| :--- | :--- | :--- | :--- |
+| `smoke` | `cargo xtask test smoke` | `19` fast boot, wire, confinement, Layer-0, handshake, CSP, and core surface targets | Every `push`, `pull_request`, release, nightly schedule, and `workflow_dispatch` |
+| `sanity` | `cargo xtask test sanity` | `19` live-daemon E2E, Web CDP, Desktop GPUI, TUI, CLI, Web, Relay, and contract journey targets | Every release (`release.yml`), nightly schedule, and `workflow_dispatch` (`tier=sanity|regression`) |
+| `regression` | `cargo xtask test regression` | Full workspace unit (`--lib`) and remainder integration test suite (`default_remainder: true`) | Nightly schedule (`0 3 * * *` UTC) and `workflow_dispatch` (`tier=regression`) |
+| `excluded` | `cargo xtask test list --tier excluded` | `3` opt-in screenshot and scheduled soak targets (`visual_capture`, `srx-collab/soak`, `srxd/soak`) | Dedicated opt-in or `soak.yml` workflows |
+
+Command `cargo xtask test check` (also wired into `cargo xtask validate`) rejects empty tiers, duplicates, cross-tier overlaps, and stale target entries.
+Workflow `ci.yml` keeps the development cycle fast by gating heavy matrix and E2E jobs behind `test-smoke` on nightly, manual dispatch, and `refinery/verified` runs.
+Workflow `release.yml` enforces both `smoke` and `sanity` (with `CDP_GATE_MODE=enforce`) before publishing release artifacts.

@@ -33,6 +33,7 @@ pub fn run_with_options(repo_root: &Path, strict: bool) -> Result<(), String> {
     check_assurance_liveness_wiring(repo_root, &mut errors);
     check_roadmap_gate_test_ids(repo_root, &mut errors);
     check_rings_arch_strict(repo_root, &mut errors);
+    crate::tiers::validate_manifest(repo_root, &mut errors);
     match crate::release::check_version_consistency(repo_root) {
         Ok(ver_errors) => errors.extend(ver_errors),
         Err(e) => errors.push(e),
