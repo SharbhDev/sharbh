@@ -1668,6 +1668,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: cargo-autoinherit
+    name: cargo-autoinherit
+    track: "Section 12. CI/CD, Build, Monorepo & Release Automation (Domain D)"
+    verdict: Interop
+    license: "Open-source permissive, dual Apache-2.0 (LICENSE-APACHE) and MIT (LICENSE-MIT)"
+    dossier_path: dossiers/cargo-autoinherit/README.md
+    local_checkout: null
+    upstream_repo: mainmatter/cargo-autoinherit
+    poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: cargo-binstall
     name: cargo-binstall
     track: "Section 12. CI/CD, Build, Monorepo & Release Automation (Domain D)"
@@ -1788,6 +1800,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: cargo-depgraph
+    name: cargo-depgraph
+    track: "Section 12. CI/CD, Build, Monorepo & Release Automation (Domain D)"
+    verdict: Disqualified
+    license: "Strong copyleft, GPL-3.0-or-later (verified in Codeberg Cargo.toml; excluded by Sharbh license allowlist)"
+    dossier_path: dossiers/cargo-depgraph/README.md
+    local_checkout: null
+    upstream_repo: jplatte/cargo-depgraph
+    poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: cargo-dist
     name: cargo-dist
     track: "Section 12. CI/CD, Build, Monorepo & Release Automation (Domain D)"
@@ -1844,6 +1868,18 @@ sources:
     dossier_path: dossiers/cargo-generate/README.md
     local_checkout: null
     upstream_repo: cargo-generate/cargo-generate
+    poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: cargo-generate-rpm
+    name: cargo-generate-rpm
+    track: "Section 12. CI/CD, Build, Monorepo & Release Automation (Domain D)"
+    verdict: Interop
+    license: "Open-source permissive, MIT (LICENSE)"
+    dossier_path: dossiers/cargo-generate-rpm/README.md
+    local_checkout: null
+    upstream_repo: cat-in-136/cargo-generate-rpm
     poll_tier: tier4-interop
     last_checked_ref: null
     last_release_tag: null
@@ -1992,6 +2028,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: cargo-packager
+    name: cargo-packager
+    track: "Section 12. CI/CD, Build, Monorepo & Release Automation (Domain D)"
+    verdict: Interop
+    license: "Open-source permissive, dual Apache-2.0 (LICENSE_APACHE-2.0) and MIT (LICENSE_MIT), ships LICENSE.spdx and deny.toml"
+    dossier_path: dossiers/cargo-packager/README.md
+    local_checkout: null
+    upstream_repo: crabnebula-dev/cargo-packager
+    poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: cargo-public-api
     name: cargo-public-api
     track: "Section 12. CI/CD, Build, Monorepo & Release Automation (Domain D)"
@@ -2060,6 +2108,18 @@ sources:
     dossier_path: dossiers/cargo-show-asm/README.md
     local_checkout: null
     upstream_repo: pacak/cargo-show-asm
+    poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: cargo-sort
+    name: cargo-sort
+    track: "Section 12. CI/CD, Build, Monorepo & Release Automation (Domain D)"
+    verdict: Interop
+    license: "Open-source permissive, dual Apache-2.0 and MIT verified in Cargo.toml (MIT/Apache-2.0; GitHub API returns NONE with ..."
+    dossier_path: dossiers/cargo-sort/README.md
+    local_checkout: null
+    upstream_repo: DevinR528/cargo-sort
     poll_tier: tier4-interop
     last_checked_ref: null
     last_release_tag: null
@@ -2133,6 +2193,18 @@ sources:
     local_checkout: null
     upstream_repo: watchexec/cargo-watch
     poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: cargo-wix
+    name: cargo-wix
+    track: "Section 12. CI/CD, Build, Monorepo & Release Automation (Domain D)"
+    verdict: Interop
+    license: "Open-source permissive, dual Apache-2.0 (LICENSE-APACHE) and MIT (LICENSE-MIT)"
+    dossier_path: dossiers/cargo-wix/README.md
+    local_checkout: null
+    upstream_repo: volks73/cargo-wix
+    poll_tier: tier4-interop
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -12060,6 +12132,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: safer-ffi
+    name: safer-ffi
+    track: "Section 12. CI/CD, Build, Monorepo & Release Automation (Domain D)"
+    verdict: Interop
+    license: "Open-source permissive, MIT (LICENSE)"
+    dossier_path: dossiers/safer-ffi/README.md
+    local_checkout: null
+    upstream_repo: getditto/safer_ffi
+    poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: salt
     name: Salt (Salt Project)
     track: "Section 16B. CNCF, Kubernetes & Open-Source Cloud-Native Infrastructure Continuum"
@@ -14553,6 +14637,18 @@ sources:
     local_checkout: null
     upstream_repo: null
     poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: wkg
+    name: wkg
+    track: "Section 12. CI/CD, Build, Monorepo & Release Automation (Domain D)"
+    verdict: Interop
+    license: "Open-source permissive, Apache-2.0 WITH LLVM-exception verified in Cargo.toml (GitHub API reports Apache-2.0)"
+    dossier_path: dossiers/wkg/README.md
+    local_checkout: null
+    upstream_repo: bytecodealliance/wasm-pkg-tools
+    poll_tier: tier4-interop
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -57597,6 +57693,226 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 6294a65807f9cd99
+  - id: FEAT-CARGO-AUTOINHERIT-001
+    kind: feature
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Automated DRY workspace inheritance
+    summary: "Scans every member Cargo.toml and moves shared crate declarations into root [workspace.dependencies], replacing member lines with workspace = true."
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L38
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 33ff9db91ceae6b8
+  - id: FEAT-CARGO-AUTOINHERIT-002
+    kind: feature
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Graph analysis via guppy 0.17.5
+    summary: Uses guppy to inspect workspace dependency topology before rewriting manifest tables.
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L39
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cf32854719c26a02
+  - id: FEAT-CARGO-AUTOINHERIT-003
+    kind: feature
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Comment-preserving edits
+    summary: Rewrites TOML files through toml_edit 0.22.6 alongside toml 0.8.10 and cargo-manifest 0.19.1 parsing.
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L40
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ae91fbcd756073fb
+  - id: FEAT-CARGO-AUTOINHERIT-004
+    kind: feature
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Semantic version reconciliation
+    summary: Uses semver 1.0.22 to detect compatible and conflicting dependency constraints across workspace crates.
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L41
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8af284941ac32f47
+  - id: FEAT-CARGO-AUTOINHERIT-005
+    kind: feature
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Friendly filesystem errors
+    summary: Wraps file I/O with fs-err 2.11.0 and anyhow 1.0.80 plus pathdiff 0.2.1 for clear error paths.
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L42
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 809106a171376207
+  - id: FEAT-CARGO-AUTOINHERIT-006
+    kind: feature
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Dual permissive licensing
+    summary: "Root LICENSE-APACHE, LICENSE-MIT, and Cargo.toml confirm Apache-2.0 and MIT."
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L43
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 19fa5cc18ff9bd37
+  - id: FEAT-CARGO-AUTOINHERIT-007
+    kind: feature
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: cargo-dist packaging
+    summary: "Ships dist-workspace.toml and thin-LTO [profile.dist] builds for prebuilt binary distribution."
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L44
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 437ad24e29a0b3b1
+  - id: FEAT-CARGO-AUTOINHERIT-008
+    kind: feature
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Nested-crate exclude bug (#49)
+    summary: Open issue (2025-07-08) reports exclude-members ignores nested crates inside monorepos.
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L45
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c082899db5efecc9
+  - id: FEAT-CARGO-AUTOINHERIT-009
+    kind: feature
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Feature preservation defect (#47, #46)"
+    summary: "Open bugs document member features being dropped when a dependency already exists in [workspace.dependencies] and un-deduplicated features."
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L46
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a3e42be170d2197a
+  - id: FEAT-CARGO-AUTOINHERIT-010
+    kind: feature
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: "Sharbh maintains [workspace.dependencies] directly inside 44-crate reviews; cargo-autoinherit serves strictly as an optional one-shot Interop migration helper."
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L47
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ce039dc4bbb4d808
+  - id: FEAT-CARGO-AUTOINHERIT-011
+    kind: feature
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Convenient dual-permissive (Apache-2.0 and MIT) Cargo subcommand (244 stars, v0.1.6, 0 ..."
+    summary: "Convenient dual-permissive (Apache-2.0 and MIT) Cargo subcommand (244 stars, v0.1.6, 0 GHSAs) automating [workspace.dependencies] refactoring."
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L198
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 36fbd28639fcbdea
   - id: FEAT-CARGO-BINSTALL-001
     kind: feature
     source_slug: cargo-binstall
@@ -59937,6 +60253,226 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 23633cef9daf90e6
+  - id: FEAT-CARGO-DEPGRAPH-001
+    kind: feature
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Graphviz DOT dependency emitter
+    summary: Consumes cargo metadata JSON via cargo_metadata 0.18.0 and writes Graphviz DOT diagrams illustrating crate relationships.
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L38
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0587bfd851475182
+  - id: FEAT-CARGO-DEPGRAPH-002
+    kind: feature
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Compact petgraph core
+    summary: "Uses petgraph 0.6.0 (default-features = false, features = [\"stable_graph\"]) to build and prune the dependency graph cleanly."
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L39
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9085b1d217604098
+  - id: FEAT-CARGO-DEPGRAPH-003
+    kind: feature
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Minimal 4-crate dependency footprint
+    summary: "Relies exclusively on anyhow 1.0.38, cargo_metadata 0.18.0, clap 4.0.18, and petgraph 0.6.0."
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L40
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cf1c8188641cd953
+  - id: FEAT-CARGO-DEPGRAPH-004
+    kind: feature
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Host migration to Codeberg
+    summary: "GitHub repo jplatte/cargo-depgraph was archived on branch notice (pushed_at: 2026-05-13) pointing solely to https://codeberg.org/jplatte/cargo-depgraph."
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L41
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c16c5be7cff0a907
+  - id: FEAT-CARGO-DEPGRAPH-005
+    kind: feature
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Strong copyleft license (GPL-3.0-or-later)
+    summary: "Codeberg Cargo.toml declares GPL-3.0-or-later, which Sharbh's allowlist (AGENTS.md Section 1) strictly excludes."
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L42
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 78a0cdad1d401124
+  - id: FEAT-CARGO-DEPGRAPH-006
+    kind: feature
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: GitHub NONE license trap
+    summary: "Automated scanners hitting only the archived GitHub mirror see license: NONE and miss the GPL-3.0-or-later declaration on Codeberg."
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L43
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7834bbcd9971af36
+  - id: FEAT-CARGO-DEPGRAPH-007
+    kind: feature
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Edition 2024 modernization
+    summary: "Active Codeberg source tracks edition = \"2024\" at version = \"1.6.0\" with strict rust and clippy lints."
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L44
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: bc704797a40d3426
+  - id: FEAT-CARGO-DEPGRAPH-008
+    kind: feature
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Strict compiler lint posture
+    summary: "Enables rust_2018_idioms, missing_debug_implementations, unused_qualifications, dbg_macro, and branches_sharing_code warnings."
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L45
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0757cb789c552786
+  - id: FEAT-CARGO-DEPGRAPH-009
+    kind: feature
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: External Graphviz rendering
+    summary: Requires users to install external dot (graphviz) binaries to rasterize emitted DOT output into SVG or PNG.
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L46
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 833ceb693507c66b
+  - id: FEAT-CARGO-DEPGRAPH-010
+    kind: feature
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Why Sharbh marks it Disqualified
+    summary: "GPL-3.0-or-later is excluded from Sharbh's Cargo allowlist, and the original GitHub repository is archived."
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L47
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f1baf3c2a685179e
+  - id: FEAT-CARGO-DEPGRAPH-011
+    kind: feature
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "Clean 4-dependency edition = \"2024\" Rust CLI (1.6.0 on Codeberg, 222 mirror stars) tran..."
+    summary: "Clean 4-dependency edition = \"2024\" Rust CLI (1.6.0 on Codeberg, 222 mirror stars) transforming cargo metadata into Graphviz DOT graphs."
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L197
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3534ab6169f6ca6d
   - id: FEAT-CARGO-DIST-001
     kind: feature
     source_slug: cargo-dist
@@ -61137,6 +61673,226 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: cb67001ab9d65657
+  - id: FEAT-CARGO-GENERATE-RPM-001
+    kind: feature
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Pure-Rust .rpm generation
+    summary: Builds Fedora/RHEL/openSUSE binary .rpm packages natively using rpm 0.23 (default-features = false) without invoking host rpmbuild.
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L38
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9063a6844c70f614
+  - id: FEAT-CARGO-GENERATE-RPM-002
+    kind: feature
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Four compression payloads
+    summary: "Enables payload, zstd-compression, gzip-compression, xz-compression, and bzip2-compression features on rpm 0.23."
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L39
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6c43a48e742b6ea6
+  - id: FEAT-CARGO-GENERATE-RPM-003
+    kind: feature
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Built-in PGP signing
+    summary: Enables signature-pgp on rpm 0.23 for signing emitted RPM headers inside release pipelines.
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L40
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a345b07e0dc58dba
+  - id: FEAT-CARGO-GENERATE-RPM-004
+    kind: feature
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: ELF dependency inspection
+    summary: "Uses elf 0.8 to inspect compiled Linux binaries and derive shared-library Requires: metadata automatically."
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L41
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5a8351c42a0b037f
+  - id: FEAT-CARGO-GENERATE-RPM-005
+    kind: feature
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Declarative Cargo table
+    summary: "Reads [package.metadata.generate-rpm] assets entries (source, dest, doc, mode) directly from Cargo.toml."
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L42
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 95a8ea6274cf262f
+  - id: FEAT-CARGO-GENERATE-RPM-006
+    kind: feature
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Modern Rust baseline
+    summary: "Targets edition = \"2024\" with toml 0.9, cargo_toml 0.22, clap ~4.6, thiserror 2, glob 0.3, and color-print 0.3."
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L43
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2acaecac919ceb0f
+  - id: FEAT-CARGO-GENERATE-RPM-007
+    kind: feature
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Cross-platform packaging
+    summary: "Because rpm 0.23 runs in pure Rust, teams can build Linux .rpm packages from macOS or Debian CI hosts."
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L44
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2f1fd5e81299e161
+  - id: FEAT-CARGO-GENERATE-RPM-008
+    kind: feature
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Prerelease version snag (#154)
+    summary: Open issue (2026-08-01) reports rejecting - characters inside version strings (relevant to -alpha.N / -rc.N tags).
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L45
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9d80bb3a046c87de
+  - id: FEAT-CARGO-GENERATE-RPM-009
+    kind: feature
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Asset edge cases (#155, #146, #143)"
+    summary: "Tracks source directories (#155), UTF-8 errors on gzipped assets (#146), and RPM changelog generation (#143)."
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L46
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 936998a30f62d86b
+  - id: FEAT-CARGO-GENERATE-RPM-010
+    kind: feature
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: Sibling to cargo-deb for Fedora/RHEL packaging; cargo-generate-rpm serves strictly as an optional Interop Linux packager called from cargo xtask.
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L47
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a24cc64528b29265
+  - id: FEAT-CARGO-GENERATE-RPM-011
+    kind: feature
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Clean MIT edition = \"2024\" pure-Rust .rpm generator (127 stars, v0.21.1, 0 GHSAs) suppo..."
+    summary: "Clean MIT edition = \"2024\" pure-Rust .rpm generator (127 stars, v0.21.1, 0 GHSAs) supporting four compression payloads, elf 0.8 inspection, and PGP signing without rpmbuild."
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L198
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 94fa1fa5bfb8b062
   - id: FEAT-CARGO-HACK-001
     kind: feature
     source_slug: cargo-hack
@@ -64217,6 +64973,226 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 6f8d379a943b7056
+  - id: FEAT-CARGO-PACKAGER-001
+    kind: feature
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Eight-format cross-OS bundler
+    summary: "Produces deb, rpm, appimage, dmg, appbundle, msi, nsis, and wix installers from a single declarative config."
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L38
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d576d651e65f736c
+  - id: FEAT-CARGO-PACKAGER-002
+    kind: feature
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Built-in updater crate (crates/updater)
+    summary: Includes an updater subsystem with dedicated integration tests (crates/updater/tests/app).
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L39
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ccc32921d814b12c
+  - id: FEAT-CARGO-PACKAGER-003
+    kind: feature
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Schema-backed configuration
+    summary: "Uses schemars 1 (url2, preserve_order, derive) to emit JSON Schema definitions validating packager configs."
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L40
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f6a5f3a4bf2e7553
+  - id: FEAT-CARGO-PACKAGER-004
+    kind: feature
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Strong governance and hygiene
+    summary: "Ships root SECURITY.md, deny.toml, LICENSE.spdx, LICENSE_APACHE-2.0, LICENSE_MIT, and renovate.json."
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L41
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0ddcf183b9730115
+  - id: FEAT-CARGO-PACKAGER-005
+    kind: feature
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Size-optimized release profile
+    summary: "Declares [profile.release-size-optimized] with codegen-units = 1, lto = true, incremental = false, and opt-level = \"s\"."
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L42
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6fe67d22bae9c8c6
+  - id: FEAT-CARGO-PACKAGER-006
+    kind: feature
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Windows path safety
+    summary: Uses dunce 1 alongside dirs 7.0 and tar 0.4 to avoid UNC extended-length path breakage across Windows installers.
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L43
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0648b11851ef99e0
+  - id: FEAT-CARGO-PACKAGER-007
+    kind: feature
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Optional Node.js N-API layer
+    summary: "Ships bindings/*/nodejs (napi 2.16, pnpm-workspace.yaml) publishing @crabnebula/packager alongside Rust crates."
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L44
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4e333e4f5dc0c4d2
+  - id: FEAT-CARGO-PACKAGER-008
+    kind: feature
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Core Rust crate stack
+    summary: "Depends on thiserror 2, serde, serde_json, clap 4.5, semver 1, base64 0.23, tracing 0.1, and time 0.3."
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L45
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ce3149a73f50242e
+  - id: FEAT-CARGO-PACKAGER-009
+    kind: feature
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: NSIS uninstaller bug (#563)
+    summary: "Open issue (2026-12-27) notes NSIS uninstallers never remove deep-link registry keys because templates use !if instead of ${If}."
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L46
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 35cb09fd7ac54b2a
+  - id: FEAT-CARGO-PACKAGER-010
+    kind: feature
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: Sharbh builds pure-Rust apps with cargo xtask packaging; cargo-packager serves as an optional Interop multi-OS desktop bundler (evaluated strictly without its Node.js bindings).
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L47
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7974698fad6f2750
+  - id: FEAT-CARGO-PACKAGER-011
+    kind: feature
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Strong dual-permissive (Apache-2.0 and MIT) multi-OS Rust bundler (532 stars, 0 GHSAs, ..."
+    summary: "Strong dual-permissive (Apache-2.0 and MIT) multi-OS Rust bundler (532 stars, 0 GHSAs, SECURITY.md, deny.toml) covering 8 installer formats from one schema-validated config."
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L199
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 93766d97846d84a3
   - id: FEAT-CARGO-PUBLIC-API-001
     kind: feature
     source_slug: cargo-public-api
@@ -65557,6 +66533,226 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: b340ef031092c901
+  - id: FEAT-CARGO-SORT-001
+    kind: feature
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Lexical Cargo.toml sorter
+    summary: "Checks and reorders tables, keys, and dependency arrays in Cargo.toml without stripping comments via toml_edit 0.25."
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L38
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f50f01aa636712ff
+  - id: FEAT-CARGO-SORT-002
+    kind: feature
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Ultra-lean dependency tree
+    summary: "Depends strictly on clap 4.0.10 (wrap_help, cargo, derive), glob 0.3, termcolor 1.1, and toml_edit 0.25."
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L39
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ba72f8fafabef75d
+  - id: FEAT-CARGO-SORT-003
+    kind: feature
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Format-preserving edits
+    summary: "Keeps inline formatting and comments intact when sorting [dependencies], [dev-dependencies], and [workspace.dependencies]."
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L40
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7315772cd93cbddb
+  - id: FEAT-CARGO-SORT-004
+    kind: feature
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Custom ordering rules (tomlfmt.toml)
+    summary: Reads repository-level tomlfmt.toml configuration to tune section grouping and sort rules.
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L41
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ef14b2936bb9a1ab
+  - id: FEAT-CARGO-SORT-005
+    kind: feature
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Pre-commit hook integration
+    summary: Ships .pre-commit-hooks.yaml for automated manifest checks across developer commits.
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L42
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c62352dacd363f17
+  - id: FEAT-CARGO-SORT-006
+    kind: feature
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Containerized distribution
+    summary: "Includes a repository Dockerfile alongside crates.io binaries (rust-version = \"1.82\", edition = \"2021\")."
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L43
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 61eba5c43072b051
+  - id: FEAT-CARGO-SORT-007
+    kind: feature
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: No root LICENSE file quirk
+    summary: "GitHub API reports NONE, yet Cargo.toml explicitly states license = \"MIT/Apache-2.0\"."
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L44
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 46989cdd0d94c13e
+  - id: FEAT-CARGO-SORT-008
+    kind: feature
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Regression history (#143)
+    summary: Open issue (2026-11-20) notes -w (--workspace) behavior changed unexpectedly in v2.1.5.
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L45
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 049a8cbd4c197acb
+  - id: FEAT-CARGO-SORT-009
+    kind: feature
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: CLI ergonomics backlog
+    summary: "Tracks #125 (more CLI options) and #120 (passing --workspace inside .pre-commit-hooks.yaml)."
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L46
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d9d2a345e19d6c7b
+  - id: FEAT-CARGO-SORT-010
+    kind: feature
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: Sharbh validates manifests natively via cargo xtask; cargo-sort serves as an optional Interop CI formatter reducing merge conflicts across 44-crate workspaces.
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L47
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5be5b32e7361a5de
+  - id: FEAT-CARGO-SORT-011
+    kind: feature
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Tiny 4-dependency dual-permissive (Apache-2.0 and MIT) Rust CLI (298 stars, v2.1.5, 0 G..."
+    summary: "Tiny 4-dependency dual-permissive (Apache-2.0 and MIT) Rust CLI (298 stars, v2.1.5, 0 GHSAs) preserving comments via toml_edit 0.25."
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L197
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b1ab1954f7958b06
   - id: FEAT-CARGO-SUPPLY-CHAIN-001
     kind: feature
     source_slug: cargo-supply-chain
@@ -67057,6 +68253,226 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 3f7b63254b007f11
+  - id: FEAT-CARGO-WIX-001
+    kind: feature
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: WiX Toolset Cargo wrapper
+    summary: Automates Windows Installer (.msi) generation from Cargo.toml metadata by driving external WiX Toolset binaries.
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L38
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5c7a2dc38ae287f5
+  - id: FEAT-CARGO-WIX-002
+    kind: feature
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Dual library and binary crate
+    summary: "Exports wix ([lib]) alongside the cargo-wix CLI binary ([[bin]]) plus an internal xtask workspace helper."
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L39
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6f45a72e732ebb72
+  - id: FEAT-CARGO-WIX-003
+    kind: feature
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Mustache .wxs templating
+    summary: "Generates customizable WiX XML source files via mustache 0.9 with stable product/component GUIDs (uuid 1, v4)."
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L40
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f1b5492d98303683
+  - id: FEAT-CARGO-WIX-004
+    kind: feature
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: XML inspection and XPath
+    summary: Uses sxd-document 0.3 and sxd-xpath 0.4 to parse and transform WiX object and manifest XML files.
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L41
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1fab38b8fc8bbf13
+  - id: FEAT-CARGO-WIX-005
+    kind: feature
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Modern Rust baseline
+    summary: "Targets edition = \"2024\" and rust-version = \"1.88.0\" with cargo_metadata 0.23 and itertools 0.14."
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L42
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e1b9bccb4bf162be
+  - id: FEAT-CARGO-WIX-006
+    kind: feature
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Path and encoding helpers
+    summary: "Relies on camino 1, encoding_rs_io 0.1, chrono 0.4, rustc-cfg 0.5, and clap 4 (derive)."
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L43
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 02d2799aacd2331a
+  - id: FEAT-CARGO-WIX-007
+    kind: feature
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Heavy regex/legacy deps
+    summary: "Still retains lazy_static 1 and regex 1 alongside modern edition = \"2024\" crates."
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L44
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a74591a7cde3a4d3
+  - id: FEAT-CARGO-WIX-008
+    kind: feature
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Dual permissive license
+    summary: Ships LICENSE-APACHE and LICENSE-MIT (with Cargo.toml declaring MIT/Apache-2.0).
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L45
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 794418a81e044416
+  - id: FEAT-CARGO-WIX-009
+    kind: feature
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Terminal and Multiplexer
+    title: Slow release cadence
+    summary: "Over 21 months since 0.3.9 (2025-03-13), with #299 (empty tag in wixobj), #298 (BalExtension), and #294 (--profile docs) still open."
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L46
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 249b2e1e3596437b
+  - id: FEAT-CARGO-WIX-010
+    kind: feature
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: Sharbh uses cargo-xwin for Windows compilation; cargo-wix serves strictly as an optional Interop Windows .msi packager invoked only on Windows build runners.
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L47
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e5f2a45bb0da6cb6
+  - id: FEAT-CARGO-WIX-011
+    kind: feature
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Proven dual-permissive (Apache-2.0 and MIT) edition = \"2024\" Rust wrapper (386 stars, 0..."
+    summary: "Proven dual-permissive (Apache-2.0 and MIT) edition = \"2024\" Rust wrapper (386 stars, 0.3.9, 0 GHSAs) generating .msi installers with customizable Mustache .wxs templates."
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L198
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 23c6313882e5b835
   - id: FEAT-CARGO-WORKSPACES-001
     kind: feature
     source_slug: cargo-workspaces
@@ -304297,6 +305713,226 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 14d9c6d6d24bd02a
+  - id: FEAT-SAFER-FFI-001
+    kind: feature
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Safe-facade Rust FFI framework
+    summary: "Replaces hand-written unsafe extern \"C\" blocks with #[ffi_export] macros and #[derive_ReprC] types."
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L38
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 726b723824d19f4c
+  - id: FEAT-SAFER-FFI-002
+    kind: feature
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: C header generation (headers)
+    summary: Emits .h declarations straight from annotated Rust signatures without needing libclang or MPL-2.0 cbindgen.
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L39
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b7112970e891c280
+  - id: FEAT-SAFER-FFI-003
+    kind: feature
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Optional Node.js bridge (napi-dispatcher)
+    summary: "Includes napi-dispatcher/, js_tests/, and nodejs_tests/ for calling Rust FFI libraries from JavaScript/Node."
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L40
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2cb08c0b063a26ed
+  - id: FEAT-SAFER-FFI-004
+    kind: feature
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: no_std and alloc support
+    summary: "Separates alloc and std features (default = [\"std\"]) so embedded Rust callers avoid mandatory std linkage."
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L41
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 24ee0a68685066c3
+  - id: FEAT-SAFER-FFI-005
+    kind: feature
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Async and dynamic trait features
+    summary: "Offers async-fn, dyn-traits, futures, serde, and optional stabby ABI stability integration."
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L42
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d58bc31b619e9805
+  - id: FEAT-SAFER-FFI-006
+    kind: feature
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Modern Rust baseline on master
+    summary: "Cargo.toml targets edition = \"2024\" and rust-version = \"1.85.0\" at 0.2.0-alpha.1."
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L43
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d747221e8cabc021
+  - id: FEAT-SAFER-FFI-007
+    kind: feature
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Release tag gap
+    summary: Stable crates.io/GitHub tag stalled at v0.1.12 (2024-08-01) while master progressed toward 0.2.0-alpha.1.
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L44
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 71452e524d65bd1b
+  - id: FEAT-SAFER-FFI-008
+    kind: feature
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: CRITICAL Miri soundness bug (#279)
+    summary: Open issue (2026-12-31) reports Undefined Behavior under Miri via safe API safer_ffi::bytes::Bytes::shrink_to.
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L45
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3023573a8e2798ca
+  - id: FEAT-SAFER-FFI-009
+    kind: feature
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Additional soundness & macro issues
+    summary: "Tracks #267 (safer_ffi::Vec safety concerns), #271 (default values in derive_ReprC), and #268 (derive_ReprC unit struct failure)."
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L46
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: bca69dec1bf27301
+  - id: FEAT-SAFER-FFI-010
+    kind: feature
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: "Sharbh prefers memory-isolated WASI 0.3 / WIT (wit-bindgen) plugins; safer-ffi is documented strictly as an optional Interop reference until #279 and #267 soundness issues close."
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L47
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ec468c7bda9307b4
+  - id: FEAT-SAFER-FFI-011
+    kind: feature
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Widely starred MIT Rust FFI framework (1,060 stars, no_std/alloc, edition = \"2024\" on m..."
+    summary: "Widely starred MIT Rust FFI framework (1,060 stars, no_std/alloc, edition = \"2024\" on master) emitting C headers and Node bindings without MPL-2.0."
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L197
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b8cbb0fb39f755e7
   - id: FEAT-SALT-001
     kind: feature
     source_slug: salt
@@ -363517,6 +365153,226 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 01f975ce8ba0aea2
+  - id: FEAT-WKG-001
+    kind: feature
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Bytecode Alliance Wasm package CLI (wkg)
+    summary: "Publishes, pulls, and resolves WebAssembly Component Model and WIT packages across OCI and Warg-like registries."
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L38
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 004e4d6dc65b3833
+  - id: FEAT-WKG-002
+    kind: feature
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Three-crate library architecture
+    summary: "Splits wasm-pkg-client, wasm-pkg-common, and wasm-pkg-core under crates/ alongside the wkg binary (#259 tracks exposing wkg as a library)."
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L39
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 92a5d63a65744f4d
+  - id: FEAT-WKG-003
+    kind: feature
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Latest Rust workspace baseline
+    summary: "Declares edition = \"2024\" and resolver = \"3\" with version = \"0.16.4\" and Apache-2.0 WITH LLVM-exception."
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L40
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 23f81e22e0acea3f
+  - id: FEAT-WKG-004
+    kind: feature
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: OCI transport integration
+    summary: "Uses oci-wasm 0.6 (default-features = false, features = [\"rustls-tls\"]), reqwest 0.13.5, and http 1.5.0."
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L41
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 21ff1f1da34e6f84
+  - id: FEAT-WKG-005
+    kind: feature
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "CRITICAL transitive oci-client = \"0.17\" pin"
+    summary: "Workspace pins oci-client = \"0.17\", which predates rust-oci-client 2026 credential-leak advisories GHSA-64r3-4m74-j6r5 (high) and GHSA-wxwj-qhpm-8xw3 (medium) fixed in 0.18–0.20!"
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L42
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f704ccb679f2bdb5
+  - id: FEAT-WKG-006
+    kind: feature
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Token Optimization
+    title: Credential helper support
+    summary: Integrates docker_credential 1.4.0 and secrecy 0.10 to load registry tokens and reduce accidental log printing.
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L43
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e0fd2113ef0753be
+  - id: FEAT-WKG-007
+    kind: feature
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Graph and crypto dependencies
+    summary: "Uses petgraph 0.8.3, rcgen 0.14.10, base16ct 1.0, digest-io 0.1, semver 1.0.28, and indexmap 2.14."
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L44
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 28408457293afaa9
+  - id: FEAT-WKG-008
+    kind: feature
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Referrer attestation gap (#271)
+    summary: "Open issue (2026-12-24) requests attaching OCI referrer artifacts (attestations, SBOMs, signatures) to published packages."
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L45
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 61286f8ee900a571
+  - id: FEAT-WKG-009
+    kind: feature
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Upload and annotation backlog
+    summary: "Tracks #270 (org.opencontainers.image.revision custom annotations) and #265 (intentional chunked OCI uploads)."
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L46
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d86983379a9e70a8
+  - id: FEAT-WKG-010
+    kind: feature
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Why Sharbh uses it as Interop
+    summary: Sharbh uses rust-oci-client >= v0.20.0 (Foundation) directly for hardened OCI transport; wkg serves strictly as an optional Interop Wasm package CLI until it bumps past oci-clie...
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L47
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d785471bd335616c
+  - id: FEAT-WKG-011
+    kind: feature
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Clean Bytecode Alliance Apache-2.0 WITH LLVM-exception edition = \"2024\" / resolver = \"3..."
+    summary: "Clean Bytecode Alliance Apache-2.0 WITH LLVM-exception edition = \"2024\" / resolver = \"3\" CLI (164 stars, v0.16.4, root SECURITY.md) bringing package management to WIT and Wasm c..."
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L198
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a2b97d3e0fe91960
   - id: FEAT-WOODPECKER-001
     kind: feature
     source_slug: woodpecker
@@ -397197,6 +399053,126 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 8ec9dfc185797596
+  - id: PAIN-CARGO-AUTOINHERIT-001
+    kind: pain-point
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: One-shot automation vs. correctness edge cases
+    summary: Saves repetitive edits on initial consolidation yet drops subtle feature tables (#47).
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L104
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9438575320f29268
+  - id: PAIN-CARGO-AUTOINHERIT-002
+    kind: pain-point
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Aging dependency pins
+    summary: "Pinned to guppy 0.17.5 (2025), toml 0.8.10, and toml_edit 0.22.6 vs. current 0.19 / 0.9 / 0.25."
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L105
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 300e23f728db98e6
+  - id: PAIN-CARGO-AUTOINHERIT-003
+    kind: pain-point
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Quiet since 2025-02-13
+    summary: Bug reports from mid-2025 remain unaddressed by 2027-01-02.
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L106
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f743a42a7f9f9034
+  - id: PAIN-CARGO-AUTOINHERIT-004
+    kind: pain-point
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Silently dropping member feature flags when hoisting dependencies (#47).
+    summary: Silently dropping member feature flags when hoisting dependencies (#47).
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L207
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5fa5a780b0a3d88e
+  - id: PAIN-CARGO-AUTOINHERIT-005
+    kind: pain-point
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Ignoring nested crates declared inside exclude-members (#49).
+    summary: Ignoring nested crates declared inside exclude-members (#49).
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L208
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b380cc506ae5f7d7
+  - id: PAIN-CARGO-AUTOINHERIT-006
+    kind: pain-point
+    source_slug: cargo-autoinherit
+    source_name: cargo-autoinherit
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Stalled maintenance since 2025-02-13 on older guppy 0.17.5 and toml 0.8 pins.
+    summary: Stalled maintenance since 2025-02-13 on older guppy 0.17.5 and toml 0.8 pins.
+    origin: dossier
+    origin_ref: dossiers/cargo-autoinherit/README.md#L209
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 780fd0982b640206
   - id: PAIN-CARGO-BINSTALL-001
     kind: pain-point
     source_slug: cargo-binstall
@@ -398377,6 +400353,126 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: b3f03ccc507d3883
+  - id: PAIN-CARGO-DEPGRAPH-001
+    kind: pain-point
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Focused DOT output vs. external renderer
+    summary: Requires separate Graphviz dot installation to render images instead of emitting standalone SVG/Mermaid.
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L103
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 06aeed02823953a6
+  - id: PAIN-CARGO-DEPGRAPH-002
+    kind: pain-point
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: GPL-3.0-or-later policy barrier
+    summary: "Blocks embedding or copying code into Sharbh's Apache-2.0 workspace."
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L104
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e0043befb689c1de
+  - id: PAIN-CARGO-DEPGRAPH-003
+    kind: pain-point
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Forge migration overhead
+    summary: Moving off GitHub reduces automated GHSA and Renovate/Dependabot visibility.
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L105
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 90be42bb0689e907
+  - id: PAIN-CARGO-DEPGRAPH-004
+    kind: pain-point
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Strong copyleft GPL-3.0-or-later dependency contamination.
+    summary: Strong copyleft GPL-3.0-or-later dependency contamination.
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L206
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a3a0d1cf2472ae81
+  - id: PAIN-CARGO-DEPGRAPH-005
+    kind: pain-point
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: External Graphviz dot runtime requirement instead of self-contained Mermaid/SVG output.
+    summary: External Graphviz dot runtime requirement instead of self-contained Mermaid/SVG output.
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L207
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 57cccbed1abf9a7a
+  - id: PAIN-CARGO-DEPGRAPH-006
+    kind: pain-point
+    source_slug: cargo-depgraph
+    source_name: cargo-depgraph
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Opaque GitHub notice mirror hiding canonical Codeberg source and license metadata.
+    summary: Opaque GitHub notice mirror hiding canonical Codeberg source and license metadata.
+    origin: dossier
+    origin_ref: dossiers/cargo-depgraph/README.md#L208
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 50ad2cc19a77978b
   - id: PAIN-CARGO-DIST-001
     kind: pain-point
     source_slug: cargo-dist
@@ -398977,6 +401073,126 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: b0a72b3ea94a3ed5
+  - id: PAIN-CARGO-GENERATE-RPM-001
+    kind: pain-point
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Binary RPM only
+    summary: "Does not generate SRPMs, .deb files, or Windows/macOS installers."
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L104
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 675c067d2b0b8dd8
+  - id: PAIN-CARGO-GENERATE-RPM-002
+    kind: pain-point
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Four compression backends
+    summary: "Linking zstd, gzip, xz, and bzip2 simultaneously adds compile weight."
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L105
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: be684e9f2f87f841
+  - id: PAIN-CARGO-GENERATE-RPM-003
+    kind: pain-point
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Missing root SECURITY.md
+    summary: Relies on GitHub issues and upstream rpm crate advisories.
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L106
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1befcc4be190fbcd
+  - id: PAIN-CARGO-GENERATE-RPM-004
+    kind: pain-point
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Rejecting - characters inside SemVer prerelease strings (#154).
+    summary: Rejecting - characters inside SemVer prerelease strings (#154).
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L207
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4fd66d6b0735d465
+  - id: PAIN-CARGO-GENERATE-RPM-005
+    kind: pain-point
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Crashing on binary gzipped assets with UTF-8 decode errors (#146).
+    summary: Crashing on binary gzipped assets with UTF-8 decode errors (#146).
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L208
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 275d1aceb23d69aa
+  - id: PAIN-CARGO-GENERATE-RPM-006
+    kind: pain-point
+    source_slug: cargo-generate-rpm
+    source_name: cargo-generate-rpm
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Single-distro .rpm-only output scope.
+    summary: Single-distro .rpm-only output scope.
+    origin: dossier
+    origin_ref: dossiers/cargo-generate-rpm/README.md#L209
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 57c5b5a9a6646443
   - id: PAIN-CARGO-HACK-001
     kind: pain-point
     source_slug: cargo-hack
@@ -400557,6 +402773,126 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: cdd05e23fb5299ab
+  - id: PAIN-CARGO-PACKAGER-001
+    kind: pain-point
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Single config for 8 formats vs. per-OS edge cases
+    summary: "Simplifies cross-OS delivery while inheriting subtle template bugs like NSIS #563."
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L105
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 830c22a9f191b518
+  - id: PAIN-CARGO-PACKAGER-002
+    kind: pain-point
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Included crates/updater vs. Sharbh security boundary
+    summary: Sharbh owns its own signed update verification rather than adopting third-party updaters blindly.
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L106
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5b9e77b96f8f87c9
+  - id: PAIN-CARGO-PACKAGER-003
+    kind: pain-point
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Node.js bindings overhead
+    summary: Irrelevant to pure-Rust Sharbh workflows; skip bindings/*/nodejs.
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L107
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 903a011303596932
+  - id: PAIN-CARGO-PACKAGER-004
+    kind: pain-point
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: NSIS template compile-time !if bugs leaking Windows deep-link registry keys (#563).
+    summary: NSIS template compile-time !if bugs leaking Windows deep-link registry keys (#563).
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L208
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f0b4801412e1ebdf
+  - id: PAIN-CARGO-PACKAGER-005
+    kind: pain-point
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Coupling bundler tooling with Node.js napi packages and vendor updater crates.
+    summary: Coupling bundler tooling with Node.js napi packages and vendor updater crates.
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L209
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 499d85f452f18062
+  - id: PAIN-CARGO-PACKAGER-006
+    kind: pain-point
+    source_slug: cargo-packager
+    source_name: cargo-packager
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Long gaps between tagged releases despite active main commits.
+    summary: Long gaps between tagged releases despite active main commits.
+    origin: dossier
+    origin_ref: dossiers/cargo-packager/README.md#L210
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 93735f80828d4623
   - id: PAIN-CARGO-PUBLIC-API-001
     kind: pain-point
     source_slug: cargo-public-api
@@ -401237,6 +403573,126 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 4b399ad102da4e83
+  - id: PAIN-CARGO-SORT-001
+    kind: pain-point
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Minimal 4-crate scope vs. full TOML formatting
+    summary: Sorts tables cleanly via toml_edit but does not replace full TOML linters such as taplo.
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L103
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a06b9ddcc23108c2
+  - id: PAIN-CARGO-SORT-002
+    kind: pain-point
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Patch flag drift (#143)
+    summary: Minor/patch updates changed -w semantics unexpectedly.
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L104
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3ddfa48b4b10cdfe
+  - id: PAIN-CARGO-SORT-003
+    kind: pain-point
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Missing LICENSE / SECURITY.md files
+    summary: Minor governance hygiene gaps despite active commits.
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L105
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e517f91e2154c22a
+  - id: PAIN-CARGO-SORT-004
+    kind: pain-point
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Missing root LICENSE and SECURITY.md files causing automated NONE SPDX results.
+    summary: Missing root LICENSE and SECURITY.md files causing automated NONE SPDX results.
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L206
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9353a6dbeec8ad88
+  - id: PAIN-CARGO-SORT-005
+    kind: pain-point
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Breaking -w CLI flag behavior inside a patch release (#143).
+    summary: Breaking -w CLI flag behavior inside a patch release (#143).
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L207
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8cbca13faa6a6931
+  - id: PAIN-CARGO-SORT-006
+    kind: pain-point
+    source_slug: cargo-sort
+    source_name: cargo-sort
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Unclear default --workspace behavior inside bundled hook configs (#120).
+    summary: Unclear default --workspace behavior inside bundled hook configs (#120).
+    origin: dossier
+    origin_ref: dossiers/cargo-sort/README.md#L208
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1f2906af202c4a00
   - id: PAIN-CARGO-SUPPLY-CHAIN-001
     kind: pain-point
     source_slug: cargo-supply-chain
@@ -401937,6 +404393,126 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: e07c9533d2d25326
+  - id: PAIN-CARGO-WIX-001
+    kind: pain-point
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Windows-only toolchain coupling
+    summary: Cannot build .msi archives natively on Linux or macOS without external tooling.
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L104
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3ba4e55e6834b36e
+  - id: PAIN-CARGO-WIX-002
+    kind: pain-point
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Slow release cadence
+    summary: "16-month gap between 0.3.8 and 0.3.9, and 21-month gap since 0.3.9."
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L105
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: "0b676bbd56aa7dfe"
+  - id: PAIN-CARGO-WIX-003
+    kind: pain-point
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: MSI-only output
+    summary: "Unlike cargo-packager, does not produce NSIS, .deb, .rpm, or .dmg bundles."
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L106
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 38bdabc8484ed597
+  - id: PAIN-CARGO-WIX-004
+    kind: pain-point
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: External Windows-only WiX Toolset binary coupling.
+    summary: External Windows-only WiX Toolset binary coupling.
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L207
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ada402b8e43ad1f9
+  - id: PAIN-CARGO-WIX-005
+    kind: pain-point
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Slow multi-year release gaps (0.3.8 -> 0.3.9).
+    summary: Slow multi-year release gaps (0.3.8 -> 0.3.9).
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L208
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a06566d49437b0b7
+  - id: PAIN-CARGO-WIX-006
+    kind: pain-point
+    source_slug: cargo-wix
+    source_name: cargo-wix
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: wixobj XML parsing errors (#299) and legacy lazy_static 1 usage.
+    summary: wixobj XML parsing errors (#299) and legacy lazy_static 1 usage.
+    origin: dossier
+    origin_ref: dossiers/cargo-wix/README.md#L209
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0a766482720d556c
   - id: PAIN-CARGO-WORKSPACES-001
     kind: pain-point
     source_slug: cargo-workspaces
@@ -529377,6 +531953,126 @@ items:
     approved_at: 2026-12-20
     decision_note: Tracked as structural weakness that Sharbh avoids.
     fingerprint: b57364fcfd5b5e60
+  - id: PAIN-SAFER-FFI-001
+    kind: pain-point
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "\"Zero unsafe\" ergonomics vs. hidden soundness bugs"
+    summary: "Wrapping raw C ABI mechanics inside macros hides unsafe from callers, increasing blast radius when safe APIs contain UB (#279)."
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L103
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4b16cda6e3db2a6f
+  - id: PAIN-SAFER-FFI-002
+    kind: pain-point
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Stalled stable release cycle
+    summary: 28+ months on v0.1.12 leaves 0.2.0 fixes trapped on master.
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L104
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9af16031e46c0a62
+  - id: PAIN-SAFER-FFI-003
+    kind: pain-point
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: No root SECURITY.md
+    summary: "Surprising gap for a widely starred (1,060) memory-safety FFI crate."
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L105
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1af6e92b04b9ac8b
+  - id: PAIN-SAFER-FFI-004
+    kind: pain-point
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Safe-API undefined behavior under Miri (#279, Bytes::shrink_to) and Vec safety gaps (#2..."
+    summary: "Safe-API undefined behavior under Miri (#279, Bytes::shrink_to) and Vec safety gaps (#267)."
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L206
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e4dbbc945c746970
+  - id: PAIN-SAFER-FFI-005
+    kind: pain-point
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: 28+-month gap without a tagged stable release after v0.1.12 (2024-08-01).
+    summary: 28+-month gap without a tagged stable release after v0.1.12 (2024-08-01).
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L207
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c242fcc113ab7083
+  - id: PAIN-SAFER-FFI-006
+    kind: pain-point
+    source_slug: safer-ffi
+    source_name: safer-ffi
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Missing root SECURITY.md disclosure policy.
+    summary: Missing root SECURITY.md disclosure policy.
+    origin: dossier
+    origin_ref: dossiers/safer-ffi/README.md#L208
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cbc5d63ba65fc2ad
   - id: PAIN-SALT-001
     kind: pain-point
     source_slug: salt
@@ -564617,6 +567313,126 @@ items:
     approved_at: 2026-12-20
     decision_note: Addressed in dossier mitigation section.
     fingerprint: 5d81973dda99958d
+  - id: PAIN-WKG-001
+    kind: pain-point
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Modern Rust baseline vs. lagging transitive pin
+    summary: "Adopts edition = \"2024\" and resolver = \"3\" while leaving security-critical oci-client pinned at 0.17."
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L104
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4219bd85131b7c75
+  - id: PAIN-WKG-002
+    kind: pain-point
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: No native attestation publishing (#271)
+    summary: Forces external cosign / oras / sigstore-rs steps for supply-chain provenance.
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L105
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f62c1360b4b2c2b0
+  - id: PAIN-WKG-003
+    kind: pain-point
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: CLI-first crate layout (#259)
+    summary: Still refactoring wkg internals for clean library reuse.
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L106
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 726597a2fb48ba60
+  - id: PAIN-WKG-004
+    kind: pain-point
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Pinning pre-patch oci-client = \"0.17\" vulnerable to GHSA-64r3-4m74-j6r5 and GHSA-wxwj-q..."
+    summary: "Pinning pre-patch oci-client = \"0.17\" vulnerable to GHSA-64r3-4m74-j6r5 and GHSA-wxwj-qhpm-8xw3."
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L207
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3d8350fa87fb93d6
+  - id: PAIN-WKG-005
+    kind: pain-point
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Missing native OCI referrer attestation/SBOM publishing (#271).
+    summary: Missing native OCI referrer attestation/SBOM publishing (#271).
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L208
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 07543fac1baf2972
+  - id: PAIN-WKG-006
+    kind: pain-point
+    source_slug: wkg
+    source_name: wkg
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Missing chunked upload support (#265) and custom OCI revision annotations (#270).
+    summary: Missing chunked upload support (#265) and custom OCI revision annotations (#270).
+    origin: dossier
+    origin_ref: dossiers/wkg/README.md#L209
+    sharbh_owner: unassigned
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0667b314c4e6e147
   - id: PAIN-WOODPECKER-001
     kind: pain-point
     source_slug: woodpecker

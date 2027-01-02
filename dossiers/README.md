@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1248 (7 manual source-level audits + 1241 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 67 | `Interop`: 770 | `Disqualified`: 134
+* **Total Tool Dossiers:** 1256 (7 manual source-level audits + 1249 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 67 | `Interop`: 777 | `Disqualified`: 135
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 57 ADRs | 38 feature docs (34 subsystem) | 656 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -1459,3 +1459,11 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | rust-oci-client | [rust-oci-client](./rust-oci-client/README.md) | Open-source, **Apache-2.0** *(CNCF ORAS Rust OCI client; pin >= v0.20.0, 2 2026 GHSAs, alias krustlet/oci-distribution)* | **Foundation** |
 | wac | [wac](./wac/README.md) | Open-source, **Apache-2.0 WITH LLVM-exception** *(Bytecode Alliance WebAssembly Composition CLI; v0.12.1)* | **Interop** |
 | diplomat | [diplomat](./diplomat/README.md) | Open-source, **Apache-2.0** and **MIT** *(Permissive multi-language Rust FFI generator; v0.18.0, LICENSE verified)* | **Interop** |
+| cargo-sort | [cargo-sort](./cargo-sort/README.md) | Open-source, **Apache-2.0** and **MIT** *(Minimal lexical Cargo.toml sorter; v2.1.5, Cargo.toml verified, #143)* | **Interop** |
+| cargo-depgraph | [cargo-depgraph](./cargo-depgraph/README.md) | Strong copyleft, **`GPL-3.0-or-later`** *(Codeberg Graphviz dep visualizer; GitHub mirror archived, excluded license)* | **Disqualified** |
+| cargo-autoinherit | [cargo-autoinherit](./cargo-autoinherit/README.md) | Open-source, **Apache-2.0** and **MIT** *(Workspace dep inheritance hoister; quiet since 2025-02, #47 feature loss)* | **Interop** |
+| cargo-generate-rpm | [cargo-generate-rpm](./cargo-generate-rpm/README.md) | Open-source, **MIT** *(Pure-Rust binary .rpm packager; edition 2024, v0.21.1, rpm 0.23 + PGP)* | **Interop** |
+| cargo-wix | [cargo-wix](./cargo-wix/README.md) | Open-source, **Apache-2.0** and **MIT** *(Windows .msi installer builder via WiX Toolset; edition 2024, 0.3.9)* | **Interop** |
+| cargo-packager | [cargo-packager](./cargo-packager/README.md) | Open-source, **Apache-2.0** and **MIT** *(8-format cross-OS bundler; SECURITY.md, deny.toml, #563 NSIS bug)* | **Interop** |
+| wkg | [wkg](./wkg/README.md) | Open-source, **Apache-2.0 WITH LLVM-exception** *(Bytecode Alliance Wasm pkg manager; pins vulnerable oci-client 0.17)* | **Interop** |
+| safer-ffi | [safer-ffi](./safer-ffi/README.md) | Open-source, **MIT** *(Safe-facade Rust FFI framework; open #279 Miri UB in Bytes::shrink_to)* | **Interop** |
