@@ -598,6 +598,7 @@ fn render_pane_tab_actions(
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_inactive_split_pane(
     view: &SharbhDesktopView,
     pane: &srx_kit::PaneGroup,
@@ -854,6 +855,7 @@ fn render_inactive_split_pane(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_split_node(
     view: &SharbhDesktopView,
     node: &srx_kit::SplitNode,
