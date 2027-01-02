@@ -1468,7 +1468,8 @@ impl Render for SharbhDesktopView {
             .flex_row()
             .flex_1()
             .min_h_0()
-            .min_w_0();
+            .min_w_0()
+            .when(!blur_active, |el| el.bg(rgba8_to_gpui(chrome.bg_recessed)));
         if show_left_rail {
             middle = middle
                 .child(crate::gpui::rail::render_rail(

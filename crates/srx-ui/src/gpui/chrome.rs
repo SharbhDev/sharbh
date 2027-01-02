@@ -2,10 +2,10 @@
 
 use crate::gpui::assets::{icon, icon_id_styled, resolve_icon_id};
 use crate::gpui::tokens::{
-    MACOS_TRAFFIC_LIGHT_INSET, STATUSBAR_H, TITLEBAR_H, cedar_capsule_palette,
-    morph_chip_radius_px, morph_chrome_bg_palette, morph_control_radius_px, morph_inner_radius_px,
-    morph_pill_radius_px, pill_padding_metrics, rgba8, surface_divider_ref, tv_capsule_palette,
-    zone1_accent_border_ref,
+    MACOS_TRAFFIC_LIGHT_INSET, STATUSBAR_H, TITLEBAR_H, allows_elevation_shadow_ref,
+    cedar_capsule_palette, morph_chip_radius_px, morph_chrome_bg_palette, morph_control_radius_px,
+    morph_inner_radius_px, morph_pill_radius_px, pill_padding_metrics, rgba8, surface_divider_ref,
+    surface_overlay_hairline_ref, tv_capsule_palette, zone1_accent_border_ref,
 };
 use crate::gpui::widgets::{OverflowBarEntry, render_overflow_bar};
 use crate::gpui_app::{ReviewSubTab, SettingsSection, SharbhDesktopView, native_backend_label};
@@ -401,14 +401,7 @@ pub fn render_titlebar(
                     el.justify_center().flex_shrink_0().w(px(28.0)).h(px(28.0))
                 })
                 .rounded(px(pill_r))
-                .hover(|s| {
-                    if show_palette_box {
-                        s.bg(rgba8(chrome.bg_hover))
-                            .border_color(rgba8(chrome.border_default))
-                    } else {
-                        s.bg(rgba8(chrome.bg_hover))
-                    }
-                })
+                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                 .text_xs()
                 .text_color(rgba8(chrome.fg_muted))
                 .cursor_pointer()
@@ -2152,7 +2145,7 @@ pub fn render_canvas_turn0_hint_chip(
     let theme_id = view.shell.theme_ref();
     let spec = view.shell.active_palette();
     let chrome = spec.chrome();
-    let border = surface_divider_ref(theme_id, chrome);
+    let hairline = surface_overlay_hairline_ref(theme_id, chrome);
     let label = if cfg!(target_os = "macos") {
         "Cmd+Shift+P Palette  ·  Alt+S Status  ·  ×"
     } else {
@@ -2163,9 +2156,10 @@ pub fn render_canvas_turn0_hint_chip(
         .px_2()
         .py(px(3.0))
         .rounded(px(6.0))
-        .bg(rgba8(chrome.bg_elevated))
+        .bg(rgba8(chrome.bg_overlay))
         .border_1()
-        .border_color(rgba8(border))
+        .border_color(hairline)
+        .when(allows_elevation_shadow_ref(theme_id), |el| el.shadow_md())
         .text_xs()
         .text_color(rgba8(chrome.fg_muted))
         .cursor_pointer()
@@ -2185,7 +2179,7 @@ pub fn render_transient_status_toast(
     let theme_id = view.shell.theme_ref();
     let spec = view.shell.active_palette();
     let chrome = spec.chrome();
-    let border = surface_divider_ref(theme_id, chrome);
+    let hairline = surface_overlay_hairline_ref(theme_id, chrome);
     let chip_r = morph_chip_radius_px(view.shell.active_effect_intent());
     let toast = build_transient_status_toast(message);
     div()
@@ -2199,9 +2193,10 @@ pub fn render_transient_status_toast(
         .px_2p5()
         .py(px(5.0))
         .rounded(px(chip_r))
-        .bg(rgba8(chrome.bg_elevated))
+        .bg(rgba8(chrome.bg_overlay))
         .border_1()
-        .border_color(rgba8(border))
+        .border_color(hairline)
+        .when(allows_elevation_shadow_ref(theme_id), |el| el.shadow_md())
         .text_xs()
         .text_color(rgba8(chrome.fg_primary))
         .cursor_pointer()
