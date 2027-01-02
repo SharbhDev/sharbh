@@ -1261,7 +1261,9 @@ mod tests {
         let base = std::env::temp_dir().join(format!("srxd-disc-kiosk-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
-        let cfg = crate::DaemonConfig::zero_config(base.join("state"), base.join("ws"));
+        let mut cfg = crate::DaemonConfig::zero_config(base.join("state"), base.join("ws"));
+        cfg.cli_overrides_jcs =
+            Some(r#"{"host_discovery.allow_session_usage_scan":false}"#.to_owned());
         let rt = DaemonRuntime::open_with_mdm(cfg, &NoopMdm).map_err(|e| e.to_string())?;
 
         for kind in ["tv", "tv_kiosk"] {
@@ -1596,6 +1598,81 @@ mod tests {
         run_phase1b_for_runtime(Arc::clone(&rt)).await;
         let snap = rt.host_discovery.current_snapshot();
         assert!(snap.discovery_epoch >= 1);
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_honors_cli_host_discovery_usage_opt_in_and_mdm_clamp() -> Result<(), String> {
+        struct DenyUsageMdm;
+        impl srx_kernel::MdmPolicyLoader for DenyUsageMdm {
+            fn load_org_policy(&self) -> Result<Option<String>, srx_kernel::KernelError> {
+                Ok(Some(
+                    r#"{"host_discovery.allow_session_usage_scan":false}"#.to_owned(),
+                ))
+            }
+        }
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!("srxd-hd-cfg-{nanos}"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("on/state")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(base.join("on/ws")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(base.join("mdm/state")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(base.join("mdm/ws")).map_err(|e| e.to_string())?;
+
+        let mut cfg_on =
+            crate::DaemonConfig::zero_config(base.join("on/state"), base.join("on/ws"));
+        cfg_on.cli_overrides_jcs =
+            Some(r#"{"host_discovery.allow_session_usage_scan":true}"#.to_owned());
+        let rt_on = DaemonRuntime::open_with_mdm(cfg_on, &NoopMdm).map_err(|e| e.to_string())?;
+        let mut rx = rt_on.subscribe_daemon_events(0, &[HOST_USAGE_ROLLUP_EVENT_TOPIC.to_owned()]);
+
+        let first = rt_on
+            .handle_host_usage_rollup(SocketPlane::Client, &HostUsageRollupReq::default())
+            .map_err(|e| e.to_string())?;
+        assert!(first.enabled);
+        assert!(first.rollup_epoch > 0);
+        let frame =
+            rx.1.try_recv()
+                .map_err(|e| format!("expected live usage rollup event: {e}"))?;
+        assert_eq!(frame.topic, HOST_USAGE_ROLLUP_EVENT_TOPIC);
+
+        let rescan = rt_on
+            .handle_host_usage_rollup(
+                SocketPlane::Client,
+                &HostUsageRollupReq {
+                    force_rescan: true,
+                    surface_kind: None,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        assert!(rescan.enabled);
+        let debounced = rt_on
+            .handle_host_usage_rollup(
+                SocketPlane::Client,
+                &HostUsageRollupReq {
+                    force_rescan: true,
+                    surface_kind: None,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(debounced.rollup_epoch, rescan.rollup_epoch);
+
+        let mut cfg_mdm =
+            crate::DaemonConfig::zero_config(base.join("mdm/state"), base.join("mdm/ws"));
+        cfg_mdm.cli_overrides_jcs =
+            Some(r#"{"host_discovery.allow_session_usage_scan":true}"#.to_owned());
+        let rt_mdm =
+            DaemonRuntime::open_with_mdm(cfg_mdm, &DenyUsageMdm).map_err(|e| e.to_string())?;
+        let clamped = rt_mdm
+            .handle_host_usage_rollup(SocketPlane::Client, &HostUsageRollupReq::default())
+            .map_err(|e| e.to_string())?;
+        assert!(!clamped.enabled);
+
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
     }

@@ -1221,6 +1221,7 @@ pub fn toml_to_jcs(raw_toml: &str) -> Result<String, KernelError> {
                 || k.starts_with("surface.")
                 || k == "ui"
                 || k.starts_with("ui.")
+                || k.starts_with("host_discovery.")
             {
                 let json_v = serde_json::to_value(v)
                     .map_err(|e| KernelError::ConfigWeakenDenied(format!("{k}: {e}")))?;
@@ -1303,6 +1304,19 @@ pub fn toml_to_jcs(raw_toml: &str) -> Result<String, KernelError> {
                 }
             }
         }
+        if let Some(hd_tbl) = root.get("host_discovery").and_then(toml::Value::as_table) {
+            for (k, v) in hd_tbl {
+                if v.is_table() {
+                    return Err(KernelError::ConfigWeakenDenied(format!(
+                        "host_discovery.{k} must not be a table"
+                    )));
+                }
+                let json_v = serde_json::to_value(v).map_err(|e| {
+                    KernelError::ConfigWeakenDenied(format!("host_discovery.{k}: {e}"))
+                })?;
+                map.insert(format!("host_discovery.{k}"), json_v);
+            }
+        }
         if let Some(llm_tbl) = root.get("llm").and_then(toml::Value::as_table) {
             for key in [
                 "engine",
@@ -1373,6 +1387,10 @@ pub fn repo_config_toml_to_jcs(raw_toml: &str) -> Result<String, KernelError> {
                     | "mcp.endpoints"
                     | "llm.base_url"
                     | "llm.gateway"
+                    | "host_discovery.enabled"
+                    | "host_discovery.allow_account_probes"
+                    | "host_discovery.allow_local_llm_probe"
+                    | "host_discovery.allow_session_usage_scan"
             ) {
                 let json_v = serde_json::to_value(v)
                     .map_err(|e| KernelError::ConfigWeakenDenied(format!("{k}: {e}")))?;
@@ -1417,6 +1435,19 @@ pub fn repo_config_toml_to_jcs(raw_toml: &str) -> Result<String, KernelError> {
             let json_v = serde_json::to_value(base_url)
                 .map_err(|e| KernelError::ConfigWeakenDenied(format!("llm.base_url: {e}")))?;
             map.insert("llm.base_url".to_owned(), json_v);
+        }
+        if let Some(hd_tbl) = root.get("host_discovery").and_then(toml::Value::as_table) {
+            for (k, v) in hd_tbl {
+                if v.is_table() {
+                    return Err(KernelError::ConfigWeakenDenied(format!(
+                        "host_discovery.{k} must not be a table"
+                    )));
+                }
+                let json_v = serde_json::to_value(v).map_err(|e| {
+                    KernelError::ConfigWeakenDenied(format!("host_discovery.{k}: {e}"))
+                })?;
+                map.insert(format!("host_discovery.{k}"), json_v);
+            }
         }
         if let Some(gateway_tbl) = root
             .get("llm")
@@ -2790,6 +2821,8 @@ struct PartialConfig {
     host_discovery_allow_account_probes: Option<bool>,
     #[serde(rename = "host_discovery.allow_local_llm_probe")]
     host_discovery_allow_local_llm_probe: Option<bool>,
+    #[serde(rename = "host_discovery.allow_session_usage_scan")]
+    host_discovery_allow_session_usage_scan: Option<bool>,
 }
 
 /// Default tighten-only configuration resolver.
@@ -3070,6 +3103,7 @@ fn apply_layer(
             || parsed.host_discovery_enabled.is_some()
             || parsed.host_discovery_allow_account_probes.is_some()
             || parsed.host_discovery_allow_local_llm_probe.is_some()
+            || parsed.host_discovery_allow_session_usage_scan.is_some()
         {
             let mut probe = HostDiscoveryConfig::default();
             apply_host_discovery_layer(&mut probe, raw_json, LayerMode::TrustedRepoTightenOnly)?;
@@ -5825,6 +5859,64 @@ favorites = ["Dashboard"]
             Some(mdm_off),
         )?;
         assert!(!mdm_clamped.allow_session_usage_scan);
+
+        // `toml_to_jcs` flattens `[host_discovery]` tables and preserves compatibility
+        // with `resolve_llm`, `resolve_blob`, and combined `OrgMdm` JSON in `resolve`.
+        let user_toml = "[host_discovery]\nallow_session_usage_scan = true\n";
+        let user_jcs = toml_to_jcs(user_toml)?;
+        assert!(
+            user_jcs.contains("\"host_discovery.allow_session_usage_scan\":true"),
+            "{user_jcs}"
+        );
+        let from_toml = DefaultConfigResolver::resolve_host_discovery_config(
+            Some(&user_jcs),
+            None,
+            false,
+            None,
+            None,
+        )?;
+        assert!(from_toml.allow_session_usage_scan);
+        let _ = DefaultConfigResolver.resolve_llm(None, None, None, Some(&user_jcs), false)?;
+        let _ = DefaultConfigResolver.resolve_blob(None, None, None, Some(&user_jcs), false)?;
+
+        let combined_usage_mdm =
+            r#"{"egress":"AirgapLocal","host_discovery.allow_session_usage_scan":false}"#;
+        let _ = DefaultConfigResolver.resolve(Some(combined_usage_mdm), None, None, None, false)?;
+
+        // Repo `.srx/config.toml` cannot silently drop or widen `allow_session_usage_scan = true`,
+        // while tightening `allow_account_probes = false` succeeds.
+        let repo_widen_jcs =
+            repo_config_toml_to_jcs("[host_discovery]\nallow_session_usage_scan = true\n")?;
+        assert!(
+            DefaultConfigResolver
+                .resolve(None, None, Some(&repo_widen_jcs), None, true)
+                .is_err()
+        );
+        assert!(
+            DefaultConfigResolver::resolve_host_discovery_config(
+                None,
+                Some(&repo_widen_jcs),
+                true,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        let repo_tighten_jcs =
+            repo_config_toml_to_jcs("[host_discovery]\nallow_account_probes = false\n")?;
+        let repo_tightened = DefaultConfigResolver::resolve_host_discovery_config(
+            None,
+            Some(&repo_tighten_jcs),
+            true,
+            None,
+            None,
+        )?;
+        assert!(!repo_tightened.allow_account_probes);
+        assert!(toml_to_jcs("[host_discovery.nested]\nallow_session_usage_scan = true\n").is_err());
+        assert!(
+            repo_config_toml_to_jcs("[host_discovery.nested]\nallow_session_usage_scan = true\n")
+                .is_err()
+        );
         Ok(())
     }
 

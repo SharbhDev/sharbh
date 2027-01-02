@@ -178,23 +178,22 @@ pub use srx_proto::{
     CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SETTLE, CMD_THREAD_SWITCH_MODEL, CMD_THREAD_UNSETTLE,
     CMD_USAGE_SUMMARY, CMD_VERIFY_SELF_TEST, CMD_VERIFY_STATUS, CMD_VOICE_SESSION,
     CMD_WEBVIEW_HEALTH, CMD_WEBVIEW_RESTART, CMD_WHITEBOARD_LOAD, CMD_WHITEBOARD_PATCH,
-    CMD_WORKER_DONE, CMD_WORKER_LIST, CMD_WORKER_START,
-    CMD_WORKSPACE_FILE_LIST, CMD_WORKSPACE_FILE_READ, CMD_WORKTREE_APPLY_PATCH,
-    CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE, CMD_WORKTREE_DIFF, CMD_WORKTREE_DIFF_FILE,
-    CMD_WORKTREE_DIFF_SUMMARY, CMD_WORKTREE_LIST, CMD_WORKTREE_PR_DRAFT, CMD_WORKTREE_PUSH,
-    CMD_WORKTREE_REMOVE, CMD_WORKTREE_STATUS, CMD_WORKTREE_UPDATE_CARD, ChatSessionListReq,
-    ChatSessionUpdateReq, DiagBundleDto, EDITOR_ACTOR_AGENT_OR_SCAN,
-    EDITOR_ACTOR_HUMAN_EXPLICIT_CLI, EDITOR_ACTOR_HUMAN_INTERACTIVE_UI, EDITOR_EXIT_CLEAN_CLOSE,
-    EDITOR_EXIT_CRASHED, EDITOR_EXIT_DISCARDED, EDITOR_EXIT_SIGNALED, EditorOpenRequest,
-    EditorOpenResponse, EditorWaitEventRequest, EditorWaitEventResponse, EmergencyFreezeFrameV1,
-    IdeImportVsCodeResp, IdeStateResp, IndexStatusResp, InlineEditCancelReq, InlineEditCancelResp,
-    InlineEditChunkReq, InlineEditChunkResp, InlineEditProvenanceKind, InlineEditStartReq,
-    InlineEditStartResp, MAX_ACTIVE_WAIT_FDS, MAX_EDITOR_OPEN_PATH_BYTES, MAX_EDITOR_OPEN_PATHS,
-    MAX_INLINE_EDIT_CHUNK_BYTES, MAX_INLINE_EDIT_CONTEXT_BYTES, MAX_INLINE_EDIT_PROMPT_BYTES,
-    MAX_INLINE_EDIT_SESSIONS, OrgFreezeClearReq, OrgFreezeStatusResp, OrgMdmEnvelopeV2,
-    OrgQuorumRotateReq, ProtectedSaveAuditRequest, ProtectedSaveAuditResponse,
-    ProtocolLaneCountersDto, RelayProbeResp, RelayStatusResp, VerifySelfTestResp, VerifyStatusResp,
-    WAIT_ATTACH_TIMEOUT_MS, WaitHandleId,
+    CMD_WORKER_DONE, CMD_WORKER_LIST, CMD_WORKER_START, CMD_WORKSPACE_FILE_LIST,
+    CMD_WORKSPACE_FILE_READ, CMD_WORKTREE_APPLY_PATCH, CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE,
+    CMD_WORKTREE_DIFF, CMD_WORKTREE_DIFF_FILE, CMD_WORKTREE_DIFF_SUMMARY, CMD_WORKTREE_LIST,
+    CMD_WORKTREE_PR_DRAFT, CMD_WORKTREE_PUSH, CMD_WORKTREE_REMOVE, CMD_WORKTREE_STATUS,
+    CMD_WORKTREE_UPDATE_CARD, ChatSessionListReq, ChatSessionUpdateReq, DiagBundleDto,
+    EDITOR_ACTOR_AGENT_OR_SCAN, EDITOR_ACTOR_HUMAN_EXPLICIT_CLI, EDITOR_ACTOR_HUMAN_INTERACTIVE_UI,
+    EDITOR_EXIT_CLEAN_CLOSE, EDITOR_EXIT_CRASHED, EDITOR_EXIT_DISCARDED, EDITOR_EXIT_SIGNALED,
+    EditorOpenRequest, EditorOpenResponse, EditorWaitEventRequest, EditorWaitEventResponse,
+    EmergencyFreezeFrameV1, IdeImportVsCodeResp, IdeStateResp, IndexStatusResp,
+    InlineEditCancelReq, InlineEditCancelResp, InlineEditChunkReq, InlineEditChunkResp,
+    InlineEditProvenanceKind, InlineEditStartReq, InlineEditStartResp, MAX_ACTIVE_WAIT_FDS,
+    MAX_EDITOR_OPEN_PATH_BYTES, MAX_EDITOR_OPEN_PATHS, MAX_INLINE_EDIT_CHUNK_BYTES,
+    MAX_INLINE_EDIT_CONTEXT_BYTES, MAX_INLINE_EDIT_PROMPT_BYTES, MAX_INLINE_EDIT_SESSIONS,
+    OrgFreezeClearReq, OrgFreezeStatusResp, OrgMdmEnvelopeV2, OrgQuorumRotateReq,
+    ProtectedSaveAuditRequest, ProtectedSaveAuditResponse, ProtocolLaneCountersDto, RelayProbeResp,
+    RelayStatusResp, VerifySelfTestResp, VerifyStatusResp, WAIT_ATTACH_TIMEOUT_MS, WaitHandleId,
 };
 use srx_sandbox::{DoctorReport, LocalSandboxProvider, run_doctor_probes};
 use srx_store::{
@@ -1904,7 +1903,7 @@ impl DaemonRuntime {
             .map(|s| sha256_hex_lower(s.as_bytes()));
         let policy_bundle_sha256 = baseline_policy_bundle_sha256();
         let user_global_jcs = load_user_global_llm_jcs()?;
-        let (axis_cli_jcs, llm_cli_jcs, blob_cli_jcs) =
+        let (axis_cli_jcs, llm_cli_jcs, blob_cli_jcs, host_discovery_cli_jcs) =
             split_cli_overrides_jcs(config.cli_overrides_jcs.as_deref());
         let resolver = DefaultConfigResolver;
         let axes = resolver
@@ -2013,13 +2012,13 @@ impl DaemonRuntime {
         let frontier_state =
             frontier::FrontierState::load(&config.state_dir, &config.workspace_root)?;
         let host_discovery_cfg = DefaultConfigResolver::resolve_host_discovery_config(
-            None,
+            user_global_jcs.as_deref(),
             None,
             false,
-            None,
+            host_discovery_cli_jcs.as_deref(),
             org_mdm_jcs.as_deref(),
         )
-        .unwrap_or_default();
+        .map_err(|e| DaemonError::Config(e.to_string()))?;
         let host_discovery = Arc::new(discovery::HostDiscoveryState::init_phase0(
             host_discovery_cfg,
             axes.egress,
@@ -13947,19 +13946,29 @@ fn user_config_path() -> Option<PathBuf> {
     None
 }
 
-fn split_cli_overrides_jcs(raw: Option<&str>) -> (Option<String>, Option<String>, Option<String>) {
+fn split_cli_overrides_jcs(
+    raw: Option<&str>,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
     let Some(s) = raw else {
-        return (None, None, None);
+        return (None, None, None, None);
     };
     let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(s) else {
-        return (Some(s.to_owned()), Some(s.to_owned()), None);
+        return (Some(s.to_owned()), Some(s.to_owned()), None, None);
     };
     let mut axis_map = serde_json::Map::new();
     let mut llm_map = serde_json::Map::new();
     let mut blob_map = serde_json::Map::new();
+    let mut host_discovery_map = serde_json::Map::new();
     for (k, v) in map {
         if k.starts_with("collab.blob.") {
             blob_map.insert(k, v);
+        } else if k == "host_discovery" || k.starts_with("host_discovery.") {
+            host_discovery_map.insert(k, v);
         } else if matches!(
             k.as_str(),
             "schema_version"
@@ -13988,7 +13997,12 @@ fn split_cli_overrides_jcs(raw: Option<&str>) -> (Option<String>, Option<String>
     } else {
         serde_json::to_string(&blob_map).ok()
     };
-    (axis_opt, llm_opt, blob_opt)
+    let host_discovery_opt = if host_discovery_map.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&host_discovery_map).ok()
+    };
+    (axis_opt, llm_opt, blob_opt, host_discovery_opt)
 }
 
 const MAX_USER_CONFIG_BYTES: u64 = 1024 * 1024;
