@@ -201,13 +201,14 @@ fn render_split_stage_with_terminal(
     )
     .absolute()
     .inset_0();
+    let is_ide_full = view.shell.layout.mode == WorkspaceMode::IdeFull;
     let mut stage = div()
         .relative()
         .flex()
         .min_w_0()
         .min_h_0()
         .flex_1()
-        .p_2()
+        .when(!is_ide_full, |el| el.p_2())
         .bg(stage_bg);
     stage = if stacked {
         stage.flex_col()
@@ -230,7 +231,7 @@ fn render_split_stage_with_terminal(
                     .flex_shrink_0()
                     .min_w_0()
                     .min_h_0()
-                    .pb_1()
+                    .when(!is_ide_full, |el| el.pb_1())
                     .child(primary_pane),
             )
             .child(render_horizontal_sash(
@@ -248,7 +249,7 @@ fn render_split_stage_with_terminal(
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .pt_1()
+                    .when(!is_ide_full, |el| el.pt_1())
                     .child(crate::gpui::pty::render_terminal_pane(view, cx)),
             )
     } else {
@@ -261,7 +262,7 @@ fn render_split_stage_with_terminal(
                     .flex_shrink_0()
                     .min_w_0()
                     .min_h_0()
-                    .pr_1()
+                    .when(!is_ide_full, |el| el.pr_1())
                     .child(primary_pane),
             )
             .child(render_vertical_sash(
@@ -279,7 +280,7 @@ fn render_split_stage_with_terminal(
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .pl_1()
+                    .when(!is_ide_full, |el| el.pl_1())
                     .child(crate::gpui::pty::render_terminal_pane(view, cx)),
             )
     }

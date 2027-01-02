@@ -24,6 +24,41 @@ use std::ops::Range;
 /// Maximum cached `(rel_path, BufferRev, annotations_rev)` line-decoration maps.
 pub const MAX_DECORATION_CACHE_ENTRIES: usize = 64;
 
+/// Returns `true` when `rel_path` has a previewable document or media extension.
+pub(crate) fn is_previewable_rel_path(rel_path: &str) -> bool {
+    let lower = rel_path.to_ascii_lowercase();
+    [
+        ".md",
+        ".markdown",
+        ".pdf",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".svg",
+        ".html",
+        ".htm",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+/// Blends ~7% of `fg_primary` into `code_bg` for a subtle neutral active-line band.
+pub(crate) fn subtle_active_line_bg(
+    code_bg: srx_icons::theme::Rgba8,
+    fg_primary: srx_icons::theme::Rgba8,
+) -> srx_icons::theme::Rgba8 {
+    let blend = |bg: u8, fg: u8| -> u8 {
+        ((u16::from(bg) * 237 + u16::from(fg) * 18) / 255) as u8
+    };
+    srx_icons::theme::Rgba8 {
+        r: blend(code_bg.r, fg_primary.r),
+        g: blend(code_bg.g, fg_primary.g),
+        b: blend(code_bg.b, fg_primary.b),
+        a: code_bg.a,
+    }
+}
+
 /// Estimates the 0-based character column from a click X coordinate inside the code viewport.
 pub(crate) fn estimate_clicked_editor_col(
     click_x_px: f32,
@@ -678,9 +713,9 @@ fn render_pane_tab_actions(
             el.child(
                 div()
                     .id(SharedString::from(format!("code-pane-zoom-{pane_id}")))
-                    .px_1p5()
+                    .px_1()
                     .py_0p5()
-                    .rounded(px(chip_r))
+                    .rounded(px(2.0))
                     .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                     .text_xs()
                     .text_color(rgba8(if is_zoomed {
@@ -700,7 +735,7 @@ fn render_pane_tab_actions(
                         };
                         cx.notify();
                     }))
-                    .child(if is_zoomed { "Unzoom" } else { "Zoom" }),
+                    .child(if is_zoomed { "⤡" } else { "⤢" }),
             )
             .when(!kiosk, |el| {
                 el.child(
@@ -739,6 +774,8 @@ fn render_inactive_split_pane(
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> AnyElement {
     let pane_id = pane.id;
+    let border = crate::gpui::tokens::surface_divider_ref(theme_id, chrome);
+    let _ = (chrome_bg, z1_border);
     let active_tab = pane.active();
     let active_rel = active_tab.map(|t| t.rel_path.as_str());
     let mut tabs_row = div()
@@ -774,18 +811,22 @@ fn render_inactive_split_pane(
                 .flex_row()
                 .flex_shrink_0()
                 .items_center()
+                .h_full()
                 .gap_2()
-                .px_2()
-                .py_1()
-                .rounded(px(chip_r))
+                .px_3()
+                .rounded_none()
+                .border_r_1()
+                .border_color(rgba8(border))
                 .when(is_active, |el| {
                     el.bg(rgba8(chrome.bg_canvas))
-                        .border_b_2()
-                        .border_color(rgba8(chrome.fg_muted))
+                        .border_t_2()
+                        .border_color(rgba8(chrome.accent_primary))
                 })
-                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                .text_xs()
-                .when(is_active, |el| el.font_weight(FontWeight::SEMIBOLD))
+                .when(!is_active, |el| {
+                    el.bg(rgba8(chrome.bg_recessed))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                })
+                .text_size(px(13.0))
                 .text_color(rgba8(if is_active {
                     chrome.fg_primary
                 } else {
@@ -798,8 +839,17 @@ fn render_inactive_split_pane(
                     this.apply_action_status(res);
                     cx.notify();
                 }))
-                .child(file_icon(&tab.rel_path, false, false, 12.0, syn, chrome))
-                .child(if is_dirty { format!("{name} *") } else { name })
+                .child(file_icon(&tab.rel_path, false, false, 14.0, syn, chrome))
+                .child(name)
+                .when(is_dirty, |el| {
+                    el.child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(rgba8(chrome.fg_primary)),
+                    )
+                })
                 .when(!kiosk, |el| {
                     el.child(
                         div()
@@ -807,8 +857,8 @@ fn render_inactive_split_pane(
                                 "code-pane-{pane_id}-tab-close-{}",
                                 tab.rel_path
                             )))
-                            .p_1()
-                            .rounded(px(chip_r))
+                            .p_0p5()
+                            .rounded(px(2.0))
                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -816,7 +866,7 @@ fn render_inactive_split_pane(
                                 this.apply_action_status(res);
                                 cx.notify();
                             }))
-                            .child(icon("x", 10.0, chrome.fg_muted)),
+                            .child(icon("x", 11.0, chrome.fg_muted)),
                     )
                 }),
         );
@@ -830,13 +880,11 @@ fn render_inactive_split_pane(
         .justify_between()
         .flex_shrink_0()
         .min_w_0()
-        .gap_2()
-        .h(px(32.0))
-        .px_2()
-        .bg(chrome_bg)
-        .when(theme_id.is_high_contrast(), |el| {
-            el.border_b_1().border_color(rgba8(z1_border))
-        })
+        .h(px(35.0))
+        .pr_2()
+        .bg(rgba8(chrome.bg_recessed))
+        .border_b_1()
+        .border_color(rgba8(border))
         .child(tabs_row)
         .child(render_pane_tab_actions(
             pane_id, pane_count, false, chrome, chip_r, kiosk, cx,
@@ -1152,13 +1200,6 @@ pub fn render_code_pane(
     let chrome_bg =
         morph_chrome_bg_palette_opacity(spec, intent, view.shell.chrome_opacity_effective_pct);
     let z1_border = zone1_accent_border_ref(theme_id, chrome, intent);
-    let is_code_focused = matches!(
-        view.active_input,
-        InputTarget::EditorCanvas
-            | InputTarget::EditorLine
-            | InputTarget::EditorFind
-            | InputTarget::EditorReplace
-    );
     let kiosk = view.shell.is_kiosk_tv();
     let mono = resolve_mono_font(view.shell.font_profile());
     let pane_count = view.workspace.splits.root.pane_count();
@@ -1192,10 +1233,11 @@ pub fn render_code_pane(
         .flex()
         .flex_row()
         .flex_1()
+        .h_full()
         .min_w_0()
         .overflow_x_scroll()
         .items_center()
-        .gap_1();
+        .gap_0();
 
     for rel in &focused_pane_tabs {
         let is_active = active_rel.as_deref() == Some(rel.as_str());
@@ -1213,18 +1255,22 @@ pub fn render_code_pane(
                 .flex_row()
                 .flex_shrink_0()
                 .items_center()
+                .h_full()
                 .gap_2()
-                .px_2()
-                .py_1()
-                .rounded(px(chip_r))
+                .px_3()
+                .rounded_none()
+                .border_r_1()
+                .border_color(rgba8(border))
                 .when(is_active, |el| {
                     el.bg(rgba8(chrome.bg_canvas))
-                        .border_b_2()
+                        .border_t_2()
                         .border_color(rgba8(chrome.accent_primary))
                 })
-                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                .text_xs()
-                .when(is_active, |el| el.font_weight(FontWeight::SEMIBOLD))
+                .when(!is_active, |el| {
+                    el.bg(rgba8(chrome.bg_recessed))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                })
+                .text_size(px(13.0))
                 .text_color(rgba8(if is_active {
                     chrome.fg_primary
                 } else {
@@ -1270,15 +1316,24 @@ pub fn render_code_pane(
                     this.apply_action_status(res);
                     cx.notify();
                 }))
-                .child(file_icon(rel, false, false, 12.0, syn, chrome))
-                .child(if is_dirty { format!("{name} *") } else { name })
+                .child(file_icon(rel, false, false, 14.0, syn, chrome))
+                .child(name)
+                .when(is_dirty, |el| {
+                    el.child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(rgba8(chrome.fg_primary)),
+                    )
+                })
                 .when(!kiosk, |el| {
                     el.child(
                         div()
                             .id(SharedString::from(format!("code-tab-close-{rel}")))
                             .debug_selector(move || format!("code-tab-close-{rel_dbg}"))
-                            .p_1()
-                            .rounded(px(chip_r))
+                            .p_0p5()
+                            .rounded(px(2.0))
                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -1291,7 +1346,7 @@ pub fn render_code_pane(
                                 }
                                 cx.notify();
                             }))
-                            .child(icon("x", 10.0, chrome.fg_muted)),
+                            .child(icon("x", 11.0, chrome.fg_muted)),
                     )
                 }),
         );
@@ -1306,13 +1361,11 @@ pub fn render_code_pane(
         .justify_between()
         .flex_shrink_0()
         .min_w_0()
-        .gap_2()
-        .h(px(32.0))
-        .px_2()
-        .bg(chrome_bg)
-        .when(theme_id.is_high_contrast(), |el| {
-            el.border_b_1().border_color(rgba8(z1_border))
-        })
+        .h(px(35.0))
+        .pr_2()
+        .bg(rgba8(chrome.bg_recessed))
+        .border_b_1()
+        .border_color(rgba8(border))
         .child(tabs_row)
         .child(render_pane_tab_actions(
             focused_pane_id,
@@ -1333,12 +1386,7 @@ pub fn render_code_pane(
             let line_edit_focused = view.active_input == InputTarget::EditorLine;
             let canvas_focused = view.active_input == InputTarget::EditorCanvas;
             let raw_crumbs = doc.breadcrumbs();
-            let rel_lower = doc.rel_path.to_ascii_lowercase();
-            let show_preview_strip = rel_lower.ends_with(".md")
-                || rel_lower.ends_with(".markdown")
-                || rel_lower.ends_with(".pdf")
-                || view.preview_mode != crate::subsystems::PreviewSurfaceMode::Markdown
-                || view.shell.subsystems().markdown_sync.enabled;
+            let show_preview_strip = is_previewable_rel_path(&doc.rel_path);
             let wrap_enabled = view.word_wrap;
             let pane_count = view.workspace.splits.root.pane_count();
             let focused_pane_id = view.workspace.splits.focused_pane_id;
@@ -2106,30 +2154,9 @@ pub fn render_code_pane(
                         let gutter_mark = show_git_gutter
                             .then(|| doc.gutter_marks.get(&line_no).copied())
                             .flatten();
-                        let gutter_color = match gutter_mark {
-                            Some(GutterMarkKind::Added) => chrome.status_pass,
-                            Some(GutterMarkKind::Modified) => chrome.status_warn,
-                            Some(GutterMarkKind::Deleted) => chrome.status_fail,
-                            None => code_bg,
-                        };
-                        let has_open_comment = deco.open_comment_lines.contains_key(&line_no);
                         let bp_state = deco.breakpoints.get(&line_no).copied();
                         let diag_here = deco.diagnostics_by_line.get(&line_no).cloned();
                         let hint_here = deco.inlay_hints_by_line.get(&line_no).cloned();
-                        let has_bookmark = doc.is_line_bookmarked(line_no);
-                        let (bp_glyph, bp_color) = match bp_state {
-                            Some(true) => ("●", chrome.status_fail),
-                            Some(false) => ("○", chrome.fg_muted),
-                            None if diag_here.as_ref().is_some_and(|(s, _)| *s == 1) => {
-                                ("E", chrome.status_fail)
-                            }
-                            None if diag_here.as_ref().is_some_and(|(s, _)| *s == 2) => {
-                                ("W", chrome.status_warn)
-                            }
-                            None if has_bookmark => ("◆", chrome.accent_primary),
-                            None if has_open_comment => ("◆", chrome.accent_primary),
-                            None => (" ", chrome.fg_muted),
-                        };
                         let line_num_text = if rel_nums && !is_cursor {
                             format!("{:>4}", cursor_line.abs_diff(line_idx))
                         } else {
@@ -2154,14 +2181,6 @@ pub fn render_code_pane(
                                 .ok()
                                 .and_then(|ln| b.quick_diff.mark_at(ln))
                         });
-                        let (qd_glyph, qd_color) = match qd_mark {
-                            Some(crate::ide::QuickDiffMark::Added) => ("+", chrome.status_pass),
-                            Some(crate::ide::QuickDiffMark::Modified) => {
-                                ("~", chrome.accent_primary)
-                            }
-                            Some(crate::ide::QuickDiffMark::Deleted) => ("-", chrome.status_fail),
-                            None => (" ", chrome.fg_muted),
-                        };
                         let fold_glyph = if is_fold_start {
                             if is_collapsed { "▸" } else { "▾" }
                         } else {
@@ -2211,7 +2230,7 @@ pub fn render_code_pane(
                             this.rail_width_px.max(0.0)
                         };
                         let fallback_origin_x =
-                            left_rail_offset + 8.0 + 3.0 + 4.0 + 12.0 + 14.0 + 10.0 + gutter_num_w;
+                            left_rail_offset + 12.0 + gutter_num_w + 6.0 + 14.0;
                         let origin_cell_down = this.editor_text_origin_x_px.clone();
                         let origin_cell_move = this.editor_text_origin_x_px.clone();
                         let origin_cell_paint = this.editor_text_origin_x_px.clone();
@@ -2282,21 +2301,58 @@ pub fn render_code_pane(
                         } else {
                             chrome.fg_muted
                         };
+                        let active_line_bg = subtle_active_line_bg(code_bg, chrome.fg_primary);
+                        let muted_ln_color = srx_icons::theme::Rgba8 {
+                            r: chrome.fg_muted.r,
+                            g: chrome.fg_muted.g,
+                            b: chrome.fg_muted.b,
+                            a: 140,
+                        };
+                        let indent_guide_color = srx_icons::theme::Rgba8 {
+                            r: chrome.fg_muted.r,
+                            g: chrome.fg_muted.g,
+                            b: chrome.fg_muted.b,
+                            a: 32,
+                        };
+                        let clean_bp_glyph = match bp_state {
+                            Some(true) => "●",
+                            Some(false) => "○",
+                            None => " ",
+                        };
+                        let clean_bp_color = match bp_state {
+                            Some(true) => chrome.status_fail,
+                            _ => chrome.fg_muted,
+                        };
+                        let diff_bar_color = match qd_mark {
+                            Some(crate::ide::QuickDiffMark::Added) => chrome.status_pass,
+                            Some(crate::ide::QuickDiffMark::Modified) => chrome.accent_primary,
+                            Some(crate::ide::QuickDiffMark::Deleted) => chrome.status_fail,
+                            None => match gutter_mark {
+                                Some(GutterMarkKind::Added) => chrome.status_pass,
+                                Some(GutterMarkKind::Modified) => chrome.accent_primary,
+                                Some(GutterMarkKind::Deleted) => chrome.status_fail,
+                                None => srx_icons::theme::Rgba8 {
+                                    r: 0,
+                                    g: 0,
+                                    b: 0,
+                                    a: 0,
+                                },
+                            },
+                        };
                         rows.push(
                             div()
                                 .id(SharedString::from(format!("code-ln-{line_no}")))
                                 .flex()
                                 .flex_row()
+                                .items_center()
                                 .h(px(row_h_px))
                                 .text_size(px(font_px))
-                                .px_2()
                                 .when(!this.word_wrap, |el| el.whitespace_nowrap())
                                 .bg(rgba8(if is_cursor {
-                                    chrome.bg_selection
+                                    active_line_bg
                                 } else {
                                     code_bg
                                 }))
-                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                 .cursor_text()
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -2380,12 +2436,14 @@ pub fn render_code_pane(
                                         }
                                     }),
                                 )
-                                .child(div().w(px(3.0)).h_full().mr_1().bg(rgba8(gutter_color)))
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("code-bp-{line_no}")))
                                         .w(px(12.0))
-                                        .text_color(rgba8(bp_color))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(rgba8(clean_bp_color))
                                         .when(!row_kiosk, |el| {
                                             el.cursor_pointer()
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -2400,12 +2458,65 @@ pub fn render_code_pane(
                                                     cx.notify();
                                                 }))
                                         })
-                                        .child(bp_glyph),
+                                        .child(clean_bp_glyph),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("code-ln-num-{line_no}")))
+                                        .w(px(gutter_num_w))
+                                        .flex()
+                                        .justify_end()
+                                        .flex_shrink_0()
+                                        .pr_2()
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                let res = this.click_editor_gutter_line(
+                                                    line_idx,
+                                                    ev.modifiers.shift,
+                                                );
+                                                this.apply_action_status(res);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .text_color(rgba8(if is_cursor {
+                                            chrome.fg_primary
+                                        } else {
+                                            muted_ln_color
+                                        }))
+                                        .child(line_num_text),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("code-qd-{line_no}")))
+                                        .w(px(2.0))
+                                        .h_full()
+                                        .mr_1()
+                                        .bg(rgba8(diff_bar_color))
+                                        .when(qd_mark.is_some(), |el| {
+                                            el.cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let res = this
+                                                        .toggle_inline_hunk_diff(Some(line_no))
+                                                        .map(|_| ());
+                                                    this.apply_action_status(res);
+                                                    cx.notify();
+                                                }))
+                                        }),
                                 )
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("code-fold-{line_no}")))
                                         .w(px(14.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
                                         .text_color(rgba8(chrome.fg_muted))
                                         .cursor_pointer()
                                         .when(is_fold_start, |el| {
@@ -2427,54 +2538,6 @@ pub fn render_code_pane(
                                             )
                                         })
                                         .child(fold_glyph),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("code-qd-{line_no}")))
-                                        .w(px(10.0))
-                                        .text_color(rgba8(qd_color))
-                                        .when(qd_mark.is_some(), |el| {
-                                            el.cursor_pointer()
-                                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    let res = this
-                                                        .toggle_inline_hunk_diff(Some(line_no))
-                                                        .map(|_| ());
-                                                    this.apply_action_status(res);
-                                                    cx.notify();
-                                                }))
-                                        })
-                                        .child(qd_glyph),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("code-ln-num-{line_no}")))
-                                        .w(px(gutter_num_w))
-                                        .flex_shrink_0()
-                                        .pr_3()
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                let res = this.click_editor_gutter_line(
-                                                    line_idx,
-                                                    ev.modifiers.shift,
-                                                );
-                                                this.apply_action_status(res);
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .text_color(rgba8(if is_cursor {
-                                            chrome.fg_secondary
-                                        } else {
-                                            chrome.fg_muted
-                                        }))
-                                        .child(line_num_text),
                                 )
                                 .child(
                                     div()
@@ -2507,7 +2570,7 @@ pub fn render_code_pane(
                                                         .bottom_0()
                                                         .left(px(col as f32 * char_w))
                                                         .w(px(1.0))
-                                                        .bg(rgba8(chrome.bg_hover))
+                                                        .bg(rgba8(indent_guide_color))
                                                 }))
                                                 .child(
                                                     StyledText::new(display_text)
@@ -3199,123 +3262,15 @@ pub fn render_code_pane(
                 None
             };
 
+            let _ = (toolbar, lsp_diag_rows, lsp_diag_count);
+            let crumb_bg = view
+                .active_sublime_code_colors()
+                .map_or(chrome.bg_canvas, |(_, bg)| bg);
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(toolbar)
-                .when(lsp_diag_count > 0, |el| {
-                    let mut bar = div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .px_3()
-                        .py_1()
-                        .bg(rgba8(chrome.bg_elevated))
-                        .when(theme_id.is_high_contrast(), |el| {
-                            el.border_b_1().border_color(rgba8(border))
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .text_xs()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgba8(chrome.status_warn))
-                                        .child(format!("Diagnostics ({lsp_diag_count})")),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .id("code-diag-prev")
-                                                .px_1()
-                                                .rounded(px(chip_r))
-                                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                                .text_color(rgba8(chrome.accent_primary))
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    let res = this.execute_palette_action(
-                                                        "lsp: prev diagnostic",
-                                                    );
-                                                    this.apply_action_status(res);
-                                                    cx.notify();
-                                                }))
-                                                .child("Prev"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("code-diag-next")
-                                                .px_1()
-                                                .rounded(px(chip_r))
-                                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                                .text_color(rgba8(chrome.accent_primary))
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    let res = this.execute_palette_action(
-                                                        "lsp: next diagnostic",
-                                                    );
-                                                    this.apply_action_status(res);
-                                                    cx.notify();
-                                                }))
-                                                .child("Next"),
-                                        ),
-                                ),
-                        );
-                    for (idx, (sev, path, line, message)) in
-                        lsp_diag_rows.clone().into_iter().enumerate()
-                    {
-                        let tag = match sev {
-                            1 => "E",
-                            2 => "W",
-                            _ => "I",
-                        };
-                        let row_color = if sev == 1 {
-                            chrome.status_fail
-                        } else if sev == 2 {
-                            chrome.status_warn
-                        } else {
-                            chrome.fg_muted
-                        };
-                        let row_path = path.clone();
-                        let row_line = line as usize;
-                        bar = bar.child(
-                            div()
-                                .id(SharedString::from(format!("code-diag-row-{idx}")))
-                                .text_xs()
-                                .text_color(rgba8(row_color))
-                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let same = this
-                                        .workspace
-                                        .active_doc
-                                        .as_ref()
-                                        .is_some_and(|d| d.rel_path == row_path);
-                                    let res = if !same && !row_path.is_empty() {
-                                        this.open_workspace_file(&row_path)
-                                            .and_then(|_| this.select_editor_line(row_line))
-                                    } else {
-                                        this.select_editor_line(row_line)
-                                    };
-                                    this.apply_action_status(res);
-                                    cx.notify();
-                                }))
-                                .child(format!("[{tag}] {path}:{} {message}", line + 1)),
-                        );
-                    }
-                    el.child(bar)
-                })
                 .when(view.breadcrumbs_visible, |el| {
                     let mut bar = div()
                         .id("editor-breadcrumbs")
@@ -3323,12 +3278,13 @@ pub fn render_code_pane(
                         .flex()
                         .flex_row()
                         .items_center()
+                        .h(px(22.0))
                         .gap_1()
                         .px_3()
-                        .py_1()
-                        .bg(rgba8(chrome.bg_canvas))
+                        .py_0()
+                        .bg(rgba8(crumb_bg))
                         .overflow_hidden()
-                        .text_xs();
+                        .text_size(px(12.0));
                     let last_idx = raw_crumbs.len().min(64).saturating_sub(1);
                     for (seg_idx, seg) in raw_crumbs.iter().take(64).enumerate() {
                         if seg_idx > 0 {
@@ -3798,17 +3754,17 @@ pub fn render_code_pane(
         })
         .child(body);
 
-    let focused_panel = crate::gpui::widgets::render_focus_stable_panel(
-        "code-pane",
-        is_code_focused,
-        1.0,
-        rgba8(surface_pane_border_ref(false, theme_id, chrome)),
-        rgba8(surface_pane_border_ref(true, theme_id, chrome)),
-        inner.into_any_element(),
-    )
-    .rounded(px(card_r))
-    .bg(rgba8(chrome.bg_canvas))
-    .into_any_element();
+    let focused_panel = div()
+        .id("code-pane")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .overflow_hidden()
+        .bg(rgba8(chrome.bg_canvas))
+        .child(inner)
+        .into_any_element();
 
     if !multi_pane_active {
         return focused_panel;
@@ -3873,6 +3829,44 @@ mod tests {
         assert_eq!(parse_hex_rgba8("3b82f6"), None);
         assert_eq!(parse_hex_rgba8("#fff"), None);
         assert_eq!(parse_hex_rgba8("#zzzzzz"), None);
+    }
+
+    #[test]
+    fn rscode_previewable_and_subtle_active_line_helpers() {
+        use super::{is_previewable_rel_path, subtle_active_line_bg};
+        use srx_icons::theme::Rgba8;
+
+        for p in ["README.md", "doc.MARKDOWN", "spec.pdf", "img.png", "a.svg", "x.html"] {
+            assert!(is_previewable_rel_path(p), "{p} should be previewable");
+        }
+        for p in ["src/main.rs", "app.ts", "Cargo.toml", "data.json", "script.py"] {
+            assert!(!is_previewable_rel_path(p), "{p} should not be previewable");
+        }
+
+        let code_bg = Rgba8 {
+            r: 10,
+            g: 10,
+            b: 10,
+            a: 255,
+        };
+        let fg = Rgba8 {
+            r: 228,
+            g: 228,
+            b: 228,
+            a: 255,
+        };
+        let sel = Rgba8 {
+            r: 24,
+            g: 79,
+            b: 153,
+            a: 255,
+        };
+        let line_bg = subtle_active_line_bg(code_bg, fg);
+        assert_ne!(line_bg, code_bg);
+        assert_ne!(line_bg, sel);
+        assert_eq!(line_bg.r, line_bg.g);
+        assert_eq!(line_bg.g, line_bg.b);
+        assert!(line_bg.r > code_bg.r && line_bg.r < 48);
     }
 
     #[test]

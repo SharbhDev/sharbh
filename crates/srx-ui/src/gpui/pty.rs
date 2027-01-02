@@ -7,9 +7,8 @@
 use crate::gpui::assets::icon;
 use crate::gpui::tokens::{
     TERM_CELL_W_APPROX, TERM_FONT_PX, TERM_LINE_H, hsla8, morph_card_radius_px,
-    morph_chip_radius_px, morph_chrome_bg_palette_opacity, morph_terminal_bg_palette,
-    pty_padding_insets_px, resolve_terminal_mono_font, rgba8, surface_pane_border_ref,
-    zone1_accent_border_ref,
+    morph_chip_radius_px, morph_terminal_bg_palette, pty_padding_insets_px,
+    resolve_terminal_mono_font, rgba8,
 };
 use crate::gpui::widgets::{ControlStyle, render_alert_banner_div, render_empty_state_card_div};
 use crate::gpui_app::{InputTarget, SharbhDesktopView};
@@ -661,12 +660,27 @@ pub fn render_terminal_pane(
     let intent = view.shell.active_effect_intent();
     let card_r = morph_card_radius_px(intent);
     let chip_r = morph_chip_radius_px(intent);
-    let chrome_bg =
-        morph_chrome_bg_palette_opacity(spec, intent, view.shell.chrome_opacity_effective_pct);
-    let z1_border = zone1_accent_border_ref(theme_id, chrome, intent);
     let kiosk = view.shell.is_kiosk_tv();
     let widget_style =
         ControlStyle::from_chrome(chrome, card_r, theme_id.is_high_contrast(), kiosk);
+    let border = crate::gpui::tokens::surface_divider_ref(theme_id, chrome);
+    let selected_session_label = view
+        .selected_session
+        .as_deref()
+        .and_then(|sid| {
+            view.shell
+                .live_state()
+                .sessions
+                .iter()
+                .find(|s| s.session_id == sid)
+        })
+        .map(|s| {
+            let short = Path::new(&s.program)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("sh");
+            sanitize_pty_inline(short, 20, "sh")
+        });
     let is_focused = view.active_input == InputTarget::TerminalLive;
     let sessions = &view.shell.live_state().sessions;
     let (scoped_sessions, hidden_other) =
@@ -676,25 +690,27 @@ pub fn render_terminal_pane(
     let term_bg = morph_terminal_bg_palette(spec, intent, view.shell.chrome_opacity_effective_pct);
     let font_profile_epoch = view.shell.font_profile_epoch();
 
-    let mut tabs = div()
-        .id("pty-session-tabs")
+    let (cols, rows, scroll_offset) = view
+        .selected_session
+        .as_deref()
+        .and_then(|sid| view.terminal_emulators.get(sid))
+        .map(|t| (t.cols(), t.rows(), t.scroll_offset()))
+        .unwrap_or((120, 28, 0));
+
+    let has_selection = view.term_selection.is_some();
+    let show_session_sidebar = scoped_sessions.len() > 1;
+    let mut session_sidebar = div()
+        .id("pty-session-sidebar")
         .flex()
-        .flex_row()
-        .items_center()
-        .flex_1()
-        .min_w_0()
-        .overflow_x_scroll()
-        .gap_1();
-    if view.selected_worktree.is_some() && scoped_sessions.is_empty() {
-        tabs = tabs.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(rgba8(chrome.fg_muted))
-                .child("No worktree terminal — click +"),
-        );
-    }
+        .flex_col()
+        .flex_shrink_0()
+        .w(px(156.0))
+        .h_full()
+        .overflow_y_scroll()
+        .py_1()
+        .bg(rgba8(chrome.bg_canvas))
+        .border_l_1()
+        .border_color(rgba8(border));
     for (idx, sess) in scoped_sessions
         .into_iter()
         .take(MAX_PTY_SESSION_TABS)
@@ -722,25 +738,19 @@ pub fn render_terminal_pane(
         } else {
             chrome.fg_muted
         };
-        tabs = tabs.child(
+        session_sidebar = session_sidebar.child(
             div()
                 .id(SharedString::from(format!("pty-tab-{}", sess.session_id)))
                 .flex()
                 .flex_row()
-                .flex_shrink_0()
                 .items_center()
-                .gap_2()
+                .gap_1p5()
+                .h(px(22.0))
                 .px_2()
-                .py_1()
-                .rounded(px(chip_r))
-                .when(is_sel, |el| {
-                    el.bg(rgba8(ansi.terminal_bg))
-                        .border_b_2()
-                        .border_color(rgba8(chrome.accent_primary))
-                })
+                .rounded_none()
+                .when(is_sel, |el| el.bg(rgba8(chrome.bg_selection)))
                 .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                .text_xs()
-                .when(is_sel, |el| el.font_weight(FontWeight::SEMIBOLD))
+                .text_size(px(12.0))
                 .text_color(rgba8(if is_sel {
                     chrome.fg_primary
                 } else {
@@ -751,143 +761,34 @@ pub fn render_terminal_pane(
                     this.select_session_and_focus(sid.clone());
                     cx.notify();
                 }))
+                .child(icon(
+                    "terminal",
+                    11.0,
+                    if is_sel {
+                        chrome.fg_primary
+                    } else {
+                        chrome.fg_muted
+                    },
+                ))
                 .child(
                     div()
-                        .w(px(6.0))
-                        .h(px(6.0))
+                        .w(px(5.0))
+                        .h(px(5.0))
                         .rounded_full()
+                        .flex_shrink_0()
                         .bg(rgba8(dot_col)),
                 )
-                .child(label),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(label),
+                ),
         );
     }
-
-    let (cols, rows, scroll_offset) = view
-        .selected_session
-        .as_deref()
-        .and_then(|sid| view.terminal_emulators.get(sid))
-        .map(|t| (t.cols(), t.rows(), t.scroll_offset()))
-        .unwrap_or((120, 28, 0));
-
-    let has_selection = view.term_selection.is_some();
-    let header = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .h(px(32.0))
-        .px_2()
-        .bg(chrome_bg)
-        .when(theme_id.is_high_contrast(), |el| {
-            el.border_b_1().border_color(rgba8(z1_border))
-        })
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .min_w_0()
-                .child(icon("terminal", 13.0, chrome.accent_primary))
-                .child(tabs)
-                .when(hidden_other > 0, |el| {
-                    el.child(
-                        div()
-                            .px_1()
-                            .py(px(1.0))
-                            .rounded(px(chip_r))
-                            .bg(rgba8(chrome.bg_recessed))
-                            .text_xs()
-                            .text_color(rgba8(chrome.fg_muted))
-                            .child(format!("+{hidden_other} other wt")),
-                    )
-                })
-                .when(!kiosk, |el| {
-                    el.child(
-                        div()
-                            .id("pty-btn-new")
-                            .p_1()
-                            .rounded(px(chip_r))
-                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.new_terminal_and_focus();
-                                cx.notify();
-                            }))
-                            .child(icon("plus", 12.0, chrome.fg_secondary)),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .font_family(mono.clone())
-                        .text_xs()
-                        .text_color(rgba8(chrome.fg_muted))
-                        .child(format!("{cols}x{rows}")),
-                )
-                .when(has_selection, |el| {
-                    el.child(
-                        div()
-                            .id("pty-btn-copy")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(chip_r))
-                            .bg(rgba8(chrome.bg_elevated))
-                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                            .text_xs()
-                            .text_color(rgba8(chrome.accent_primary))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(text) = this.copy_terminal_selection() {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                }
-                                cx.notify();
-                            }))
-                            .child(icon("copy", 11.0, chrome.accent_primary))
-                            .child("Copy"),
-                    )
-                })
-                .child(
-                    div()
-                        .id("pty-btn-clear")
-                        .p_1()
-                        .rounded(px(chip_r))
-                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.clear_selected_session_output();
-                            cx.notify();
-                        }))
-                        .child(icon("trash", 12.0, chrome.fg_muted)),
-                )
-                .when(!kiosk && selected.is_some(), |el| {
-                    el.child(
-                        div()
-                            .id("pty-btn-kill")
-                            .p_1()
-                            .rounded(px(chip_r))
-                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let res = this.kill_selected_session();
-                                this.apply_action_status(res);
-                                cx.notify();
-                            }))
-                            .child(icon("x", 12.0, chrome.status_fail)),
-                    )
-                }),
-        );
 
     let sel_norm = view
         .term_selection
@@ -964,44 +865,43 @@ pub fn render_terminal_pane(
                 inset_h,
             })
     } else {
-        let (empty_title, empty_body) = if view.shell.live_state().connected {
-            (
-                "No active shell session",
-                "Start an interactive shell to run commands.",
-            )
+        let empty_msg = if view.shell.live_state().connected {
+            "No active shell session."
         } else {
-            ("Daemon offline", "Start srxd or press Cmd+K.")
+            "Daemon offline — start srxd or press Cmd+K."
         };
-        let empty_card = pty_empty_card(1, empty_title, empty_body);
         div()
             .flex()
-            .flex_col()
+            .flex_row()
             .items_center()
-            .justify_center()
-            .flex_1()
             .gap_3()
-            .child(render_empty_state_card_div(
-                "pty-session-empty",
-                &empty_card,
-                &widget_style,
-            ))
+            .flex_1()
+            .min_h_0()
+            .px_4()
+            .py_3()
+            .bg(term_bg)
+            .font_family(mono.clone())
+            .text_size(px(TERM_FONT_PX))
+            .text_color(rgba8(chrome.fg_muted))
+            .child(empty_msg)
             .when(!kiosk && view.shell.live_state().connected, |el| {
                 el.child(
                     div()
                         .id("pty-empty-spawn")
-                        .px_3()
-                        .py_2()
-                        .rounded(px(card_r.min(10.0)))
-                        .bg(rgba8(chrome.accent_primary))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(px(2.0))
+                        .bg(rgba8(chrome.bg_elevated))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                         .text_xs()
-                        .text_color(rgba8(chrome.accent_on_primary))
+                        .text_color(rgba8(chrome.accent_primary))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.new_terminal_and_focus();
                             cx.notify();
                         }))
-                        .child("Start Interactive Shell"),
+                        .child("Start Shell"),
                 )
             })
     };
@@ -1153,13 +1053,17 @@ pub fn render_terminal_pane(
         .iter()
         .filter(|d| d.severity == 2)
         .count();
-    let drawer_tabs: [(BottomPanelTab, &str); 6] = [
-        (BottomPanelTab::Terminal, "Terminal"),
-        (BottomPanelTab::Problems, "Problems"),
-        (BottomPanelTab::Output, "Output"),
-        (BottomPanelTab::DebugConsole, "Debug Console"),
-        (BottomPanelTab::Tasks, "Tasks"),
-        (BottomPanelTab::Processes, "Processes"),
+    let drawer_tabs: [(BottomPanelTab, &str, &str); 6] = [
+        (BottomPanelTab::Problems, "Problems", "PROBLEMS"),
+        (BottomPanelTab::Output, "Output", "OUTPUT"),
+        (
+            BottomPanelTab::DebugConsole,
+            "Debug Console",
+            "DEBUG CONSOLE",
+        ),
+        (BottomPanelTab::Terminal, "Terminal", "TERMINAL"),
+        (BottomPanelTab::Tasks, "Tasks", "TASKS"),
+        (BottomPanelTab::Processes, "Processes", "PROCESSES"),
     ];
     let mut drawer_tabs_strip = div()
         .id("bottom-drawer-tabs")
@@ -1169,19 +1073,14 @@ pub fn render_terminal_pane(
         .items_center()
         .min_w_0()
         .overflow_x_scroll()
-        .gap_1()
-        .h(px(26.0))
-        .px_2();
-    for (tab, label) in drawer_tabs {
+        .h_full()
+        .gap_4();
+    for (tab, label, upper_label) in drawer_tabs {
         let active = view.bottom_drawer_tab == tab;
-        let display_label = if tab == BottomPanelTab::Problems && diag_total > 0 {
-            format!("Problems ({diag_total})")
-        } else {
-            label.to_owned()
-        };
-        let inactive_color = if tab == BottomPanelTab::Problems && diag_errors > 0 {
+        let show_diag_badge = tab == BottomPanelTab::Problems && diag_total > 0;
+        let badge_bg = if diag_errors > 0 {
             chrome.status_fail
-        } else if tab == BottomPanelTab::Problems && diag_warns > 0 {
+        } else if diag_warns > 0 {
             chrome.status_warn
         } else {
             chrome.fg_muted
@@ -1189,21 +1088,27 @@ pub fn render_terminal_pane(
         drawer_tabs_strip = drawer_tabs_strip.child(
             div()
                 .id(SharedString::from(format!("bottom-tab-{label}")))
+                .flex()
+                .flex_row()
                 .flex_shrink_0()
+                .items_center()
+                .gap_1p5()
+                .h_full()
+                .px_1()
                 .whitespace_nowrap()
-                .px_2()
-                .py_1()
-                .rounded(px(chip_r))
-                .text_xs()
+                .rounded_none()
+                .text_size(px(11.0))
                 .when(active, |el| {
                     el.font_weight(FontWeight::SEMIBOLD)
-                        .bg(rgba8(chrome.bg_selection))
+                        .border_b_2()
+                        .border_color(rgba8(chrome.accent_primary))
                 })
                 .text_color(rgba8(if active {
-                    chrome.accent_primary
+                    chrome.fg_primary
                 } else {
-                    inactive_color
+                    chrome.fg_muted
                 }))
+                .hover(|s| s.text_color(rgba8(chrome.fg_primary)))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.bottom_drawer_tab = tab;
@@ -1217,9 +1122,22 @@ pub fn render_terminal_pane(
                     }
                     cx.notify();
                 }))
-                .child(display_label),
+                .child(upper_label)
+                .when(show_diag_badge, |el| {
+                    el.child(
+                        div()
+                            .px_1p5()
+                            .rounded_full()
+                            .bg(rgba8(badge_bg))
+                            .text_size(px(10.0))
+                            .text_color(rgba8(chrome.bg_canvas))
+                            .child(format!("{diag_total}")),
+                    )
+                }),
         );
     }
+    let is_term_tab = view.bottom_drawer_tab == BottomPanelTab::Terminal;
+    let is_maximized = view.terminal_maximized;
     let drawer_bar = div()
         .id("bottom-drawer-header")
         .flex()
@@ -1228,27 +1146,151 @@ pub fn render_terminal_pane(
         .justify_between()
         .flex_shrink_0()
         .min_w_0()
-        .h(px(26.0))
-        .pr_2()
-        .bg(chrome_bg)
-        .when(theme_id.is_high_contrast(), |el| {
-            el.border_b_1().border_color(rgba8(z1_border))
-        })
+        .gap_2()
+        .h(px(35.0))
+        .px_3()
+        .bg(rgba8(chrome.bg_canvas))
+        .border_b_1()
+        .border_color(rgba8(border))
         .child(drawer_tabs_strip)
         .child(
             div()
-                .id("bottom-drawer-close")
+                .flex()
+                .flex_row()
+                .items_center()
                 .flex_shrink_0()
-                .p_1()
-                .rounded(px(chip_r))
-                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.terminal_drawer_open = false;
-                    this.persist_workbench_layout();
-                    cx.notify();
-                }))
-                .child(icon("x", 11.0, chrome.fg_muted)),
+                .gap_1p5()
+                .when(is_term_tab, |el| {
+                    el.when_some(selected_session_label.clone(), |el, sh| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .px_1()
+                                .text_size(px(11.0))
+                                .text_color(rgba8(chrome.fg_muted))
+                                .child(icon("terminal", 12.0, chrome.fg_muted))
+                                .child(sh),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgba8(chrome.fg_muted))
+                            .pr_1()
+                            .child(format!("{cols}x{rows}")),
+                    )
+                    .when(hidden_other > 0, |el| {
+                        el.child(
+                            div()
+                                .px_1()
+                                .text_size(px(11.0))
+                                .text_color(rgba8(chrome.fg_muted))
+                                .child(format!("+{hidden_other}")),
+                        )
+                    })
+                    .when(has_selection, |el| {
+                        el.child(
+                            div()
+                                .id("pty-btn-copy")
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(2.0))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_size(px(11.0))
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(text) = this.copy_terminal_selection() {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(icon("copy", 11.0, chrome.accent_primary)),
+                        )
+                    })
+                    .when(!kiosk, |el| {
+                        el.child(
+                            div()
+                                .id("pty-btn-new")
+                                .p_1()
+                                .rounded(px(2.0))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.new_terminal_and_focus();
+                                    cx.notify();
+                                }))
+                                .child(icon("plus", 12.0, chrome.fg_secondary)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("pty-btn-clear")
+                            .p_1()
+                            .rounded(px(2.0))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_selected_session_output();
+                                cx.notify();
+                            }))
+                            .child(icon("trash", 12.0, chrome.fg_muted)),
+                    )
+                    .when(!kiosk && selected.is_some(), |el| {
+                        el.child(
+                            div()
+                                .id("pty-btn-kill")
+                                .p_1()
+                                .rounded(px(2.0))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.kill_selected_session();
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child(icon("x", 12.0, chrome.fg_muted)),
+                        )
+                    })
+                })
+                .child(
+                    div()
+                        .id("bottom-drawer-maximize")
+                        .px_1()
+                        .py_0p5()
+                        .rounded(px(2.0))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .text_size(px(12.0))
+                        .text_color(rgba8(chrome.fg_muted))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.terminal_maximized = !this.terminal_maximized;
+                            cx.notify();
+                        }))
+                        .child(if is_maximized { "⤡" } else { "⤢" }),
+                )
+                .child(
+                    div()
+                        .id("bottom-drawer-close")
+                        .p_1()
+                        .rounded(px(2.0))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.terminal_drawer_open = false;
+                            this.terminal_maximized = false;
+                            this.persist_workbench_layout();
+                            cx.notify();
+                        }))
+                        .child(icon("x", 12.0, chrome.fg_muted)),
+                ),
         );
 
     if view.bottom_drawer_tab != BottomPanelTab::Terminal {
@@ -1782,45 +1824,44 @@ pub fn render_terminal_pane(
             }
             BottomPanelTab::Terminal => {}
         }
-        let inner = div()
+        return div()
+            .id("terminal-pane")
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
+            .overflow_hidden()
+            .border_t_1()
+            .border_color(rgba8(border))
+            .bg(rgba8(chrome.bg_canvas))
             .child(drawer_bar)
             .child(body);
-        return crate::gpui::widgets::render_focus_stable_panel(
-            "terminal-pane",
-            is_focused,
-            1.0,
-            rgba8(surface_pane_border_ref(false, theme_id, chrome)),
-            rgba8(surface_pane_border_ref(true, theme_id, chrome)),
-            inner.into_any_element(),
-        )
-        .rounded(px(card_r))
-        .bg(rgba8(chrome.bg_canvas));
     }
 
-    let inner = div()
+    div()
+        .id("terminal-pane")
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
         .min_w_0()
+        .overflow_hidden()
+        .border_t_1()
+        .border_color(rgba8(border))
+        .bg(rgba8(ansi.terminal_bg))
         .child(drawer_bar)
-        .child(header)
-        .child(viewport);
-    crate::gpui::widgets::render_focus_stable_panel(
-        "terminal-pane",
-        is_focused,
-        1.0,
-        rgba8(surface_pane_border_ref(false, theme_id, chrome)),
-        rgba8(surface_pane_border_ref(true, theme_id, chrome)),
-        inner.into_any_element(),
-    )
-    .rounded(px(card_r))
-    .bg(rgba8(ansi.terminal_bg))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .bg(term_bg)
+                .child(viewport)
+                .when(show_session_sidebar, |el| el.child(session_sidebar)),
+        )
 }
 
 /// Computes bounded terminal `(cols, rows)` from viewport pixel bounds, guarding non-finite inputs (`#1056`).
