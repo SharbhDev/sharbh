@@ -178,15 +178,6 @@ pub use airgap::{
     sanitize_lane_b_display,
 };
 #[cfg(feature = "kit-ade")]
-pub use grounding::{
-    extract_grounding_candidates, sanitize_and_validate_tool_why, truncate_utf8_bytes,
-};
-#[cfg(feature = "kit-ade")]
-pub use presentation::{
-    AgentInspectorViewModel, InspectorEdgeRow, PresentationError, TurnConditionViewModel,
-    presentation_to_ref_uri, validate_presentation_span,
-};
-#[cfg(feature = "kit-ade")]
 pub use assurance::{AssuranceBannerTone, AssuranceBannerViewModel, format_assurance_banner};
 #[cfg(feature = "kit-ade")]
 pub use blobs::{
@@ -400,6 +391,10 @@ pub use fonts::{
     read_user_global_font_profile, read_user_global_font_profile_from_text,
     resolve_desktop_font_profile, sha256_hex, user_font_install_dir,
 };
+#[cfg(feature = "kit-ade")]
+pub use grounding::{
+    extract_grounding_candidates, sanitize_and_validate_tool_why, truncate_utf8_bytes,
+};
 #[cfg(all(not(target_arch = "wasm32"), feature = "kit-ade"))]
 pub use hotexit::{
     HOT_EXIT_MAX_BUFFER_COMPACT_BYTES, HOT_EXIT_MAX_BUFFER_DESKTOP_BYTES,
@@ -497,6 +492,11 @@ pub use plan::{
     MAX_PLAN_DAG_NODES, ManhattanPoint, PlanBoardModel, PlanDagLayout, PlanEdge, PlanNode,
     PlanNodeRect, PlanProposalReviewModel, PlanViewport, ProposalReviewAction, RoutedPlanEdge,
     VisiblePlanFrame, parse_mermaid_flowchart_to_board, sanitize_mermaid_block,
+};
+#[cfg(feature = "kit-ade")]
+pub use presentation::{
+    AgentInspectorViewModel, InspectorEdgeRow, PresentationError, TurnConditionViewModel,
+    presentation_to_ref_uri, validate_presentation_span,
 };
 #[cfg(feature = "kit-ade")]
 pub use ptc_trace::{

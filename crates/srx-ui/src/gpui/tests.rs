@@ -20415,20 +20415,17 @@ fn wave45_desktop_roam_main_stage_panels_canvas_inbox_and_plugins()
     assert_eq!(view.roam_undo_canvas_live()?, 0);
 
     // 4. Inbox respond & plugin toggle (required plugins refused off).
-    view.roam
-        .workspace
-        .inbox
-        .push(srx_proto::RoamInboxItemDto {
-            request_id: "req-w45".to_owned(),
-            session_id: "s1".to_owned(),
-            place_id: "global".to_owned(),
-            kind: srx_proto::RoamRequestKind::Question,
-            title: "Ship Wave 45?".to_owned(),
-            detail_json: String::new(),
-            status: "pending".to_owned(),
-            created_ns: 0,
-            resolved_ns: None,
-        });
+    view.roam.workspace.inbox.push(srx_proto::RoamInboxItemDto {
+        request_id: "req-w45".to_owned(),
+        session_id: "s1".to_owned(),
+        place_id: "global".to_owned(),
+        kind: srx_proto::RoamRequestKind::Question,
+        title: "Ship Wave 45?".to_owned(),
+        detail_json: String::new(),
+        status: "pending".to_owned(),
+        created_ns: 0,
+        resolved_ns: None,
+    });
     view.roam_respond_inbox_live("req-w45", "submitted")?;
     assert_eq!(view.roam.workspace.inbox[0].status, "submitted");
 
@@ -20971,7 +20968,13 @@ fn rscode_phase5_status_branch_problems_jump_debug_testing_and_shortcuts()
         .find(|c| c.name == "sample_fail")
         .map(|c| c.line)
         .ok_or("missing sample_fail line")?;
-    if let Some(mut node) = view.shell.subsystems().tests.find_case(&sample_fail_id).cloned() {
+    if let Some(mut node) = view
+        .shell
+        .subsystems()
+        .tests
+        .find_case(&sample_fail_id)
+        .cloned()
+    {
         node.status = srx_editor::TestCaseStatus::Failed;
         view.shell.subsystems_mut().tests.upsert_case(node);
     }
@@ -20981,10 +20984,7 @@ fn rscode_phase5_status_branch_problems_jump_debug_testing_and_shortcuts()
     assert!(view.shell.subsystems().tests.visible_cases().len() >= 2);
     view.open_workspace_location("src/lib.rs", sample_fail_line.saturating_sub(1) as usize, 0)?;
     assert_eq!(
-        view.workspace
-            .active_doc
-            .as_ref()
-            .map(|d| d.cursor_line),
+        view.workspace.active_doc.as_ref().map(|d| d.cursor_line),
         Some(sample_fail_line.saturating_sub(1) as usize)
     );
     kiosk.set_activity_bar_view(ActivityBarView::Testing);
@@ -21009,12 +21009,14 @@ fn rscode_phase5_status_branch_problems_jump_debug_testing_and_shortcuts()
         false,
     )?;
     assert_eq!(view.zed_dap.breakpoints().len(), 1);
-    view.zed_dap.call_stack.push(crate::zed_runtime::DapStackFrame {
-        id: 1,
-        name: "alpha".to_owned(),
-        rel_path: "src/lib.rs".to_owned(),
-        line_1based: 2,
-    });
+    view.zed_dap
+        .call_stack
+        .push(crate::zed_runtime::DapStackFrame {
+            id: 1,
+            name: "alpha".to_owned(),
+            rel_path: "src/lib.rs".to_owned(),
+            line_1based: 2,
+        });
     let frame_path = view.zed_dap.call_stack[0].rel_path.clone();
     let frame_line = view.zed_dap.call_stack[0].line_1based;
     view.open_workspace_location(&frame_path, frame_line.saturating_sub(1), 0)?;
@@ -21045,7 +21047,10 @@ fn rscode_phase5_status_branch_problems_jump_debug_testing_and_shortcuts()
     view.terminal_drawer_open = false;
     assert!(view.handle_key_input_full("y", None, true, false, true, false));
     assert!(view.terminal_drawer_open);
-    assert_eq!(view.bottom_drawer_tab, srx_kit::BottomPanelTab::DebugConsole);
+    assert_eq!(
+        view.bottom_drawer_tab,
+        srx_kit::BottomPanelTab::DebugConsole
+    );
 
     view.sidebar_collapsed = true;
     assert!(view.handle_key_input_full("x", None, true, false, true, false));

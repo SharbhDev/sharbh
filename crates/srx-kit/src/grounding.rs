@@ -35,7 +35,10 @@ fn is_safe_rel_path(path: &str) -> bool {
         return false;
     }
     let segments: Vec<&str> = path.split('/').collect();
-    if segments.iter().any(|s| s.is_empty() || *s == "." || *s == "..") {
+    if segments
+        .iter()
+        .any(|s| s.is_empty() || *s == "." || *s == "..")
+    {
         return false;
     }
     path.contains('/') || (path.contains('.') && !path.starts_with('.'))
@@ -78,12 +81,7 @@ fn is_symbol_ref(token: &str) -> bool {
     }
     token
         .split("::")
-        .all(|seg| {
-            !seg.is_empty()
-                && seg
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        })
+        .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
 }
 
 fn is_cli_flag_token(token: &str) -> bool {
@@ -101,7 +99,9 @@ fn is_cli_flag_token(token: &str) -> bool {
 }
 
 fn classify_candidate(raw: &str) -> Option<(GroundingCandidateKind, String)> {
-    let token = raw.trim().trim_matches(|c| matches!(c, ',' | ';' | ')' | '('));
+    let token = raw
+        .trim()
+        .trim_matches(|c| matches!(c, ',' | ';' | ')' | '('));
     if token.is_empty() || token.len() > 256 || has_unsafe_char(token) || is_url_like(token) {
         return None;
     }
@@ -257,10 +257,8 @@ and `bad\u{202E}/file.rs`.\n\
 srx inspect --json\n\
 ```\n";
         let got = extract_grounding_candidates(md);
-        let pairs: Vec<(GroundingCandidateKind, &str)> = got
-            .iter()
-            .map(|c| (c.kind, c.token.as_str()))
-            .collect();
+        let pairs: Vec<(GroundingCandidateKind, &str)> =
+            got.iter().map(|c| (c.kind, c.token.as_str())).collect();
         assert!(pairs.contains(&(
             GroundingCandidateKind::FileLine,
             "crates/srx-kit/src/ref_uri.rs:42"

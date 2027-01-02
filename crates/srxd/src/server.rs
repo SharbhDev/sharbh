@@ -2831,7 +2831,10 @@ async fn run_sync_rpc(
                 srx_proto::encode_ext_tlv(&ext_entries)
                     .unwrap_or_else(|_| encode_opt_req_id(orig_req_id))
             };
-            let flags = if body_bytes.len().saturating_add(ext_bytes.len()).saturating_add(64)
+            let flags = if body_bytes
+                .len()
+                .saturating_add(ext_bytes.len())
+                .saturating_add(64)
                 > srx_proto::INLINE_PAYLOAD_CAP
             {
                 FrameFlags::RESPONSE | FrameFlags::SHM_REF
@@ -4376,9 +4379,8 @@ mod reply_cap_guard_tests {
             .unwrap_or_else(|e| panic!("shm_ref viewport frame decodes: {e}"));
         assert!(!hdr.flags.contains(FrameFlags::ERROR));
         assert!(hdr.flags.contains(FrameFlags::SHM_REF));
-        let tlvs =
-            srx_proto::decode_ext_tlv(&env.ext_bytes, &[srx_proto::EXT_TAG_VIEWPORT_PNG])
-                .unwrap_or_else(|e| panic!("decode ext tlv: {e}"));
+        let tlvs = srx_proto::decode_ext_tlv(&env.ext_bytes, &[srx_proto::EXT_TAG_VIEWPORT_PNG])
+            .unwrap_or_else(|e| panic!("decode ext tlv: {e}"));
         assert_eq!(tlvs.len(), 1);
         assert_eq!(tlvs[0].value, png);
     }

@@ -3489,7 +3489,11 @@ impl SharbhDesktopView {
     }
 
     /// Enables or disables one Roam plugin (refusing required plugins when turning off).
-    pub fn roam_toggle_plugin_live(&mut self, name: &str, enabled: bool) -> Result<(), SurfaceError> {
+    pub fn roam_toggle_plugin_live(
+        &mut self,
+        name: &str,
+        enabled: bool,
+    ) -> Result<(), SurfaceError> {
         if self.shell.is_kiosk_tv() {
             return Err(SurfaceError::TvKioskReadOnly);
         }
@@ -3556,12 +3560,13 @@ impl SharbhDesktopView {
         self.roam.active_doc_id = doc.clone();
         self.roam.active_doc_outline = outline;
         if let Some(dir) = self.shell.daemon_state_dir()
-            && let Ok(resp) =
-                crate::daemon::DesktopDaemonClient::new(dir).roam_docs_read(&srx_proto::RoamDocsReq {
+            && let Ok(resp) = crate::daemon::DesktopDaemonClient::new(dir).roam_docs_read(
+                &srx_proto::RoamDocsReq {
                     doc,
                     outline,
                     section: None,
-                })
+                },
+            )
         {
             self.roam.active_doc_resp = Some(resp);
         }

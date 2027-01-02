@@ -3268,7 +3268,10 @@ impl SharbhDesktopView {
     }
 
     /// Toggles the inline git hunk diff preview banner at `line_1based` (or the active cursor line).
-    pub fn toggle_inline_hunk_diff(&mut self, line_1based: Option<usize>) -> Result<bool, SurfaceError> {
+    pub fn toggle_inline_hunk_diff(
+        &mut self,
+        line_1based: Option<usize>,
+    ) -> Result<bool, SurfaceError> {
         let Some((rel_path, target_line, current_text)) =
             self.workspace.active_doc.as_ref().map(|d| {
                 let text = d

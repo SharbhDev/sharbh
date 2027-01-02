@@ -10,7 +10,9 @@ use srx_policy::{
     LinearSecretMatcher, MAX_JSON_DEPTH, SecretMatcher, UnicodeScanMode, has_forbidden_unicode,
     parse_json_no_duplicate_keys,
 };
-use srx_proto::{ActionRisk, MAX_TOOL_WHY_BYTES, action_risk_requires_why, validate_tool_why_syntax};
+use srx_proto::{
+    ActionRisk, MAX_TOOL_WHY_BYTES, action_risk_requires_why, validate_tool_why_syntax,
+};
 
 /// Maximum raw JSON byte length accepted for a single tool-call argument payload (`256 KiB`).
 pub const MAX_TOOL_ARGS_BYTES: usize = 256 * 1024;
@@ -125,11 +127,12 @@ pub fn validate_tool_why_in_args(
     risk: ActionRisk,
     canonical_json: &str,
 ) -> Result<Option<String>, AgentError> {
-    let value = parse_json_no_duplicate_keys(canonical_json.as_bytes(), MAX_JSON_DEPTH).map_err(
-        |e| AgentError::PolicyDenied {
-            reason: format!("ToolWhy: invalid tool JSON: {e}"),
-        },
-    )?;
+    let value =
+        parse_json_no_duplicate_keys(canonical_json.as_bytes(), MAX_JSON_DEPTH).map_err(|e| {
+            AgentError::PolicyDenied {
+                reason: format!("ToolWhy: invalid tool JSON: {e}"),
+            }
+        })?;
     let Some(obj) = value.as_object() else {
         return Err(AgentError::PolicyDenied {
             reason: "ToolWhy: tool arguments must be a JSON object".to_owned(),

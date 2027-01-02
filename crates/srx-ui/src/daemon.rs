@@ -1250,11 +1250,7 @@ impl UiDaemonBridge {
         let body = serde_json::to_vec(req).map_err(|e| SurfaceError::Platform(e.to_string()))?;
         self.with_pooled_client(|client| {
             let env = client
-                .call_raw_envelope(
-                    srx_proto::CMD_VIEWPORT_FRAME_PULL,
-                    body.clone(),
-                    Vec::new(),
-                )
+                .call_raw_envelope(srx_proto::CMD_VIEWPORT_FRAME_PULL, body.clone(), Vec::new())
                 .map_err(|e| SurfaceError::Platform(e.to_string()))?;
             let mut resp: srx_proto::ViewportFramePullResp =
                 serde_json::from_slice(&env.body_bytes).map_err(|e| {
@@ -8268,7 +8264,10 @@ mod plugin_approval_tests {
             }
             let dyn_img = image::DynamicImage::ImageRgba8(img);
             dyn_img
-                .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+                .write_to(
+                    &mut std::io::Cursor::new(&mut png_bytes),
+                    image::ImageFormat::Png,
+                )
                 .unwrap_or_else(|e| panic!("encode png: {e}"));
         }
         assert!(

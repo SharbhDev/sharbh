@@ -50,7 +50,9 @@ pub const MAX_SHOW_REQUEST_INLINE_BYTES: usize = 48 * 1024;
 
 /// Kind of candidate reference extracted from a sealed assistant Markdown block.
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize_repr, Deserialize_repr)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize_repr, Deserialize_repr,
+)]
 pub enum GroundingCandidateKind {
     FilePath = 0,
     FileLine = 1,
@@ -70,7 +72,9 @@ pub struct GroundingCandidate {
 
 /// Read-only verification outcome for one candidate reference (`P-04`).
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize_repr, Deserialize_repr)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize_repr, Deserialize_repr,
+)]
 pub enum GroundingFindingKind {
     MissingPath = 0,
     UndefinedSymbol = 1,
@@ -177,7 +181,9 @@ pub struct AgentInspectResp {
 
 /// Structured non-approval pause reason persisted in `turn_conditions`.
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize_repr, Deserialize_repr)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize_repr, Deserialize_repr,
+)]
 pub enum TurnConditionKind {
     WorktreeDrift = 0,
     RateLimited = 1,
@@ -189,7 +195,9 @@ pub enum TurnConditionKind {
 
 /// Closed set of safe operator-selectable recovery actions for a `TurnCondition`.
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize_repr, Deserialize_repr)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize_repr, Deserialize_repr,
+)]
 pub enum RestartOption {
     RetryWithBackoff = 0,
     SubstituteValue = 1,

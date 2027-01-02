@@ -53,14 +53,14 @@ pub use graph::{
     graph_neighbors_paged, graph_page_list, graph_resolve_ref, graph_status, index_vault_file,
     is_marked_vault, reconcile_vault_if_stale, remove_vault_file, scan_vault,
 };
-pub use language::{
-    BUILTIN_LANGUAGES, LanguageConfig, MAX_TOOLCHAIN_MANIFEST_BYTES, ToolchainInfo,
-    ToolchainSelector, detect_language, language_by_id,
-};
 #[cfg(feature = "store")]
 pub use grounding::{
     GroundingIndexConfig, check_grounding_candidates, collect_scip_symbol_names,
     default_static_cli_flags,
+};
+pub use language::{
+    BUILTIN_LANGUAGES, LanguageConfig, MAX_TOOLCHAIN_MANIFEST_BYTES, ToolchainInfo,
+    ToolchainSelector, detect_language, language_by_id,
 };
 #[cfg(feature = "store")]
 pub use layout::{

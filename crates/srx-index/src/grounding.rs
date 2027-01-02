@@ -80,7 +80,11 @@ pub fn collect_scip_symbol_names(docs: &[ScipDocument]) -> BTreeSet<String> {
             }
             let segs: Vec<&str> = sym.symbol_id.split("::").collect();
             if segs.len() >= 2 {
-                out.insert(format!("{}::{}", segs[segs.len() - 2], segs[segs.len() - 1]));
+                out.insert(format!(
+                    "{}::{}",
+                    segs[segs.len() - 2],
+                    segs[segs.len() - 1]
+                ));
             }
         }
     }
@@ -390,10 +394,8 @@ mod tests {
 
     fn temp_workspace() -> PathBuf {
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "srx-grounding-test-{}-{id}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("srx-grounding-test-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("src")).expect("create temp src");
         fs::write(dir.join("src/lib.rs"), "line1\nline2\nline3\n").expect("write lib.rs");
@@ -452,12 +454,30 @@ mod tests {
         assert!(!by_tok.contains_key("src/lib.rs:3"));
         assert!(!by_tok.contains_key("SrxRefUri::parse"));
         assert!(!by_tok.contains_key("srx chat --mode"));
-        assert_eq!(by_tok.get("src/missing.rs"), Some(&GroundingFindingKind::MissingPath));
-        assert_eq!(by_tok.get("src/lib.rs:99"), Some(&GroundingFindingKind::MissingPath));
-        assert_eq!(by_tok.get("../etc/passwd"), Some(&GroundingFindingKind::Unverified));
-        assert_eq!(by_tok.get("Ghost::nope"), Some(&GroundingFindingKind::UndefinedSymbol));
-        assert_eq!(by_tok.get("srx chat --bogus"), Some(&GroundingFindingKind::UnknownFlag));
-        assert_eq!(by_tok.get("srx unknowncmd --x"), Some(&GroundingFindingKind::Unverified));
+        assert_eq!(
+            by_tok.get("src/missing.rs"),
+            Some(&GroundingFindingKind::MissingPath)
+        );
+        assert_eq!(
+            by_tok.get("src/lib.rs:99"),
+            Some(&GroundingFindingKind::MissingPath)
+        );
+        assert_eq!(
+            by_tok.get("../etc/passwd"),
+            Some(&GroundingFindingKind::Unverified)
+        );
+        assert_eq!(
+            by_tok.get("Ghost::nope"),
+            Some(&GroundingFindingKind::UndefinedSymbol)
+        );
+        assert_eq!(
+            by_tok.get("srx chat --bogus"),
+            Some(&GroundingFindingKind::UnknownFlag)
+        );
+        assert_eq!(
+            by_tok.get("srx unknowncmd --x"),
+            Some(&GroundingFindingKind::Unverified)
+        );
 
         let no_idx = check_grounding_candidates(
             &cfg,

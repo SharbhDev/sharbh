@@ -64,7 +64,10 @@ pub fn validate_presentation_span(span: &PresentationSpan) -> Result<(), Present
             check_clean_field(rel_path, "rel_path")?;
             let uri = format_file_span_uri(worktree_id, rel_path, *line, *col);
             SrxRefUri::parse(&uri)?;
-            worktree_id.len().saturating_add(rel_path.len()).saturating_add(16)
+            worktree_id
+                .len()
+                .saturating_add(rel_path.len())
+                .saturating_add(16)
         }
         PresentationSpan::SymbolRef {
             lang,
@@ -277,7 +280,10 @@ mod tests {
         let uri = presentation_to_ref_uri(&valid)
             .expect("valid span")
             .expect("navigable");
-        assert_eq!(uri.to_uri(), "srx-ref://file/wt-main/crates/srx-kit/src/lib.rs:10:2");
+        assert_eq!(
+            uri.to_uri(),
+            "srx-ref://file/wt-main/crates/srx-kit/src/lib.rs:10:2"
+        );
 
         let agent = PresentationSpan::AgentId {
             session_id: SessionId([0xab; 16]),
@@ -340,10 +346,26 @@ mod tests {
         let desktop = TurnConditionViewModel::from_dto(&dto, SurfaceKind::DesktopGui);
         assert!(!desktop.read_only);
         assert!(!desktop.detail_redacted.contains("ghp_1234567890"));
-        assert!(!desktop.available_restarts.contains(&RestartOption::RetryWithBackoff));
-        assert!(!desktop.available_restarts.contains(&RestartOption::SubstituteValue));
-        assert!(!desktop.available_restarts.contains(&RestartOption::SkipToolCall));
-        assert!(desktop.available_restarts.contains(&RestartOption::AbortTurn));
+        assert!(
+            !desktop
+                .available_restarts
+                .contains(&RestartOption::RetryWithBackoff)
+        );
+        assert!(
+            !desktop
+                .available_restarts
+                .contains(&RestartOption::SubstituteValue)
+        );
+        assert!(
+            !desktop
+                .available_restarts
+                .contains(&RestartOption::SkipToolCall)
+        );
+        assert!(
+            desktop
+                .available_restarts
+                .contains(&RestartOption::AbortTurn)
+        );
 
         let tv = TurnConditionViewModel::from_dto(&dto, SurfaceKind::TvKiosk);
         assert!(tv.read_only);
@@ -367,7 +389,10 @@ mod tests {
                 };
                 MAX_INSPECTOR_EDGES + 5
             ],
-            touched_files: vec![("src/main.rs".to_owned(), ContentDigest([0u8; 32])); MAX_INSPECTOR_FILES + 5],
+            touched_files: vec![
+                ("src/main.rs".to_owned(), ContentDigest([0u8; 32]));
+                MAX_INSPECTOR_FILES + 5
+            ],
             pinned_tools_digest: ContentDigest([0x99; 32]),
         };
         let vm = AgentInspectorViewModel::from_snapshot(&snap, SurfaceKind::TvKiosk);
