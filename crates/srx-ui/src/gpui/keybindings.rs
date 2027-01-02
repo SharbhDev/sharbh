@@ -1025,8 +1025,19 @@ impl SharbhDesktopView {
         }
         if mod_primary && shift && lower_key == "f" {
             self.active_stage_overlay = None;
+            self.activity_bar_view = crate::gpui_app::ActivityBarView::Search;
+            self.sidebar_collapsed = false;
             self.active_input = InputTarget::WorkspaceSearch;
             self.status_message = "Workspace search active. Type query and press Enter.".to_owned();
+            return true;
+        }
+        if mod_primary && shift && !alt && lower_key == "y" {
+            let res = self.execute_palette_action("panel: debug console");
+            self.apply_action_status(res);
+            return true;
+        }
+        if mod_primary && shift && !alt && lower_key == "x" {
+            self.set_activity_bar_view(crate::gpui_app::ActivityBarView::Extensions);
             return true;
         }
         // Check Replace first: the Find arm below also matches macOS Cmd+Alt+F.

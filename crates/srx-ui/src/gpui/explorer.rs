@@ -62,6 +62,11 @@ impl SharbhDesktopView {
         }
         if view == ActivityBarView::SourceControl {
             let _ = self.scm_refresh();
+        } else if view == ActivityBarView::Testing
+            && self.shell.subsystems().tests.visible_cases().is_empty()
+            && self.workspace.root.is_some()
+        {
+            let _ = self.discover_workspace_rust_tests();
         }
         self.mark_region_dirty(PartRegion::WorkspaceRail);
         self.status_message = format!("Sidebar: {}.", view.label());

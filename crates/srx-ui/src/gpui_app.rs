@@ -1065,7 +1065,14 @@ impl SharbhDesktopView {
             explorer_inline_buf: String::new(),
             explorer_empty_dirs: BTreeSet::new(),
             explorer_scroll: UniformListScrollHandle::new(),
-            scm: ScmPanelState::default(),
+            scm: ScmPanelState {
+                branch: workspace
+                    .root
+                    .as_deref()
+                    .and_then(crate::gpui::scm::read_git_head_branch)
+                    .unwrap_or_default(),
+                ..ScmPanelState::default()
+            },
             last_part_flush: PartFlushReport::default(),
             window_dormant: false,
             live_stream_loop_running: false,

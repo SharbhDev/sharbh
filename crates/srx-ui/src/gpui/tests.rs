@@ -20869,3 +20869,195 @@ fn desktop_custom_command_template_expands_respects_precedence_symlinks_kiosk_an
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn rscode_phase5_status_branch_problems_jump_debug_testing_and_shortcuts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!(
+        "srx-ui-rscode-p5-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn alpha() -> i32 {\n    42\n}\n\n#[test]\nfn sample_pass() {}\n\n#[test]\nfn sample_fail() {}\n",
+    )?;
+
+    // 1. read_git_head_branch handles missing .git, branch ref, detached SHA, and worktree gitdir.
+    assert_eq!(crate::gpui::scm::read_git_head_branch(&dir), None);
+    let git_dir = dir.join(".git");
+    std::fs::create_dir_all(&git_dir)?;
+    std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/feat/rscode-p5\n")?;
+    assert_eq!(
+        crate::gpui::scm::read_git_head_branch(&dir),
+        Some("feat/rscode-p5".to_owned())
+    );
+    std::fs::write(
+        git_dir.join("HEAD"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )?;
+    assert_eq!(
+        crate::gpui::scm::read_git_head_branch(&dir),
+        Some("@0123456".to_owned())
+    );
+    let wt_dir = dir.join("wt");
+    let wt_git = dir.join("wt-git");
+    std::fs::create_dir_all(&wt_dir)?;
+    std::fs::create_dir_all(&wt_git)?;
+    std::fs::write(wt_git.join("HEAD"), "ref: refs/heads/main\n")?;
+    std::fs::write(wt_dir.join(".git"), "gitdir: ../wt-git\n")?;
+    assert_eq!(
+        crate::gpui::scm::read_git_head_branch(&wt_dir),
+        Some("main".to_owned())
+    );
+
+    // 2. with_workspace pre-populates scm.branch from .git/HEAD without spawning git.
+    std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/develop\n")?;
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    assert_eq!(view.scm.branch, "develop");
+
+    // 3. open_workspace_location opens file, sets line+col, clamps col, and focuses EditorCanvas.
+    view.open_workspace_location("src/lib.rs", 1, 5)?;
+    let doc = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .ok_or("expected active doc")?;
+    assert_eq!(doc.rel_path, "src/lib.rs");
+    assert_eq!(doc.cursor_line, 1);
+    assert_eq!(doc.cursor_col, 5);
+    assert_eq!(view.active_input, InputTarget::EditorCanvas);
+
+    // TV kiosk allows read-only location jump without entering mutating input target.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_location("src/lib.rs", 1, 4)?;
+    let kdoc = kiosk
+        .workspace
+        .active_doc
+        .as_ref()
+        .ok_or("expected kiosk active doc")?;
+    assert_eq!(kdoc.cursor_line, 1);
+    assert_eq!(kdoc.cursor_col, 4);
+    assert_eq!(kiosk.active_input, InputTarget::None);
+
+    // 4. Switching to Testing auto-discovers Rust tests; filters and kiosk guards work.
+    view.set_activity_bar_view(ActivityBarView::Testing);
+    let discovered = view.shell.subsystems().tests.visible_cases();
+    assert!(discovered.iter().any(|c| c.name == "sample_pass"));
+    assert!(discovered.iter().any(|c| c.name == "sample_fail"));
+    let sample_fail_id = discovered
+        .iter()
+        .find(|c| c.name == "sample_fail")
+        .map(|c| c.id.clone())
+        .ok_or("missing sample_fail")?;
+    let sample_fail_line = discovered
+        .iter()
+        .find(|c| c.name == "sample_fail")
+        .map(|c| c.line)
+        .ok_or("missing sample_fail line")?;
+    if let Some(mut node) = view.shell.subsystems().tests.find_case(&sample_fail_id).cloned() {
+        node.status = srx_editor::TestCaseStatus::Failed;
+        view.shell.subsystems_mut().tests.upsert_case(node);
+    }
+    view.execute_palette_action("tests: filter failed")?;
+    assert_eq!(view.shell.subsystems().tests.visible_cases().len(), 1);
+    view.execute_palette_action("tests: filter all")?;
+    assert!(view.shell.subsystems().tests.visible_cases().len() >= 2);
+    view.open_workspace_location("src/lib.rs", sample_fail_line.saturating_sub(1) as usize, 0)?;
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.cursor_line),
+        Some(sample_fail_line.saturating_sub(1) as usize)
+    );
+    kiosk.set_activity_bar_view(ActivityBarView::Testing);
+    assert_eq!(
+        kiosk.run_tests_batch(false),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.run_test_case_by_id(&sample_fail_id),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.execute_palette_action("output: clear"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+
+    // 5. DAP breakpoints add/remove, call stack jump, and TV kiosk guard.
+    let bp_id = view.zed_dap.add_breakpoint(
+        "src/lib.rs",
+        2,
+        crate::zed_runtime::DapBreakpointKind::Line,
+        false,
+    )?;
+    assert_eq!(view.zed_dap.breakpoints().len(), 1);
+    view.zed_dap.call_stack.push(crate::zed_runtime::DapStackFrame {
+        id: 1,
+        name: "alpha".to_owned(),
+        rel_path: "src/lib.rs".to_owned(),
+        line_1based: 2,
+    });
+    let frame_path = view.zed_dap.call_stack[0].rel_path.clone();
+    let frame_line = view.zed_dap.call_stack[0].line_1based;
+    view.open_workspace_location(&frame_path, frame_line.saturating_sub(1), 0)?;
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.cursor_line),
+        Some(1)
+    );
+    let _ = view.zed_dap.remove_breakpoint(bp_id, false)?;
+    assert!(view.zed_dap.breakpoints().is_empty());
+    assert_eq!(
+        kiosk.zed_dap.add_breakpoint(
+            "src/lib.rs",
+            2,
+            crate::zed_runtime::DapBreakpointKind::Line,
+            true,
+        ),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+
+    // 6. Shortcuts Primary+Shift+F/Y/X and Quick Access `> Sidebar: Testing`.
+    view.sidebar_collapsed = true;
+    assert!(view.handle_key_input_full("f", None, true, false, true, false));
+    assert_eq!(view.activity_bar_view, ActivityBarView::Search);
+    assert!(!view.sidebar_collapsed);
+    assert_eq!(view.active_input, InputTarget::WorkspaceSearch);
+
+    view.active_input = InputTarget::None;
+    view.terminal_drawer_open = false;
+    assert!(view.handle_key_input_full("y", None, true, false, true, false));
+    assert!(view.terminal_drawer_open);
+    assert_eq!(view.bottom_drawer_tab, srx_kit::BottomPanelTab::DebugConsole);
+
+    view.sidebar_collapsed = true;
+    assert!(view.handle_key_input_full("x", None, true, false, true, false));
+    assert_eq!(view.activity_bar_view, ActivityBarView::Extensions);
+    assert!(!view.sidebar_collapsed);
+
+    view.workspace.quick_open_query = "> Sidebar: Testing".to_owned();
+    let items = view.goto_anything_items(16);
+    assert!(!items.is_empty());
+    view.execute_goto_anything_index(0, false)?;
+    assert_eq!(view.activity_bar_view, ActivityBarView::Testing);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

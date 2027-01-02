@@ -1128,6 +1128,10 @@ pub fn render_status_bar(
         .iter()
         .filter(|d| d.severity == 2)
         .count();
+    let scm_branch = view.scm.branch.clone();
+    let scm_staged = view.scm.staged.len();
+    let scm_unstaged = view.scm.unstaged.len();
+    let has_workspace_root = view.workspace.root.is_some();
     let cursor_meta = view
         .workspace
         .active_doc
@@ -1200,6 +1204,42 @@ pub fn render_status_bar(
                 .flex_shrink_0()
                 .gap_3()
                 .child(native_backend_label())
+                .when(!scm_branch.is_empty() || has_workspace_root, |el| {
+                    let branch_base = if scm_branch.is_empty() {
+                        "git".to_owned()
+                    } else {
+                        sanitize_chrome_inline(&scm_branch, 28, "git")
+                    };
+                    let mut label = branch_base;
+                    if scm_staged > 0 {
+                        label.push_str(&format!(" +{scm_staged}"));
+                    }
+                    if scm_unstaged > 0 {
+                        label.push_str(&format!(" ~{scm_unstaged}"));
+                    }
+                    el.child(
+                        div()
+                            .id("status-git-branch")
+                            .debug_selector(|| "status-git-branch".to_owned())
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_1()
+                            .rounded(px(status_chip_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .text_color(rgba8(chrome.fg_secondary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_activity_bar_view(
+                                    crate::gpui_app::ActivityBarView::SourceControl,
+                                );
+                                cx.notify();
+                            }))
+                            .child(icon("git-branch", 11.0, chrome.fg_secondary))
+                            .child(truncate_titlebar_label(&label, MAX_STATUS_BADGE_CHARS)),
+                    )
+                })
                 .child(shell_meta)
                 .child(
                     div()

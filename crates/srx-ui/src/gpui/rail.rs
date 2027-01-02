@@ -2812,8 +2812,17 @@ pub fn render_rail(
             } else {
                 "Idle"
             };
-            let bp_count = view.zed_dap.breakpoints().len();
-            div()
+            let bps: Vec<_> = view
+                .zed_dap
+                .breakpoints()
+                .iter()
+                .take(32)
+                .cloned()
+                .collect();
+            let frames: Vec<_> = view.zed_dap.call_stack.iter().take(32).cloned().collect();
+            let vars: Vec<_> = view.zed_dap.variables.iter().take(32).cloned().collect();
+            let watches: Vec<_> = view.zed_dap.watch().iter().take(16).cloned().collect();
+            let mut panel = div()
                 .id("activity-panel-debug")
                 .flex()
                 .flex_col()
@@ -2824,16 +2833,35 @@ pub fn render_rail(
                 .gap_2()
                 .child(
                     div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgba8(chrome.fg_muted))
-                        .child(format!("RUN & DEBUG · {status_lbl}")),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgba8(chrome.fg_secondary))
-                        .child(format!("Breakpoints: {bp_count}")),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgba8(chrome.fg_muted))
+                                .child(format!("RUN & DEBUG · {status_lbl}")),
+                        )
+                        .child(
+                            div()
+                                .id("ab-debug-console")
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_recessed))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_xs()
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.execute_palette_action("panel: debug console");
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("Console"),
+                        ),
                 )
                 .when(!kiosk, |el| {
                     el.child(
@@ -2843,7 +2871,10 @@ pub fn render_rail(
                                 ("Pause", "debug: pause"),
                                 ("Over", "debug: step over"),
                                 ("Into", "debug: step into"),
+                                ("Out", "debug: step out"),
                                 ("Stop", "debug: stop"),
+                                ("+ BP", "debug: toggle breakpoint"),
+                                ("Stack", "debug: refresh stack"),
                             ]
                             .into_iter()
                             .map(|(lbl, action)| {
@@ -2867,10 +2898,202 @@ pub fn render_rail(
                         ),
                     )
                 })
-                .into_any_element()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgba8(chrome.fg_muted))
+                                .child(format!("BREAKPOINTS ({})", bps.len())),
+                        )
+                        .when(!kiosk && !bps.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .id("ab-bp-clear")
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(chip_r))
+                                    .bg(rgba8(chrome.bg_recessed))
+                                    .text_xs()
+                                    .text_color(rgba8(chrome.fg_muted))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let res =
+                                            this.execute_palette_action("debug: clear breakpoints");
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                    .child("Clear"),
+                            )
+                        }),
+                );
+            for (idx, bp) in bps.into_iter().enumerate() {
+                let bp_id = bp.id;
+                let bp_path = bp.rel_path.clone();
+                let bp_line = bp.line_1based;
+                let state_tag = if bp.enabled { "[on]" } else { "[off]" };
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("ab-bp-{idx}")))
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_xs()
+                                .text_color(rgba8(if bp.enabled {
+                                    chrome.fg_primary
+                                } else {
+                                    chrome.fg_muted
+                                }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let res = this.open_workspace_location(
+                                        &bp_path,
+                                        bp_line.saturating_sub(1),
+                                        0,
+                                    );
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child(format!("{state_tag} {}:{bp_line}", bp.rel_path)),
+                        )
+                        .when(!kiosk, |el| {
+                            el.child(
+                                div()
+                                    .id(SharedString::from(format!("ab-bp-rm-{idx}")))
+                                    .px_1()
+                                    .rounded(px(chip_r))
+                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                    .text_xs()
+                                    .text_color(rgba8(chrome.fg_muted))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let res = this
+                                            .zed_dap
+                                            .remove_breakpoint(bp_id, false)
+                                            .map(|_| ());
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                    .child("x"),
+                            )
+                        }),
+                );
+            }
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child(format!("CALL STACK ({})", frames.len())),
+            );
+            for (idx, frame) in frames.into_iter().enumerate() {
+                let f_path = frame.rel_path.clone();
+                let f_line = frame.line_1based;
+                let can_jump = !f_path.is_empty();
+                panel = panel.child(
+                    div()
+                        .id(SharedString::from(format!("ab-frame-{idx}")))
+                        .px_1()
+                        .py_0p5()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .when(can_jump, |el| {
+                            el.cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let res = this.open_workspace_location(
+                                        &f_path,
+                                        f_line.saturating_sub(1),
+                                        0,
+                                    );
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                        })
+                        .child(format!("{} · {}:{f_line}", frame.name, frame.rel_path)),
+                );
+            }
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child(format!("VARIABLES ({})", vars.len())),
+            );
+            for var in vars {
+                panel = panel.child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(format!("{}: {} = {}", var.name, var.ty, var.value)),
+                );
+            }
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child(format!("WATCH ({})", watches.len())),
+            );
+            for w in watches {
+                let val = w.last_value.as_deref().unwrap_or("—");
+                panel = panel.child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(format!("{} = {val}", w.expression)),
+                );
+            }
+            panel.into_any_element()
         }
         ActivityBarView::Testing => {
-            let cases = view.shell.subsystems().tests.visible_cases();
+            let tests_state = &view.shell.subsystems().tests;
+            let all_cases = tests_state.model.filter(None, "");
+            let passed_count = all_cases
+                .iter()
+                .filter(|c| c.status == srx_editor::TestCaseStatus::Passed)
+                .count();
+            let failed_count = all_cases
+                .iter()
+                .filter(|c| c.status == srx_editor::TestCaseStatus::Failed)
+                .count();
+            let skipped_count = all_cases
+                .iter()
+                .filter(|c| c.status == srx_editor::TestCaseStatus::Skipped)
+                .count();
+            let active_filter = tests_state.status_filter;
+            let watch_on = tests_state.continuous_watch;
+            let active_peek = tests_state.active_peek.clone();
+            let cases: Vec<_> = tests_state
+                .visible_cases()
+                .into_iter()
+                .take(64)
+                .cloned()
+                .collect();
             let total = cases.len();
             let mut list = div()
                 .id("activity-panel-testing")
@@ -2885,8 +3108,10 @@ pub fn render_rail(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
+                        .gap_1()
                         .child(
                             div()
                                 .text_xs()
@@ -2894,19 +3119,210 @@ pub fn render_rail(
                                 .text_color(rgba8(chrome.fg_muted))
                                 .child(format!("TESTING ({total})")),
                         )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id("ab-tests-discover")
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(chip_r))
+                                        .bg(rgba8(chrome.bg_recessed))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.fg_secondary))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let res = this.execute_palette_action(
+                                                "tests: discover workspace",
+                                            );
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child("Discover"),
+                                )
+                                .when(!kiosk, |el| {
+                                    el.child(
+                                        div()
+                                            .id("ab-tests-run-all")
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded(px(chip_r))
+                                            .bg(rgba8(chrome.bg_recessed))
+                                            .text_xs()
+                                            .text_color(rgba8(chrome.accent_primary))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let res =
+                                                    this.execute_palette_action("tests: run all");
+                                                this.apply_action_status(res);
+                                                cx.notify();
+                                            }))
+                                            .child("Run"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("ab-tests-run-failed")
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded(px(chip_r))
+                                            .bg(rgba8(chrome.bg_recessed))
+                                            .text_xs()
+                                            .text_color(rgba8(chrome.status_warn))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let res = this
+                                                    .execute_palette_action("tests: run failed");
+                                                this.apply_action_status(res);
+                                                cx.notify();
+                                            }))
+                                            .child("Failed"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("ab-tests-watch")
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded(px(chip_r))
+                                            .bg(rgba8(if watch_on {
+                                                chrome.bg_selection
+                                            } else {
+                                                chrome.bg_recessed
+                                            }))
+                                            .text_xs()
+                                            .text_color(rgba8(if watch_on {
+                                                chrome.accent_primary
+                                            } else {
+                                                chrome.fg_muted
+                                            }))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let res = this
+                                                    .execute_palette_action("tests: toggle watch");
+                                                this.apply_action_status(res);
+                                                cx.notify();
+                                            }))
+                                            .child("Watch"),
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(format!(
+                            "{passed_count} pass · {failed_count} fail · {skipped_count} skip"
+                        )),
+                )
+                .child(
+                    div().flex().flex_row().items_center().gap_1().children(
+                        [
+                            (None, "All", "tests: filter all"),
+                            (
+                                Some(srx_editor::TestCaseStatus::Failed),
+                                "Failed",
+                                "tests: filter failed",
+                            ),
+                            (
+                                Some(srx_editor::TestCaseStatus::Passed),
+                                "Passed",
+                                "tests: filter passed",
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(flt, lbl, action)| {
+                            let active = active_filter == flt;
+                            div()
+                                .id(SharedString::from(format!("ab-tests-filter-{lbl}")))
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(if active {
+                                    chrome.bg_selection
+                                } else {
+                                    chrome.bg_recessed
+                                }))
+                                .text_xs()
+                                .text_color(rgba8(if active {
+                                    chrome.accent_primary
+                                } else {
+                                    chrome.fg_muted
+                                }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let res = this.execute_palette_action(action);
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child(lbl)
+                        }),
+                    ),
+                );
+            for (idx, case) in cases.into_iter().enumerate() {
+                let mark = match case.status {
+                    srx_editor::TestCaseStatus::Passed => "PASS",
+                    srx_editor::TestCaseStatus::Failed => "FAIL",
+                    srx_editor::TestCaseStatus::Skipped => "SKIP",
+                    srx_editor::TestCaseStatus::Unknown => "----",
+                };
+                let mark_color = match case.status {
+                    srx_editor::TestCaseStatus::Passed => chrome.status_pass,
+                    srx_editor::TestCaseStatus::Failed => chrome.status_fail,
+                    srx_editor::TestCaseStatus::Skipped => chrome.status_warn,
+                    srx_editor::TestCaseStatus::Unknown => chrome.fg_secondary,
+                };
+                let case_id = case.id.clone();
+                let case_path = case.file_path.clone();
+                let case_line = case.line;
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("ab-test-jump-{idx}")))
+                                .flex_1()
+                                .min_w_0()
+                                .px_1()
+                                .py_0p5()
+                                .text_xs()
+                                .text_color(rgba8(mark_color))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let res = this.open_workspace_location(
+                                        &case_path,
+                                        case_line.saturating_sub(1) as usize,
+                                        0,
+                                    );
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child(format!("[{mark}] {}", case.name)),
+                        )
                         .when(!kiosk, |el| {
                             el.child(
                                 div()
-                                    .id("ab-tests-run-all")
+                                    .id(SharedString::from(format!("ab-test-run-{idx}")))
                                     .px_1p5()
                                     .py_0p5()
                                     .rounded(px(chip_r))
                                     .bg(rgba8(chrome.bg_recessed))
+                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                     .text_xs()
                                     .text_color(rgba8(chrome.accent_primary))
                                     .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let res = this.execute_palette_action("tests: run all");
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let res = this.run_test_case_by_id(&case_id);
                                         this.apply_action_status(res);
                                         cx.notify();
                                     }))
@@ -2914,23 +3330,69 @@ pub fn render_rail(
                             )
                         }),
                 );
-            for case in cases.into_iter().take(64) {
-                let mark = match case.status {
-                    srx_editor::TestCaseStatus::Passed => "PASS",
-                    srx_editor::TestCaseStatus::Failed => "FAIL",
-                    srx_editor::TestCaseStatus::Skipped => "SKIP",
-                    srx_editor::TestCaseStatus::Unknown => "----",
-                };
+            }
+            if let Some(peek) = active_peek {
                 list = list.child(
                     div()
-                        .px_2()
-                        .py_0p5()
-                        .text_xs()
-                        .text_color(rgba8(chrome.fg_secondary))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(format!("[{mark}] {}", case.name)),
+                        .id("ab-test-peek")
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_recessed))
+                        .border_1()
+                        .border_color(rgba8(chrome.status_fail))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgba8(chrome.status_fail))
+                                        .child("Failure Peek"),
+                                )
+                                .child(
+                                    div()
+                                        .id("ab-test-peek-dismiss")
+                                        .px_1()
+                                        .rounded(px(chip_r))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.fg_muted))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.shell.subsystems_mut().tests.clear_peek();
+                                            cx.notify();
+                                        }))
+                                        .child("Dismiss"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgba8(chrome.fg_primary))
+                                .child(peek.message),
+                        )
+                        .when_some(peek.expected, |el, exp| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgba8(chrome.status_pass))
+                                    .child(format!("expected: {exp}")),
+                            )
+                        })
+                        .when_some(peek.actual, |el, act| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgba8(chrome.status_fail))
+                                    .child(format!("actual: {act}")),
+                            )
+                        }),
                 );
             }
             list.into_any_element()

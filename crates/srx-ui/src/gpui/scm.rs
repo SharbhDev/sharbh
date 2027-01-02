@@ -14,6 +14,70 @@ use std::process::Command;
 /// Maximum status entries retained in each SCM section (`staged` and `unstaged`).
 pub const MAX_SCM_FILES: usize = 1_024;
 const MAX_SCM_COMMITS: usize = 20;
+const MAX_GIT_HEAD_BYTES: u64 = 512;
+
+/// Reads the current branch or short detached SHA from `.git/HEAD` without spawning `git`.
+#[must_use]
+pub fn read_git_head_branch(root: &Path) -> Option<String> {
+    let dot_git = root.join(".git");
+    let head_path = if dot_git.is_dir() {
+        dot_git.join("HEAD")
+    } else if dot_git.is_file() {
+        let ptr_bytes =
+            srx_sys::read_regular_file_capped(&dot_git, MAX_GIT_HEAD_BYTES, "gitdir pointer")
+                .ok()?;
+        let ptr_text = std::str::from_utf8(&ptr_bytes).ok()?;
+        let first_line = ptr_text.lines().next()?.trim();
+        let raw_dir = first_line.strip_prefix("gitdir:")?.trim();
+        if raw_dir.is_empty() || raw_dir.chars().any(srx_proto::is_invisible_or_control) {
+            return None;
+        }
+        let gitdir = Path::new(raw_dir);
+        let raw_resolved = if gitdir.is_absolute() {
+            gitdir.to_path_buf()
+        } else {
+            root.join(gitdir)
+        };
+        let mut normalized = PathBuf::new();
+        for comp in raw_resolved.components() {
+            match comp {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if !normalized.pop() {
+                        return None;
+                    }
+                }
+                other => normalized.push(other.as_os_str()),
+            }
+        }
+        normalized.join("HEAD")
+    } else {
+        return None;
+    };
+    let head_bytes =
+        srx_sys::read_regular_file_capped(&head_path, MAX_GIT_HEAD_BYTES, "git HEAD").ok()?;
+    let head_text = std::str::from_utf8(&head_bytes).ok()?;
+    let line = head_text.lines().next()?.trim();
+    if let Some(branch) = line.strip_prefix("ref: refs/heads/") {
+        let clean = branch.trim();
+        if clean.is_empty() || clean.chars().any(srx_proto::is_invisible_or_control) {
+            return None;
+        }
+        return Some(clean.to_owned());
+    }
+    if let Some(ref_name) = line.strip_prefix("ref: ") {
+        let clean = ref_name.trim();
+        let tail = clean.rsplit('/').next().unwrap_or(clean).trim();
+        if tail.is_empty() || tail.chars().any(srx_proto::is_invisible_or_control) {
+            return None;
+        }
+        return Some(tail.to_owned());
+    }
+    if line.len() >= 7 && line.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(format!("@{}", &line[..7]));
+    }
+    None
+}
 
 fn parse_branch_header(header: &str) -> String {
     let body = header.strip_prefix("## ").unwrap_or(header).trim();

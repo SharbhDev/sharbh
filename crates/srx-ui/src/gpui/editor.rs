@@ -2900,6 +2900,52 @@ impl SharbhDesktopView {
         Ok(())
     }
 
+    /// Opens `rel_path` (when non-empty), places the caret at `(line_0based, col_0based)`,
+    /// scrolls the viewport, and focuses `EditorCanvas` (read-only safe on TV kiosk).
+    pub fn open_workspace_location(
+        &mut self,
+        rel_path: &str,
+        line_0based: usize,
+        col_0based: usize,
+    ) -> Result<(), SurfaceError> {
+        if !rel_path.is_empty()
+            && self
+                .workspace
+                .active_doc
+                .as_ref()
+                .is_none_or(|d| d.rel_path != rel_path)
+        {
+            self.open_workspace_file(rel_path)?;
+        }
+        let Some(doc) = self.workspace.active_doc.as_mut() else {
+            return Err(SurfaceError::Platform(
+                "no active editor document".to_owned(),
+            ));
+        };
+        let line = line_0based.min(doc.line_count().saturating_sub(1));
+        let line_len = doc
+            .visible_lines(line, 1)
+            .into_iter()
+            .next()
+            .map_or(0, |(_, text)| text.chars().count());
+        let col = col_0based.min(line_len);
+        doc.cursor_line = line;
+        doc.cursor_col = col;
+        doc.sync_cursor_state_from_line_col();
+        if let Some(vis) = doc.folds.buffer_to_visible_line(line as u64) {
+            self.code_scroll
+                .scroll_to_item(vis as usize, ScrollStrategy::Nearest);
+        }
+        let jumped_path = doc.rel_path.clone();
+        self.active_stage_overlay = None;
+        if !self.shell.is_kiosk_tv() {
+            self.active_input = InputTarget::EditorCanvas;
+        }
+        self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+        self.status_message = format!("Jumped to {jumped_path}:{}:{}.", line + 1, col + 1);
+        Ok(())
+    }
+
     /// Places or extends inline editor caret(s) from a mouse click and focuses `EditorCanvas`.
     ///
     /// Supports single click (caret), `Shift+Click` (extend selection), `Alt+Click` (multi-cursor),

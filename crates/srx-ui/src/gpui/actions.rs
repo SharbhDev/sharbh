@@ -166,6 +166,12 @@ impl SharbhDesktopView {
             ("Panel: Debug Console", "Debug", "terminal"),
             ("Panel: Tasks", "Tasks", "play"),
             ("Panel: Processes", "Processes", "layers"),
+            ("Sidebar: Explorer", "Sidebar", "folder"),
+            ("Sidebar: Search", "Sidebar", "search"),
+            ("Sidebar: Source Control", "Sidebar", "git-branch"),
+            ("Sidebar: Run & Debug", "Sidebar", "play"),
+            ("Sidebar: Testing", "Sidebar", "check"),
+            ("Sidebar: Extensions", "Sidebar", "package"),
             ("Preview: Markdown Sync", "Preview", "code"),
             ("Preview: Visual PDF", "Preview", "file"),
             ("Preview: Media Carousel", "Preview", "file"),
@@ -1078,6 +1084,30 @@ impl SharbhDesktopView {
             }
             "Panel: Processes" => {
                 let res = self.execute_palette_action("panel: processes");
+                self.apply_action_status(res);
+            }
+            "Sidebar: Explorer" => {
+                let res = self.execute_palette_action("sidebar: explorer");
+                self.apply_action_status(res);
+            }
+            "Sidebar: Search" => {
+                let res = self.execute_palette_action("sidebar: search");
+                self.apply_action_status(res);
+            }
+            "Sidebar: Source Control" => {
+                let res = self.execute_palette_action("sidebar: scm");
+                self.apply_action_status(res);
+            }
+            "Sidebar: Run & Debug" => {
+                let res = self.execute_palette_action("sidebar: debug");
+                self.apply_action_status(res);
+            }
+            "Sidebar: Testing" => {
+                let res = self.execute_palette_action("sidebar: testing");
+                self.apply_action_status(res);
+            }
+            "Sidebar: Extensions" => {
+                let res = self.execute_palette_action("sidebar: extensions");
                 self.apply_action_status(res);
             }
             "Preview: Markdown Sync" => {
@@ -5813,6 +5843,24 @@ impl SharbhDesktopView {
                 self.bottom_drawer_tab = srx_kit::BottomPanelTab::Processes;
                 self.terminal_drawer_open = true;
                 self.status_message = "Bottom panel: Processes.".to_owned();
+            }
+            "sidebar: explorer" => {
+                self.set_activity_bar_view(crate::gpui_app::ActivityBarView::Explorer);
+            }
+            "sidebar: search" => {
+                self.set_activity_bar_view(crate::gpui_app::ActivityBarView::Search);
+            }
+            "sidebar: scm" => {
+                self.set_activity_bar_view(crate::gpui_app::ActivityBarView::SourceControl);
+            }
+            "sidebar: debug" => {
+                self.set_activity_bar_view(crate::gpui_app::ActivityBarView::RunDebug);
+            }
+            "sidebar: testing" => {
+                self.set_activity_bar_view(crate::gpui_app::ActivityBarView::Testing);
+            }
+            "sidebar: extensions" => {
+                self.set_activity_bar_view(crate::gpui_app::ActivityBarView::Extensions);
             }
             "preview: markdown sync" => {
                 self.shell.dispatch_subsystem_action(
