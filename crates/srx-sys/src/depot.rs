@@ -376,7 +376,10 @@ pub fn parse_revoked_key_fingerprints(text: &str) -> Result<BTreeSet<String>, Sy
     }
     let mut set = BTreeSet::new();
     for (idx, line) in text.lines().enumerate() {
-        if line.chars().any(|c| c != '\t' && is_invisible_format(c)) {
+        if line
+            .chars()
+            .any(|c| c != '\t' && (c.is_control() || is_invisible_format(c)))
+        {
             return Err(SysError::Io(format!(
                 "revoked keys list contains control or invisible character on line {}",
                 idx + 1
@@ -1843,5 +1846,33 @@ mod staging_gc_limit_tests {
         assert!(is_safe_bundle_id("console-01"));
         assert!(is_safe_slice_name("console-01"));
         assert!(is_safe_entry_path("dir/config.toml"));
+    }
+
+    #[test]
+    fn parse_revoked_key_fingerprints_rejects_control_chars_in_comments_and_lines() {
+        let valid_fp = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        for bad in [
+            "# \x1b[31mcomment\n",
+            "# null\x00comment\n",
+            "# bell\x07comment\n",
+            "# del\x7fcomment\n",
+            "# bare\rcomment\n",
+            &format!("{valid_fp}\x1b[0m\n"),
+            &format!("{valid_fp}\x00\n"),
+        ] {
+            let input = format!("{bad}{valid_fp}\n");
+            assert!(
+                parse_revoked_key_fingerprints(&input).is_err(),
+                "expected rejection for revoked key input {bad:?}"
+            );
+        }
+        let ok = format!("# comment\tok\n{valid_fp}\n");
+        let parsed = parse_revoked_key_fingerprints(&ok);
+        assert!(parsed.is_ok(), "expected tab in comment to be allowed");
+        assert!(
+            parsed
+                .as_ref()
+                .is_ok_and(|set| set.len() == 1 && set.contains(valid_fp))
+        );
     }
 }
