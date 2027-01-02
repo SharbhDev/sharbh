@@ -745,6 +745,27 @@ fn validate_rel_path(field: &str, value: &str) -> Result<(), McpError> {
     Ok(())
 }
 
+/// Checks a daemon-issued `file_list` cursor as opaque bounded text.
+///
+/// The cursor is the `rel_path` of the last entry on the previous page, and `srxd` uses it only
+/// in a string comparison. Path rules such as the `..` and leading `-` checks do not apply, so a
+/// page that ends on a name like `a..b` or `-x` can continue.
+fn validate_cursor(value: &str) -> Result<(), McpError> {
+    if value.is_empty()
+        || value.len() > MAX_FILE_LIST_CURSOR_BYTES
+        || value
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+    {
+        return Err(McpError::FrameInvalid {
+            reason: format!(
+                "cursor must be 1..={MAX_FILE_LIST_CURSOR_BYTES} bytes without control or invisible chars"
+            ),
+        });
+    }
+    Ok(())
+}
+
 fn validate_chat_agent_mode(value: &str) -> Result<&'static str, McpError> {
     validate_text("agent_mode", value, MAX_APP_CONTROL_LABEL_BYTES)?;
     match value.trim().to_ascii_lowercase().as_str() {
@@ -758,6 +779,9 @@ fn validate_chat_agent_mode(value: &str) -> Result<&'static str, McpError> {
     }
 }
 
+/// Upper bound on a daemon-issued `file_list` cursor (a `rel_dir` of up to `512` bytes plus a
+/// file name).
+const MAX_FILE_LIST_CURSOR_BYTES: usize = 2048;
 const MAX_IN_MEMORY_SUBAGENTS: usize = 16;
 const MAX_IN_MEMORY_SUBAGENT_INBOX: u32 = 64;
 
@@ -6340,7 +6364,7 @@ where
                     });
                 }
                 if let Some(ref c) = parsed.cursor {
-                    validate_rel_path("cursor", c)?;
+                    validate_cursor(c)?;
                 }
                 to_value(&self.backend.workspace_file_list(
                     &parsed.worktree_id,

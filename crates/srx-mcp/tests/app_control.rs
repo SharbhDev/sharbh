@@ -2147,3 +2147,40 @@ fn mailbox_worktree_card_wakeup_and_autopilot_enforce_policy_and_validation() ->
 
     Ok(())
 }
+
+#[test]
+fn workspace_file_list_accepts_a_daemon_cursor_that_fails_path_rules() -> Result<(), McpError> {
+    let server = AppControlServer::new(PermitAllPolicy, InMemoryAppControlBackend::new());
+    let plan = call_ctx(AgentMode::Plan, TrustRank::OperatorSigned, false, false);
+    let build = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, false);
+    let wt = server.call_tool(
+        "srx.worktree.create",
+        &json!({"slug": "cursor-wt", "base_ref": "main"}),
+        &build,
+    )?;
+    let wt_id = wt["worktree_id"].as_str().unwrap_or_default().to_owned();
+
+    // `srxd` sets `next_cursor` to the last entry's `rel_path`, which is a plain file name. These
+    // names are valid cursors although they break the `rel_dir` path rules.
+    for cursor in ["a..b", "-flag.txt", "src/a..b", "name "] {
+        let args = json!({"worktree_id": wt_id, "limit": 1, "cursor": cursor});
+        assert!(
+            server
+                .call_tool("srx.workspace.file_list", &args, &plan)
+                .is_ok(),
+            "cursor {cursor:?} must reach the backend"
+        );
+    }
+    // Control and BiDi characters, and an empty cursor, still fail closed.
+    for cursor in ["", "a\u{202E}b", "a\nb", &"x".repeat(2049)] {
+        let args = json!({"worktree_id": wt_id, "limit": 1, "cursor": cursor});
+        assert!(
+            matches!(
+                server.call_tool("srx.workspace.file_list", &args, &plan),
+                Err(McpError::FrameInvalid { .. })
+            ),
+            "cursor {cursor:?} must be rejected"
+        );
+    }
+    Ok(())
+}
