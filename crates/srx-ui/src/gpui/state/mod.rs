@@ -66,6 +66,10 @@ pub enum InputTarget {
     OutlinerBlock,
     OutlinerDatalog,
     ExplorerInline,
+    RoamPlaceDraft,
+    RoamThingDraft,
+    RoamSearchQuery,
+    RoamHandoffDraft,
 }
 
 /// Active left-sidebar view selected in the RSCode Activity Bar.
@@ -78,16 +82,18 @@ pub enum ActivityBarView {
     RunDebug,
     Testing,
     Extensions,
+    Roam,
 }
 
 impl ActivityBarView {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Explorer,
         Self::Search,
         Self::SourceControl,
         Self::RunDebug,
         Self::Testing,
         Self::Extensions,
+        Self::Roam,
     ];
 
     /// Short accessible label for tooltips and headers.
@@ -100,6 +106,7 @@ impl ActivityBarView {
             Self::RunDebug => "Run & Debug",
             Self::Testing => "Testing",
             Self::Extensions => "Extensions",
+            Self::Roam => "Roam",
         }
     }
 
@@ -113,6 +120,7 @@ impl ActivityBarView {
             Self::RunDebug => "play",
             Self::Testing => "check",
             Self::Extensions => "package",
+            Self::Roam => "globe",
         }
     }
 
@@ -126,6 +134,7 @@ impl ActivityBarView {
             Self::RunDebug => "debug",
             Self::Testing => "testing",
             Self::Extensions => "extensions",
+            Self::Roam => "roam",
         }
     }
 }

@@ -2055,6 +2055,9 @@ impl SharbhDesktopView {
                     | InputTarget::SchedulePrompt
                     | InputTarget::ScheduleCron
                     | InputTarget::ExplorerInline
+                    | InputTarget::RoamPlaceDraft
+                    | InputTarget::RoamThingDraft
+                    | InputTarget::RoamHandoffDraft
             )
         {
             self.active_input = InputTarget::None;
@@ -2239,6 +2242,12 @@ impl SharbhDesktopView {
                         return true;
                     }
                     InputTarget::ExplorerInline => self.commit_explorer_inline(),
+                    InputTarget::RoamPlaceDraft => self.roam_submit_place_draft().map(|_| ()),
+                    InputTarget::RoamThingDraft => self
+                        .roam_submit_thing_draft(srx_proto::RoamThingKind::Document)
+                        .map(|_| ()),
+                    InputTarget::RoamSearchQuery => self.roam_submit_search_query().map(|_| ()),
+                    InputTarget::RoamHandoffDraft => self.roam_submit_handoff_draft(),
                     InputTarget::None
                     | InputTarget::TerminalLive
                     | InputTarget::EditorCanvas

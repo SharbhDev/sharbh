@@ -5,7 +5,7 @@
 use crate::OrcaImportPreview;
 use crate::daemon::{DesktopLiveAction, DesktopLiveResult};
 use crate::gpui::daemon_bridge::{scrub_mcp_call_resp, scrub_mcp_grant_dto};
-use crate::gpui_app::SharbhDesktopView;
+use crate::gpui_app::{InputTarget, SharbhDesktopView};
 use crate::state::SrxCapWriteReport;
 use srx_kit::{
     PartRegion, SurfaceError, SwarmSlashCommand, parse_mermaid_flowchart_to_board,
@@ -3046,8 +3046,13 @@ impl SharbhDesktopView {
         {
             self.roam.workspace.onboarding = onb;
         }
+        let active_sid = self
+            .oc
+            .active_session_id
+            .clone()
+            .unwrap_or_else(|| "default".to_owned());
         if let Ok(info) = bridge.roam_steps_info(&srx_proto::RoamStepsInfoReq {
-            session_id: "default".to_owned(),
+            session_id: active_sid.clone(),
         }) {
             self.roam.steps_info = Some(info);
         }
@@ -3062,11 +3067,204 @@ impl SharbhDesktopView {
             self.roam.canvas_ops = ops;
         }
         if let Ok(resp) = bridge.roam_presence_sync(&srx_proto::RoamPresenceSyncReq {
-            session_id: "default".to_owned(),
+            session_id: active_sid,
             member: None,
         }) {
             self.roam.workspace.presence = resp.members;
         }
+    }
+
+    /// Cycles the Roam chat mode (`Auto -> People -> Agent -> Auto`) and persists to `srxd`.
+    pub fn roam_cycle_chat_mode(&mut self) -> Result<srx_proto::RoamChatMode, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let next = self
+            .roam
+            .cycle_chat_mode()
+            .map_err(SurfaceError::Platform)?;
+        let mode_str = match next {
+            srx_proto::RoamChatMode::People => "people",
+            srx_proto::RoamChatMode::Agent => "agent",
+            srx_proto::RoamChatMode::Auto => "auto",
+        };
+        self.settings_desk.model.roam_chat_mode_default = mode_str.to_owned();
+        self.persist_settings_to_daemon();
+        self.status_message = format!("Roam chat mode: {mode_str}.");
+        self.mark_region_dirty(PartRegion::MainStage);
+        self.mark_region_dirty(PartRegion::WorkspaceRail);
+        Ok(next)
+    }
+
+    /// Creates a new Roam Place from `self.roam.place_draft` and selects it.
+    pub fn roam_submit_place_draft(&mut self) -> Result<String, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let title = self.roam.place_draft.trim().to_owned();
+        if title.is_empty() {
+            return Err(SurfaceError::Platform(
+                "Place title must not be empty.".to_owned(),
+            ));
+        }
+        let place_id = crate::gpui::plugins::next_roam_desk_id("place-desk");
+        let dto = srx_proto::RoamPlaceDto {
+            place_id: place_id.clone(),
+            parent_id: Some(self.roam.workspace.active_place_id.clone()),
+            kind: srx_proto::RoamPlaceKind::Project,
+            title: title.clone(),
+            private_flag: false,
+            inherit_things: true,
+            pinned: false,
+            archived: false,
+            updated_ns: 0,
+        };
+        let saved = if let Some(dir) = self.shell.daemon_state_dir() {
+            let p = crate::daemon::DesktopDaemonClient::new(dir).roam_place_upsert(&dto)?;
+            self.refresh_roam_from_daemon();
+            p
+        } else {
+            self.roam.workspace.places.push(dto.clone());
+            dto
+        };
+        self.roam.select_place(&saved.place_id);
+        self.roam.place_draft.clear();
+        if self.active_input == InputTarget::RoamPlaceDraft {
+            self.active_input = InputTarget::None;
+        }
+        self.status_message = format!("Created place {} ({}).", saved.place_id, saved.title);
+        self.mark_region_dirty(PartRegion::WorkspaceRail);
+        Ok(saved.place_id)
+    }
+
+    /// Creates a new Roam Thing in the active Place from `self.roam.thing_draft`.
+    pub fn roam_submit_thing_draft(
+        &mut self,
+        kind: srx_proto::RoamThingKind,
+    ) -> Result<String, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let title = self.roam.thing_draft.trim().to_owned();
+        if title.is_empty() {
+            return Err(SurfaceError::Platform(
+                "Thing title must not be empty.".to_owned(),
+            ));
+        }
+        let prefix = if kind == srx_proto::RoamThingKind::Widget {
+            "widget-desk"
+        } else {
+            "thing-desk"
+        };
+        let payload_json = if kind == srx_proto::RoamThingKind::Instructions {
+            serde_json::json!({ "body": title }).to_string()
+        } else {
+            "{}".to_owned()
+        };
+        let dto = srx_proto::RoamThingDto {
+            thing_id: crate::gpui::plugins::next_roam_desk_id(prefix),
+            place_id: self.roam.workspace.active_place_id.clone(),
+            kind,
+            inherit_mode: srx_proto::RoamInheritMode::OverrideHere,
+            title,
+            payload_json,
+            updated_ns: 0,
+        };
+        let saved = if let Some(dir) = self.shell.daemon_state_dir() {
+            let t = crate::daemon::DesktopDaemonClient::new(dir).roam_thing_upsert(&dto)?;
+            self.refresh_roam_from_daemon();
+            t
+        } else {
+            self.roam.workspace.things.push(dto.clone());
+            dto
+        };
+        self.roam.thing_draft.clear();
+        if self.active_input == InputTarget::RoamThingDraft {
+            self.active_input = InputTarget::None;
+        }
+        self.status_message = format!("Created thing {} ({}).", saved.thing_id, saved.title);
+        self.mark_region_dirty(PartRegion::WorkspaceRail);
+        Ok(saved.thing_id)
+    }
+
+    /// Searches scrubbed committed Roam messages using `self.roam.search_query`.
+    pub fn roam_submit_search_query(&mut self) -> Result<usize, SurfaceError> {
+        let query = self.roam.search_query.trim().to_owned();
+        if query.is_empty() {
+            self.roam.search_hits.clear();
+            self.status_message = "Cleared Roam search results.".to_owned();
+            return Ok(0);
+        }
+        if let Some(dir) = self.shell.daemon_state_dir() {
+            let place_id = if self.roam.workspace.active_place_id == "global" {
+                None
+            } else {
+                Some(self.roam.workspace.active_place_id.clone())
+            };
+            let resp = crate::daemon::DesktopDaemonClient::new(dir).roam_search_messages(
+                &srx_proto::RoamSearchMessagesReq {
+                    query,
+                    place_id,
+                    limit: 12,
+                },
+            )?;
+            let count = resp.hits.len();
+            self.roam.search_hits = resp.hits;
+            self.status_message = format!("Roam search found {count} hit(s).");
+            self.mark_region_dirty(PartRegion::WorkspaceRail);
+            Ok(count)
+        } else {
+            let lower = query.to_ascii_lowercase();
+            let count = self
+                .roam
+                .workspace
+                .things
+                .iter()
+                .filter(|t| t.title.to_ascii_lowercase().contains(&lower))
+                .count();
+            self.status_message = format!("Offline Roam search matched {count} local thing(s).");
+            Ok(count)
+        }
+    }
+
+    /// Triggers a secret-scrubbed Roam handoff reset from `self.roam.handoff_draft`.
+    pub fn roam_submit_handoff_draft(&mut self) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let summary = self.roam.handoff_draft.trim().to_owned();
+        if summary.is_empty() {
+            return Err(SurfaceError::Platform(
+                "Handoff summary must not be empty.".to_owned(),
+            ));
+        }
+        let session_id = self
+            .oc
+            .active_session_id
+            .clone()
+            .unwrap_or_else(|| "default".to_owned());
+        if let Some(dir) = self.shell.daemon_state_dir() {
+            let resp = crate::daemon::DesktopDaemonClient::new(dir).roam_handoff_reset(
+                &srx_proto::RoamHandoffResetReq {
+                    session_id,
+                    summary,
+                    is_tv_kiosk: false,
+                },
+            )?;
+            self.refresh_roam_from_daemon();
+            self.status_message = format!(
+                "Handoff saved ({} B, redacted={}).",
+                resp.scrubbed_bytes, resp.secrets_redacted
+            );
+        } else {
+            self.status_message = "Handoff queued locally (no daemon connected).".to_owned();
+        }
+        self.roam.handoff_draft.clear();
+        if self.active_input == InputTarget::RoamHandoffDraft {
+            self.active_input = InputTarget::None;
+        }
+        self.mark_region_dirty(PartRegion::WorkspaceRail);
+        Ok(())
     }
 
     /// Toggles an optional Roam plugin in memory and persists to `srxd` when connected.

@@ -2848,6 +2848,9 @@ impl SharbhDesktopView {
                     | InputTarget::OrcaMailboxBody
                     | InputTarget::OrcaTaskTitle
                     | InputTarget::OrcaGateQuestion
+                    | InputTarget::RoamPlaceDraft
+                    | InputTarget::RoamThingDraft
+                    | InputTarget::RoamHandoffDraft
             )
         {
             return Err(SurfaceError::TvKioskReadOnly);
@@ -3568,6 +3571,10 @@ impl SharbhDesktopView {
             InputTarget::OrcaGateQuestion => Some(&mut self.orca_gate_draft),
             InputTarget::OutlinerDatalog => Some(&mut self.outliner.datalog_query_input),
             InputTarget::ExplorerInline => Some(&mut self.explorer_inline_buf),
+            InputTarget::RoamPlaceDraft => Some(&mut self.roam.place_draft),
+            InputTarget::RoamThingDraft => Some(&mut self.roam.thing_draft),
+            InputTarget::RoamSearchQuery => Some(&mut self.roam.search_query),
+            InputTarget::RoamHandoffDraft => Some(&mut self.roam.handoff_draft),
         }
     }
 

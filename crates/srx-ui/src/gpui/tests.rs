@@ -20280,3 +20280,73 @@ fn desktop_init_slash_command_builds_prompt_and_respects_kiosk_and_offline() {
         "Offline: connect with --state-dir to run /init."
     );
 }
+
+#[test]
+fn wave42_desktop_roam_activity_bar_inputs_and_chat_mode_guards()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut view = SharbhDesktopView::with_workspace(None, None, false, ThemeId::SharbhDark, false);
+
+    // 1. Switching to ActivityBarView::Roam uncollapses rail.
+    view.sidebar_collapsed = true;
+    view.set_activity_bar_view(ActivityBarView::Roam);
+    assert_eq!(view.activity_bar_view, ActivityBarView::Roam);
+    assert!(!view.sidebar_collapsed);
+
+    // 2. Typing into RoamPlaceDraft creates & selects the typed Place and clears the draft.
+    view.focus_input(InputTarget::RoamPlaceDraft)?;
+    view.roam.place_draft = "Wave 42 Place".to_owned();
+    let created_place = view.roam_submit_place_draft()?;
+    assert_eq!(view.roam.workspace.active_place_id, created_place);
+    assert_eq!(view.roam.active_place_title(), "Wave 42 Place");
+    assert!(view.roam.place_draft.is_empty());
+    assert_eq!(view.active_input, InputTarget::None);
+
+    // 3. Typing into RoamThingDraft adds an Instructions Thing with JSON body.
+    view.focus_input(InputTarget::RoamThingDraft)?;
+    view.roam.thing_draft = "Use pure Rust".to_owned();
+    let _tid = view.roam_submit_thing_draft(srx_proto::RoamThingKind::Instructions)?;
+    assert!(view.roam.thing_draft.is_empty());
+    let eff = view.roam.effective_things_for_active_place();
+    assert!(eff.iter().any(|rt| rt.thing.title == "Use pure Rust"
+        && rt.thing.kind == srx_proto::RoamThingKind::Instructions
+        && rt.thing.payload_json.contains("Use pure Rust")));
+
+    // 4. Composer chat mode cycles Auto -> People -> Agent -> Auto and updates settings model.
+    assert_eq!(
+        view.roam_cycle_chat_mode()?,
+        srx_proto::RoamChatMode::People
+    );
+    assert_eq!(view.settings_desk.model.roam_chat_mode_default, "people");
+    assert_eq!(view.roam_cycle_chat_mode()?, srx_proto::RoamChatMode::Agent);
+    assert_eq!(view.settings_desk.model.roam_chat_mode_default, "agent");
+    assert_eq!(view.roam_cycle_chat_mode()?, srx_proto::RoamChatMode::Auto);
+    assert_eq!(view.settings_desk.model.roam_chat_mode_default, "auto");
+
+    // 5. TV kiosk denies mutating Roam inputs/actions while allowing read-only view and search.
+    let mut kiosk = SharbhDesktopView::with_workspace(None, None, true, ThemeId::SharbhDark, false);
+    kiosk.set_activity_bar_view(ActivityBarView::Roam);
+    assert_eq!(kiosk.activity_bar_view, ActivityBarView::Roam);
+    assert_eq!(
+        kiosk.focus_input(InputTarget::RoamPlaceDraft),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.focus_input(InputTarget::RoamThingDraft),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.focus_input(InputTarget::RoamHandoffDraft),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert!(kiosk.focus_input(InputTarget::RoamSearchQuery).is_ok());
+    assert_eq!(
+        kiosk.roam_cycle_chat_mode(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    kiosk.roam.place_draft = "Denied".to_owned();
+    assert_eq!(
+        kiosk.roam_submit_place_draft(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    Ok(())
+}

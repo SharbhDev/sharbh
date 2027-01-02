@@ -59,6 +59,10 @@ pub struct RoamDesktopState {
     pub reclaimed_prompts: Vec<String>,
     pub kiosk_tv: bool,
     pub last_notice: Option<String>,
+    pub place_draft: String,
+    pub thing_draft: String,
+    pub search_query: String,
+    pub handoff_draft: String,
 }
 
 impl Default for RoamDesktopState {
@@ -148,6 +152,10 @@ impl Default for RoamDesktopState {
             reclaimed_prompts: Vec::new(),
             kiosk_tv: false,
             last_notice: None,
+            place_draft: String::new(),
+            thing_draft: String::new(),
+            search_query: String::new(),
+            handoff_draft: String::new(),
         }
     }
 }
@@ -182,6 +190,50 @@ impl RoamDesktopState {
     /// Switches `Chat Mode` (`Normal` vs `ChatMode`) in `MainStage`.
     pub fn set_chat_mode(&mut self, mode: RoamChatMode) {
         self.workspace.chat_mode = mode;
+    }
+
+    /// Selects the active Roam Place by ID when non-empty.
+    pub fn select_place(&mut self, place_id: &str) {
+        let trimmed = place_id.trim();
+        if !trimmed.is_empty() {
+            self.workspace.active_place_id = trimmed.to_owned();
+        }
+    }
+
+    /// Returns the display title of the active Roam Place, falling back to its ID.
+    #[must_use]
+    pub fn active_place_title(&self) -> &str {
+        self.workspace
+            .places
+            .iter()
+            .find(|p| p.place_id == self.workspace.active_place_id)
+            .map(|p| p.title.as_str())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(self.workspace.active_place_id.as_str())
+    }
+
+    /// Resolves effective inherited Things for the active Roam Place.
+    #[must_use]
+    pub fn effective_things_for_active_place(&self) -> Vec<srx_kit::roam::RoamResolvedThing> {
+        srx_kit::roam::resolve_inherited_things(
+            &self.workspace.places,
+            &self.workspace.things,
+            &self.workspace.active_place_id,
+        )
+    }
+
+    /// Cycles `Chat Mode` (`Auto -> People -> Agent -> Auto`) unless in read-only `kiosk_tv` mode.
+    pub fn cycle_chat_mode(&mut self) -> Result<RoamChatMode, String> {
+        if self.kiosk_tv {
+            return Err("TV kiosk mode is strictly read-only.".to_owned());
+        }
+        let next = match self.workspace.chat_mode {
+            RoamChatMode::Auto => RoamChatMode::People,
+            RoamChatMode::People => RoamChatMode::Agent,
+            RoamChatMode::Agent => RoamChatMode::Auto,
+        };
+        self.workspace.chat_mode = next;
+        Ok(next)
     }
 
     /// Records reclaimed prompts returned when `Stop` aborts an active run (`ReturnsDoc`).
@@ -493,5 +545,42 @@ mod roam_ui_tests {
         assert!(st.toggle_plugin(" acme.dup ", false).is_ok());
         assert_eq!(st.plugins[3].verdict, RoamPluginVerdict::Shadowed);
         assert_eq!(st.plugins[4].verdict, RoamPluginVerdict::Off);
+    }
+
+    #[test]
+    fn desktop_roam_select_place_inherited_things_and_cycle_chat_mode() {
+        let mut st = RoamDesktopState::default();
+        assert_eq!(st.active_place_title(), "Global");
+        st.workspace.places.push(RoamPlaceDto {
+            place_id: "p-1".to_owned(),
+            parent_id: Some("global".to_owned()),
+            kind: RoamPlaceKind::Project,
+            title: "Project One".to_owned(),
+            private_flag: false,
+            inherit_things: true,
+            pinned: false,
+            archived: false,
+            updated_ns: 1,
+        });
+        st.workspace.things.push(srx_proto::RoamThingDto {
+            thing_id: "t-global".to_owned(),
+            place_id: "global".to_owned(),
+            kind: srx_proto::RoamThingKind::Instructions,
+            inherit_mode: srx_proto::RoamInheritMode::Inherit,
+            title: "Rule".to_owned(),
+            payload_json: r#"{"body":"Pure Rust"}"#.to_owned(),
+            updated_ns: 1,
+        });
+        st.select_place(" p-1 ");
+        assert_eq!(st.active_place_title(), "Project One");
+        let eff = st.effective_things_for_active_place();
+        assert_eq!(eff.len(), 1);
+        assert_eq!(eff[0].inherited_from.as_deref(), Some("global"));
+
+        assert_eq!(st.cycle_chat_mode(), Ok(RoamChatMode::People));
+        assert_eq!(st.cycle_chat_mode(), Ok(RoamChatMode::Agent));
+        assert_eq!(st.cycle_chat_mode(), Ok(RoamChatMode::Auto));
+        st.kiosk_tv = true;
+        assert!(st.cycle_chat_mode().is_err());
     }
 }

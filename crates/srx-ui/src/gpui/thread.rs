@@ -1690,7 +1690,58 @@ pub fn render_thread_stage(
                             cx.notify();
                         }))
                         .child(view.oc.agent_mode.clone()),
-                );
+                )
+                .child({
+                    let rules = view
+                        .roam
+                        .effective_things_for_active_place()
+                        .iter()
+                        .filter(|rt| rt.thing.kind == srx_proto::RoamThingKind::Instructions)
+                        .count();
+                    let label = if rules > 0 {
+                        format!("Place: {} · {rules}r", view.roam.active_place_title())
+                    } else {
+                        format!("Place: {}", view.roam.active_place_title())
+                    };
+                    div()
+                        .id("thread-roam-place")
+                        .debug_selector(|| "thread-roam-place".to_owned())
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(px(chip_r))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_activity_bar_view(crate::gpui_app::ActivityBarView::Roam);
+                            cx.notify();
+                        }))
+                        .child(label)
+                })
+                .child({
+                    let mode_label = match view.roam.workspace.chat_mode {
+                        srx_proto::RoamChatMode::People => "Chat: People (@srx)",
+                        srx_proto::RoamChatMode::Agent => "Chat: Agent",
+                        srx_proto::RoamChatMode::Auto => "Chat: Auto",
+                    };
+                    div()
+                        .id("thread-roam-chat-mode")
+                        .debug_selector(|| "thread-roam-chat-mode".to_owned())
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(px(chip_r))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .text_xs()
+                        .text_color(rgba8(chrome.accent_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let res = this.roam_cycle_chat_mode().map(|_| ());
+                            this.apply_action_status(res);
+                            cx.notify();
+                        }))
+                        .child(mode_label)
+                });
             for (id, label, action_idx) in [
                 ("thread-oc-compact", "Compact", 0u8),
                 ("thread-oc-fork", "Fork", 1u8),

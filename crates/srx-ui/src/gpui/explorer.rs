@@ -57,6 +57,8 @@ impl SharbhDesktopView {
         if view == ActivityBarView::Search && !self.shell.is_kiosk_tv() {
             self.active_stage_overlay = None;
             self.active_input = InputTarget::WorkspaceSearch;
+        } else if view == ActivityBarView::Roam {
+            self.refresh_roam_from_daemon();
         }
         self.mark_region_dirty(PartRegion::WorkspaceRail);
         self.status_message = format!("Sidebar: {}.", view.label());

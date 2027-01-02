@@ -250,6 +250,10 @@ impl SharbhDesktopView {
             InputTarget::OutlinerBlock => self.outliner.focused_block_content().map(str::to_owned),
             InputTarget::OutlinerDatalog => Some(self.outliner.datalog_query_input.clone()),
             InputTarget::ExplorerInline => Some(self.explorer_inline_buf.clone()),
+            InputTarget::RoamPlaceDraft => Some(self.roam.place_draft.clone()),
+            InputTarget::RoamThingDraft => Some(self.roam.thing_draft.clone()),
+            InputTarget::RoamSearchQuery => Some(self.roam.search_query.clone()),
+            InputTarget::RoamHandoffDraft => Some(self.roam.handoff_draft.clone()),
             InputTarget::EditorCanvas => {
                 let doc = self.workspace.active_doc.as_ref()?;
                 let end = doc.buffer.len_bytes();
@@ -348,6 +352,18 @@ impl SharbhDesktopView {
             )),
             InputTarget::ExplorerInline => {
                 Some(ActiveInputAdapter::StringBuf(&mut self.explorer_inline_buf))
+            }
+            InputTarget::RoamPlaceDraft => {
+                Some(ActiveInputAdapter::StringBuf(&mut self.roam.place_draft))
+            }
+            InputTarget::RoamThingDraft => {
+                Some(ActiveInputAdapter::StringBuf(&mut self.roam.thing_draft))
+            }
+            InputTarget::RoamSearchQuery => {
+                Some(ActiveInputAdapter::StringBuf(&mut self.roam.search_query))
+            }
+            InputTarget::RoamHandoffDraft => {
+                Some(ActiveInputAdapter::StringBuf(&mut self.roam.handoff_draft))
             }
             InputTarget::EditorCanvas => Some(ActiveInputAdapter::EditorCanvas),
             InputTarget::TerminalLive => Some(ActiveInputAdapter::TerminalLive),

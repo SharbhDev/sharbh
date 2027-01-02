@@ -1494,11 +1494,17 @@ pub fn render_live_daemon_plugins_section(
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(dir) = this.shell.daemon_state_dir() {
+                            let draft = this.roam.place_draft.trim().to_owned();
+                            let title = if draft.is_empty() {
+                                format!("Place {next_place_num}")
+                            } else {
+                                draft
+                            };
                             let dto = srx_proto::RoamPlaceDto {
                                 place_id: next_roam_desk_id("place-desk"),
                                 parent_id: Some(active_place_add.clone()),
                                 kind: srx_proto::RoamPlaceKind::Project,
-                                title: format!("Place {next_place_num}"),
+                                title,
                                 private_flag: false,
                                 inherit_things: true,
                                 pinned: false,
@@ -1514,6 +1520,7 @@ pub fn render_live_daemon_plugins_section(
                                 |this, res| {
                                     this.status_message = match res {
                                         Ok(p) => {
+                                            this.roam.place_draft.clear();
                                             this.refresh_roam_from_daemon();
                                             format!("Created place {} ({})", p.place_id, p.title)
                                         }
@@ -1695,8 +1702,14 @@ pub fn render_live_daemon_plugins_section(
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(dir) = this.shell.daemon_state_dir() {
+                            let draft = this.roam.search_query.trim().to_owned();
+                            let query = if draft.is_empty() {
+                                q_default.clone()
+                            } else {
+                                draft
+                            };
                             let req = srx_proto::RoamSearchMessagesReq {
-                                query: q_default.clone(),
+                                query,
                                 place_id: if active_place_search == "global" {
                                     None
                                 } else {
@@ -1781,9 +1794,20 @@ pub fn render_live_daemon_plugins_section(
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(dir) = this.shell.daemon_state_dir() {
+                            let draft = this.roam.handoff_draft.trim().to_owned();
+                            let summary = if draft.is_empty() {
+                                "Desktop session handoff".to_owned()
+                            } else {
+                                draft
+                            };
+                            let session_id = this
+                                .oc
+                                .active_session_id
+                                .clone()
+                                .unwrap_or_else(|| "default".to_owned());
                             let req = srx_proto::RoamHandoffResetReq {
-                                session_id: "default".to_owned(),
-                                summary: "Desktop session handoff".to_owned(),
+                                session_id,
+                                summary,
                                 is_tv_kiosk: false,
                             };
                             spawn_plugin_rpc(
@@ -1794,10 +1818,14 @@ pub fn render_live_daemon_plugins_section(
                                 },
                                 |this, res| {
                                     this.status_message = match res {
-                                        Ok(r) => format!(
-                                            "Handoff saved ({} B, redacted={}).",
-                                            r.scrubbed_bytes, r.secrets_redacted
-                                        ),
+                                        Ok(r) => {
+                                            this.roam.handoff_draft.clear();
+                                            this.refresh_roam_from_daemon();
+                                            format!(
+                                                "Handoff saved ({} B, redacted={}).",
+                                                r.scrubbed_bytes, r.secrets_redacted
+                                            )
+                                        }
                                         Err(e) => format!("Handoff failed: {e}"),
                                     };
                                 },
@@ -1823,12 +1851,18 @@ pub fn render_live_daemon_plugins_section(
                         let next_thing_num = view.roam.workspace.things.len().saturating_add(1);
                         move |this, _, _, cx| {
                             if let Some(dir) = this.shell.daemon_state_dir() {
+                                let draft = this.roam.thing_draft.trim().to_owned();
+                                let title = if draft.is_empty() {
+                                    format!("Note {next_thing_num}")
+                                } else {
+                                    draft
+                                };
                                 let dto = srx_proto::RoamThingDto {
                                     thing_id: next_roam_desk_id("thing-desk"),
                                     place_id: pid.clone(),
                                     kind: srx_proto::RoamThingKind::Document,
                                     inherit_mode: srx_proto::RoamInheritMode::OverrideHere,
-                                    title: format!("Note {next_thing_num}"),
+                                    title,
                                     payload_json: "{}".to_owned(),
                                     updated_ns: 0,
                                 };
@@ -1841,6 +1875,7 @@ pub fn render_live_daemon_plugins_section(
                                     |this, res| {
                                         this.status_message = match res {
                                             Ok(t) => {
+                                                this.roam.thing_draft.clear();
                                                 this.refresh_roam_from_daemon();
                                                 format!(
                                                     "Created thing {} ({})",
@@ -1873,12 +1908,18 @@ pub fn render_live_daemon_plugins_section(
                         let next_thing_num = view.roam.workspace.things.len().saturating_add(1);
                         move |this, _, _, cx| {
                             if let Some(dir) = this.shell.daemon_state_dir() {
+                                let draft = this.roam.thing_draft.trim().to_owned();
+                                let title = if draft.is_empty() {
+                                    format!("Widget {next_thing_num}")
+                                } else {
+                                    draft
+                                };
                                 let dto = srx_proto::RoamThingDto {
                                     thing_id: next_roam_desk_id("widget-desk"),
                                     place_id: pid.clone(),
                                     kind: srx_proto::RoamThingKind::Widget,
                                     inherit_mode: srx_proto::RoamInheritMode::OverrideHere,
-                                    title: format!("Widget {next_thing_num}"),
+                                    title,
                                     payload_json: "{}".to_owned(),
                                     updated_ns: 0,
                                 };
@@ -1891,6 +1932,7 @@ pub fn render_live_daemon_plugins_section(
                                     |this, res| {
                                         this.status_message = match res {
                                             Ok(t) => {
+                                                this.roam.thing_draft.clear();
                                                 this.refresh_roam_from_daemon();
                                                 format!(
                                                     "Created widget {} ({})",
@@ -3228,7 +3270,7 @@ fn render_slot_node(
 
 static ROAM_DESK_ID_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-fn next_roam_desk_id(prefix: &str) -> String {
+pub(crate) fn next_roam_desk_id(prefix: &str) -> String {
     let seq = ROAM_DESK_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

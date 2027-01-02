@@ -101,6 +101,63 @@ fn render_rail_session_search(
         })
 }
 
+fn render_roam_text_field(
+    view: &SharbhDesktopView,
+    id: &'static str,
+    target: InputTarget,
+    value: &str,
+    placeholder: &'static str,
+    chip_r: f32,
+    cx: &mut Context<'_, SharbhDesktopView>,
+) -> impl IntoElement {
+    let theme_id = view.shell.theme_ref();
+    let spec = view.shell.active_palette();
+    let chrome = spec.chrome();
+    let focused = view.active_input == target;
+    let display = if focused {
+        view.ime_state.display_with_preedit(value)
+    } else {
+        value.to_owned()
+    };
+    div()
+        .id(SharedString::from(format!("roam-field-{id}")))
+        .flex_1()
+        .min_w_0()
+        .px_2()
+        .py_0p5()
+        .rounded(px(chip_r))
+        .bg(rgba8(chrome.bg_canvas))
+        .border_1()
+        .border_color(rgba8(surface_pane_border_ref(focused, theme_id, chrome)))
+        .text_xs()
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let res = this.focus_input(target);
+            this.apply_action_status(res);
+            cx.notify();
+        }))
+        .child({
+            let guard = DropPasteGuard::new();
+            let bounds_slot = if focused {
+                view.ime_state.bounds_cell()
+            } else {
+                Rc::new(Cell::new(None))
+            };
+            SrxTextInput {
+                id,
+                guard: &guard,
+                text: &display,
+                placeholder,
+                focused,
+                fg: rgba8(chrome.fg_primary),
+                muted: rgba8(chrome.fg_muted),
+                caret_bg: rgba8(chrome.accent_primary),
+                bounds_slot,
+            }
+            .render()
+        })
+}
+
 /// One visible directory or file row rendered in the explorer rail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExplorerTreeRow {
@@ -2603,6 +2660,451 @@ pub fn render_rail(
                 }
             }
             list.into_any_element()
+        }
+        ActivityBarView::Roam => {
+            let pending_inbox = view.roam.pending_inbox_count();
+            let show_all = view.roam.workspace.show_all_things;
+            let active_place = view.roam.workspace.active_place_id.clone();
+            let resolved = view.roam.effective_things_for_active_place();
+
+            let mut panel = div()
+                .id("activity-panel-roam")
+                .debug_selector(|| "activity-panel-roam".to_owned())
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_2()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgba8(chrome.fg_muted))
+                                .child("ROAM"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id("ab-roam-all-toggle")
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(chip_r))
+                                        .bg(rgba8(chrome.bg_recessed))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.fg_secondary))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.roam.toggle_show_all_things();
+                                            this.settings_desk.model.roam_show_all_things =
+                                                this.roam.workspace.show_all_things;
+                                            this.persist_settings_to_daemon();
+                                            this.refresh_roam_from_daemon();
+                                            cx.notify();
+                                        }))
+                                        .child(if show_all { "All" } else { "Content" }),
+                                )
+                                .child(
+                                    div()
+                                        .id("ab-roam-refresh")
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(chip_r))
+                                        .bg(rgba8(chrome.bg_recessed))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.accent_primary))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.refresh_roam_from_daemon();
+                                            cx.notify();
+                                        }))
+                                        .child("Sync"),
+                                )
+                                .child(
+                                    div()
+                                        .id("ab-roam-inspector")
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(chip_r))
+                                        .bg(rgba8(chrome.bg_recessed))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.fg_primary))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_inspector(Some(srx_kit::ToolId::Plugins));
+                                            cx.notify();
+                                        }))
+                                        .child(if pending_inbox > 0 {
+                                            format!("Inbox ({pending_inbox})")
+                                        } else {
+                                            "More".to_owned()
+                                        }),
+                                ),
+                        ),
+                );
+
+            let mut app_row = div().flex().flex_row().flex_wrap().gap_1();
+            for (app, app_id, label) in [
+                (crate::roam::RoamMainApp::Home, "home", "Home"),
+                (crate::roam::RoamMainApp::Coding, "coding", "Coding"),
+                (crate::roam::RoamMainApp::Canvas, "canvas", "Canvas"),
+                (crate::roam::RoamMainApp::Widgets, "widgets", "Widgets"),
+            ] {
+                let is_active = view.roam.main_app == app;
+                app_row = app_row.child(
+                    div()
+                        .id(SharedString::from(format!("ab-roam-app-{app_id}")))
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(if is_active {
+                            chrome.bg_selection
+                        } else {
+                            chrome.bg_recessed
+                        }))
+                        .text_xs()
+                        .text_color(rgba8(if is_active {
+                            chrome.accent_primary
+                        } else {
+                            chrome.fg_secondary
+                        }))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.roam.main_app = app;
+                            this.roam.workspace.active_app = app_id.to_owned();
+                            this.status_message = format!("Roam app: {label}.");
+                            cx.notify();
+                        }))
+                        .child(label),
+                );
+            }
+            panel = panel.child(app_row);
+
+            // Places section with editable input
+            panel = panel
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(format!("PLACES ({})", view.roam.workspace.places.len())),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(render_roam_text_field(
+                            view,
+                            "roam-place-input",
+                            InputTarget::RoamPlaceDraft,
+                            &view.roam.place_draft,
+                            "New place title...",
+                            chip_r,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .id("ab-roam-place-add")
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_recessed))
+                                .text_xs()
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.roam_submit_place_draft().map(|_| ());
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("+ Place"),
+                        ),
+                );
+            for place in view.roam.workspace.places.iter().take(24) {
+                let pid = place.place_id.clone();
+                let is_sel = place.place_id == active_place;
+                let suffix = if place.archived {
+                    " [archived]"
+                } else if place.pinned {
+                    " [pinned]"
+                } else {
+                    ""
+                };
+                panel = panel.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "ab-roam-place-{}",
+                            place.place_id
+                        )))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(px(chip_r))
+                        .when(is_sel, |el| el.bg(rgba8(chrome.bg_selection)))
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .text_xs()
+                        .text_color(rgba8(if is_sel {
+                            chrome.accent_primary
+                        } else {
+                            chrome.fg_secondary
+                        }))
+                        .cursor_pointer()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.roam.select_place(&pid);
+                            this.refresh_roam_from_daemon();
+                            cx.notify();
+                        }))
+                        .child(format!("{}{suffix}", place.title)),
+                );
+            }
+
+            // Effective Things section with editable input
+            panel = panel
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(format!("EFFECTIVE THINGS ({})", resolved.len())),
+                )
+                .child(div().flex().flex_row().items_center().gap_1().child(
+                    render_roam_text_field(
+                        view,
+                        "roam-thing-input",
+                        InputTarget::RoamThingDraft,
+                        &view.roam.thing_draft,
+                        "Note, rule, or widget...",
+                        chip_r,
+                        cx,
+                    ),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("ab-roam-thing-note")
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_recessed))
+                                .text_xs()
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this
+                                        .roam_submit_thing_draft(srx_proto::RoamThingKind::Document)
+                                        .map(|_| ());
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("+ Note"),
+                        )
+                        .child(
+                            div()
+                                .id("ab-roam-thing-rule")
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_recessed))
+                                .text_xs()
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this
+                                        .roam_submit_thing_draft(
+                                            srx_proto::RoamThingKind::Instructions,
+                                        )
+                                        .map(|_| ());
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("+ Rule"),
+                        )
+                        .child(
+                            div()
+                                .id("ab-roam-thing-widget")
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_recessed))
+                                .text_xs()
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this
+                                        .roam_submit_thing_draft(srx_proto::RoamThingKind::Widget)
+                                        .map(|_| ());
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("+ Widget"),
+                        ),
+                );
+            for rt in resolved.iter().take(24) {
+                let origin = rt
+                    .inherited_from
+                    .as_deref()
+                    .map(|src| format!(" [from {src}]"))
+                    .unwrap_or_default();
+                panel = panel.child(
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(format!("{} ({:?}){origin}", rt.thing.title, rt.thing.kind)),
+                );
+            }
+
+            // Search section with editable input
+            panel = panel
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child("MESSAGE SEARCH"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(render_roam_text_field(
+                            view,
+                            "roam-search-input",
+                            InputTarget::RoamSearchQuery,
+                            &view.roam.search_query,
+                            "Search messages...",
+                            chip_r,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .id("ab-roam-search-go")
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_recessed))
+                                .text_xs()
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.roam_submit_search_query().map(|_| ());
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("Go"),
+                        ),
+                );
+            for hit in view.roam.search_hits.iter().take(8) {
+                panel = panel.child(
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(format!("{}: {}", hit.sender_label, hit.snippet)),
+                );
+            }
+
+            // Handoff section with editable input
+            panel = panel
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child("HANDOFF & RESET"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(render_roam_text_field(
+                            view,
+                            "roam-handoff-input",
+                            InputTarget::RoamHandoffDraft,
+                            &view.roam.handoff_draft,
+                            "Handoff summary...",
+                            chip_r,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .id("ab-roam-handoff-go")
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8(chrome.bg_recessed))
+                                .text_xs()
+                                .text_color(rgba8(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.roam_submit_handoff_draft();
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("Reset"),
+                        ),
+                );
+
+            if let Some(info) = &view.roam.steps_info {
+                panel = panel.child(
+                    div()
+                        .id("ab-roam-steps-summary")
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_recessed))
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_inspector(Some(srx_kit::ToolId::Plugins));
+                            cx.notify();
+                        }))
+                        .child(format!(
+                            "Steps ({}) · {}",
+                            info.steps.len(),
+                            info.context_summary
+                        )),
+                );
+            }
+
+            panel.into_any_element()
         }
     };
 
