@@ -65,6 +65,7 @@ pub enum InputTarget {
     OrcaGateQuestion,
     OutlinerBlock,
     OutlinerDatalog,
+    OutlinerPageSearch,
     ExplorerInline,
     RoamPlaceDraft,
     RoamThingDraft,

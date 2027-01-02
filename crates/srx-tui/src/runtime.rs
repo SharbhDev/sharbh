@@ -1254,6 +1254,47 @@ pub fn handle_key_event(
                     return TuiLoopAction::Continue;
                 }
             }
+        } else if app.outliner.view_mode == crate::outliner::TuiOutlinerViewMode::Pages {
+            match key.code {
+                KeyCode::Char('/') => {
+                    // Allow slash-command entry in the composer.
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    app.outliner.select_next_page();
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.outliner.select_prev_page();
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Char('f') => {
+                    app.outliner.pages_only_favorites = !app.outliner.pages_only_favorites;
+                    app.outliner.pages_selected_idx = 0;
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Enter => {
+                    if let (Some(rel), Some(root)) =
+                        (app.outliner.selected_page_rel_path(), workspace_root)
+                    {
+                        match app.outliner.open_rel_path_or_starter(root, &rel) {
+                            Ok(_) => {
+                                app.outliner.view_mode =
+                                    crate::outliner::TuiOutlinerViewMode::Outliner;
+                                refresh_tui_outliner_context(app, workspace_root, bridge);
+                            }
+                            Err(err) => {
+                                app.outliner.status_banner = Some(format!("Open failed: {err}"));
+                            }
+                        }
+                    }
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Esc => {
+                    app.outliner.view_mode = crate::outliner::TuiOutlinerViewMode::Outliner;
+                    return TuiLoopAction::Continue;
+                }
+                _ => return TuiLoopAction::Continue,
+            }
         } else if app.outliner.view_mode == crate::outliner::TuiOutlinerViewMode::Graph {
             match key.code {
                 KeyCode::Char('/') => {
@@ -1579,6 +1620,19 @@ pub fn handle_key_event(
                                 Some(crate::outliner::scrub_tui_text(&err));
                         }
                     }
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Char('l') => {
+                    app.outliner.pages_selected_idx = 0;
+                    app.outliner.view_mode = crate::outliner::TuiOutlinerViewMode::Pages;
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Char('C') => {
+                    app.outliner.collapse_all();
+                    return TuiLoopAction::Continue;
+                }
+                KeyCode::Char('E') => {
+                    app.outliner.expand_all();
                     return TuiLoopAction::Continue;
                 }
                 KeyCode::Esc => {

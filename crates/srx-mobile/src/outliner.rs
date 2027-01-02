@@ -334,6 +334,8 @@ pub struct MobileOutlinerStore {
     history_back: Vec<String>,
     history_forward: Vec<String>,
     recent_pages: Vec<String>,
+    collapsed_blocks: BTreeMap<String, BTreeSet<usize>>,
+    favorites: Vec<String>,
 }
 
 impl Default for MobileOutlinerStore {
@@ -356,7 +358,148 @@ impl MobileOutlinerStore {
             history_back: Vec::new(),
             history_forward: Vec::new(),
             recent_pages: Vec::new(),
+            collapsed_blocks: BTreeMap::new(),
+            favorites: Vec::new(),
         }
+    }
+
+    /// Returns the list of favorite page slugs.
+    pub fn favorites(&self) -> &[String] {
+        &self.favorites
+    }
+
+    /// Toggles `slug` in the favorites list (capped at `64`); returns `true` when added.
+    pub fn toggle_favorite(&mut self, slug: &str) -> bool {
+        let norm = slug.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return false;
+        }
+        if let Some(pos) = self
+            .favorites
+            .iter()
+            .position(|f| f.eq_ignore_ascii_case(&norm))
+        {
+            self.favorites.remove(pos);
+            return false;
+        }
+        if self.favorites.len() >= 64 {
+            return false;
+        }
+        self.favorites.push(norm);
+        true
+    }
+
+    /// Marks a block index as collapsed on `slug`; returns `true` if newly inserted.
+    pub fn collapse_block(&mut self, slug: &str, idx: usize) -> bool {
+        let key = slug.trim().to_ascii_lowercase();
+        let Some(page) = self.pages.get(&key) else {
+            return false;
+        };
+        if idx >= page.blocks.len() {
+            return false;
+        }
+        self.collapsed_blocks.entry(key).or_default().insert(idx)
+    }
+
+    /// Expands a previously collapsed block index on `slug`; returns `true` if removed.
+    pub fn expand_block(&mut self, slug: &str, idx: usize) -> bool {
+        let key = slug.trim().to_ascii_lowercase();
+        let Some(set) = self.collapsed_blocks.get_mut(&key) else {
+            return false;
+        };
+        let removed = set.remove(&idx);
+        if set.is_empty() {
+            self.collapsed_blocks.remove(&key);
+        }
+        removed
+    }
+
+    /// Collapses every block on `slug` and returns the number of collapsed blocks.
+    pub fn collapse_all(&mut self, slug: &str) -> usize {
+        let key = slug.trim().to_ascii_lowercase();
+        let Some(page) = self.pages.get(&key) else {
+            return 0;
+        };
+        let count = page.blocks.len();
+        if count == 0 {
+            self.collapsed_blocks.remove(&key);
+            return 0;
+        }
+        let set: BTreeSet<usize> = (0..count).collect();
+        self.collapsed_blocks.insert(key, set);
+        count
+    }
+
+    /// Expands every collapsed block on `slug`.
+    pub fn expand_all(&mut self, slug: &str) {
+        let key = slug.trim().to_ascii_lowercase();
+        self.collapsed_blocks.remove(&key);
+    }
+
+    /// Returns `true` when `idx` on `slug` is currently collapsed.
+    pub fn is_block_collapsed(&self, slug: &str, idx: usize) -> bool {
+        let key = slug.trim().to_ascii_lowercase();
+        self.collapsed_blocks
+            .get(&key)
+            .is_some_and(|set| set.contains(&idx))
+    }
+
+    /// Returns filtered, favorites-first `(slug, rel_path, block_count, is_favorite)` entries.
+    pub fn all_pages_catalog(
+        &self,
+        filter: &str,
+        only_favorites: bool,
+    ) -> Vec<(String, String, usize, bool)> {
+        let needle = filter.trim().to_ascii_lowercase();
+        let mut out: Vec<(String, String, usize, bool)> = self
+            .pages
+            .iter()
+            .filter_map(|(slug, page)| {
+                let is_fav = self.favorites.iter().any(|f| f.eq_ignore_ascii_case(slug));
+                if only_favorites && !is_fav {
+                    return None;
+                }
+                if !needle.is_empty()
+                    && !slug.to_ascii_lowercase().contains(&needle)
+                    && !page.rel_path.to_ascii_lowercase().contains(&needle)
+                {
+                    return None;
+                }
+                Some((
+                    slug.clone(),
+                    page.rel_path.clone(),
+                    page.blocks.len(),
+                    is_fav,
+                ))
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.3.cmp(&a.3)
+                .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
+        });
+        out
+    }
+
+    /// Returns up to `limit.min(32)` wikilink slug completions matching `prefix`.
+    pub fn wikilink_suggestions(&self, prefix: &str, limit: usize) -> Vec<String> {
+        let cap = limit.min(32);
+        if cap == 0 {
+            return Vec::new();
+        }
+        let needle = prefix.trim().to_ascii_lowercase();
+        let mut matches: Vec<String> = self
+            .pages
+            .keys()
+            .filter(|slug| needle.is_empty() || slug.to_ascii_lowercase().contains(&needle))
+            .cloned()
+            .collect();
+        matches.sort_by(|a, b| {
+            let a_pre = !needle.is_empty() && a.to_ascii_lowercase().starts_with(&needle);
+            let b_pre = !needle.is_empty() && b.to_ascii_lowercase().starts_with(&needle);
+            b_pre.cmp(&a_pre).then_with(|| a.cmp(b))
+        });
+        matches.truncate(cap);
+        matches
     }
 
     /// Records a page visit in bounded back/forward history (`<= 64`) and MRU recent list (`<= 16`).
@@ -3466,5 +3609,63 @@ mod tests {
         assert!(all_cmds.len() >= 16);
         let sched = MobileOutlinerStore::matching_mobile_slash_commands("sched");
         assert_eq!(sched.first().map(|c| c.0), Some("scheduled"));
+    }
+
+    #[test]
+    fn mobile_all_pages_catalog_fold_state_and_wikilink_suggestions_work() {
+        let mut store = MobileOutlinerStore::new();
+        for (rel, seed) in [
+            ("pages/zeta.md", "Root block"),
+            ("pages/alpha.md", "Alpha block"),
+            ("pages/beta_alpha.md", "Beta block"),
+        ] {
+            let _ = store.handle_frame(
+                OutlinerFrameRequest {
+                    vault_root: "/vault".to_owned(),
+                    action: OutlinerFrameAction::OpenPage,
+                    target: Some(rel.to_owned()),
+                    query_expr: None,
+                    include_unlinked: false,
+                    depth: 1,
+                    limit: 16,
+                },
+                SurfaceKind::Mobile,
+            );
+            let slug = rel
+                .trim_start_matches("pages/")
+                .trim_end_matches(".md")
+                .to_owned();
+            if let Some(page) = store.pages.get_mut(&slug) {
+                page.blocks.push(format!("- {seed}"));
+            }
+        }
+        store
+            .insert_block("zeta", 0, true, "Child block")
+            .unwrap_or_else(|e| panic!("insert: {e}"));
+        assert!(store.toggle_favorite("zeta"));
+
+        assert!(store.collapse_block("zeta", 0));
+        assert!(store.is_block_collapsed("zeta", 0));
+        assert!(!store.is_block_collapsed("zeta", 1));
+        assert!(store.expand_block("zeta", 0));
+        assert!(!store.is_block_collapsed("zeta", 0));
+        assert_eq!(store.collapse_all("zeta"), 2);
+        assert!(store.is_block_collapsed("zeta", 0));
+        assert!(store.is_block_collapsed("zeta", 1));
+        store.expand_all("zeta");
+        assert!(!store.is_block_collapsed("zeta", 0));
+
+        let all = store.all_pages_catalog("", false);
+        assert_eq!(all.first().map(|e| e.0.as_str()), Some("zeta"));
+        assert!(all[0].3);
+        let favs = store.all_pages_catalog("", true);
+        assert_eq!(favs.len(), 1);
+        assert_eq!(favs[0].0, "zeta");
+        let filt = store.all_pages_catalog("alp", false);
+        assert_eq!(filt.len(), 2);
+
+        let sugg = store.wikilink_suggestions("alpha", 8);
+        assert_eq!(sugg.first().map(String::as_str), Some("alpha"));
+        assert!(sugg.iter().any(|s| s == "beta_alpha"));
     }
 }

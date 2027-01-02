@@ -3616,6 +3616,7 @@ impl SharbhDesktopView {
             InputTarget::OrcaTaskTitle => Some(&mut self.orca_task_draft),
             InputTarget::OrcaGateQuestion => Some(&mut self.orca_gate_draft),
             InputTarget::OutlinerDatalog => Some(&mut self.outliner.datalog_query_input),
+            InputTarget::OutlinerPageSearch => Some(&mut self.outliner.all_pages_filter),
             InputTarget::ExplorerInline => Some(&mut self.explorer_inline_buf),
             InputTarget::RoamPlaceDraft => Some(&mut self.roam.place_draft),
             InputTarget::RoamThingDraft => Some(&mut self.roam.thing_draft),

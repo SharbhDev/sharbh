@@ -249,6 +249,7 @@ impl SharbhDesktopView {
             InputTarget::OrcaGateQuestion => Some(self.orca_gate_draft.clone()),
             InputTarget::OutlinerBlock => self.outliner.focused_block_content().map(str::to_owned),
             InputTarget::OutlinerDatalog => Some(self.outliner.datalog_query_input.clone()),
+            InputTarget::OutlinerPageSearch => Some(self.outliner.all_pages_filter.clone()),
             InputTarget::ExplorerInline => Some(self.explorer_inline_buf.clone()),
             InputTarget::RoamPlaceDraft => Some(self.roam.place_draft.clone()),
             InputTarget::RoamThingDraft => Some(self.roam.thing_draft.clone()),
@@ -350,6 +351,9 @@ impl SharbhDesktopView {
             InputTarget::OutlinerBlock => Some(ActiveInputAdapter::OutlinerBlock),
             InputTarget::OutlinerDatalog => Some(ActiveInputAdapter::StringBuf(
                 &mut self.outliner.datalog_query_input,
+            )),
+            InputTarget::OutlinerPageSearch => Some(ActiveInputAdapter::StringBuf(
+                &mut self.outliner.all_pages_filter,
             )),
             InputTarget::ExplorerInline => {
                 Some(ActiveInputAdapter::StringBuf(&mut self.explorer_inline_buf))

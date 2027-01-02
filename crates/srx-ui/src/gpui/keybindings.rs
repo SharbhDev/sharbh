@@ -1292,6 +1292,26 @@ impl SharbhDesktopView {
                     self.mark_region_dirty(srx_kit::PartRegion::MainStage);
                     return true;
                 }
+                "b" if mod_primary && !shift && !alt => {
+                    let _ = self.outliner.wrap_inline_markup_at_cursor("**", "**");
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
+                "i" if mod_primary && !shift && !alt => {
+                    let _ = self.outliner.wrap_inline_markup_at_cursor("*", "*");
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
+                "e" if mod_primary && !shift && !alt => {
+                    let _ = self.outliner.wrap_inline_markup_at_cursor("`", "`");
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
+                "h" if mod_primary && shift && !alt => {
+                    let _ = self.outliner.wrap_inline_markup_at_cursor("==", "==");
+                    self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                    return true;
+                }
                 "k" if mod_primary && shift && !alt => {
                     let _ = self.outliner.delete_focused_subtree();
                     self.mark_region_dirty(srx_kit::PartRegion::MainStage);
@@ -2266,6 +2286,23 @@ impl SharbhDesktopView {
                     InputTarget::OutlinerDatalog => {
                         self.request_outliner_datalog_query();
                         self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                        return true;
+                    }
+                    InputTarget::OutlinerPageSearch => {
+                        let query = self.outliner.all_pages_filter.trim().to_owned();
+                        if !query.is_empty() {
+                            let target_rel = self
+                                .outliner
+                                .all_pages_catalog()
+                                .into_iter()
+                                .next()
+                                .map(|(_, rel, _, _)| rel)
+                                .unwrap_or_else(|| self.outliner.resolve_slug_rel_path(&query));
+                            self.outliner.all_pages_filter.clear();
+                            self.active_input = InputTarget::None;
+                            self.open_outliner_page_by_rel_path(target_rel, None);
+                            self.mark_region_dirty(srx_kit::PartRegion::MainStage);
+                        }
                         return true;
                     }
                     InputTarget::ExplorerInline => self.commit_explorer_inline(),

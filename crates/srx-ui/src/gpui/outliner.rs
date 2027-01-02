@@ -3007,6 +3007,67 @@ impl DesktopOutlinerState {
         Ok(false)
     }
 
+    /// Wraps the word at the caret (or inserts an empty pair) with inline markup delimiters.
+    pub fn wrap_inline_markup_at_cursor(
+        &mut self,
+        prefix: &str,
+        suffix: &str,
+    ) -> Result<bool, String> {
+        let Some(body) = self.focused_block_content().map(str::to_owned) else {
+            return Ok(false);
+        };
+        let mut cur = self.cursor_byte_in_block.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let mut w_start = cur;
+        while w_start > 0 {
+            let Some(ch) = body[..w_start].chars().next_back() else {
+                break;
+            };
+            if ch.is_whitespace() {
+                break;
+            }
+            w_start -= ch.len_utf8();
+        }
+        let mut w_end = cur;
+        while w_end < body.len() {
+            let Some(ch) = body[w_end..].chars().next() else {
+                break;
+            };
+            if ch.is_whitespace() {
+                break;
+            }
+            w_end += ch.len_utf8();
+        }
+        let (updated, new_cur) = if w_start < w_end {
+            let inner = &body[w_start..w_end];
+            let wrapped = format!("{prefix}{inner}{suffix}");
+            let mut next = String::with_capacity(body.len() + prefix.len() + suffix.len());
+            next.push_str(&body[..w_start]);
+            next.push_str(&wrapped);
+            next.push_str(&body[w_end..]);
+            (next, w_start + wrapped.len())
+        } else {
+            let pair = format!("{prefix}{suffix}");
+            let mut next = String::with_capacity(body.len() + pair.len());
+            next.push_str(&body[..cur]);
+            next.push_str(&pair);
+            next.push_str(&body[cur..]);
+            (next, cur + prefix.len())
+        };
+        if let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+            &self.block_tree,
+            self.focused_block_idx,
+            &updated,
+        ) {
+            self.apply_outliner_edit(edit)?;
+            self.cursor_byte_in_block = new_cur;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub fn indent_focused_subtree(&mut self) -> Result<(), String> {
         if let Some(e) =
             indent_subtree_edit(&self.source_text, &self.block_tree, self.focused_block_idx)
@@ -4409,11 +4470,72 @@ pub fn render_outliner_stage(
 
     if state.active_tab == DesktopOutlinerTab::AllPages {
         let catalog = state.all_pages_catalog();
+        let search_focused =
+            view.active_input == crate::gpui::state::InputTarget::OutlinerPageSearch;
+        let trimmed_filter = state.all_pages_filter.trim().to_owned();
+        let exact_exists = !trimmed_filter.is_empty()
+            && catalog
+                .iter()
+                .any(|(slug, _, _, _)| slug.eq_ignore_ascii_case(&trimmed_filter));
+        let mut search_bar = div().flex().flex_row().items_center().gap_2().child(
+            div()
+                .id("outliner-allpages-search")
+                .flex_1()
+                .px_2()
+                .py_1()
+                .rounded(px(chip_r))
+                .bg(rgba8(chrome.bg_canvas))
+                .border_1()
+                .border_color(rgba8(if search_focused {
+                    chrome.accent_primary
+                } else {
+                    border
+                }))
+                .text_xs()
+                .text_color(rgba8(if state.all_pages_filter.is_empty() {
+                    chrome.fg_muted
+                } else {
+                    chrome.fg_primary
+                }))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.active_input = crate::gpui::state::InputTarget::OutlinerPageSearch;
+                    cx.notify();
+                }))
+                .child(if state.all_pages_filter.is_empty() {
+                    "Filter or create page (click to type, Enter to open)".to_owned()
+                } else {
+                    state.all_pages_filter.clone()
+                }),
+        );
+        if !trimmed_filter.is_empty() && !exact_exists {
+            let create_slug = trimmed_filter.clone();
+            search_bar = search_bar.child(
+                div()
+                    .id("outliner-allpages-create")
+                    .px_2()
+                    .py_1()
+                    .rounded(px(chip_r))
+                    .bg(rgba8(chrome.accent_primary))
+                    .text_xs()
+                    .text_color(rgba8(chrome.bg_canvas))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let rel = this.outliner.resolve_slug_rel_path(&create_slug);
+                        this.outliner.all_pages_filter.clear();
+                        this.active_input = crate::gpui::state::InputTarget::None;
+                        this.open_outliner_page_by_rel_path(rel, None);
+                        cx.notify();
+                    }))
+                    .child(format!("+ Create \"{trimmed_filter}\"")),
+            );
+        }
         let mut panel = div()
             .id("outliner-all-pages-panel")
             .flex()
             .flex_col()
             .gap_2()
+            .child(search_bar)
             .child(
                 div()
                     .flex()
@@ -8059,5 +8181,32 @@ favorites = ["Architecture", "../escape", "Roadmap"]
         assert_eq!(filt.len(), 1);
         assert_eq!(filt[0].0, "alpha");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gpui_inline_markup_shortcuts_and_page_search_create_work() {
+        let mut st = DesktopOutlinerState::default();
+        st.load_document_from_disk("pages/markup.md", "- hello world\n", true);
+        st.focus_block(0);
+        st.cursor_byte_in_block = 5;
+        assert!(st.wrap_inline_markup_at_cursor("**", "**").unwrap());
+        assert_eq!(st.focused_block_content(), Some("**hello** world"));
+        assert_eq!(st.cursor_byte_in_block, 9);
+
+        st.cursor_byte_in_block = 12;
+        assert!(st.wrap_inline_markup_at_cursor("`", "`").unwrap());
+        assert_eq!(st.focused_block_content(), Some("**hello** `world`"));
+
+        st.load_document_from_disk("pages/empty.md", "- \n", true);
+        st.focus_block(0);
+        st.cursor_byte_in_block = 0;
+        assert!(st.wrap_inline_markup_at_cursor("==", "==").unwrap());
+        assert_eq!(st.focused_block_content(), Some("===="));
+        assert_eq!(st.cursor_byte_in_block, 2);
+
+        st.all_pages_filter = "New Topic".to_owned();
+        let resolved = st.resolve_slug_rel_path(&st.all_pages_filter);
+        assert!(resolved.ends_with(".md"));
+        assert!(resolved.contains("new"));
     }
 }

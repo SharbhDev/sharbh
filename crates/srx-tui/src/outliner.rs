@@ -246,6 +246,7 @@ fn page_slug_from_rel_path(rel: &str) -> String {
 pub enum TuiOutlinerViewMode {
     #[default]
     Outliner,
+    Pages,
     Srs,
     Graph,
 }
@@ -309,6 +310,8 @@ pub struct TuiOutlinerState {
     pub recent_pages: Vec<String>,
     pub completion_idx: usize,
     pub completion_dismissed_at: Option<(usize, usize)>,
+    pub pages_selected_idx: usize,
+    pub pages_only_favorites: bool,
     pub status_banner: Option<String>,
 }
 
@@ -363,6 +366,8 @@ impl Default for TuiOutlinerState {
             recent_pages: Vec::new(),
             completion_idx: 0,
             completion_dismissed_at: None,
+            pages_selected_idx: 0,
+            pages_only_favorites: false,
             status_banner: None,
         }
     }
@@ -1178,6 +1183,85 @@ impl TuiOutlinerState {
         }
     }
 
+    /// Collapses every parent block in the active document and moves focus to block `0`.
+    pub fn collapse_all(&mut self) {
+        self.collapsed.clear();
+        for (idx, blk) in self.block_tree.blocks.iter().enumerate() {
+            if self
+                .block_tree
+                .blocks
+                .get(idx + 1)
+                .is_some_and(|next| next.depth > blk.depth)
+            {
+                self.collapsed.insert(idx);
+            }
+        }
+        if !self.block_tree.blocks.is_empty() {
+            self.focused_block = 0;
+        }
+        self.status_banner = Some("Collapsed all blocks".to_owned());
+    }
+
+    /// Expands every collapsed block in the active document.
+    pub fn expand_all(&mut self) {
+        self.collapsed.clear();
+        self.status_banner = Some("Expanded all blocks".to_owned());
+    }
+
+    /// Returns merged, favorites-first `(slug, rel_path, is_favorite)` entries for the Pages picker.
+    pub fn all_pages_catalog(&self) -> Vec<(String, String, bool)> {
+        let mut by_slug: BTreeMap<String, (String, String, bool)> = BTreeMap::new();
+        for p in &self.page_list {
+            let key = p.slug.to_ascii_lowercase();
+            let is_fav = self
+                .favorites
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(&p.slug));
+            by_slug.insert(key, (p.slug.clone(), p.rel_path.clone(), is_fav));
+        }
+        if let Some(root) = self.vault_root.as_deref() {
+            for rel in Self::list_local_vault_page_rel_paths(root) {
+                let slug = srx_editor::outliner::namespace_slug_from_rel_path(&rel)
+                    .unwrap_or_else(|| page_slug_from_rel_path(&rel));
+                let key = slug.to_ascii_lowercase();
+                if by_slug.contains_key(&key) {
+                    continue;
+                }
+                let is_fav = self.favorites.iter().any(|f| f.eq_ignore_ascii_case(&slug));
+                by_slug.insert(key, (slug, rel, is_fav));
+            }
+        }
+        let mut out: Vec<(String, String, bool)> = by_slug
+            .into_values()
+            .filter(|(_, _, is_fav)| !self.pages_only_favorites || *is_fav)
+            .collect();
+        out.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
+        });
+        out
+    }
+
+    pub fn select_next_page(&mut self) {
+        let len = self.all_pages_catalog().len();
+        if len > 0 {
+            self.pages_selected_idx = (self.pages_selected_idx + 1).min(len - 1);
+        }
+    }
+
+    pub fn select_prev_page(&mut self) {
+        self.pages_selected_idx = self.pages_selected_idx.saturating_sub(1);
+    }
+
+    pub fn selected_page_rel_path(&self) -> Option<String> {
+        let list = self.all_pages_catalog();
+        if list.is_empty() {
+            return None;
+        }
+        let idx = self.pages_selected_idx.min(list.len() - 1);
+        Some(list[idx].1.clone())
+    }
+
     /// Builds a CAS `OutlinerPatchFileReq` wrapping an unlinked mention inside `src_rel_path`.
     pub fn build_link_mention_patch(
         vault_root: &Path,
@@ -1893,6 +1977,96 @@ impl TuiOutlinerState {
         }
     }
 
+    /// Returns `(hash_byte_offset, filter, candidates)` for an active `#tag` fragment before caret.
+    pub fn active_tag_suggestions(&self) -> Option<(usize, String, Vec<String>)> {
+        let (start, end) = self.focused_body_bounds()?;
+        let body = self.source_text.get(start..end)?;
+        let mut cur = self.edit_cursor_byte.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let prefix = &body[..cur];
+        let hash_pos = prefix.rfind('#')?;
+        let before = &prefix[..hash_pos];
+        if !before.is_empty() && !before.ends_with(char::is_whitespace) {
+            return None;
+        }
+        let query = &prefix[hash_pos + 1..];
+        if query.contains(char::is_whitespace) || query.contains('#') || query.contains('\n') {
+            return None;
+        }
+        let needle = query.to_ascii_lowercase();
+        let mut pool: Vec<String> = Vec::new();
+        let mut push_unique = |tag: &str| {
+            let clean = tag.trim().trim_start_matches('#');
+            if !clean.is_empty() && !pool.iter().any(|x| x.eq_ignore_ascii_case(clean)) {
+                pool.push(clean.to_owned());
+            }
+        };
+        for fav in &self.favorites {
+            push_unique(fav);
+        }
+        for p in &self.page_list {
+            push_unique(&p.slug);
+        }
+        for (blk_idx, blk) in self.block_tree.blocks.iter().enumerate() {
+            for sp in &blk.spans {
+                if let srx_editor::outliner::InlineSpan::Tag(t) = sp {
+                    if blk_idx == self.focused_block
+                        && !query.is_empty()
+                        && t.eq_ignore_ascii_case(query)
+                    {
+                        continue;
+                    }
+                    push_unique(t);
+                }
+            }
+        }
+        let matches: Vec<String> = pool
+            .into_iter()
+            .filter(|s| needle.is_empty() || s.to_ascii_lowercase().contains(&needle))
+            .take(8)
+            .collect();
+        if matches.is_empty() {
+            None
+        } else {
+            Some((hash_pos, query.to_owned(), matches))
+        }
+    }
+
+    /// Replaces the active `#<query>` token with `#{tag} `.
+    pub fn apply_tag_completion(&mut self, tag: &str) -> Result<bool, String> {
+        let Some((hash_pos, _, _)) = self.active_tag_suggestions() else {
+            return Ok(false);
+        };
+        let Some((start, end)) = self.focused_body_bounds() else {
+            return Ok(false);
+        };
+        let body = self.source_text.get(start..end).unwrap_or("");
+        let mut cur = self.edit_cursor_byte.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let clean = tag.trim().trim_start_matches('#');
+        let inserted = format!("#{clean} ");
+        let mut updated = String::with_capacity(body.len() + inserted.len());
+        updated.push_str(&body[..hash_pos]);
+        updated.push_str(&inserted);
+        updated.push_str(&body[cur..]);
+        let new_cur = hash_pos + inserted.len();
+        if let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+            &self.block_tree,
+            self.focused_block,
+            &updated,
+        ) {
+            self.apply_text_edit(edit)?;
+            self.edit_cursor_byte = new_cur;
+            self.reset_completion();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn active_completion_trigger(&self) -> Option<(usize, usize)> {
         if let Some((pos, _, cmds)) = self.active_slash_suggestions()
             && !cmds.is_empty()
@@ -1901,6 +2075,11 @@ impl TuiOutlinerState {
         }
         if let Some((pos, _, cands)) = self.active_wikilink_suggestions()
             && !cands.is_empty()
+        {
+            return Some((self.focused_block, pos));
+        }
+        if let Some((pos, _, tags)) = self.active_tag_suggestions()
+            && !tags.is_empty()
         {
             return Some((self.focused_block, pos));
         }
@@ -1924,6 +2103,8 @@ impl TuiOutlinerState {
             cmds.len()
         } else if let Some((_, _, cands)) = self.active_wikilink_suggestions() {
             cands.len()
+        } else if let Some((_, _, tags)) = self.active_tag_suggestions() {
+            tags.len()
         } else {
             0
         };
@@ -2050,6 +2231,13 @@ impl TuiOutlinerState {
             let idx = self.completion_idx.min(cands.len() - 1);
             let slug = cands[idx].clone();
             return self.apply_wikilink_completion(&slug);
+        }
+        if let Some((_, _, tags)) = self.active_tag_suggestions()
+            && !tags.is_empty()
+        {
+            let idx = self.completion_idx.min(tags.len() - 1);
+            let tag = tags[idx].clone();
+            return self.apply_tag_completion(&tag);
         }
         Ok(false)
     }
@@ -3334,6 +3522,63 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let state = &app.outliner;
     let ascii_only = app.output_cap == OutputCapability::NoColor;
     match state.view_mode {
+        TuiOutlinerViewMode::Pages => {
+            let catalog = state.all_pages_catalog();
+            let mut lines = Vec::new();
+            if let Some(banner) = &state.status_banner {
+                lines.push(Line::from(Span::styled(
+                    scrub_tui_text(banner),
+                    Style::default().add_modifier(Modifier::BOLD),
+                )));
+            }
+            if catalog.is_empty() {
+                lines.push(Line::from(if state.pages_only_favorites {
+                    "No favorite pages yet. Press f to show all pages."
+                } else {
+                    "No pages indexed in this vault."
+                }));
+            } else {
+                let sel = state.pages_selected_idx.min(catalog.len() - 1);
+                for (i, (slug, rel, is_fav)) in catalog.iter().enumerate() {
+                    let marker = if i == sel { ">" } else { " " };
+                    let star = if *is_fav { "★ " } else { "" };
+                    let style = if i == sel {
+                        Style::default().add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                    };
+                    lines.push(Line::from(Span::styled(
+                        format!(
+                            "{marker} {star}{}  ({})",
+                            scrub_tui_text(slug),
+                            scrub_tui_text(rel)
+                        ),
+                        style,
+                    )));
+                }
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from("j/k:Move f:Favs Enter:Open Esc:Back"));
+            let title = if state.pages_only_favorites {
+                format!(" Favorite Pages ({}) ", catalog.len())
+            } else {
+                format!(" All Pages ({}) ", catalog.len())
+            };
+            let widget = Paragraph::new(lines)
+                .block(
+                    Block::default()
+                        .title(title)
+                        .borders(Borders::ALL)
+                        .border_type(crate::render::tui_border_type_for_morph(
+                            app.morph_slider.active_profile,
+                            true,
+                            ascii_only,
+                        )),
+                )
+                .wrap(Wrap { trim: false });
+            frame.render_widget(widget, area);
+            return;
+        }
         TuiOutlinerViewMode::Srs => {
             let mut lines = Vec::new();
             if let Some(banner) = &state.status_banner {
@@ -3657,6 +3902,24 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
                         "    {indent}[{}]",
                         scrub_tui_text(&items.join("  "))
                     )));
+                } else if let Some((_, _, tags)) = state.active_tag_suggestions() {
+                    let sel = state.completion_idx.min(tags.len().saturating_sub(1));
+                    let items: Vec<String> = tags
+                        .iter()
+                        .take(5)
+                        .enumerate()
+                        .map(|(i, tag)| {
+                            if i == sel {
+                                format!(">#{tag}")
+                            } else {
+                                format!("#{tag}")
+                            }
+                        })
+                        .collect();
+                    lines.push(Line::from(format!(
+                        "    {indent}[{}]",
+                        scrub_tui_text(&items.join("  "))
+                    )));
                 }
             }
             if let Some(callout) =
@@ -3707,7 +3970,7 @@ pub fn render_outliner_pane(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let footer = if state.editing_mode {
         "EDIT: type text | /:Slash [[:Link Enter:Accept/Split Bksp:Del/Merge Tab/S-Tab:Indent Esc:Dismiss/Save"
     } else {
-        "j/k:Move i:Edit o:New a:Sub w:Save Space:Task p:Prio K/J:Move u/U:Undo z:Zoom [/]:Day </>:Hist H:Up f:Fav c:Clock y:Ref g:Follow P:Pin n:Unlinked b:Stack Esc:Back"
+        "j/k:Move i:Edit o:New a:Sub w:Save Space:Task p:Prio K/J:Move u/U:Undo z:Zoom l:Pages C/E:Fold [/]:Day </>:Hist H:Up f:Fav c:Clock y:Ref g:Follow P:Pin n:Unlinked b:Stack Esc:Back"
     };
     lines.push(Line::from(footer));
 
@@ -5408,6 +5671,62 @@ favorites = ["Arch", "Roadmap"]
         assert!(st.is_completion_visible());
         assert_eq!(st.accept_completion().ok(), Some(true));
         assert!(st.source_text.contains("[[beta]]"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tui_all_pages_picker_fold_all_and_tag_completion_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-tui-w47-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let _ = std::fs::write(pages.join("zeta.md"), "- Root\n  - Mid\n    - Leaf\n");
+        let _ = std::fs::write(pages.join("alpha.md"), "- Alpha #rust\n");
+
+        let mut st = TuiOutlinerState {
+            vault_root: Some(dir.clone()),
+            favorites: vec!["zeta".to_owned()],
+            ..Default::default()
+        };
+        st.open_rel_path_or_starter(&dir, "pages/zeta.md")
+            .unwrap_or_else(|e| panic!("open: {e}"));
+        st.focused_block = 2;
+        st.collapse_all();
+        assert!(st.collapsed.contains(&0));
+        assert!(st.collapsed.contains(&1));
+        assert_eq!(st.focused_block, 0);
+        st.expand_all();
+        assert!(st.collapsed.is_empty());
+
+        let all = st.all_pages_catalog();
+        assert_eq!(all.first().map(|e| e.0.as_str()), Some("zeta"));
+        assert!(all[0].2);
+        st.select_next_page();
+        assert_eq!(
+            st.selected_page_rel_path().as_deref(),
+            Some("pages/alpha.md")
+        );
+        st.pages_only_favorites = true;
+        assert_eq!(st.all_pages_catalog().len(), 1);
+        st.pages_only_favorites = false;
+
+        st.enter_edit_mode();
+        st.source_text = "- Tag test #ru\n  - Existing #rust\n".to_owned();
+        st.block_tree = parse_outliner("pages/zeta.md", true, &st.source_text);
+        st.edit_cursor_byte = 12;
+        let (_pos, q, cands) = st
+            .active_tag_suggestions()
+            .unwrap_or_else(|| panic!("expected tag suggestions"));
+        assert_eq!(q, "ru");
+        assert!(cands.iter().any(|t| t == "rust"));
+        assert!(st.is_completion_visible());
+        assert_eq!(st.accept_completion().ok(), Some(true));
+        assert!(st.source_text.contains("#rust "));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

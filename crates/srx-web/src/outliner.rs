@@ -1319,6 +1319,7 @@ fn render_inline_spans_html_with_context(
     macros: &std::collections::BTreeMap<String, String>,
     transclusions: &std::collections::BTreeMap<String, srx_editor::outliner::TransclusionTarget>,
     query_table_cfg: Option<&srx_editor::outliner::QueryTableConfig>,
+    split_ref_prefix: Option<&str>,
 ) -> String {
     use srx_editor::outliner::InlineSpan;
     let mut out = String::new();
@@ -1374,11 +1375,19 @@ fn render_inline_spans_html_with_context(
                 }
             }
             InlineSpan::WikiLink(t) => {
+                let target_slug = t.trim().to_ascii_lowercase();
                 out.push_str(&format!(
                     "<a href=\"{}\">[[{}]]</a>",
-                    note_href(&t.trim().to_ascii_lowercase()),
+                    note_href(&target_slug),
                     html_escape(t)
                 ));
+                if let Some(prefix) = split_ref_prefix {
+                    let ref_href = format!("{prefix}{}", percent_encode_query_value(&target_slug));
+                    out.push_str(&format!(
+                        " <a class=\"ref-pin\" href=\"{}\" title=\"Open in right sidebar\">⊞</a>",
+                        escape_attr_value(&ref_href)
+                    ));
+                }
             }
             InlineSpan::Tag(t) => {
                 let tag_q = format!("(tag {})", t.trim().to_ascii_lowercase());
@@ -1836,11 +1845,22 @@ pub fn render_outliner_blocks_html_with_context(
             ));
         }
         let qt_cfg = srx_editor::outliner::parse_query_table_config(block);
+        let split_ref_prefix = session_token.map(|_| {
+            if rel_path.starts_with("journals/") {
+                format!(
+                    "/journal?path={}&ref=",
+                    percent_encode_query_value(rel_path)
+                )
+            } else {
+                format!("{}?ref=", note_href(&slug_from_note_rel_path(rel_path)))
+            }
+        });
         out.push_str(&render_inline_spans_html_with_context(
             &block.spans,
             macros,
             transclusions,
             Some(&qt_cfg),
+            split_ref_prefix.as_deref(),
         ));
         if is_collapsed && hidden_count > 0 {
             out.push_str(&format!(
@@ -2465,6 +2485,7 @@ pub fn render_journal_page_full_with_right_sidebar(
             percent_encode_query_value(&prev)
         ));
         nav_parts.push("<a href=\"/journal\">Today</a>".to_owned());
+        nav_parts.push("<a href=\"/journals\">Stream</a>".to_owned());
     }
     if let Some(next) = shift_journal_rel_path_in_place(rel_path, 1) {
         nav_parts.push(format!(
@@ -5233,5 +5254,52 @@ mod tests {
         let css = crate::ui::build_app_css();
         assert!(css.contains(".logseq-shell-split"));
         assert!(css.contains(".logseq-right-sidebar"));
+    }
+
+    #[test]
+    fn web_inline_wikilink_split_pin_renders_when_authenticated_and_omits_when_unauth() {
+        let macros = std::collections::BTreeMap::new();
+        let trans = std::collections::BTreeMap::new();
+        let md = "- See [[arch/net]] today\n";
+        let auth_html = render_outliner_blocks_html_with_context(
+            "pages/home.md",
+            md,
+            "00",
+            Some("op-tok"),
+            true,
+            &macros,
+            None,
+            &trans,
+        );
+        assert!(auth_html.contains("class=\"ref-pin\""));
+        assert!(auth_html.contains("title=\"Open in right sidebar\""));
+        assert!(auth_html.contains("?ref=arch/net"));
+
+        let unauth_html = render_outliner_blocks_html_with_context(
+            "pages/home.md",
+            md,
+            "00",
+            None,
+            false,
+            &macros,
+            None,
+            &trans,
+        );
+        assert!(!unauth_html.contains("class=\"ref-pin\""));
+        assert!(!unauth_html.contains("?ref="));
+
+        let j_html = render_journal_page_full(
+            "journals/2026_12_27.md",
+            md,
+            None,
+            Some("op-tok"),
+            None,
+            true,
+            &[],
+            false,
+        );
+        assert!(j_html.contains("<a href=\"/journals\">Stream</a>"));
+        assert!(j_html.contains("class=\"ref-pin\""));
+        assert_zero_js_zero_storage(&j_html);
     }
 }

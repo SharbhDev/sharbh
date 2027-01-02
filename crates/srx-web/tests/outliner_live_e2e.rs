@@ -2770,11 +2770,10 @@ mod unix_web_outliner_live_e2e {
         let del_hex = hex_of(del_src);
         fs::write(vault.0.join("pages/delete_e2e.md"), del_src)
             .unwrap_or_else(|e| panic!("write delete_e2e: {e}"));
-        fs::write(
-            vault.0.join("pages/delete_ref.md"),
-            "- Ref [[Delete E2E]]\n",
-        )
-        .unwrap_or_else(|e| panic!("write delete_ref: {e}"));
+        let del_ref_dir = vault.0.join(&persisted.pages_dir);
+        fs::create_dir_all(&del_ref_dir).unwrap_or_else(|e| panic!("mkdir del_ref_dir: {e}"));
+        fs::write(del_ref_dir.join("delete_ref.md"), "- Ref [[Delete E2E]]\n")
+            .unwrap_or_else(|e| panic!("write delete_ref: {e}"));
         let obs_del = call_one_shot(
             &server,
             addr,
@@ -3154,7 +3153,7 @@ mod unix_web_outliner_live_e2e {
         // Wave 42: namespace breadcrumbs and hierarchy tree on /notes/<ns> (honors pages_dir = "notes").
         let ns_dir = vault.0.join(&persisted.pages_dir);
         fs::create_dir_all(&ns_dir).unwrap_or_else(|e| panic!("mkdir ns_dir: {e}"));
-        fs::write(ns_dir.join("arch.md"), "- ArchRoot\n")
+        fs::write(ns_dir.join("arch.md"), "- ArchRoot [[arch/net]]\n")
             .unwrap_or_else(|e| panic!("write arch: {e}"));
         fs::write(ns_dir.join("arch___net.md"), "- ArchNet\n")
             .unwrap_or_else(|e| panic!("write arch___net: {e}"));
@@ -3256,10 +3255,13 @@ mod unix_web_outliner_live_e2e {
                 .contains("<aside class=\"logseq-right-sidebar\"")
         );
         assert!(split_auth.body.contains("arch/net"));
+        assert!(split_auth.body.contains("class=\"ref-pin\""));
+        assert!(split_auth.body.contains("title=\"Open in right sidebar\""));
         let split_unauth = call_one_shot(&server, addr, "GET", "/notes/arch?ref=arch/net", &[], "");
         assert_strict_zero_js_csp(&split_unauth, "GET /notes/arch?ref=arch/net unauth");
         assert!(!split_unauth.body.contains("logseq-right-sidebar"));
         assert!(!split_unauth.body.contains("logseq-sb-sec"));
+        assert!(!split_unauth.body.contains("class=\"ref-pin\""));
     }
 
     // ---- Wave 9: a save after a refused save must not mix note versions ----
