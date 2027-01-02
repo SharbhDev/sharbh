@@ -3570,7 +3570,10 @@ impl OrchestrationStore {
         }
     }
 
-    pub(crate) fn verified_worktree_dir(&self, wt: &WorktreeRecord) -> Result<PathBuf, DaemonError> {
+    pub(crate) fn verified_worktree_dir(
+        &self,
+        wt: &WorktreeRecord,
+    ) -> Result<PathBuf, DaemonError> {
         reject_if_symlink_or_nondir(&self.worktrees_dir)?;
         let path = PathBuf::from(&wt.path);
         if !self.worktree_parent_matches(&path) {
@@ -8091,26 +8094,23 @@ mod tests {
     }
 
     #[test]
-    fn worktree_wave0_stale_owner_clear_and_path_scoped_admin_removal() {
+    fn worktree_wave0_stale_owner_clear_and_path_scoped_admin_removal()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("srxd-wave0-orch-{}", uuid::Uuid::now_v7()));
         let ws = dir.join("repo");
         let state = dir.join("state");
-        std::fs::create_dir_all(&ws).ok();
-        std::fs::create_dir_all(&state).ok();
-        let store = OrchestrationStore::open(&state, ws.clone()).expect("open store");
-        let wt = store
-            .worktree_create(&WorktreeCreateReq {
-                slug: "wt-keep".to_owned(),
-                branch: None,
-                base_ref: None,
-                cow_seed: false,
-            })
-            .expect("create wt-keep");
+        std::fs::create_dir_all(&ws)?;
+        std::fs::create_dir_all(&state)?;
+        let store = OrchestrationStore::open(&state, ws.clone())?;
+        let wt = store.worktree_create(&WorktreeCreateReq {
+            slug: "wt-keep".to_owned(),
+            branch: None,
+            base_ref: None,
+            cow_seed: false,
+        })?;
 
         // Owner clearance keeps live sessions and drops dead ones.
-        store
-            .set_worktree_owner(&wt.id, "sess-live")
-            .expect("set owner");
+        store.set_worktree_owner(&wt.id, "sess-live")?;
         assert!(!store.clear_stale_worktree_owner(&wt.id, |o| o == "sess-live"));
         assert_eq!(store.worktree_owner(&wt.id).as_deref(), Some("sess-live"));
         assert!(store.clear_stale_worktree_owner(&wt.id, |_| false));
@@ -8119,12 +8119,18 @@ mod tests {
         // Path-scoped admin removal touches only the targeted entry.
         let admin_a = ws.join(".git/worktrees/entry-a");
         let admin_b = ws.join(".git/worktrees/entry-b");
-        std::fs::create_dir_all(&admin_a).ok();
-        std::fs::create_dir_all(&admin_b).ok();
+        std::fs::create_dir_all(&admin_a)?;
+        std::fs::create_dir_all(&admin_b)?;
         let target_a = store.worktrees_dir.join("wt-a");
         let target_b = store.worktrees_dir.join("wt-b");
-        std::fs::write(admin_a.join("gitdir"), format!("{}\n", target_a.join(".git").display())).ok();
-        std::fs::write(admin_b.join("gitdir"), format!("{}\n", target_b.join(".git").display())).ok();
+        std::fs::write(
+            admin_a.join("gitdir"),
+            format!("{}\n", target_a.join(".git").display()),
+        )?;
+        std::fs::write(
+            admin_b.join("gitdir"),
+            format!("{}\n", target_b.join(".git").display()),
+        )?;
         assert!(store.remove_stale_git_worktree_admin_entry(&target_a));
         assert!(!admin_a.exists());
         assert!(admin_b.exists());
@@ -8135,11 +8141,12 @@ mod tests {
 
         // boot reconciliation removes empty unregistered dir without touching valid worktree.
         let empty_orphan = store.worktrees_dir.join("orphan-empty");
-        std::fs::create_dir_all(&empty_orphan).ok();
+        std::fs::create_dir_all(&empty_orphan)?;
         assert_eq!(store.reconcile_worktrees_on_boot(), 1);
         assert!(!empty_orphan.exists());
         assert!(PathBuf::from(&wt.path).exists());
 
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 }

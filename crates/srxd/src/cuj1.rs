@@ -8997,18 +8997,17 @@ diff --git a/note b/note
 
     #[test]
     fn resolve_session_workspace_honors_bound_worktree_and_fails_closed_when_missing() {
-        let base = std::env::temp_dir().join(format!("srxd-cuj1-wt-bound-{}", uuid::Uuid::now_v7()));
+        let base =
+            std::env::temp_dir().join(format!("srxd-cuj1-wt-bound-{}", uuid::Uuid::now_v7()));
         let state = base.join("state");
         let ws = base.join("ws");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&state).ok();
         fs::create_dir_all(&ws).ok();
 
-        let rt = crate::DaemonRuntime::open(crate::DaemonConfig::zero_config(
-            state.clone(),
-            ws.clone(),
-        ))
-        .unwrap_or_else(|e| panic!("runtime: {e}"));
+        let rt =
+            crate::DaemonRuntime::open(crate::DaemonConfig::zero_config(state.clone(), ws.clone()))
+                .unwrap_or_else(|e| panic!("runtime: {e}"));
         let wt = rt
             .orch
             .worktree_create(&srx_proto::WorktreeCreateReq {
@@ -9043,7 +9042,10 @@ diff --git a/note b/note
             .unwrap_or_else(|e| panic!("worktree_remove: {e}"));
 
         // Must fail closed instead of silently falling back to the primary workspace.
-        assert!(rt.resolve_session_workspace_strict(&sess.session_id).is_err());
+        assert!(
+            rt.resolve_session_workspace_strict(&sess.session_id)
+                .is_err()
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

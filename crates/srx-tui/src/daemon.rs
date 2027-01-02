@@ -8222,7 +8222,7 @@ mod daemon_health_tests {
     }
 
     #[test]
-    fn read_cuj1_session_todos_formats_items_and_rejects_symlinks() {
+    fn read_cuj1_session_todos_formats_items_and_rejects_symlinks() -> std::io::Result<()> {
         let base = std::env::temp_dir().join(format!(
             "srx-tui-todos-{}-{}",
             std::process::id(),
@@ -8233,7 +8233,7 @@ mod daemon_health_tests {
         ));
         let sid = "sess_todos_1";
         let dir = base.join("cuj1").join(sid);
-        std::fs::create_dir_all(&dir).expect("create cuj1 dir");
+        std::fs::create_dir_all(&dir)?;
         std::fs::write(
             dir.join("todos.json"),
             r#"[
@@ -8242,24 +8242,23 @@ mod daemon_health_tests {
                 {"task":"Cleanup","status":"cancelled"},
                 "Plain string task"
             ]"#,
-        )
-        .expect("write todos");
+        )?;
 
-        let lines = read_cuj1_session_todos(&base, sid).expect("read todos");
+        let lines = read_cuj1_session_todos(&base, sid);
         assert_eq!(
             lines,
-            vec![
+            Some(vec![
                 "[x] Write tests".to_owned(),
                 "[~] Wire /todos (high)".to_owned(),
                 "[-] Cleanup".to_owned(),
                 "[ ] Plain string task".to_owned(),
-            ]
+            ])
         );
 
         let empty_sid = "sess_empty";
         let empty_dir = base.join("cuj1").join(empty_sid);
-        std::fs::create_dir_all(&empty_dir).expect("create empty dir");
-        std::fs::write(empty_dir.join("todos.json"), "[]").expect("write empty");
+        std::fs::create_dir_all(&empty_dir)?;
+        std::fs::write(empty_dir.join("todos.json"), "[]")?;
         assert_eq!(read_cuj1_session_todos(&base, empty_sid), Some(Vec::new()));
 
         assert!(read_cuj1_session_todos(&base, "../escape").is_none());
@@ -8268,12 +8267,12 @@ mod daemon_health_tests {
         {
             let sym_sid = "sess_sym";
             let sym_dir = base.join("cuj1").join(sym_sid);
-            std::fs::create_dir_all(&sym_dir).expect("create sym dir");
-            std::os::unix::fs::symlink(dir.join("todos.json"), sym_dir.join("todos.json"))
-                .expect("create symlink");
+            std::fs::create_dir_all(&sym_dir)?;
+            std::os::unix::fs::symlink(dir.join("todos.json"), sym_dir.join("todos.json"))?;
             assert!(read_cuj1_session_todos(&base, sym_sid).is_none());
         }
 
-        let _ = std::fs::remove_dir_all(&base);
+        std::fs::remove_dir_all(&base)?;
+        Ok(())
     }
 }

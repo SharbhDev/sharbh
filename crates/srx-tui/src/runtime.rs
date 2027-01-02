@@ -16512,7 +16512,7 @@ mod browser_add_to_chat_tests {
     }
 
     #[test]
-    fn todos_slash_command_handles_offline_and_reads_session_todos() {
+    fn todos_slash_command_handles_offline_and_reads_session_todos() -> std::io::Result<()> {
         let mut offline = TuiApp::new();
         let ctx = PathRedactionContext::default();
         assert_eq!(
@@ -16536,13 +16536,12 @@ mod browser_add_to_chat_tests {
         ));
         let sid = "sess_todos_live";
         let dir = base.join("cuj1").join(sid);
-        std::fs::create_dir_all(&dir).expect("create cuj1 dir");
+        std::fs::create_dir_all(&dir)?;
         let secret = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef";
         std::fs::write(
             dir.join("todos.json"),
             format!(r#"[{{"content":"Ship {secret}","status":"in_progress"}}]"#),
-        )
-        .expect("write todos");
+        )?;
 
         let bridge = DaemonBridge::new(base.clone());
         let mut app = TuiApp::new();
@@ -16562,6 +16561,7 @@ mod browser_add_to_chat_tests {
             "/todos output must scrub secrets"
         );
 
-        let _ = std::fs::remove_dir_all(&base);
+        std::fs::remove_dir_all(&base)?;
+        Ok(())
     }
 }
