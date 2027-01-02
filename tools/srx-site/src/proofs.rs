@@ -1833,6 +1833,20 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Path-links Layer 0 chat engine from apps/sutrh and isolates pure vcs, debug, and index EngineClock seams completing Wave 2 (756f62340, 6ff6997cb, 6eaafa714, 425a57919, c0f9a0196), runs 23 Track A VER-SURF suites in CI (6c6afa714), wires StderrRingBuffer and reap records across ACP, DAP, LSP, and MCP (38bbf284c), adds native baichuan, mpt, and refact GGUF support (e56cbef1e), sends RFC 8707 OAuth resource indicators with proxy HMAC hardening (6a28a932d), and adds clean-room design/grounding.md RFC (2d5ea0b1a).",
         local_cmd: "cargo test -p srx-llm --lib",
     },
+    Act1ProofAnchor {
+        title: "Durable Chat Session Lifecycle & Redacted Backend Discovery MCP Tools + L3 Context Menu",
+        commit_ref: "41abb9069",
+        anchor_rel: "crates/srx-mcp/src/lib.rs",
+        boundary: "Exposes durable chat session lifecycle and redacted backend list app-control MCP tools with live E2E coverage and dossier parity (41abb9069, 4faa8de2e, 95e4e7265), elevates context menu to L3 and docks transient status toast in bottom-right lane (e9eaa8c9e), and aligns interactive editor-breadcrumbs selector in headless E2E (0cce36978).",
+        local_cmd: "cargo test -p srx-mcp --lib",
+    },
+    Act1ProofAnchor {
+        title: "Wave 2B Secondary Pure-Seam CI Wall Gate, RFC 9728 Exact Path Match & Dark-Default nx.css",
+        commit_ref: "fc857b727",
+        anchor_rel: "tools/srx-xtask/src/wall.rs",
+        boundary: "Enforces Wave 2B secondary pure seams in wall.rs and CI with Verification Plan sign-off in design/apps.md (fc857b727, cfdd744c6), enforces RFC 9728 exact resource path match and delivery status reconciliation in ingress (ac381a079), rolls out dark-default nx.css and softened SVG elevation across Tantrh sites (71f89e423, dc014cb54, 49969282b), hardens Shulni sn-shader SPIR-V 1.3 headers and non-zero BLAKE3 digests (5ae97f49b), and ships Prangri Wave 45 Prism Flip Kata 51 (f020627de, 204 games).",
+        local_cmd: "cargo xtask wall check",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1879,7 +1893,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 260);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 262);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -2202,6 +2216,8 @@ mod tests {
             "108/108 parity",
             "host_usage_rollup.updated",
             "baichuan, mpt, and refact",
+            "durable chat session lifecycle",
+            "RFC 9728 exact resource path match",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
