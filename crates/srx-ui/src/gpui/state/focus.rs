@@ -262,6 +262,12 @@ impl SharbhDesktopView {
                                 }
                             }
                         }
+                        if resp.format == "pdf" {
+                            view.shell
+                                .subsystems_mut()
+                                .pdf_viewer
+                                .apply_render_preview(&resp, page_index);
+                        }
                         view.last_media_preview = Some(resp);
                     }
                     Err(err) => {

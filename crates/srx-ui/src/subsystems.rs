@@ -1238,6 +1238,11 @@ pub struct VisualPdfViewerState {
     pub current_page: u32,
     pub total_pages: u32,
     pub zoom_pct: u16,
+    pub last_rendered_page: Option<u32>,
+    pub last_rendered_width: u32,
+    pub last_rendered_height: u32,
+    pub last_rendered_blake3: Option<String>,
+    pub os_handoff_required: bool,
 }
 
 impl Default for VisualPdfViewerState {
@@ -1247,6 +1252,11 @@ impl Default for VisualPdfViewerState {
             current_page: 1,
             total_pages: 1,
             zoom_pct: 100,
+            last_rendered_page: None,
+            last_rendered_width: 0,
+            last_rendered_height: 0,
+            last_rendered_blake3: None,
+            os_handoff_required: false,
         }
     }
 }
@@ -1257,6 +1267,39 @@ impl VisualPdfViewerState {
         self.path = Some(path.into());
         self.total_pages = total_pages.max(1);
         self.current_page = 1;
+        self.last_rendered_page = None;
+        self.last_rendered_width = 0;
+        self.last_rendered_height = 0;
+        self.last_rendered_blake3 = None;
+        self.os_handoff_required = false;
+    }
+
+    /// Updates viewer page metadata from a daemon `CMD_MEDIA_RENDER_PREVIEW` response.
+    pub fn apply_render_preview(
+        &mut self,
+        resp: &srx_proto::MediaRenderPreviewResp,
+        page_index: usize,
+    ) {
+        self.path = Some(resp.rel_path.clone());
+        if let Some(pc) = resp.page_count {
+            self.total_pages = pc.max(1);
+        }
+        self.current_page = u32::try_from(page_index)
+            .unwrap_or(u32::MAX)
+            .saturating_add(1)
+            .clamp(1, self.total_pages.max(1));
+        self.os_handoff_required = resp.os_handoff_required;
+        if !resp.os_handoff_required && resp.png_bytes > 0 {
+            self.last_rendered_page = Some(self.current_page);
+            self.last_rendered_width = resp.width;
+            self.last_rendered_height = resp.height;
+            self.last_rendered_blake3 = Some(resp.blake3_hex.clone());
+        } else {
+            self.last_rendered_page = None;
+            self.last_rendered_width = 0;
+            self.last_rendered_height = 0;
+            self.last_rendered_blake3 = None;
+        }
     }
 
     /// Navigates to `page`, clamped within `1..=total_pages`.

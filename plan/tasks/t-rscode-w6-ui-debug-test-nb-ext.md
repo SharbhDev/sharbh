@@ -22,9 +22,9 @@ spec = "specs/surfaces.md"
 
 ## Status Evidence
 
-The [desktop models](../../crates/srx-ui/src/subsystems.rs) now discover Rust tests, run `cargo test` in confined `srxd` PTY sessions, stream pass/fail/skip output, rerun failed or last tests, and filter results. Live tests in [live_desktop.rs](../../crates/srx-ui/tests/live_desktop.rs) and [desktop_live_e2e.rs](../../crates/srx-ui/tests/desktop_live_e2e.rs) verify this flow. The debug, notebook, browser, and plugin paths remain open. [ADR-0007](../../adr/0007-sandbox.md) and [roadmap.md](../../design/roadmap.md) move the signed `WASI 0.3` plugin gate to `v0.4.0` (`L4`) with capability-checked execution in `srx-wasm`. Closed gap: [#1536](https://github.com/Tantrh/sharbh/issues/1536).
+The [desktop models](../../crates/srx-ui/src/subsystems.rs) now discover Rust tests, run `cargo test` in confined `srxd` PTY sessions, stream pass/fail/skip output, rerun failed or last tests, and filter results. Live tests in [live_desktop.rs](../../crates/srx-ui/tests/live_desktop.rs) and [desktop_live_e2e.rs](../../crates/srx-ui/tests/desktop_live_e2e.rs) verify this flow. The debug, notebook, browser, and plugin paths remain open. [ADR-0007](../../adr/0007-sandbox.md) and [roadmap.md](../../design/roadmap.md) move the signed `WASI 0.3` plugin gate to `v0.4.0` (`L4`) with capability-checked execution in `srx-wasm`. Multi-page PDF visual previews render through out-of-process `srx-webview` (`hayro`) in `srx-ui`. Closed gaps: [#1526](https://github.com/Tantrh/sharbh/issues/1526), [#1536](https://github.com/Tantrh/sharbh/issues/1536).
 
-Open gaps: [#1526](https://github.com/Tantrh/sharbh/issues/1526), [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1534](https://github.com/Tantrh/sharbh/issues/1534), [#1537](https://github.com/Tantrh/sharbh/issues/1537), [#1538](https://github.com/Tantrh/sharbh/issues/1538).
+Open gaps: [#1532](https://github.com/Tantrh/sharbh/issues/1532), [#1534](https://github.com/Tantrh/sharbh/issues/1534), [#1537](https://github.com/Tantrh/sharbh/issues/1537), [#1538](https://github.com/Tantrh/sharbh/issues/1538).
 
 ## Scope
 

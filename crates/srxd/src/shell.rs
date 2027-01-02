@@ -614,6 +614,11 @@ impl DaemonRuntime {
             ));
         };
 
+        let page_count = payload
+            .get("page_count")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+
         if mime_type == "application/pdf" && binary_opt.is_none() {
             let width = payload
                 .get("width")
@@ -634,6 +639,7 @@ impl DaemonRuntime {
                 png_base64: None,
                 blake3_hex: blake3::hash(&bytes).to_hex().to_string(),
                 os_handoff_required: true,
+                page_count,
             });
         }
 
@@ -673,6 +679,7 @@ impl DaemonRuntime {
             png_base64,
             blake3_hex: blake3::hash(&png_bytes).to_hex().to_string(),
             os_handoff_required: false,
+            page_count,
         })
     }
 

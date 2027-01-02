@@ -2170,6 +2170,7 @@ mod tests {
             png_base64: None,
             blake3_hex: "😀".repeat(10),
             os_handoff_required: false,
+            page_count: None,
         };
         let line = format_media_preview_line(&resp);
         assert!(!line.contains('\x1b'));

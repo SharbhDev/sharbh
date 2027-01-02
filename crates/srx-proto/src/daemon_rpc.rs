@@ -5233,6 +5233,8 @@ pub struct MediaRenderPreviewResp {
     pub png_base64: Option<String>,
     pub blake3_hex: String,
     pub os_handoff_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<u32>,
 }
 
 #[cfg(test)]
@@ -6384,11 +6386,29 @@ mod collab_live_v1_tests {
             png_base64: Some(alloc::string::String::from("iVBORw0KGgo=")),
             blake3_hex: "00".repeat(32),
             os_handoff_required: false,
+            page_count: None,
         };
         let encoded = serde_json::to_string(&resp).unwrap_or_default();
         assert_eq!(
             serde_json::from_str::<MediaRenderPreviewResp>(&encoded).ok(),
             Some(resp)
+        );
+
+        let pdf_resp = MediaRenderPreviewResp {
+            rel_path: alloc::string::String::from("docs/spec.pdf"),
+            format: alloc::string::String::from("pdf"),
+            width: 128,
+            height: 128,
+            png_bytes: 256,
+            png_base64: Some(alloc::string::String::from("iVBORw0KGgo=")),
+            blake3_hex: "11".repeat(32),
+            os_handoff_required: false,
+            page_count: Some(2),
+        };
+        let pdf_encoded = serde_json::to_string(&pdf_resp).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<MediaRenderPreviewResp>(&pdf_encoded).ok(),
+            Some(pdf_resp)
         );
     }
 }

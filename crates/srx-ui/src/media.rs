@@ -1269,6 +1269,7 @@ mod tests {
             png_base64: Some(b64_encode(&png)),
             blake3_hex: digest,
             os_handoff_required: false,
+            page_count: None,
         };
         let decoded = decode_daemon_media_preview_png(&valid_resp)
             .unwrap_or_else(|e| panic!("decode valid daemon PNG: {e}"));
@@ -1326,6 +1327,7 @@ mod tests {
             png_base64: Some(b64_encode(&jpeg)),
             blake3_hex: blake3::hash(&jpeg).to_hex().to_string(),
             os_handoff_required: false,
+            page_count: None,
         };
         assert!(decode_daemon_media_preview_png(&jpeg_resp).is_err());
 

@@ -23,9 +23,9 @@ spec = "specs/surfaces.md"
 
 ## Status Evidence
 
-The [PDF security tests](../../crates/srx-webview/tests/pdf_security.rs) cover parser safeguards, not a visual preview. The browser flow to add a selection to chat also remains open.
+The [PDF security tests](../../crates/srx-webview/tests/pdf_security.rs) cover parser safeguards, and `hayro` rasterizes multi-page PDFs in [pdf.rs](../../crates/srx-webview/src/pdf.rs). `srx-proto` and `srxd` forward `page_count`, `VisualPdfViewerState::apply_render_preview` tracks rendered pages in `srx-ui`, and [pdf_preview_live.rs](../../crates/srx-ui/tests/pdf_preview_live.rs) verifies live multi-page rendering. The browser flow to add a selection to chat remains open. Closed gap: [#1526](https://github.com/Tantrh/sharbh/issues/1526).
 
-Open gaps: [#1526](https://github.com/Tantrh/sharbh/issues/1526), [#1527](https://github.com/Tantrh/sharbh/issues/1527).
+Open gaps: [#1527](https://github.com/Tantrh/sharbh/issues/1527).
 
 ## Scope
 

@@ -24,9 +24,9 @@ milestone = "v0.2.0"
 
 The [ACP entry point](../../crates/srx/src/acp.rs) and [desktop models](../../crates/srx-ui/src/antigravity.rs) give partial evidence. Live agent and editor use remains open.
 
-Live Unix-socket tests verify swarm RPCs (`0x0133`, `0x0137`, `0x0138`, `0x0139`, `0x0800`) and push streams (`0x013A`/`0x013B`) across `srxd`, `srx`, `srx-tui`, and `srx-ui`.
+Live Unix-socket tests verify swarm RPCs (`0x0133`, `0x0137`, `0x0138`, `0x0139`, `0x0800`) and push streams (`0x013A`/`0x013B`) across `srxd`, `srx`, `srx-tui`, and `srx-ui`. Multi-page PDF previews render through `srx-webview --mode media` and `CMD_MEDIA_RENDER_PREVIEW`. Closed gap: [#1526](https://github.com/Tantrh/sharbh/issues/1526).
 
-Open gaps: [#1486](https://github.com/Tantrh/sharbh/issues/1486), [#1526](https://github.com/Tantrh/sharbh/issues/1526), [#1530](https://github.com/Tantrh/sharbh/issues/1530).
+Open gaps: [#1486](https://github.com/Tantrh/sharbh/issues/1486), [#1530](https://github.com/Tantrh/sharbh/issues/1530).
 
 ## Scope
 

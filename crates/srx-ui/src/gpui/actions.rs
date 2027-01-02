@@ -7637,6 +7637,15 @@ impl SharbhDesktopView {
                 self.shell.dispatch_subsystem_action(
                     crate::subsystems::SubsystemAction::PdfGotoPage { page: next },
                 )?;
+                if let Some(rel_path) = self.shell.subsystems().pdf_viewer.path.clone() {
+                    let _ = self.render_workspace_media_page_async(
+                        "",
+                        rel_path,
+                        768,
+                        768,
+                        next.saturating_sub(1) as usize,
+                    );
+                }
                 self.status_message = format!("PDF page {next}/{max}.");
             }
             "preview: pdf prev page" => {
@@ -7645,6 +7654,15 @@ impl SharbhDesktopView {
                 self.shell.dispatch_subsystem_action(
                     crate::subsystems::SubsystemAction::PdfGotoPage { page: prev },
                 )?;
+                if let Some(rel_path) = self.shell.subsystems().pdf_viewer.path.clone() {
+                    let _ = self.render_workspace_media_page_async(
+                        "",
+                        rel_path,
+                        768,
+                        768,
+                        prev.saturating_sub(1) as usize,
+                    );
+                }
                 self.status_message = format!("PDF page {prev}.");
             }
             "preview: pdf zoom in" => {
@@ -7967,6 +7985,15 @@ impl SharbhDesktopView {
                     self.shell.dispatch_subsystem_action(
                         crate::subsystems::SubsystemAction::PdfGotoPage { page: clamped },
                     )?;
+                    if let Some(rel_path) = self.shell.subsystems().pdf_viewer.path.clone() {
+                        let _ = self.render_workspace_media_page_async(
+                            "",
+                            rel_path,
+                            768,
+                            768,
+                            clamped.saturating_sub(1) as usize,
+                        );
+                    }
                     self.status_message = format!("PDF page {clamped}/{max}.");
                 } else if let Some(raw_url) = action_id.strip_prefix("delta: preview url:") {
                     let trimmed = raw_url.trim();

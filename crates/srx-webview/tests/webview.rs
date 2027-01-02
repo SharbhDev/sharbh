@@ -1362,3 +1362,173 @@ fn browser_viewport_input_history_and_close_enforce_role_and_bounds() {
     assert!(closed.ok);
     assert_eq!(closed.payload.unwrap_or_default()["closed"], true);
 }
+
+fn build_two_page_colored_pdf() -> Vec<u8> {
+    let page1_stream = "1 0 0 rg 10 10 80 80 re f\n";
+    let page2_stream = "0 0 1 rg 10 10 80 80 re f\n";
+    let objects = [
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_owned(),
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>\nendobj\n".to_owned(),
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>\nendobj\n"
+            .to_owned(),
+        format!(
+            "4 0 obj\n<< /Length {} >>\nstream\n{page1_stream}endstream\nendobj\n",
+            page1_stream.len()
+        ),
+        "5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 6 0 R >>\nendobj\n"
+            .to_owned(),
+        format!(
+            "6 0 obj\n<< /Length {} >>\nstream\n{page2_stream}endstream\nendobj\n",
+            page2_stream.len()
+        ),
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::with_capacity(objects.len());
+    for obj in &objects {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(obj.as_bytes());
+    }
+    let xref_offset = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+    pdf.extend_from_slice(b"0000000000 65535 f \n");
+    for off in offsets {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+#[test]
+fn multipage_pdf_visual_preview_rasterizes_distinct_pages_with_hayro() {
+    let pdf = build_two_page_colored_pdf();
+    let p0 = render_pdf_visual_preview(&pdf, 0, 128, 128)
+        .unwrap_or_else(|e| panic!("render page 0: {e}"));
+    let p1 = render_pdf_visual_preview(&pdf, 1, 128, 128)
+        .unwrap_or_else(|e| panic!("render page 1: {e}"));
+
+    for page in [&p0, &p1] {
+        assert_eq!(page.page_count, 2);
+        assert!(!page.external_handoff_required);
+        assert!(page.rendered_page.width > 0);
+        assert!(page.rendered_page.height > 0);
+        let expected_len =
+            (page.rendered_page.width as usize) * (page.rendered_page.height as usize) * 4;
+        assert_eq!(page.rendered_page.rgba_pixels.len(), expected_len);
+    }
+    let has_red = p0
+        .rendered_page
+        .rgba_pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[0] > 200 && px[1] < 50 && px[2] < 50);
+    let has_blue = p1
+        .rendered_page
+        .rgba_pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[2] > 200 && px[0] < 50 && px[1] < 50);
+    assert!(has_red, "page 0 must contain red pixels from square");
+    assert!(has_blue, "page 1 must contain blue pixels from square");
+    assert_ne!(p0.rendered_page.rgba_pixels, p1.rendered_page.rgba_pixels);
+    assert!(render_pdf_visual_preview(&pdf, 2, 128, 128).is_err());
+
+    let engine = IsolatedWebviewEngine::default();
+    let rpc = srx_webview::dispatch_ipc_request_for_role(
+        &engine,
+        srx_webview::WebviewRole::Media,
+        srx_webview::WebviewIpcRequest::RenderPdfPreview {
+            pdf_bytes: pdf,
+            page_index: 1,
+            width: 128,
+            height: 128,
+        },
+    );
+    assert!(rpc.ok, "media PDF render failed: {:?}", rpc.error);
+    let payload = rpc.payload.unwrap_or_default();
+    assert_eq!(payload["page_count"], 2);
+    assert_eq!(payload["external_handoff_required"], false);
+}
+
+#[cfg(unix)]
+#[test]
+fn media_ipc_server_streams_png_frame_for_multipage_pdf() {
+    use std::io::Read as _;
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() % 1_000_000_000)
+        .unwrap_or(0);
+    let tmp_root = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap_or_else(|e| panic!("canonicalize temp_dir: {e}"))
+        .join(format!("srx-wv-pdf-{}-{nanos}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_root);
+    std::fs::create_dir_all(&tmp_root).unwrap_or_else(|e| panic!("mkdir tmp_root: {e}"));
+    let sock = tmp_root.join("media.sock");
+    let server = srx_webview::WebviewIpcServer::bind(&sock)
+        .unwrap_or_else(|e| panic!("bind media server: {e}"));
+    let engine = IsolatedWebviewEngine::default();
+    let handle = std::thread::spawn(move || {
+        server.serve_one_for_role(&engine, srx_webview::WebviewRole::Media)
+    });
+
+    let pdf = build_two_page_colored_pdf();
+    let req = srx_webview::WebviewIpcRequest::RenderPdfPreview {
+        pdf_bytes: pdf,
+        page_index: 0,
+        width: 128,
+        height: 128,
+    };
+    let mut stream = UnixStream::connect(&sock).unwrap_or_else(|e| panic!("connect: {e}"));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let req_bytes = serde_json::to_vec(&req).unwrap_or_else(|e| panic!("encode req: {e}"));
+    let framed = srx_webview::encode_tagged_frame(&srx_webview::TaggedIpcFrame::Json(req_bytes))
+        .unwrap_or_else(|e| panic!("frame req: {e}"));
+    use std::io::Write as _;
+    stream
+        .write_all(&framed)
+        .unwrap_or_else(|e| panic!("write req: {e}"));
+
+    let read_frame = |s: &mut UnixStream| -> srx_webview::TaggedIpcFrame {
+        let mut hdr = [0u8; 5];
+        s.read_exact(&mut hdr)
+            .unwrap_or_else(|e| panic!("read hdr: {e}"));
+        let len = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
+        let mut body = vec![0u8; len];
+        s.read_exact(&mut body)
+            .unwrap_or_else(|e| panic!("read body: {e}"));
+        let mut full = Vec::with_capacity(5 + len);
+        full.extend_from_slice(&hdr);
+        full.extend_from_slice(&body);
+        srx_webview::decode_tagged_frame(&full).unwrap_or_else(|e| panic!("decode frame: {e}"))
+    };
+
+    let meta_frame = read_frame(&mut stream);
+    let bin_frame = read_frame(&mut stream);
+    let srx_webview::TaggedIpcFrame::Json(meta_bytes) = meta_frame else {
+        panic!("expected JSON metadata frame");
+    };
+    let meta: serde_json::Value =
+        serde_json::from_slice(&meta_bytes).unwrap_or_else(|e| panic!("parse meta: {e}"));
+    assert_eq!(meta["ok"], true);
+    assert_eq!(meta["payload"]["external_handoff_required"], false);
+    assert_eq!(meta["payload"]["page_count"], 2);
+    assert_eq!(meta["payload"]["binary_media_following"], true);
+    let srx_webview::TaggedIpcFrame::BinaryMedia(png) = bin_frame else {
+        panic!("expected BinaryMedia PNG frame");
+    };
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    let _ = handle.join();
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}
