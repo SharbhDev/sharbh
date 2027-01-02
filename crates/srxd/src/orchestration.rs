@@ -292,6 +292,12 @@ CREATE TABLE IF NOT EXISTS mailbox (
     created_ns INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS mailbox_all_reads (
+    message_id TEXT NOT NULL REFERENCES mailbox(id) ON DELETE CASCADE,
+    reader     TEXT NOT NULL,
+    PRIMARY KEY (message_id, reader)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS gates (
     id           TEXT PRIMARY KEY,
     run_id       TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -1856,6 +1862,10 @@ impl OrchestrationStore {
         Ok(msg)
     }
 
+    /// Returns the unread messages for one recipient, and marks them as read on request.
+    ///
+    /// A direct or `@idle` message goes to the first reader. An `@all` message goes
+    /// to each reader once, so `mailbox_all_reads` holds who read it.
     pub fn mailbox_check(&self, req: &MailboxCheckReq) -> Result<Vec<MailboxMessage>, DaemonError> {
         if req.run_id.trim().is_empty() {
             return Err(DaemonError::BadRequest("run id cannot be empty".to_owned()));
@@ -1878,6 +1888,9 @@ impl OrchestrationStore {
                     "SELECT id, run_id, sender, recipient, body, read, created_ns
                      FROM mailbox
                      WHERE run_id = ?1 AND read = 0 AND (recipient = ?2 OR recipient = '@all' OR recipient = '@idle')
+                       AND NOT EXISTS (
+                           SELECT 1 FROM mailbox_all_reads
+                           WHERE message_id = mailbox.id AND reader = ?2)
                      ORDER BY created_ns ASC",
                 )
                 .map_err(store_err)?;
@@ -1898,8 +1911,15 @@ impl OrchestrationStore {
         };
         if req.mark_read {
             for msg in &msgs {
-                tx.execute("UPDATE mailbox SET read = 1 WHERE id = ?1", params![msg.id])
-                    .map_err(store_err)?;
+                if msg.recipient == "@all" {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO mailbox_all_reads (message_id, reader) VALUES (?1, ?2)",
+                        params![msg.id, req.recipient],
+                    )
+                } else {
+                    tx.execute("UPDATE mailbox SET read = 1 WHERE id = ?1", params![msg.id])
+                }
+                .map_err(store_err)?;
             }
         }
         tx.commit().map_err(store_err)?;
@@ -6738,6 +6758,51 @@ mod tests {
             .unwrap_or_else(|e| panic!("gate_resolve valid: {e}"));
         assert_eq!(resolved.gate.status, GateStatus::Resolved);
         assert!(!resolved.conflict);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mailbox_all_message_reaches_each_reader_once() {
+        let dir = std::env::temp_dir().join(format!("srxd-orch-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let store = OrchestrationStore::open(&dir, dir.clone())
+            .unwrap_or_else(|e| panic!("open store: {e}"));
+        let run = store
+            .run_create(&RunCreateReq {
+                name: "broadcast".to_owned(),
+                worktree_id: None,
+                max_depth: None,
+            })
+            .unwrap_or_else(|e| panic!("run_create: {e}"));
+        for recipient in ["@all", "@idle"] {
+            store
+                .mailbox_send(&MailboxSendReq {
+                    run_id: run.id.clone(),
+                    sender: "lead".to_owned(),
+                    recipient: recipient.to_owned(),
+                    body: "stop and rebase".to_owned(),
+                })
+                .unwrap_or_else(|e| panic!("mailbox_send {recipient}: {e}"));
+        }
+        let read_as = |reader: &str| -> Vec<String> {
+            store
+                .mailbox_check(&MailboxCheckReq {
+                    run_id: run.id.clone(),
+                    recipient: reader.to_owned(),
+                    mark_read: true,
+                })
+                .unwrap_or_else(|e| panic!("mailbox_check {reader}: {e}"))
+                .into_iter()
+                .map(|msg| msg.recipient)
+                .collect()
+        };
+        assert_eq!(read_as("worker-1"), ["@all", "@idle"]);
+        // `@idle` is for one reader, and `@all` is for each reader.
+        assert_eq!(read_as("worker-2"), ["@all"]);
+        assert!(read_as("worker-1").is_empty());
+        assert!(read_as("worker-2").is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
