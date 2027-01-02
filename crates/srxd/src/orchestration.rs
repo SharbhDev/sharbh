@@ -845,8 +845,12 @@ impl OrchestrationStore {
         if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
             return false;
         }
-        let expected_gitfile = target.join(".git");
-        let expected_canon = std::fs::canonicalize(target).ok().map(|p| p.join(".git"));
+        let Some(name) = target.file_name() else {
+            return false;
+        };
+        if !self.worktree_parent_matches(target) {
+            return false;
+        }
         let Ok(entries) = std::fs::read_dir(&admin_root) else {
             return false;
         };
@@ -864,11 +868,12 @@ impl OrchestrationStore {
                 continue;
             };
             let recorded = PathBuf::from(String::from_utf8_lossy(&bytes).trim());
-            let matches_raw = recorded == expected_gitfile;
-            let matches_canon = expected_canon.as_deref().is_some_and(|exp| {
-                recorded == exp || std::fs::canonicalize(&recorded).ok().as_deref() == Some(exp)
-            });
-            if (matches_raw || matches_canon)
+            // The leaf no longer exists. Compare its literal name and resolve
+            // only the existing parent, which Git may record without aliases.
+            if recorded.ends_with(".git")
+                && let Some(root) = recorded.parent()
+                && root.file_name() == Some(name)
+                && self.worktree_parent_matches(root)
                 && srx_sys::remove_dir_all_nofollow(&entry_path, "git-worktree-admin").is_ok()
             {
                 removed = true;
@@ -8123,14 +8128,24 @@ mod tests {
         std::fs::create_dir_all(&admin_b)?;
         let target_a = store.worktrees_dir.join("wt-a");
         let target_b = store.worktrees_dir.join("wt-b");
+        #[cfg(unix)]
+        let recorded_a = {
+            let alias = dir.join("managed-alias");
+            std::os::unix::fs::symlink(&store.worktrees_dir, &alias)?;
+            alias.join("wt-a")
+        };
+        #[cfg(not(unix))]
+        let recorded_a = target_a.clone();
         std::fs::write(
             admin_a.join("gitdir"),
-            format!("{}\n", target_a.join(".git").display()),
+            format!("{}\n", recorded_a.join(".git").display()),
         )?;
         std::fs::write(
             admin_b.join("gitdir"),
             format!("{}\n", target_b.join(".git").display()),
         )?;
+        assert!(!store.remove_stale_git_worktree_admin_entry(&ws.join("wt-a")));
+        assert!(admin_a.exists());
         assert!(store.remove_stale_git_worktree_admin_entry(&target_a));
         assert!(!admin_a.exists());
         assert!(admin_b.exists());
