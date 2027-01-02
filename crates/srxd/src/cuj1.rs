@@ -2738,12 +2738,20 @@ fn save_recovered_patch(
 /// removes nothing; the caller acts on the [`TurnRecovery`] outcome.
 fn recover_turn_worktree(runtime: &DaemonRuntime, run_root: &Path) -> TurnRecovery {
     let repo_root = runtime.config.workspace_root.as_path();
-    // A leftover that Git does not track as a worktree holds no recoverable turn
-    // edits. Remove it as before, rather than keep it forever.
-    if !is_turn_git_worktree(run_root) {
+    // Only a confirmed absence of .git identifies a plain leftover. A failed
+    // probe can also mean that Git or the worktree metadata is unavailable.
+    if fs::symlink_metadata(run_root.join(".git"))
+        .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+    {
         return TurnRecovery::Clean;
     }
     let session = worktree_session(runtime, run_root);
+    if !is_turn_git_worktree(run_root) {
+        return TurnRecovery::Kept {
+            reason: "Git could not identify the turn worktree".to_owned(),
+            session,
+        };
+    }
     let base = turn_fork_base(repo_root, run_root);
     let Some(diff) = recovered_turn_diff(run_root, &base) else {
         return TurnRecovery::Kept {
@@ -5409,6 +5417,32 @@ mod tests {
             "a clean turn saved a patch"
         );
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reap_keeps_edits_when_git_cannot_identify_the_worktree() -> std::io::Result<()> {
+        let Some((base, rt, run)) = recovery_fixture("cuj1-abc123def456") else {
+            return Ok(());
+        };
+        let draft = run.join("a.txt");
+        fs::write(&draft, "unsaved edit\n")?;
+        let gitfile = run.join(".git");
+        let original = fs::read(&gitfile)?;
+        fs::write(&gitfile, "gitdir: missing-git-directory\n")?;
+        assert!(!super::is_turn_git_worktree(&run));
+        insert_dead_lease(&rt, &run);
+        super::reap_worktree_leases(&rt);
+        assert_eq!(fs::read_to_string(&draft)?, "unsaved edit\n");
+        assert!(super::kept_marker_present(&rt.config.state_dir, &run));
+
+        // A later start must respect the marker even after Git works again.
+        fs::write(&gitfile, original)?;
+        assert!(super::is_turn_git_worktree(&run));
+        super::reap_worktree_leases(&rt);
+        assert_eq!(fs::read_to_string(&draft)?, "unsaved edit\n");
+        assert!(first_recovered_patch(&rt).is_none());
+        drop(rt);
+        fs::remove_dir_all(base)
     }
 
     #[test]
