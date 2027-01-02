@@ -1674,8 +1674,11 @@ pub fn render_rail(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
+                        .gap_1()
+                        .min_w_0()
                         .px_2()
                         .child(
                             div()
@@ -1696,6 +1699,8 @@ pub fn render_rail(
                             div()
                                 .flex()
                                 .flex_row()
+                                .flex_wrap()
+                                .min_w_0()
                                 .items_center()
                                 .gap_1()
                                 .child(
@@ -1704,6 +1709,7 @@ pub fn render_rail(
                                         .px_1()
                                         .rounded(px(chip_r))
                                         .text_xs()
+                                        .whitespace_nowrap()
                                         .text_color(rgba8(
                                             if view.shell.subsystems().workspace_trust.trusted {
                                                 chrome.status_pass
@@ -1740,6 +1746,7 @@ pub fn render_rail(
                                             .rounded(px(chip_r))
                                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                             .text_xs()
+                                            .whitespace_nowrap()
                                             .text_color(rgba8(chrome.fg_secondary))
                                             .cursor_pointer()
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1768,6 +1775,7 @@ pub fn render_rail(
                                             .rounded(px(chip_r))
                                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                             .text_xs()
+                                            .whitespace_nowrap()
                                             .text_color(rgba8(chrome.fg_secondary))
                                             .cursor_pointer()
                                             .on_click(cx.listener(|this, _, _, cx| {

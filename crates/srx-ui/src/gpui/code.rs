@@ -3673,7 +3673,9 @@ pub fn render_code_pane(
                             .rounded(px(6.0))
                             .bg(rgba8(chrome.bg_elevated))
                             .border_1()
-                            .border_color(rgba8(chrome.border_subtle))
+                            .border_color(rgba8(crate::gpui::tokens::surface_divider_ref(
+                                theme_id, chrome,
+                            )))
                             .font_family(mono.clone())
                             .text_xs()
                             .child(
