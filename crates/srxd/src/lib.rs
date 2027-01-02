@@ -804,6 +804,17 @@ fn persist_org_quorum_roots(
 /// Maximum accepted byte size for streaming `srx-advisory.db` digest probing (`512 MiB`).
 const MAX_ADVISORY_DB_BYTES: u64 = 512 * 1024 * 1024;
 
+/// Appends one timestamped event line to `state_dir/srxd.log`, scrubbing secrets.
+///
+/// The writer adds the timestamp, keeps the file at `0o600`, and rotates it when it grows past
+/// the bound. A write error never stops the daemon. Callers pass one short line from a fixed set.
+pub fn log_daemon_event(state_dir: &Path, message: &str) {
+    let matcher = LinearSecretMatcher::new();
+    let scrub = |line: &str| matcher.redact(line).0;
+    let log = srx_sys::RotatingPrivateLog::for_state_dir(state_dir);
+    let _ = log.append_line(message, Some(&scrub));
+}
+
 /// Returns the SHA-256 hex digest of the compiled baseline `Cedar` schema and policy bundle.
 pub fn baseline_policy_bundle_sha256() -> String {
     let mut bytes =

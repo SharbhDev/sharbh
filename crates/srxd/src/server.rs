@@ -163,6 +163,78 @@ pub fn verify_windows_pipe_peer(
         .map_err(|e| DaemonError::BadRequest(format!("windows pipe peer verification failed: {e}")))
 }
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Window after which one more refusal of the same reason may write a new log line.
+const REFUSAL_LOG_WINDOW: Duration = Duration::from_secs(60);
+
+/// Rate limiter for refused-connection log lines.
+///
+/// A client that retries in a loop must not push the other events out of the log. The limiter
+/// writes the first refusal of each reason at once, then at most one more line for that reason
+/// in each window. That line reports how many refusals it held back.
+struct RefusalLog {
+    seen: std::sync::Mutex<HashMap<&'static str, (std::time::Instant, u32)>>,
+    window: Duration,
+}
+
+impl RefusalLog {
+    fn new(window: Duration) -> Self {
+        Self {
+            seen: std::sync::Mutex::new(HashMap::new()),
+            window,
+        }
+    }
+
+    /// Returns `Some(held)` when a line must be written now, where `held` is the number of
+    /// refusals held back since the last line (`0` for the first line). Returns `None` while
+    /// inside the window, counting the refusal.
+    fn note(&self, reason: &'static str, now: std::time::Instant) -> Option<u32> {
+        let mut seen = match self.seen.lock() {
+            Ok(guard) => guard,
+            Err(poison) => poison.into_inner(),
+        };
+        match seen.get_mut(reason) {
+            None => {
+                seen.insert(reason, (now, 0));
+                Some(0)
+            }
+            Some(entry) => {
+                if now.duration_since(entry.0) >= self.window {
+                    let held = entry.1;
+                    *entry = (now, 0);
+                    Some(held)
+                } else {
+                    entry.1 = entry.1.saturating_add(1);
+                    None
+                }
+            }
+        }
+    }
+}
+
+static REFUSAL_LOG: std::sync::OnceLock<RefusalLog> = std::sync::OnceLock::new();
+
+/// Maps a handshake error to a fixed reason label. The label never comes from the client.
+fn refusal_reason(err: &DaemonError) -> &'static str {
+    match err {
+        DaemonError::UnauthorizedPlane(_) => "plane",
+        DaemonError::BadRequest(_) => "handshake",
+        _ => "other",
+    }
+}
+
+/// Writes one rate-limited "client refused" line with a fixed reason label.
+fn log_refused_client(state_dir: &Path, reason: &'static str) {
+    let limiter = REFUSAL_LOG.get_or_init(|| RefusalLog::new(REFUSAL_LOG_WINDOW));
+    if let Some(held) = limiter.note(reason, std::time::Instant::now()) {
+        let line = if held == 0 {
+            format!("client refused reason={reason}")
+        } else {
+            format!("client refused reason={reason} ({held} more since last line)")
+        };
+        crate::log_daemon_event(state_dir, &line);
+    }
+}
 const LLM_SERVE_REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PENDING_RELAYS: usize = 1_024;
 const MAX_SPAWN_WAITERS: usize = 64;
@@ -303,6 +375,7 @@ pub async fn serve_daemon(
     let client_listener = bind_private_socket(&runtime.client_sock)?;
     let worker_listener = bind_private_socket(&runtime.worker_sock)?;
     let admin_listener = bind_private_socket(&runtime.admin_sock)?;
+    crate::log_daemon_event(&runtime.config.state_dir, "srxd ready");
     let active_conns = Arc::new(AtomicUsize::new(0));
     let shutting_down = Arc::new(AtomicBool::new(false));
     let mut conn_tasks = tokio::task::JoinSet::new();
@@ -1168,8 +1241,18 @@ async fn handle_client_admin_connection(
             negotiated_ext_caps,
         ))
     })
-    .await
-    .map_err(|_| DaemonError::BadRequest("handshake timeout".to_owned()))??;
+    .await;
+    let negotiated = match negotiated {
+        Ok(Ok(value)) => value,
+        Ok(Err(err)) => {
+            log_refused_client(&runtime.config.state_dir, refusal_reason(&err));
+            return Err(err);
+        }
+        Err(_) => {
+            log_refused_client(&runtime.config.state_dir, "timeout");
+            return Err(DaemonError::BadRequest("handshake timeout".to_owned()));
+        }
+    };
 
     let (proto_ver, mut recv_seq, negotiated_ext_caps) = negotiated;
     let negotiated_ext_caps = Arc::new(negotiated_ext_caps);
@@ -2870,6 +2953,10 @@ async fn run_sync_rpc(
                 })
                 .await;
             if should_stop {
+                crate::log_daemon_event(
+                    &runtime.config.state_dir,
+                    "srxd stop reason=client-request",
+                );
                 shutdown_notify.notify_waiters();
             }
         }
@@ -4248,6 +4335,23 @@ async fn send_err(
 #[cfg(test)]
 mod named_pipe_spec_tests {
     use super::*;
+
+    #[test]
+    fn refusal_log_throttles_per_reason_and_counts_held() {
+        let log = RefusalLog::new(Duration::from_secs(60));
+        let base = std::time::Instant::now();
+        // First refusal of a reason logs at once, with zero held back.
+        assert_eq!(log.note("version", base), Some(0));
+        // Repeats inside the window are held back and counted.
+        assert_eq!(log.note("version", base), None);
+        assert_eq!(log.note("version", base), None);
+        // A different reason is independent.
+        assert_eq!(log.note("plane", base), Some(0));
+        // After the window, the next refusal logs and reports the two held back.
+        assert_eq!(log.note("version", base + Duration::from_secs(61)), Some(2));
+        // The counter resets after a line.
+        assert_eq!(log.note("version", base + Duration::from_secs(61)), None);
+    }
 
     #[test]
     fn windows_named_pipe_spec_enforces_local_owner_defaults() {
