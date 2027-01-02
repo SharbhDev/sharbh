@@ -3617,6 +3617,25 @@ fn validate_patch_path(raw: &str, allow_dev_null: bool) -> Result<(), DaemonErro
     Ok(())
 }
 
+/// Returns the old and new line counts of a hunk header, such as `@@ -1,3 +1,2 @@`.
+///
+/// It is as strict as `git apply`, which ignores a hunk header that it cannot read.
+fn hunk_line_counts(line: &str) -> Option<(u64, u64)> {
+    let number = |raw: &str| {
+        raw.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| raw.parse::<u64>().ok())
+            .flatten()
+    };
+    let count = |range: &str| match range.split_once(',') {
+        Some((start, lines)) => number(start).and(number(lines)),
+        None => number(range).and(Some(1)),
+    };
+    let (old, rest) = line.strip_prefix("@@ -")?.split_once(" +")?;
+    let (new, _) = rest.split_once(" @@")?;
+    Some((count(old)?, count(new)?))
+}
+
 fn validate_patch_payload(patch: &str) -> Result<(), DaemonError> {
     if patch.trim().is_empty() {
         return Err(DaemonError::BadRequest("patch cannot be empty".to_owned()));
@@ -3636,8 +3655,31 @@ fn validate_patch_payload(patch: &str) -> Result<(), DaemonError> {
             "patch contains forbidden BiDi override character".to_owned(),
         ));
     }
+    // The lines of a hunk are file content, not headers: a removed SQL comment is a `--- ` line.
+    // Count them as `git apply` does.
+    let (mut old_left, mut new_left) = (0u64, 0u64);
     for raw_line in patch.lines() {
         let line = raw_line.trim_end_matches('\r');
+        if old_left > 0 || new_left > 0 {
+            let (old, new) = match line.as_bytes().first() {
+                Some(b' ') | None => (1, 1),
+                Some(b'-') => (1, 0),
+                Some(b'+') => (0, 1),
+                Some(b'\\') => (0, 0),
+                Some(_) => {
+                    return Err(DaemonError::BadRequest(format!(
+                        "patch hunk contains an invalid line: {line}"
+                    )));
+                }
+            };
+            old_left = old_left.saturating_sub(old);
+            new_left = new_left.saturating_sub(new);
+            continue;
+        }
+        if let Some(counts) = hunk_line_counts(line) {
+            (old_left, new_left) = counts;
+            continue;
+        }
         for prefix in [
             "new file mode ",
             "old mode ",
@@ -7059,6 +7101,24 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn validate_patch_payload_accepts_removed_and_added_lines_that_look_like_headers() {
+        // A removed SQL or Lua comment is a `--- ` line, and an added `++ ` line is `+++ `.
+        let sql = "--- a/schema.sql\n+++ b/schema.sql\n@@ -1,3 +1,3 @@\n--- Creates the users table.\n--- See: docs\\schema\n+++ done.\n+-- Users\n CREATE TABLE users (id INT);\n";
+        assert!(validate_patch_payload(sql).is_ok(), "{sql}");
+        // A header after the last line of a hunk is still a header.
+        for bad in [
+            "--- a/f.sql\n+++ b/f.sql\n@@ -1 +1 @@\n--- x\n+y\n--- a/.git/config\n+++ b/.git/config\n@@ -1 +1 @@\n-a\n+b\n",
+            "--- a/f.sql\n+++ b/f.sql\n@@ -1 +0,0 @@\n--- x\ndiff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -1 +1 @@\n-a\n+b\n",
+            // Git ignores a hunk header that it cannot read, so the next line is a header.
+            "@@ -1,x +1 @@\n--- a/.git/config\n+++ b/.git/config\n@@ -1 +1 @@\n-a\n+b\n",
+            "@@ -x,9 +1,9 @@\n--- a/.git/config\n+++ b/.git/config\n@@ -1 +1 @@\n-a\n+b\n",
+            "@@ -1,+9 +1,9 @@\n--- a/.git/config\n+++ b/.git/config\n@@ -1 +1 @@\n-a\n+b\n",
+        ] {
+            assert!(validate_patch_payload(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

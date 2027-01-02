@@ -132,6 +132,18 @@ pub(crate) fn compute_hunk_change_id(path: &str, text: &str) -> ChangeId {
 
 pub(crate) type HunkHeaderMap = BTreeMap<[u8; 16], (String, String)>;
 
+/// Returns the old and new line counts of a hunk header, such as `@@ -1,3 +1,2 @@`.
+fn hunk_line_counts(header: &str) -> (usize, usize) {
+    let mut counts = header
+        .split(' ')
+        .skip(1)
+        .map(|range| match range.split_once(',') {
+            Some((_, lines)) => lines.parse().unwrap_or(0),
+            None => 1,
+        });
+    (counts.next().unwrap_or(0), counts.next().unwrap_or(0))
+}
+
 pub(crate) fn parse_unified_diff_with_headers(
     diff_text: &str,
 ) -> (Vec<ReviewHunkEntry>, HunkHeaderMap, bool) {
@@ -142,6 +154,9 @@ pub(crate) fn parse_unified_diff_with_headers(
     let mut current_old_hdr = "--- a/unknown".to_owned();
     let mut current_new_hdr = "+++ b/unknown".to_owned();
     let mut current_lines: Vec<&str> = Vec::new();
+    // Lines that the current hunk still has. In a hunk, a `--- ` line is a removed line that starts
+    // with `-- `, such as a SQL comment, and not a file header.
+    let (mut old_left, mut new_left) = (0usize, 0usize);
 
     let flush = |path: &str,
                  old_hdr: &str,
@@ -186,6 +201,7 @@ pub(crate) fn parse_unified_diff_with_headers(
                 truncated_hunks = true;
                 break;
             }
+            (old_left, new_left) = (0, 0);
             let mut parts = rest.split_whitespace();
             if let Some(a_part) = parts.next() {
                 current_old_hdr = format!("--- {a_part}");
@@ -194,9 +210,11 @@ pub(crate) fn parse_unified_diff_with_headers(
                 current_new_hdr = format!("+++ {b_part}");
                 current_path = b_part.strip_prefix("b/").unwrap_or(b_part).to_owned();
             }
-        } else if line.starts_with("--- ") {
+        } else if old_left == 0 && line.starts_with("--- ") {
             current_old_hdr = line.to_owned();
-        } else if let Some(rest) = line.strip_prefix("+++ ") {
+        } else if new_left == 0
+            && let Some(rest) = line.strip_prefix("+++ ")
+        {
             current_new_hdr = line.to_owned();
             let trimmed = rest.trim();
             if trimmed != "/dev/null" {
@@ -216,6 +234,7 @@ pub(crate) fn parse_unified_diff_with_headers(
                 truncated_hunks = true;
                 break;
             }
+            (old_left, new_left) = hunk_line_counts(line);
             current_lines.push(line);
         } else if !current_lines.is_empty()
             && (line.starts_with('+')
@@ -223,6 +242,12 @@ pub(crate) fn parse_unified_diff_with_headers(
                 || line.starts_with(' ')
                 || line.starts_with('\\'))
         {
+            if line.starts_with(['-', ' ']) {
+                old_left = old_left.saturating_sub(1);
+            }
+            if line.starts_with(['+', ' ']) {
+                new_left = new_left.saturating_sub(1);
+            }
             current_lines.push(line);
         }
     }

@@ -1174,6 +1174,27 @@ diff --git a/src/lib.rs b/src/lib.rs
 }
 
 #[test]
+fn diff_review_keeps_changed_lines_that_look_like_file_headers() {
+    // A removed SQL or Lua comment is a `--- ` line, and an added `++ ` line is `+++ `.
+    let hunk =
+        "@@ -1,2 +1,2 @@\n--- Creates the users table.\n+++ done\n CREATE TABLE users (id INT);";
+    let diff = format!(
+        "diff --git a/schema.sql b/schema.sql\n--- a/schema.sql\n+++ b/schema.sql\n{hunk}\n@@ -9 +9 @@\n-a\n+b\n"
+    );
+    let (hunks, headers, truncated) = crate::gpui::state::parse_unified_diff_with_headers(&diff);
+    assert!(!truncated);
+    assert_eq!(hunks.len(), 2);
+    assert_eq!(hunks[0].text, hunk);
+    for entry in &hunks {
+        assert_eq!(entry.path, "schema.sql");
+        assert_eq!(
+            headers.get(&entry.change_id.0),
+            Some(&("--- a/schema.sql".to_owned(), "+++ b/schema.sql".to_owned()))
+        );
+    }
+}
+
+#[test]
 fn thread_cards_provenance_and_fork_preserve_history_and_block_kiosk() {
     let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
     view.oc.chat_composer.input = "Add retry backoff".to_owned();
