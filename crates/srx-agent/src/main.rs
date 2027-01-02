@@ -1155,6 +1155,7 @@ const RUN_VALUE_FLAGS: &[&str] = &[
     "--parent-pid",
     "--stream-file",
     "--events-file",
+    "--todos-file",
     "--approval-dir",
     "--daemon-state-dir",
     "--state-dir",
@@ -1234,6 +1235,7 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
         .map_err(|_| "--parent-pid needs a process ID".to_owned())?;
     let stream_file = parse_flag(args, "--stream-file")?.map(PathBuf::from);
     let events_file = parse_flag(args, "--events-file")?.map(PathBuf::from);
+    let todos_file = parse_flag(args, "--todos-file")?.map(PathBuf::from);
     let approval_dir = parse_flag(args, "--approval-dir")?.map(PathBuf::from);
     let daemon_state_dir = parse_flag(args, "--daemon-state-dir")?
         .map(validate_daemon_state_dir)
@@ -1275,6 +1277,9 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
         runner.observe_taint(TrustRank::UntrustedExternal);
     }
     let is_btw = args.iter().any(|a| a == "--btw");
+    if !is_btw && let Some(path) = todos_file {
+        runner = runner.with_todos_file(path);
+    }
     if !is_btw && !args.iter().any(|a| a == "--ephemeral-checkpoints") {
         let store = open_turn_checkpoints(
             &checkpoint_state_dir(args)?,
@@ -2565,5 +2570,10 @@ mod run_flag_tests {
         let mut no_flag = vec!["run".to_owned(), "--workspace".to_owned(), ".".to_owned()];
         assert!(srx_sys::watch_parent_from_args(&mut no_flag).is_ok());
         assert_eq!(no_flag, vec!["run", "--workspace", "."]);
+    }
+
+    #[test]
+    fn run_value_flags_includes_todos_file() {
+        assert!(RUN_VALUE_FLAGS.contains(&"--todos-file"));
     }
 }

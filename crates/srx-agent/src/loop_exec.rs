@@ -671,6 +671,7 @@ pub struct BuiltinWorkspaceTools {
     egress_tier: EgressTier,
     todo_items_json: String,
     todo_cas_digest: Option<BlobDigest>,
+    todos_file: Option<PathBuf>,
     subagent_delegations: Vec<SubagentDelegation>,
     next_subagent_seq: u64,
     /// What each file changed in the current reply has made stale, keyed by the
@@ -709,6 +710,7 @@ impl BuiltinWorkspaceTools {
             egress_tier: EgressTier::AirgapLocal,
             todo_items_json: "[]".to_owned(),
             todo_cas_digest: None,
+            todos_file: None,
             subagent_delegations: Vec::new(),
             next_subagent_seq: 1,
             reply_edits: BTreeMap::new(),
@@ -738,6 +740,67 @@ impl BuiltinWorkspaceTools {
     pub fn with_command_runner(mut self, runner: Arc<dyn CommandRunner>) -> Self {
         self.command_runner = Some(runner);
         self
+    }
+
+    /// Persists `todo_write` items to `path` and preloads existing valid items.
+    pub fn with_todos_file(mut self, path: PathBuf) -> Self {
+        self.preload_todos_from_file(&path);
+        self.todos_file = Some(path);
+        self
+    }
+
+    fn preload_todos_from_file(&mut self, path: &Path) {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return;
+        };
+        if !meta.file_type().is_file() {
+            return;
+        }
+        let Ok(bytes) =
+            srx_sys::read_regular_file_capped(path, MAX_TODO_JSON_BYTES as u64, "todos-json")
+        else {
+            return;
+        };
+        let Ok(items) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) else {
+            return;
+        };
+        if items.len() > 200 {
+            return;
+        }
+        let redacted: Vec<serde_json::Value> = items.iter().map(redact_json_value).collect();
+        let Ok(json) = serde_json::to_string(&redacted) else {
+            return;
+        };
+        if json.len() > MAX_TODO_JSON_BYTES {
+            return;
+        }
+        if let Ok(digest) = self.cas.put_sync(json.as_bytes()) {
+            self.todo_items_json = json;
+            self.todo_cas_digest = Some(digest);
+        }
+    }
+
+    fn persist_todos_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+        use srx_sys::OsFs;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| "todos file path has no parent directory".to_owned())?;
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+            .ok_or_else(|| "todos file path has invalid file name".to_owned())?;
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && !meta.file_type().is_file()
+        {
+            return Err("refusing non-regular todos file".to_owned());
+        }
+        let confined = srx_sys::ConfinedDir::open(parent)
+            .map_err(|e| format!("open todos dir {}: {e}", parent.display()))?;
+        srx_sys::NativeFs
+            .write_atomic_under(&confined, file_name, bytes)
+            .map_err(|e| format!("write todos {}: {e}", path.display()))
     }
 
     /// Sets the token that stops a running command soon after an interrupt.
@@ -1031,7 +1094,8 @@ impl BuiltinWorkspaceTools {
         if items.len() > 200 {
             return (false, "todo list capped at 200 items".to_owned());
         }
-        let json = match serde_json::to_string(items) {
+        let redacted_items: Vec<serde_json::Value> = items.iter().map(redact_json_value).collect();
+        let json = match serde_json::to_string(&redacted_items) {
             Ok(s) => s,
             Err(e) => return (false, format!("serialize todos: {e}")),
         };
@@ -1045,13 +1109,18 @@ impl BuiltinWorkspaceTools {
             Ok(d) => d,
             Err(e) => return (false, format!("persist todos to CAS: {e}")),
         };
+        if let Some(path) = self.todos_file.as_deref()
+            && let Err(e) = Self::persist_todos_file(path, json.as_bytes())
+        {
+            return (false, format!("persist todos file: {e}"));
+        }
         self.todo_items_json = json;
         self.todo_cas_digest = Some(digest);
         (
             true,
             format!(
                 "saved {} todo item(s) (cas={:02x}{:02x}{:02x}{:02x})",
-                items.len(),
+                redacted_items.len(),
                 digest.0.0[0],
                 digest.0.0[1],
                 digest.0.0[2],
@@ -3665,6 +3734,12 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
     /// Attaches a sandboxed [`CommandRunner`] to the workspace tools.
     pub fn with_command_runner(mut self, runner: Arc<dyn CommandRunner>) -> Self {
         self.tools = self.tools.with_command_runner(runner);
+        self
+    }
+
+    /// Persists `todo_write` items to `path` across turns.
+    pub fn with_todos_file(mut self, path: PathBuf) -> Self {
+        self.tools = self.tools.with_todos_file(path);
         self
     }
 
@@ -9168,6 +9243,73 @@ mod batch_ag_tests {
             );
             let _ = std::fs::remove_dir_all(&root);
         }
+    }
+
+    #[test]
+    fn builtin_tools_todo_write_persists_redacted_todos_across_instances_and_rejects_symlinks()
+    -> Result<(), String> {
+        let base = std::env::temp_dir().join(format!(
+            "srx-agent-todos-{}-{}",
+            std::process::id(),
+            current_unix_ns()
+        ));
+        let ws = base.join("ws");
+        let state = base.join("state");
+        std::fs::create_dir_all(&ws).map_err(|e| format!("create ws: {e}"))?;
+        std::fs::create_dir_all(&state).map_err(|e| format!("create state: {e}"))?;
+        let todos_path = state.join("todos.json");
+
+        let secret = "sk-proj-1234567890abcdefghijklmnopqrstuvwxyz";
+        let mut writer = BuiltinWorkspaceTools::new(&ws)
+            .map_err(|e| format!("init writer: {e}"))?
+            .with_todos_file(todos_path.clone());
+        let (ok, msg) = writer.tool_todo_write(&serde_json::json!({
+            "items": [
+                {"content": format!("Rotate {secret}"), "status": "in_progress"},
+                {"content": "Verify tests", "status": "pending"}
+            ]
+        }));
+        assert!(ok, "todo_write failed: {msg}");
+
+        let raw = std::fs::read_to_string(&todos_path).map_err(|e| format!("read todos: {e}"))?;
+        assert!(
+            !raw.contains(secret),
+            "persisted todos.json must redact secret: {raw}"
+        );
+
+        let reader = BuiltinWorkspaceTools::new(&ws)
+            .map_err(|e| format!("init reader: {e}"))?
+            .with_todos_file(todos_path.clone());
+        let (ok, loaded) = reader.tool_todo_read();
+        assert!(ok);
+        assert!(loaded.contains("Verify tests"), "loaded={loaded}");
+        assert!(
+            !loaded.contains(secret),
+            "preloaded todos must remain redacted: {loaded}"
+        );
+
+        #[cfg(unix)]
+        {
+            let target = state.join("victim.json");
+            std::fs::write(&target, b"original").map_err(|e| format!("write victim: {e}"))?;
+            let link = state.join("link-todos.json");
+            std::os::unix::fs::symlink(&target, &link).map_err(|e| format!("symlink: {e}"))?;
+            let mut sym_writer = BuiltinWorkspaceTools::new(&ws)
+                .map_err(|e| format!("init sym_writer: {e}"))?
+                .with_todos_file(link);
+            let (ok, err) = sym_writer.tool_todo_write(&serde_json::json!({
+                "items": [{"content": "overwrite", "status": "pending"}]
+            }));
+            assert!(!ok, "symlink todos target must fail closed");
+            assert!(err.contains("non-regular"), "unexpected err: {err}");
+            assert_eq!(
+                std::fs::read_to_string(&target).map_err(|e| format!("read victim: {e}"))?,
+                "original"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
     }
 
     #[test]
