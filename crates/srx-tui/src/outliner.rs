@@ -2224,6 +2224,69 @@ impl TuiOutlinerState {
         }
     }
 
+    /// Wraps the word at the caret (or inserts an empty pair) with inline markup delimiters.
+    pub fn wrap_inline_markup_at_cursor(
+        &mut self,
+        prefix: &str,
+        suffix: &str,
+    ) -> Result<bool, String> {
+        let Some((start, end)) = self.focused_body_bounds() else {
+            return Ok(false);
+        };
+        let body = self.source_text.get(start..end).unwrap_or("").to_owned();
+        let mut cur = self.edit_cursor_byte.min(body.len());
+        while cur > 0 && !body.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let mut w_start = cur;
+        while w_start > 0 {
+            let Some(ch) = body[..w_start].chars().next_back() else {
+                break;
+            };
+            if ch.is_whitespace() {
+                break;
+            }
+            w_start -= ch.len_utf8();
+        }
+        let mut w_end = cur;
+        while w_end < body.len() {
+            let Some(ch) = body[w_end..].chars().next() else {
+                break;
+            };
+            if ch.is_whitespace() {
+                break;
+            }
+            w_end += ch.len_utf8();
+        }
+        let (updated, new_cur) = if w_start < w_end {
+            let inner = &body[w_start..w_end];
+            let wrapped = format!("{prefix}{inner}{suffix}");
+            let mut next = String::with_capacity(body.len() + prefix.len() + suffix.len());
+            next.push_str(&body[..w_start]);
+            next.push_str(&wrapped);
+            next.push_str(&body[w_end..]);
+            (next, w_start + wrapped.len())
+        } else {
+            let pair = format!("{prefix}{suffix}");
+            let mut next = String::with_capacity(body.len() + pair.len());
+            next.push_str(&body[..cur]);
+            next.push_str(&pair);
+            next.push_str(&body[cur..]);
+            (next, cur + prefix.len())
+        };
+        if let Some(edit) = srx_editor::outliner::replace_block_body_edit(
+            &self.block_tree,
+            self.focused_block,
+            &updated,
+        ) {
+            self.apply_text_edit(edit)?;
+            self.edit_cursor_byte = new_cur;
+            self.reset_completion();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Replaces the active `((<query>` token with `(({uuid}))`.
     pub fn apply_block_ref_completion(&mut self, uuid: &str) -> Result<bool, String> {
         let Some((open_pos, _, _)) = self.active_block_ref_suggestions() else {
@@ -6053,5 +6116,29 @@ favorites = ["Arch", "Roadmap"]
             .unwrap_or_else(|| panic!("expected redacted ref"));
         assert_eq!(sec_refs[0].1, "[redacted secret]");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tui_inline_markup_wrapping_works() {
+        let mut st = TuiOutlinerState::default();
+        st.load_document("pages/wrap.md", "- hello world\n");
+        st.enter_edit_mode();
+        st.focused_block = 0;
+        st.edit_cursor_byte = 5;
+        assert_eq!(st.wrap_inline_markup_at_cursor("**", "**"), Ok(true));
+        assert!(st.source_text.contains("**hello** world"));
+        assert_eq!(st.edit_cursor_byte, 9);
+
+        st.edit_cursor_byte = 12;
+        assert_eq!(st.wrap_inline_markup_at_cursor("`", "`"), Ok(true));
+        assert!(st.source_text.contains("**hello** `world`"));
+
+        st.load_document("pages/empty.md", "- \n");
+        st.enter_edit_mode();
+        st.focused_block = 0;
+        st.edit_cursor_byte = 0;
+        assert_eq!(st.wrap_inline_markup_at_cursor("*", "*"), Ok(true));
+        assert!(st.source_text.contains("**"));
+        assert_eq!(st.edit_cursor_byte, 1);
     }
 }

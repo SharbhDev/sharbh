@@ -3183,8 +3183,8 @@ fn dispatch(
                 HttpResponse::err_json(&WebError::BadRequest(
                     "Agenda query exceeds 4096 bytes.".to_owned(),
                 ))
-            } else if let Some((state_dir, vault_root)) =
-                authenticated_outliner_ctx(req, cfg, auth, now_ns)
+            } else if let Some((state_dir, workspace_dir, vault_root, _role, _token)) =
+                authenticated_outliner_role_ctx(req, cfg, auth, now_ns)
                 && let Ok(resp) = crate::daemon::run_daemon_graph_query(
                     state_dir,
                     &srx_proto::GraphQueryReq {
@@ -3195,9 +3195,25 @@ fn dispatch(
                     },
                 )
             {
+                let web_settings = crate::outliner::read_web_vault_settings(workspace_dir);
+                let sidebar_pages = crate::outliner::list_web_sidebar_pages(workspace_dir);
+                let pinned_ref = resolve_web_pinned_ref(workspace_dir, req);
+                let close_href = format!(
+                    "/agenda?q={}",
+                    crate::outliner::percent_encode_query_value(q)
+                );
                 HttpResponse::html(
                     200,
-                    crate::outliner::render_agenda_page_with_table_options(q, &resp, &table_cfg),
+                    crate::outliner::render_agenda_page_with_sidebars(
+                        q,
+                        &resp,
+                        &table_cfg,
+                        true,
+                        &web_settings.favorites,
+                        &sidebar_pages,
+                        &web_settings.macros,
+                        pinned_ref.as_ref().map(|r| (r, close_href.as_str())),
+                    ),
                 )
             } else {
                 let empty_q = srx_proto::GraphQueryResp {
@@ -3285,8 +3301,8 @@ fn dispatch(
             }
         }
         ("GET", "/graph") => {
-            if let Some((state_dir, vault_root)) =
-                authenticated_outliner_ctx(req, cfg, auth, now_ns)
+            if let Some((state_dir, workspace_dir, vault_root, _role, _token)) =
+                authenticated_outliner_role_ctx(req, cfg, auth, now_ns)
                 && let Ok(resp) = crate::daemon::compute_daemon_graph_layout(
                     state_dir,
                     &srx_proto::GraphForceLayoutReq {
@@ -3297,7 +3313,20 @@ fn dispatch(
                     },
                 )
             {
-                HttpResponse::html(200, crate::outliner::render_graph_page(&resp))
+                let web_settings = crate::outliner::read_web_vault_settings(workspace_dir);
+                let sidebar_pages = crate::outliner::list_web_sidebar_pages(workspace_dir);
+                let pinned_ref = resolve_web_pinned_ref(workspace_dir, req);
+                HttpResponse::html(
+                    200,
+                    crate::outliner::render_graph_page_with_sidebars(
+                        &resp,
+                        true,
+                        &web_settings.favorites,
+                        &sidebar_pages,
+                        &web_settings.macros,
+                        pinned_ref.as_ref().map(|r| (r, "/graph")),
+                    ),
+                )
             } else {
                 let empty_layout = srx_proto::GraphForceLayoutResp {
                     graph_rev: 0,
@@ -10604,37 +10633,39 @@ fn dispatch(
                         .filter(|s| !s.is_empty())
                         .unwrap_or("global")
                         .to_owned();
-                    wt_check.and_then(|()| {
-                        crate::daemon::create_daemon_chat_session(
-                            sd,
-                            &srx_proto::ChatSessionCreateReq {
-                                title: title.clone(),
-                                worktree_id,
-                                ..srx_proto::ChatSessionCreateReq::default()
-                            },
-                        )
-                    })
-                    .map(|created| {
-                        let short: String = created.session_id.chars().take(8).collect();
-                        let place_title = title.unwrap_or_else(|| format!("Session {short}"));
-                        let _ = crate::daemon::call_daemon_roam_json::<_, srx_proto::RoamPlaceDto>(
-                            sd,
-                            srx_proto::CMD_ROAM_PLACE_UPSERT,
-                            Some(&srx_proto::RoamPlaceDto {
-                                place_id: created.session_id.clone(),
-                                parent_id: Some(parent_place_id),
-                                kind: srx_proto::RoamPlaceKind::Session,
-                                title: place_title,
-                                private_flag: false,
-                                inherit_things: true,
-                                pinned: false,
-                                archived: false,
-                                updated_ns: now_ns,
-                            }),
-                        );
-                        let sid_q = percent_encode_workspace_query(&created.session_id);
-                        format!("/roam?app=coding&place={sid_q}&session={sid_q}")
-                    })
+                    wt_check
+                        .and_then(|()| {
+                            crate::daemon::create_daemon_chat_session(
+                                sd,
+                                &srx_proto::ChatSessionCreateReq {
+                                    title: title.clone(),
+                                    worktree_id,
+                                    ..srx_proto::ChatSessionCreateReq::default()
+                                },
+                            )
+                        })
+                        .map(|created| {
+                            let short: String = created.session_id.chars().take(8).collect();
+                            let place_title = title.unwrap_or_else(|| format!("Session {short}"));
+                            let _ =
+                                crate::daemon::call_daemon_roam_json::<_, srx_proto::RoamPlaceDto>(
+                                    sd,
+                                    srx_proto::CMD_ROAM_PLACE_UPSERT,
+                                    Some(&srx_proto::RoamPlaceDto {
+                                        place_id: created.session_id.clone(),
+                                        parent_id: Some(parent_place_id),
+                                        kind: srx_proto::RoamPlaceKind::Session,
+                                        title: place_title,
+                                        private_flag: false,
+                                        inherit_things: true,
+                                        pinned: false,
+                                        archived: false,
+                                        updated_ns: now_ns,
+                                    }),
+                                );
+                            let sid_q = percent_encode_workspace_query(&created.session_id);
+                            format!("/roam?app=coding&place={sid_q}&session={sid_q}")
+                        })
                 }
                 "/roam/chat" => {
                     let prompt = form
@@ -12703,73 +12734,72 @@ fn dispatch(
                 .map(|s| s.trim().to_owned())
                 .unwrap_or_default();
             let state_raw = form.get("card_state").map(String::as_str).unwrap_or("");
-            let notice_res = if let Err(e) =
-                crate::daemon::validate_worktree_identifier(&id, "worktree_id")
-            {
-                record_audit(
-                    auth,
-                    now_ns,
-                    "daemon_worktree_card",
-                    &session.role,
-                    "form",
-                    "DENY",
-                );
-                ("alert-bad", e.to_string())
-            } else {
-                match (parse_worktree_card_state(state_raw), &cfg.state_dir) {
-                    (Err(e), _) => {
-                        record_audit(
-                            auth,
-                            now_ns,
-                            "daemon_worktree_card",
-                            &session.role,
-                            "form",
-                            "DENY",
-                        );
-                        ("alert-bad", e.to_string())
-                    }
-                    (Ok(card_state), Some(sd)) => {
-                        match update_daemon_worktree_card(
-                            sd,
-                            &WorktreeCardUpdateReq { id, card_state },
-                        ) {
-                            Ok(rec) => {
-                                record_audit(
-                                    auth,
-                                    now_ns,
-                                    "daemon_worktree_card",
-                                    &session.role,
-                                    &format!("{} -> {}", rec.slug, rec.card_state.as_str()),
-                                    "OK",
-                                );
-                                (
-                                    "alert-ok",
-                                    format!(
-                                        "Worktree '{}' moved to {}.",
-                                        rec.slug,
-                                        rec.card_state.as_str()
-                                    ),
-                                )
-                            }
-                            Err(e) => {
-                                record_audit(
-                                    auth,
-                                    now_ns,
-                                    "daemon_worktree_card",
-                                    &session.role,
-                                    "form",
-                                    "DENY",
-                                );
-                                ("alert-bad", e.to_string())
+            let notice_res =
+                if let Err(e) = crate::daemon::validate_worktree_identifier(&id, "worktree_id") {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_worktree_card",
+                        &session.role,
+                        "form",
+                        "DENY",
+                    );
+                    ("alert-bad", e.to_string())
+                } else {
+                    match (parse_worktree_card_state(state_raw), &cfg.state_dir) {
+                        (Err(e), _) => {
+                            record_audit(
+                                auth,
+                                now_ns,
+                                "daemon_worktree_card",
+                                &session.role,
+                                "form",
+                                "DENY",
+                            );
+                            ("alert-bad", e.to_string())
+                        }
+                        (Ok(card_state), Some(sd)) => {
+                            match update_daemon_worktree_card(
+                                sd,
+                                &WorktreeCardUpdateReq { id, card_state },
+                            ) {
+                                Ok(rec) => {
+                                    record_audit(
+                                        auth,
+                                        now_ns,
+                                        "daemon_worktree_card",
+                                        &session.role,
+                                        &format!("{} -> {}", rec.slug, rec.card_state.as_str()),
+                                        "OK",
+                                    );
+                                    (
+                                        "alert-ok",
+                                        format!(
+                                            "Worktree '{}' moved to {}.",
+                                            rec.slug,
+                                            rec.card_state.as_str()
+                                        ),
+                                    )
+                                }
+                                Err(e) => {
+                                    record_audit(
+                                        auth,
+                                        now_ns,
+                                        "daemon_worktree_card",
+                                        &session.role,
+                                        "form",
+                                        "DENY",
+                                    );
+                                    ("alert-bad", e.to_string())
+                                }
                             }
                         }
+                        (Ok(_), None) => (
+                            "alert-warn",
+                            "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                        ),
                     }
-                    (Ok(_), None) => (
-                        "alert-warn",
-                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
-                    ),
-                }
-            };
+                };
             render_ws_html(
                 cfg,
                 auth,
@@ -12829,56 +12859,55 @@ fn dispatch(
                 .get("force")
                 .map(|v| matches!(v.as_str(), "1" | "true" | "on" | "yes"))
                 .unwrap_or(false);
-            let notice_res = if let Err(e) =
-                crate::daemon::validate_worktree_identifier(&id, "worktree_id")
-            {
-                record_audit(
-                    auth,
-                    now_ns,
-                    "daemon_worktree_remove",
-                    &session.role,
-                    "form",
-                    "DENY",
-                );
-                ("alert-bad", e.to_string())
-            } else {
-                match &cfg.state_dir {
-                    Some(sd) => match remove_daemon_worktree(
-                        sd,
-                        &WorktreeRemoveReq {
-                            id: id.clone(),
-                            force,
+            let notice_res =
+                if let Err(e) = crate::daemon::validate_worktree_identifier(&id, "worktree_id") {
+                    record_audit(
+                        auth,
+                        now_ns,
+                        "daemon_worktree_remove",
+                        &session.role,
+                        "form",
+                        "DENY",
+                    );
+                    ("alert-bad", e.to_string())
+                } else {
+                    match &cfg.state_dir {
+                        Some(sd) => match remove_daemon_worktree(
+                            sd,
+                            &WorktreeRemoveReq {
+                                id: id.clone(),
+                                force,
+                            },
+                        ) {
+                            Ok(()) => {
+                                record_audit(
+                                    auth,
+                                    now_ns,
+                                    "daemon_worktree_remove",
+                                    &session.role,
+                                    &id,
+                                    "OK",
+                                );
+                                ("alert-ok", format!("Worktree '{id}' removed."))
+                            }
+                            Err(e) => {
+                                record_audit(
+                                    auth,
+                                    now_ns,
+                                    "daemon_worktree_remove",
+                                    &session.role,
+                                    &id,
+                                    "DENY",
+                                );
+                                ("alert-bad", e.to_string())
+                            }
                         },
-                    ) {
-                        Ok(()) => {
-                            record_audit(
-                                auth,
-                                now_ns,
-                                "daemon_worktree_remove",
-                                &session.role,
-                                &id,
-                                "OK",
-                            );
-                            ("alert-ok", format!("Worktree '{id}' removed."))
-                        }
-                        Err(e) => {
-                            record_audit(
-                                auth,
-                                now_ns,
-                                "daemon_worktree_remove",
-                                &session.role,
-                                &id,
-                                "DENY",
-                            );
-                            ("alert-bad", e.to_string())
-                        }
-                    },
-                    None => (
-                        "alert-warn",
-                        "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
-                    ),
-                }
-            };
+                        None => (
+                            "alert-warn",
+                            "Standalone mode: pass --state-dir to bridge srxd.".to_owned(),
+                        ),
+                    }
+                };
             render_ws_html(
                 cfg,
                 auth,

@@ -3299,6 +3299,50 @@ mod unix_web_outliner_live_e2e {
         assert!(!nsplit_unauth.body.contains("logseq-sb-sec"));
         assert!(!nsplit_unauth.body.contains("class=\"ref-pin\""));
         assert!(!nsplit_unauth.body.contains("arch"));
+
+        let ag_auth = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/agenda?q=(task%20TODO)&ref=arch",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        assert_strict_zero_js_csp(&ag_auth, "GET /agenda?ref=arch auth");
+        assert!(ag_auth.body.contains("logseq-right-sidebar"));
+        assert!(ag_auth.body.contains("logseq-sb-sec"));
+        let ag_unauth = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/agenda?q=(task%20TODO)&ref=arch",
+            &[],
+            "",
+        );
+        assert_strict_zero_js_csp(&ag_unauth, "GET /agenda?ref=arch unauth");
+        assert!(!ag_unauth.body.contains("logseq-right-sidebar"));
+        assert!(!ag_unauth.body.contains("logseq-sb-sec"));
+        assert!(!ag_unauth.body.contains("ref-pin"));
+        assert!(!ag_unauth.body.contains("arch"));
+
+        let gr_auth = call_one_shot(
+            &server,
+            addr,
+            "GET",
+            "/graph?ref=arch",
+            &[("Authorization", &op_bearer)],
+            "",
+        );
+        assert_strict_zero_js_csp(&gr_auth, "GET /graph?ref=arch auth");
+        assert!(gr_auth.body.contains("logseq-right-sidebar"));
+        assert!(gr_auth.body.contains("logseq-sb-sec"));
+        assert!(gr_auth.body.contains("class=\"ref-pin\""));
+        let gr_unauth = call_one_shot(&server, addr, "GET", "/graph?ref=arch", &[], "");
+        assert_strict_zero_js_csp(&gr_unauth, "GET /graph?ref=arch unauth");
+        assert!(!gr_unauth.body.contains("logseq-right-sidebar"));
+        assert!(!gr_unauth.body.contains("logseq-sb-sec"));
+        assert!(!gr_unauth.body.contains("class=\"ref-pin\""));
+        assert!(!gr_unauth.body.contains("arch"));
     }
 
     // ---- Wave 9: a save after a refused save must not mix note versions ----

@@ -225,6 +225,30 @@ impl Default for DesktopOutlinerState {
     }
 }
 
+fn contains_ascii_word_ci(haystack: &str, needle_lower: &str) -> bool {
+    let lower = haystack.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(pos) = lower[from..].find(needle_lower) {
+        let start = from + pos;
+        let end = start + needle_lower.len();
+        let before_ok = start == 0
+            || !lower[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let after_ok = end == lower.len()
+            || !lower[end..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + needle_lower.len().max(1);
+    }
+    false
+}
+
 fn page_slug_from_rel_path(rel_path: &str) -> String {
     let trimmed = rel_path.replace('\\', "/");
     let without_dir = trimmed
@@ -1933,6 +1957,84 @@ impl DesktopOutlinerState {
             b.3.cmp(&a.3)
                 .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
         });
+        out
+    }
+
+    /// Returns daemon backlinks when populated, or scans the local vault as an offline fallback.
+    pub fn effective_backlinks(&self) -> Vec<GraphBacklinkHit> {
+        if !self.backlinks.is_empty() {
+            return self.backlinks.clone();
+        }
+        self.local_vault_backlinks()
+    }
+
+    /// Scans local vault notes for linked (`[[slug]]`/`#slug`) and optional unlinked backlinks.
+    pub fn local_vault_backlinks(&self) -> Vec<GraphBacklinkHit> {
+        let target = self.active_slug.trim().to_ascii_lowercase();
+        let Some(root) = self.vault_root.as_deref() else {
+            return Vec::new();
+        };
+        if target.is_empty() {
+            return Vec::new();
+        }
+        let notes = Self::read_local_vault_notes_for_aliases(root);
+        let matcher = LinearSecretMatcher::default();
+        let mut out = Vec::new();
+        for (rel, text) in notes {
+            if rel.eq_ignore_ascii_case(&self.active_rel_path) {
+                continue;
+            }
+            let src_slug = page_slug_from_rel_path(&rel);
+            let tree = parse_outliner(&rel, true, &text);
+            for (idx, blk) in tree.blocks.iter().enumerate() {
+                let s = (blk.content_range.start.0 as usize).min(text.len());
+                let e = (blk.content_range.end.0 as usize).min(text.len());
+                let raw = text
+                    .get(s..e)
+                    .and_then(|sl| sl.lines().next())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if raw.is_empty() {
+                    continue;
+                }
+                let is_linked = blk.spans.iter().any(|sp| match sp {
+                    srx_editor::outliner::InlineSpan::WikiLink(t)
+                    | srx_editor::outliner::InlineSpan::Tag(t) => {
+                        t.trim().eq_ignore_ascii_case(&target)
+                    }
+                    _ => false,
+                });
+                let is_secret = matches!(
+                    matcher.scan(raw.as_bytes()),
+                    ScrubStatus::SecretFound { .. }
+                );
+                let is_unlinked = !is_linked
+                    && self.include_unlinked_backlinks
+                    && target.len() >= 2
+                    && !is_secret
+                    && contains_ascii_word_ci(raw, &target);
+                if !is_linked && !is_unlinked {
+                    continue;
+                }
+                let snippet_redacted = if is_secret {
+                    "[redacted secret]".to_owned()
+                } else {
+                    raw.chars().take(120).collect()
+                };
+                out.push(GraphBacklinkHit {
+                    src_slug: src_slug.clone(),
+                    src_rel_path: rel.clone(),
+                    ord: idx as u32,
+                    explicit_uuid: blk.explicit_uuid.clone(),
+                    snippet_redacted,
+                    linked: is_linked,
+                    trust_rank: srx_proto::TrustRank::RepoUnverified,
+                });
+                if out.len() >= 32 {
+                    return out;
+                }
+            }
+        }
         out
     }
 
@@ -4508,6 +4610,65 @@ pub fn render_outliner_stage(
         .p_3();
     body = body.child(header);
 
+    let recent_items: Vec<String> = state
+        .recent_pages
+        .iter()
+        .filter(|rel| !rel.eq_ignore_ascii_case(&state.active_rel_path))
+        .take(6)
+        .cloned()
+        .collect();
+    if !recent_items.is_empty() {
+        let mut recent_bar = div()
+            .id("outliner-recent-bar")
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .child("Recent:"),
+            );
+        for (idx, rel) in recent_items.into_iter().enumerate() {
+            let slug = page_slug_from_rel_path(&rel);
+            let open_rel = rel.clone();
+            let pin_slug = slug.clone();
+            recent_bar = recent_bar.child(
+                div()
+                    .id(SharedString::from(format!("outliner-recent-{idx}")))
+                    .px_2()
+                    .py_0p5()
+                    .rounded(px(chip_r))
+                    .bg(rgba8(chrome.bg_recessed))
+                    .border_1()
+                    .border_color(rgba8(border))
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_primary))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            if ev.modifiers.shift {
+                                this.outliner.pin_slug_to_block_stack(&pin_slug);
+                                this.inspector_open = true;
+                                this.active_drawer_tool = srx_kit::ToolId::BlockStack;
+                                this.status_message =
+                                    format!("Pinned [[{pin_slug}]] to BlockStack.");
+                            } else {
+                                this.open_outliner_page_by_rel_path(open_rel.clone(), None);
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .child(slug),
+            );
+        }
+        body = body.child(recent_bar);
+    }
+
     if state.cached_ns_hierarchy.breadcrumbs.len() > 1 {
         let mut ns_bar = div()
             .id("outliner-ns-breadcrumbs")
@@ -5910,8 +6071,9 @@ pub fn render_outliner_stage(
         body = body.child(ns_card);
     }
 
-    let linked_count = state.backlinks.iter().filter(|h| h.linked).count();
-    let unlinked_count = state.backlinks.iter().filter(|h| !h.linked).count();
+    let backlinks_view = state.effective_backlinks();
+    let linked_count = backlinks_view.iter().filter(|h| h.linked).count();
+    let unlinked_count = backlinks_view.iter().filter(|h| !h.linked).count();
     let mut bl = div()
         .flex()
         .flex_col()
@@ -5960,7 +6122,7 @@ pub fn render_outliner_stage(
                         }),
                 ),
         );
-    for (idx, hit) in state.backlinks.iter().take(16).enumerate() {
+    for (idx, hit) in backlinks_view.iter().take(16).enumerate() {
         let slug = hit.src_slug.clone();
         let kind = if hit.linked { "linked" } else { "unlinked" };
         let mut row = div()
@@ -8473,6 +8635,55 @@ favorites = ["Architecture", "../escape", "Roadmap"]
         assert_eq!(stream[2].0, "2027_01_01");
         assert_eq!(stream[0].2[0], "[redacted secret]");
         assert_eq!(stream[0].2[1], "Safe entry");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gpui_local_vault_backlinks_finds_linked_unlinked_and_redacts_secrets() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-gpui-w49-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pages = dir.join("pages");
+        let _ = std::fs::create_dir_all(&pages);
+        let tok = format!("{}{}", "sk_live_", "123456789012345678901234567890");
+        let _ = std::fs::write(pages.join("alpha.md"), "- Alpha root\n");
+        let _ = std::fs::write(
+            pages.join("beta.md"),
+            "- Links to [[alpha]] here\n- Mentions alpha plainly\n",
+        );
+        let _ = std::fs::write(
+            pages.join("gamma.md"),
+            format!("- Secret {tok} [[alpha]]\n"),
+        );
+
+        let mut st = DesktopOutlinerState {
+            vault_root: Some(dir.clone()),
+            active_slug: "alpha".to_owned(),
+            active_rel_path: "pages/alpha.md".to_owned(),
+            include_unlinked_backlinks: false,
+            ..Default::default()
+        };
+        let linked_only = st.effective_backlinks();
+        assert_eq!(linked_only.len(), 2);
+        assert!(linked_only.iter().all(|h| h.linked));
+        let gamma_hit = linked_only
+            .iter()
+            .find(|h| h.src_slug == "gamma")
+            .unwrap_or_else(|| panic!("expected gamma hit"));
+        assert_eq!(gamma_hit.snippet_redacted, "[redacted secret]");
+
+        st.include_unlinked_backlinks = true;
+        let with_unlinked = st.effective_backlinks();
+        assert_eq!(with_unlinked.len(), 3);
+        assert!(
+            with_unlinked
+                .iter()
+                .any(|h| !h.linked && h.src_slug == "beta")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

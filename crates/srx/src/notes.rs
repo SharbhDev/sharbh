@@ -39,6 +39,15 @@ const MAX_JOURNAL_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// Subcommands for `srx journal`.
 #[derive(Debug, Subcommand)]
 pub enum JournalAction {
+    /// List recent daily journal entries sorted descending with secret-redacted previews.
+    List {
+        #[arg(long, default_value_t = 14)]
+        limit: usize,
+        #[arg(long)]
+        vault: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the daily journal path and vault graph status.
     Open {
         #[arg(long)]
@@ -1542,6 +1551,41 @@ fn emit_json_or_text<T: serde::Serialize>(resp: &T, json: bool, human: &str) -> 
 /// Executes `srx journal`.
 pub fn cmd_journal(action: JournalAction, global_json: bool) -> Result<ExitCode, String> {
     match action {
+        JournalAction::List { limit, vault, json } => {
+            let root = resolve_vault_root(vault)?;
+            let cap = limit.clamp(1, 64);
+            let settings = read_cli_vault_settings(&root);
+            let entries = collect_cli_journal_list(&root, &settings.journals_dir, cap);
+            let payload = serde_json::Value::Array(
+                entries
+                    .iter()
+                    .map(|(date, rel, preview)| {
+                        serde_json::json!({
+                            "date": date,
+                            "rel_path": rel,
+                            "preview": preview,
+                        })
+                    })
+                    .collect(),
+            );
+            let human = if entries.is_empty() {
+                "No journal entries found.".to_owned()
+            } else {
+                entries
+                    .iter()
+                    .map(|(date, rel, preview)| {
+                        if preview.is_empty() {
+                            format!("{date}  {rel}")
+                        } else {
+                            format!("{date}  {rel}  {preview}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            print_or_json(&payload, json || global_json, &human)?;
+            Ok(ExitCode::SUCCESS)
+        }
         JournalAction::Open {
             vault,
             date,
@@ -5461,6 +5505,92 @@ fn cli_list_vault_page_rel_paths(vault_root: &Path) -> Vec<String> {
     out
 }
 
+fn parse_cli_journal_ymd(stem: &str) -> Option<(i32, u32, u32)> {
+    let b = stem.as_bytes();
+    if b.len() < 10 {
+        return None;
+    }
+    let sep1 = b[4];
+    let sep2 = b[7];
+    if (sep1 != b'-' && sep1 != b'_') || sep1 != sep2 {
+        return None;
+    }
+    let y: i32 = stem.get(0..4)?.parse().ok()?;
+    let m: u32 = stem.get(5..7)?.parse().ok()?;
+    let d: u32 = stem.get(8..10)?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some((y, m, d))
+}
+
+fn collect_cli_journal_list(
+    root: &Path,
+    journals_dir: &str,
+    limit: usize,
+) -> Vec<(String, String, String)> {
+    let j_rel = journals_dir.trim_matches('/');
+    if j_rel.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let j_dir = root.join(j_rel);
+    if !std::fs::symlink_metadata(&j_dir).is_ok_and(|m| m.file_type().is_dir()) {
+        return Vec::new();
+    }
+    let Ok(rd) = std::fs::read_dir(&j_dir) else {
+        return Vec::new();
+    };
+    let mut dated: Vec<((i32, u32, u32), String, String)> = Vec::new();
+    for entry in rd.flatten() {
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let Some(stem) = name_str
+            .strip_suffix(".md")
+            .or_else(|| name_str.strip_suffix(".org"))
+        else {
+            continue;
+        };
+        if let Some(ymd) = parse_cli_journal_ymd(stem) {
+            dated.push((ymd, format!("{j_rel}/{name_str}"), stem.to_owned()));
+        }
+    }
+    dated.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let matcher = srx_policy::LinearSecretMatcher::default();
+    let mut out = Vec::with_capacity(dated.len().min(limit));
+    for (_ymd, rel, label) in dated.into_iter().take(limit) {
+        let target = root.join(&rel);
+        let Ok(bytes) = read_regular_capped(&target, MAX_JOURNAL_FILE_BYTES, &rel) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let first_line = text
+            .lines()
+            .map(|l| l.trim().trim_start_matches(['-', '*', ' ']).trim())
+            .find(|l| !l.is_empty())
+            .unwrap_or("");
+        let preview = if first_line.is_empty() {
+            String::new()
+        } else if matches!(
+            srx_policy::SecretMatcher::scan(&matcher, first_line.as_bytes()),
+            srx_policy::ScrubStatus::SecretFound { .. }
+        ) {
+            "[redacted secret]".to_owned()
+        } else {
+            first_line.chars().take(80).collect()
+        };
+        out.push((label, rel, preview));
+    }
+    out
+}
+
 fn cli_collect_namespace_hierarchy(vault_root: &Path, prefix: &str) -> CliNamespaceHierarchy {
     let raw_prefix = prefix.trim();
     let (norm_prefix, breadcrumbs, match_prefix) = if raw_prefix.is_empty() {
@@ -6722,6 +6852,35 @@ mod tests {
         assert!(text.contains("- arch/net (pages/arch___net.md)"));
         assert!(text.contains("  - arch/net/quic (pages/arch/net/quic.org)"));
         assert!(!text.contains("2027_01_01"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_journal_list_sorts_descending_and_redacts_secrets() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-cli-jlist-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let jdir = dir.join("journals");
+        let _ = std::fs::create_dir_all(&jdir);
+        let tok = format!("{}{}", "sk_live_", "123456789012345678901234567890");
+        let _ = std::fs::write(jdir.join("2027_01_01.md"), "- Day one\n");
+        let _ = std::fs::write(jdir.join("2027_01_03.md"), format!("- Secret {tok}\n"));
+        let _ = std::fs::write(jdir.join("2027_01_02.md"), "- Day two\n");
+        let _ = std::fs::write(jdir.join("notes.md"), "- Not dated\n");
+
+        let list = collect_cli_journal_list(&dir, "journals", 14);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].0, "2027_01_03");
+        assert_eq!(list[0].2, "[redacted secret]");
+        assert_eq!(list[1].0, "2027_01_02");
+        assert_eq!(list[1].2, "Day two");
+        assert_eq!(list[2].0, "2027_01_01");
+        let limited = collect_cli_journal_list(&dir, "journals", 2);
+        assert_eq!(limited.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

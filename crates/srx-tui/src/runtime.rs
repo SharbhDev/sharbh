@@ -1592,6 +1592,30 @@ pub fn handle_key_event(
         }
     }
     if app.outliner.active
+        && app.outliner.editing_mode
+        && app.composer.buffer.is_empty()
+        && !app.leader_hud.active
+        && app.overlay == crate::app::TuiOverlay::None
+        && app.approval_modal.as_ref().is_none_or(|m| !m.is_open())
+        && key.modifiers == KeyModifiers::CONTROL
+    {
+        match key.code {
+            KeyCode::Char('b') => {
+                let _ = app.outliner.wrap_inline_markup_at_cursor("**", "**");
+                return TuiLoopAction::Continue;
+            }
+            KeyCode::Char('i') => {
+                let _ = app.outliner.wrap_inline_markup_at_cursor("*", "*");
+                return TuiLoopAction::Continue;
+            }
+            KeyCode::Char('e') => {
+                let _ = app.outliner.wrap_inline_markup_at_cursor("`", "`");
+                return TuiLoopAction::Continue;
+            }
+            _ => {}
+        }
+    }
+    if app.outliner.active
         && app.composer.buffer.is_empty()
         && !app.leader_hud.active
         && app.overlay == crate::app::TuiOverlay::None
@@ -4160,6 +4184,53 @@ pub fn dispatch_submitted_line(
                 }
             } else {
                 app.push_chat_line("[pages] daemon offline");
+            }
+            return TuiLoopAction::Continue;
+        }
+        "/journals" => {
+            app.outliner.active = true;
+            app.outliner.journals_selected_idx = 0;
+            app.outliner.view_mode = crate::outliner::TuiOutlinerViewMode::Journals;
+            if let Some(root) = workspace_root {
+                app.outliner.vault_root = Some(root.to_path_buf());
+                app.outliner.sync_vault_settings(root);
+            }
+            return TuiLoopAction::Continue;
+        }
+        "/recent" => {
+            let trimmed = rest.trim();
+            if let Ok(idx1) = trimmed.parse::<usize>()
+                && idx1 >= 1
+                && let Some(rel) = app.outliner.recent_pages.get(idx1 - 1).cloned()
+                && let Some(root) = workspace_root
+            {
+                match app.outliner.open_rel_path_or_starter(root, &rel) {
+                    Ok(_) => {
+                        app.outliner.active = true;
+                        app.outliner.view_mode = crate::outliner::TuiOutlinerViewMode::Outliner;
+                        refresh_tui_outliner_context(app, workspace_root, bridge);
+                        app.push_chat_line(&format!(
+                            "[recent] opened {}",
+                            crate::outliner::scrub_tui_text(&rel)
+                        ));
+                    }
+                    Err(err) => app.push_chat_line(&format!("[recent] {err}")),
+                }
+            } else if app.outliner.recent_pages.is_empty() {
+                app.push_chat_line("[recent] none");
+            } else {
+                let lines: Vec<String> = app
+                    .outliner
+                    .recent_pages
+                    .iter()
+                    .enumerate()
+                    .map(|(i, rel)| {
+                        format!("  {}. {}", i + 1, crate::outliner::scrub_tui_text(rel))
+                    })
+                    .collect();
+                for line in lines {
+                    app.push_chat_line(&line);
+                }
             }
             return TuiLoopAction::Continue;
         }

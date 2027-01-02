@@ -322,6 +322,30 @@ fn is_safe_mobile_macro_template(tpl: &str) -> bool {
     !lower.contains("javascript:") && !lower.contains("data:")
 }
 
+fn mobile_contains_word_ci(haystack: &str, needle_lower: &str) -> bool {
+    let lower = haystack.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(pos) = lower[from..].find(needle_lower) {
+        let start = from + pos;
+        let end = start + needle_lower.len();
+        let before_ok = start == 0
+            || !lower[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let after_ok = end == lower.len()
+            || !lower[end..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + needle_lower.len().max(1);
+    }
+    false
+}
+
 /// Bounded in-memory mobile outliner state backing `MobileRequest::OutlinerFrame` and replay.
 pub struct MobileOutlinerStore {
     graph_rev: u64,
@@ -638,6 +662,114 @@ impl MobileOutlinerStore {
         out.sort_by(|a, b| b.1.cmp(&a.1));
         out.truncate(cap);
         out
+    }
+
+    /// Returns up to `64` `(src_slug, rel_path, block_idx, linked, snippet)` backlinks for `slug`.
+    pub fn backlinks_for(
+        &self,
+        slug: &str,
+        include_unlinked: bool,
+    ) -> Vec<(String, String, usize, bool, String)> {
+        let target = slug.trim().to_ascii_lowercase();
+        if target.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (src_slug, page) in &self.pages {
+            if src_slug.eq_ignore_ascii_case(&target) {
+                continue;
+            }
+            for (idx, block) in page.blocks.iter().enumerate() {
+                let is_linked = extract_wikilinks(block)
+                    .into_iter()
+                    .any(|w| w.eq_ignore_ascii_case(&target));
+                let is_secret = matches!(
+                    self.secrets.scan(block.as_bytes()),
+                    ScrubStatus::SecretFound { .. }
+                );
+                let is_unlinked = !is_linked
+                    && include_unlinked
+                    && target.len() >= 2
+                    && !is_secret
+                    && mobile_contains_word_ci(block, &target);
+                if !is_linked && !is_unlinked {
+                    continue;
+                }
+                let snippet = if is_secret {
+                    "[redacted secret]".to_owned()
+                } else {
+                    block.trim().chars().take(80).collect()
+                };
+                out.push((
+                    src_slug.clone(),
+                    page.rel_path.clone(),
+                    idx,
+                    is_linked,
+                    snippet,
+                ));
+                if out.len() >= 64 {
+                    return out;
+                }
+            }
+        }
+        out
+    }
+
+    /// Wraps `[start..end]` inside a cached block with inline markup delimiters.
+    pub fn wrap_block_inline_markup(
+        &mut self,
+        slug: &str,
+        block_idx: usize,
+        start: usize,
+        end: usize,
+        prefix: &str,
+        suffix: &str,
+    ) -> Result<String, MobileError> {
+        if prefix.contains('\n')
+            || prefix.contains('\r')
+            || suffix.contains('\n')
+            || suffix.contains('\r')
+            || prefix.chars().any(srx_proto::is_invisible_or_control)
+            || suffix.chars().any(srx_proto::is_invisible_or_control)
+        {
+            return Err(MobileError::Codec("invalid markup delimiters".to_owned()));
+        }
+        let key = slug.trim().to_ascii_lowercase();
+        let page = self
+            .pages
+            .get_mut(&key)
+            .ok_or_else(|| MobileError::Codec(format!("page not found: {slug}")))?;
+        let Some(block) = page.blocks.get(block_idx) else {
+            return Err(MobileError::Codec("block index out of range".to_owned()));
+        };
+        if start > end
+            || end > block.len()
+            || !block.is_char_boundary(start)
+            || !block.is_char_boundary(end)
+        {
+            return Err(MobileError::Codec("invalid markup byte range".to_owned()));
+        }
+        let mut updated = String::with_capacity(block.len() + prefix.len() + suffix.len());
+        updated.push_str(&block[..start]);
+        updated.push_str(prefix);
+        updated.push_str(&block[start..end]);
+        updated.push_str(suffix);
+        updated.push_str(&block[end..]);
+        if updated.len() > 4096 {
+            return Err(MobileError::Codec("block exceeds 4096 bytes".to_owned()));
+        }
+        if matches!(
+            self.secrets.scan(updated.as_bytes()),
+            ScrubStatus::SecretFound { .. }
+        ) {
+            return Err(MobileError::Codec(
+                "secret detected in block text".to_owned(),
+            ));
+        }
+        page.blocks[block_idx] = updated.clone();
+        page.rebuild_links();
+        self.graph_rev = self.graph_rev.saturating_add(1);
+        Ok(updated)
     }
 
     /// Records a page visit in bounded back/forward history (`<= 64`) and MRU recent list (`<= 16`).
@@ -3861,5 +3993,57 @@ mod tests {
         assert_eq!(stream.len(), 2);
         assert_eq!(stream[0].1, "journals/2027_01_03.md");
         assert_eq!(stream[1].1, "journals/2027_01_01.md");
+    }
+
+    #[test]
+    fn mobile_backlinks_and_inline_markup_wrapping_work() {
+        let mut store = MobileOutlinerStore::new();
+        let tok = format!("{}{}", "sk_live_", "123456789012345678901234567890");
+        for (slug, rel, blocks) in [
+            ("alpha", "pages/alpha.md", vec!["- hello world".to_owned()]),
+            (
+                "beta",
+                "pages/beta.md",
+                vec![
+                    "- Links [[alpha]]".to_owned(),
+                    "- Mentions alpha plainly".to_owned(),
+                ],
+            ),
+            (
+                "gamma",
+                "pages/gamma.md",
+                vec![format!("- Secret {tok} [[alpha]]")],
+            ),
+        ] {
+            let mut page = MobileOutlinerPage::new(rel.to_owned());
+            page.blocks = blocks;
+            page.rebuild_links();
+            store.pages.insert(slug.to_owned(), page);
+        }
+
+        let linked_only = store.backlinks_for("alpha", false);
+        assert_eq!(linked_only.len(), 2);
+        assert!(linked_only.iter().all(|h| h.3));
+        assert_eq!(
+            linked_only
+                .iter()
+                .find(|h| h.0 == "gamma")
+                .map(|h| h.4.as_str()),
+            Some("[redacted secret]")
+        );
+
+        let all = store.backlinks_for("alpha", true);
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().any(|h| !h.3 && h.0 == "beta"));
+
+        let wrapped = store
+            .wrap_block_inline_markup("alpha", 0, 2, 7, "**", "**")
+            .unwrap_or_else(|e| panic!("wrap: {e}"));
+        assert_eq!(wrapped, "- **hello** world");
+        assert!(
+            store
+                .wrap_block_inline_markup("alpha", 0, 7, 2, "*", "*")
+                .is_err()
+        );
     }
 }

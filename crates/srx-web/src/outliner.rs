@@ -2937,6 +2937,31 @@ pub fn render_agenda_page_with_table_options(
     query: &GraphQueryResp,
     config: &srx_editor::outliner::QueryTableConfig,
 ) -> String {
+    let empty_macros = std::collections::BTreeMap::new();
+    render_agenda_page_with_sidebars(
+        query_expr,
+        query,
+        config,
+        false,
+        &[],
+        &[],
+        &empty_macros,
+        None,
+    )
+}
+
+/// Renders the `0 B JS` SSR `/agenda` view with optional authenticated sidebar and split reference.
+#[allow(clippy::too_many_arguments)]
+pub fn render_agenda_page_with_sidebars(
+    query_expr: &str,
+    query: &GraphQueryResp,
+    config: &srx_editor::outliner::QueryTableConfig,
+    authenticated: bool,
+    sidebar_favorites: &[String],
+    sidebar_pages: &[String],
+    macros: &std::collections::BTreeMap<String, String>,
+    pinned_ref: Option<(&WebPinnedRef, &str)>,
+) -> String {
     use srx_editor::outliner::{QueryTableColumn, project_query_table};
     let enc_q = percent_encode_query_value(query_expr);
     let cols_param = if config.columns != QueryTableColumn::default_columns() {
@@ -3041,8 +3066,16 @@ pub fn render_agenda_page_with_table_options(
                 body.push_str("<tr>");
                 for (col, cell) in proj.columns.iter().zip(row.cells.iter()) {
                     if *col == QueryTableColumn::Page {
+                        let pin = if authenticated {
+                            format!(
+                                " <a class=\"ref-pin\" href=\"/agenda?q={enc_q}&amp;ref={}\" title=\"Open in right sidebar\">⊞</a>",
+                                escape_attr_value(&percent_encode_query_value(&row.slug))
+                            )
+                        } else {
+                            String::new()
+                        };
                         body.push_str(&format!(
-                            "<td><a href=\"{}\">{}</a></td>",
+                            "<td><a href=\"{}\">{}</a>{pin}</td>",
                             note_href(&row.slug),
                             html_escape(cell)
                         ));
@@ -3058,8 +3091,16 @@ pub fn render_agenda_page_with_table_options(
         body.push_str("<ul>");
         for row in &query.rows {
             let state = row.task_state.as_deref().unwrap_or("NOTE");
+            let pin = if authenticated {
+                format!(
+                    " <a class=\"ref-pin\" href=\"/agenda?q={enc_q}&amp;ref={}\" title=\"Open in right sidebar\">⊞</a>",
+                    escape_attr_value(&percent_encode_query_value(&row.slug))
+                )
+            } else {
+                String::new()
+            };
             body.push_str(&format!(
-                "<li><strong>{}</strong> · <a href=\"{}\">{}</a> — {}</li>",
+                "<li><strong>{}</strong> · <a href=\"{}\">{}</a>{pin} — {}</li>",
                 html_escape(state),
                 note_href(&row.slug),
                 html_escape(&row.slug),
@@ -3071,7 +3112,17 @@ pub fn render_agenda_page_with_table_options(
         }
         body.push_str("</ul>");
     }
-    ssr_shell("Agenda", &body)
+    if authenticated {
+        ssr_shell_with_sidebars(
+            "Agenda",
+            &body,
+            sidebar_favorites,
+            sidebar_pages,
+            pinned_ref.map(|(r, close)| (r, close, macros)),
+        )
+    } else {
+        ssr_shell("Agenda", &body)
+    }
 }
 
 /// Renders the `0 B JS` SSR `/neighbors` 1–2 hop explorer tree (`DOCUMENT_CSP`).
@@ -3241,6 +3292,19 @@ pub fn render_srs_page_interactive(
 
 /// Renders the `0 B JS` SSR `/graph` page with an escaped static SVG (`DOCUMENT_CSP`, `FF-235`).
 pub fn render_graph_page(layout: &srx_proto::GraphForceLayoutResp) -> String {
+    let empty_macros = std::collections::BTreeMap::new();
+    render_graph_page_with_sidebars(layout, false, &[], &[], &empty_macros, None)
+}
+
+/// Renders the `0 B JS` SSR `/graph` page with optional authenticated sidebar and split reference.
+pub fn render_graph_page_with_sidebars(
+    layout: &srx_proto::GraphForceLayoutResp,
+    authenticated: bool,
+    sidebar_favorites: &[String],
+    sidebar_pages: &[String],
+    macros: &std::collections::BTreeMap<String, String>,
+    pinned_ref: Option<(&WebPinnedRef, &str)>,
+) -> String {
     let svg = srx_kit::render_force_graph_svg(layout, 960, 640);
     let mut body = format!(
         "<h1>Knowledge Graph</h1><p>{} node(s) · {} edge(s) · {} iter(s) · rev {}</p>{svg}",
@@ -3252,8 +3316,16 @@ pub fn render_graph_page(layout: &srx_proto::GraphForceLayoutResp) -> String {
     if !layout.nodes.is_empty() {
         body.push_str("<section><h2>Nodes</h2><ul>");
         for node in layout.nodes.iter().take(128) {
+            let pin = if authenticated {
+                format!(
+                    " · <a class=\"ref-pin\" href=\"/graph?ref={}\" title=\"Open in right sidebar\">⊞</a>",
+                    escape_attr_value(&percent_encode_query_value(&node.slug))
+                )
+            } else {
+                String::new()
+            };
             body.push_str(&format!(
-                "<li><a href=\"{}\">{}</a> <small>({})</small></li>",
+                "<li><a href=\"{}\">{}</a> <small>({})</small>{pin}</li>",
                 note_href(&node.slug),
                 html_escape(&node.title),
                 html_escape(&node.slug)
@@ -3261,7 +3333,17 @@ pub fn render_graph_page(layout: &srx_proto::GraphForceLayoutResp) -> String {
         }
         body.push_str("</ul></section>");
     }
-    ssr_shell("Knowledge Graph", &body)
+    if authenticated {
+        ssr_shell_with_sidebars(
+            "Knowledge Graph",
+            &body,
+            sidebar_favorites,
+            sidebar_pages,
+            pinned_ref.map(|(r, close)| (r, close, macros)),
+        )
+    } else {
+        ssr_shell("Knowledge Graph", &body)
+    }
 }
 
 /// Renders the `0 B JS` SSR `/datalog` query form and escaped results (`DOCUMENT_CSP`).
@@ -5471,5 +5553,95 @@ mod tests {
         assert!(!j_unauth.contains("logseq-sb-sec"));
         assert!(!j_unauth.contains("ref-pin"));
         assert_zero_js_zero_storage(&j_unauth);
+    }
+
+    #[test]
+    fn web_agenda_and_graph_split_sidebars_render_zero_js_and_omit_when_unauth() {
+        let macros = std::collections::BTreeMap::new();
+        let pinned = WebPinnedRef {
+            slug: "arch".to_owned(),
+            rel_path: "pages/arch.md".to_owned(),
+            markdown: "- Arch ref\n".to_owned(),
+        };
+        let query = GraphQueryResp {
+            graph_rev: 1,
+            rows: vec![srx_proto::GraphQueryRow {
+                slug: "alpha".to_owned(),
+                rel_path: "pages/alpha.md".to_owned(),
+                ord: 0,
+                task_state: Some("TODO".to_owned()),
+                priority: None,
+                due_ns: None,
+                body_redacted: "Ship task".to_owned(),
+                trust_rank: srx_proto::TrustRank::RepoUnverified,
+            }],
+            next_cursor: None,
+            has_more: false,
+            cas_overflow_digest: None,
+            diagnostic: None,
+        };
+        let cfg = srx_editor::outliner::QueryTableConfig::default();
+        let ag_auth = render_agenda_page_with_sidebars(
+            "(task TODO)",
+            &query,
+            &cfg,
+            true,
+            &["alpha".to_owned()],
+            &["alpha".to_owned()],
+            &macros,
+            Some((&pinned, "/agenda?q=(task%20TODO)")),
+        );
+        assert!(ag_auth.contains("logseq-right-sidebar"));
+        assert!(ag_auth.contains("logseq-sb-sec"));
+        assert!(ag_auth.contains("class=\"ref-pin\""));
+        assert_zero_js_zero_storage(&ag_auth);
+
+        let ag_unauth = render_agenda_page_with_sidebars(
+            "(task TODO)",
+            &query,
+            &cfg,
+            false,
+            &[],
+            &[],
+            &macros,
+            None,
+        );
+        assert!(!ag_unauth.contains("logseq-right-sidebar"));
+        assert!(!ag_unauth.contains("logseq-sb-sec"));
+        assert!(!ag_unauth.contains("class=\"ref-pin\""));
+        assert_zero_js_zero_storage(&ag_unauth);
+
+        let layout = srx_proto::GraphForceLayoutResp {
+            graph_rev: 1,
+            iterations_run: 5,
+            truncated: false,
+            nodes: vec![srx_proto::GraphLayoutNode {
+                slug: "alpha".to_owned(),
+                title: "Alpha".to_owned(),
+                grammar: 0,
+                degree: 1,
+                x_bp: 5000,
+                y_bp: 5000,
+            }],
+            edges: Vec::new(),
+        };
+        let g_auth = render_graph_page_with_sidebars(
+            &layout,
+            true,
+            &["alpha".to_owned()],
+            &["alpha".to_owned()],
+            &macros,
+            Some((&pinned, "/graph")),
+        );
+        assert!(g_auth.contains("logseq-right-sidebar"));
+        assert!(g_auth.contains("logseq-sb-sec"));
+        assert!(g_auth.contains("class=\"ref-pin\""));
+        assert_zero_js_zero_storage(&g_auth);
+
+        let g_unauth = render_graph_page_with_sidebars(&layout, false, &[], &[], &macros, None);
+        assert!(!g_unauth.contains("logseq-right-sidebar"));
+        assert!(!g_unauth.contains("logseq-sb-sec"));
+        assert!(!g_unauth.contains("class=\"ref-pin\""));
+        assert_zero_js_zero_storage(&g_unauth);
     }
 }
