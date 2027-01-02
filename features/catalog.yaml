@@ -2447,6 +2447,9 @@ non_product_adrs:
   - id: ADR-0026
     category: dev_workflow
     reason: "Contributor TDD and headless UI test harness policy."
+  - id: ADR-0028
+    category: dev_workflow
+    reason: "Trika TDD, security hardening, staging verification, Web CDP runner, and Phase 4 defect metrics."
   - id: ADR-0039
     category: dev_workflow
     reason: "Grok Build dev-time runtime projection files."

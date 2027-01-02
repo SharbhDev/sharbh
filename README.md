@@ -87,7 +87,7 @@ gh attestation verify oci://ghcr.io/tantrh/sharbh:0.0.1 --owner Tantrh
 
 <!-- srx:sync:start:readme_status -->
 > [!NOTE]
-> **Release status (`VERSION 0.0.1`):** This repository holds architecture specs, 15 core principles, 57 ADRs (55 accepted, 2 proposed), and a release roadmap. **Available today:** the [Cross-ADE feature matrix](./features/matrix.md), the [1274-tool audit](./dossiers/README.md), [692 papers](./research/README.md), and [10 crate specs](./specs/README.md). **Next milestone (`v0.1.0`):** the lean `CUJ 1` CLI/TUI ADE (`21` crates, `L0+L1`) with CoW worktrees, secret proxy, and signed `ADEMark` receipts. Desktop, mobile, web, and IDE parity wait for later layers.
+> **Release status (`VERSION 0.0.1`):** This repository holds architecture specs, 15 core principles, 57 ADRs (56 accepted, 1 proposed), and a release roadmap. **Available today:** the [Cross-ADE feature matrix](./features/matrix.md), the [1274-tool audit](./dossiers/README.md), [692 papers](./research/README.md), and [10 crate specs](./specs/README.md). **Next milestone (`v0.1.0`):** the lean `CUJ 1` CLI/TUI ADE (`21` crates, `L0+L1`) with CoW worktrees, secret proxy, and signed `ADEMark` receipts. Desktop, mobile, web, and IDE parity wait for later layers.
 <!-- srx:sync:end:readme_status -->
 
 ---
@@ -323,7 +323,7 @@ Full budget details live in [design/architecture.md](./design/architecture.md).
 
 <!-- srx:sync:start:readme_adr_drawer -->
 <details>
-<summary><strong>Architecture Decisions (57 ADRs: 55 Accepted, 2 Proposed)</strong></summary>
+<summary><strong>Architecture Decisions (57 ADRs: 56 Accepted, 1 Proposed)</strong></summary>
 
 Each external library sits behind a first-party Sharbh trait in [adr/README.md](./adr/README.md):
 
@@ -356,7 +356,7 @@ Each external library sits behind a first-party Sharbh trait in [adr/README.md](
 | [ADR-0025](./adr/0025-identity.md) | Sharbh Identity Core and Two-Vault Sync | Local `SrxId`, three-role key custody, causal DAG `IdLog`, `SRX-RK1-` Recovery Kit, two-vault `O(N)` `ChaCha20-Poly1305` sync, `srx-identity.db`, `Cedar` `inv-6`/`inv-16a`–`inv-16d`, `0x0D70..=0x0D78` RPCs, `srx id` CLI, `TvEnrollmentView`, and `FF-217`–`FF-222`. |
 | [ADR-0026](./adr/0026-tdd.md) | Trinity TDD and Real-Surface UI Testing | `gpui-headless` feature isolation (`K-INV-15` zero `test-support` in `gpui-native`), real-surface oracles (`VisualTestContext`, `srx-tui` `TestBackend` plus Unix PTY `AlacrittyVtBackend`, single `srx-xtask` headless-browser smoke runner, `prangri` `OverlayDispatcher` hit-tests, `shulni` `sn_diff.rs`), and stateless `tests/*.rs` CI Red-First gate. |
 | [ADR-0027](./adr/0027-vaults.md) | Sensitive Identity Vaults and Recovery Rotation | Vault `2` (`SecurityPolicy`), Vault `3` (`Secrets`), Vault `4` (`HistoryMemory`), `RecoveryKeySet` rotation, `VaultPurgeChunk` tombstones, `Cedar` `inv-16e`/`inv-16f`, `0x0D79..=0x0D7B` RPCs, and `FF-223`–`FF-225`. |
-| [ADR-0028](./adr/0028-testing.md) | Trika TDD, Security Hardening, and Staging Verification | External-only PRs and `refs/heads/refinery/verified` `(tree_oid, base_oid)` staging, `srx-sys` core fail-closed I/O, `SecretDigest` in `srx-proto`, two `clippy.toml` profiles, `srx-verify` lexical scanners and CLI reuse, trusted `merge_base` replay judge, Linux `gpui-headless`, `srx-tui` PTY tests, `srx-web` CSP header tests (with `cdp.rs` deferred), `shulni/adr/0008-testing.md`, `prangri/adr/0010-testing.md`, nightly `cargo-mutants` (`VerifyLane::Lane2`), and `[T1:*]` diagnostics. |
+| [ADR-0028](./adr/0028-testing.md) | Trika TDD, Security Hardening, and Staging Verification | External-only PRs and `refs/heads/refinery/verified` `(tree_oid, base_oid)` staging, `srx-sys` core fail-closed I/O, `SecretDigest` in `srx-proto`, two `clippy.toml` profiles, `srx-verify` lexical scanners and CLI reuse, trusted `merge_base` replay judge, Linux `gpui-headless`, `srx-tui` PTY tests, `srx-web` CSP header tests, pure-Rust `tools/srx-xtask/src/cdp.rs` Web CDP runner, `tools/srx-xtask/src/tdd_metrics.rs` Phase 4 defect metrics engine, `shulni/adr/0008-testing.md`, `prangri/adr/0010-testing.md`, nightly `cargo-mutants` (`VerifyLane::Lane2`), and `[T1:*]` diagnostics. |
 | [ADR-0029](./adr/0029-ptc.md) | Pure-Rust Programmatic Tool Calling (Code Mode) | Pure-Rust read-only `srx-ptc` `Code Mode` inside `crates/srx-wasm/src/ptc/` (`v0.1.0` Checkpoint `0G`, `FF-039`), `srx-proto::ptc` (`0x0330..=0x0339`, `CapFlags::PTC_V1 = 1 << 27`, `WORKER_ID_WASM_PTC_BYTES`), `srxd`-owned `Origin` taint, `Cedar` `AgentPolicyGate`, hybrid `9`-tool `Zone 0` discovery, and `crates/srxd/Cargo.toml` `srx-mcp` reconciliation. |
 | [ADR-0030](./adr/0030-quota.md) | Subscription Quota Tracking and Multi-Account Rotation | `CapFlags::QUOTA_POOL_V1`, `0x032C..=0x032F` RPCs, `KERNEL_V9_DDL`, `TrustRing` routing, `Draining` hysteresis, `quota-panel.v1.json`, `srx-relay` `O_NOFOLLOW` range media, and tail-only `srx-mobile` `SyncBatch`. |
 | [ADR-0031](./adr/0031-federation.md) | Post-Quantum X-Wing Envelopes, Stateless Federation, and Multi-Profile Isolation | `X-Wing` `envelope_ver = 2` (`identity-pqc`), stateless `OIDC/JWKS` (`EdDSA`, `ES256`, `ES384`, `RS256`, and `PS256`) and `did:web` federation (`RFC 8628`), `Cedar` `inv-16g`, `srx-identity.db` `v3`, multi-profile isolation, `0x0D7C..=0x0D7F` RPCs, and `FF-226`–`FF-228`. |
@@ -525,7 +525,7 @@ The **Sharbh Trika** pairs [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cent
 | [specs/README.md](./specs/README.md) | 10 normative Rust crate specifications, workspace DAG, and config map. |
 | [design/architecture.md](./design/architecture.md) | Master system architecture, CUJs, alternatives, NFRs, and file-by-file plan. |
 | [features/matrix.md](./features/matrix.md) | Cross-ADE feature matrix, token-overhead matrix, and auth-rotation matrix. |
-| [adr/README.md](./adr/README.md) | 57 Architecture Decision Records (55 accepted, 2 proposed) and exit triggers. |
+| [adr/README.md](./adr/README.md) | 57 Architecture Decision Records (56 accepted, 1 proposed) and exit triggers. |
 | [AGENTS.md](./AGENTS.md) | Clean-room rules, license allowlist, Mermaid standard, and ASD-STE100 rules. |
 <!-- srx:sync:end:readme_docs_table -->
 

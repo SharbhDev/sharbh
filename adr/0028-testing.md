@@ -2,11 +2,11 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
-* **Status:** Proposed
+* **Status:** Accepted
 * **Standard:** ASD-STE100 Issue 9
 * **Date:** `2026-12-26`
 * **Amends:** [ADR-0026](./0026-tdd.md)
-* **Scope:** External-only PRs and `refs/heads/refinery/verified` `(tree_oid, base_oid)` staging, `srx-sys` core fail-closed I/O, `SecretDigest` in `srx-proto`, two `clippy.toml` profiles, `srx-verify` lexical scanners and CLI reuse, trusted `merge_base` replay judge, Linux `gpui-headless`, `srx-tui` PTY tests, `srx-web` CSP header tests (with `cdp.rs` deferred), `shulni/adr/0008-testing.md`, `prangri/adr/0010-testing.md`, nightly `cargo-mutants` (`VerifyLane::Lane2`), and `[T1:*]` diagnostics.
+* **Scope:** External-only PRs and `refs/heads/refinery/verified` `(tree_oid, base_oid)` staging, `srx-sys` core fail-closed I/O, `SecretDigest` in `srx-proto`, two `clippy.toml` profiles, `srx-verify` lexical scanners and CLI reuse, trusted `merge_base` replay judge, Linux `gpui-headless`, `srx-tui` PTY tests, `srx-web` CSP header tests, pure-Rust `tools/srx-xtask/src/cdp.rs` Web CDP runner, `tools/srx-xtask/src/tdd_metrics.rs` Phase 4 defect metrics engine, `shulni/adr/0008-testing.md`, `prangri/adr/0010-testing.md`, nightly `cargo-mutants` (`VerifyLane::Lane2`), and `[T1:*]` diagnostics.
 
 ## Context
 
@@ -46,12 +46,13 @@ This record freezes the amendment specified in [design/testing.md](../design/tes
    Enforce external `tests/*.rs` Red-First replay on `Tier 1` crates (default), allowing inline `#[cfg(test)]` only on the closed `10`-crate `Tier 2` allowlist (`srx-docgen`, `srx-dossier`, `srx-font`, `srx-icons`, `srx-pitch`, `srx-site`, `srx-track`, `srx-xtask`, `srx-arcade-sys`, `srx-island-sys`).
    Quarantine `[dev-dependencies]` edits from `merge_base` splicing, count deleted `tests/*.rs` as `after_assertions = 0`, and emit `[T1:TDD-INFRA]` separately from `[T1:TDD]`.
 
-4. **Real-surface oracles, consolidated walls, and deferred `cdp.rs`:**
+4. **Real-surface oracles, consolidated walls, and live `cdp.rs`:**
    Move `gpui-headless`, `journeys_desktop`, and `journeys verify --surface desktop --surface tv` to `ubuntu-latest` once Phase 0A passes.
-   Consolidate the `44`-crate bash `K-INV-15` wall from `.github/workflows/ci.yml` into `crates/srx-xtask/src/validate.rs` and add excluded crate `cargo deny` checks (`srx-arcade*`, `srx-island*`).
+   Consolidate the `44`-crate bash `K-INV-15` wall from `.github/workflows/ci.yml` into `tools/srx-xtask/src/validate.rs` and add excluded crate `cargo deny` checks (`srx-arcade*`, `srx-island*`).
    Add `srx-pty` and `srx-pty-sys` to `crates/srx-tui/Cargo.toml` `[dev-dependencies]` for `TestBackend` and Unix PTY smoke tests.
    Test `DOCUMENT_CSP` and `STATIC_NO_JS_CSP` (`script-src 'none'`) in `crates/srx-web/tests/csp_headers.rs`.
-   Defer `crates/srx-xtask/src/cdp.rs` (`--remote-debugging-port=0`, `0700` profile dir, `RAII` kill-on-drop) to a follow-up plan.
+   Deliver pure-Rust `tools/srx-xtask/src/cdp.rs` (`cargo xtask tdd cdp --runs <N> --check-env`) and `crates/srx-web/tests/web_cdp_live_e2e.rs` (`--remote-debugging-port=0`, `0700` profile dir, `RAII` kill-on-drop, `< 2%` flake budget).
+   Deliver pure-Rust `tools/srx-xtask/src/tdd_metrics.rs` (`cargo xtask tdd metrics`) for non-doc LOC, landing, fix, revert, `Regressed-Commit:`, and GitHub guardrail tracking.
 
 5. **Submodule ADRs and nightly `cargo-mutants`:**
    Supersede `shulni/adr/0007-testing.md` with `shulni/adr/0008-testing.md` (`sn_diff.rs` SSA IR comparison, OS-gated `ASAN`, `10 s` timeouts, `[T1:SHULNI]`).
@@ -62,7 +63,7 @@ This record freezes the amendment specified in [design/testing.md](../design/tes
    Store adversarial test templates in `specs/verify.md` with short pointers in `.agents/doors/{fix,ship}.md` (`<= 3,500 B`; `/fix <= 2,800 B`).
    Emit `< 20`-line `[T1:*]` diagnostics and escalate after `2` consecutive failures on the same gate code.
    Promote `CLIPPY_RATCHET_MODE`, `TDD_GATE_MODE`, and `MUTATION_GATE_MODE` one variable at a time after `14` consecutive passing runs and `< 5%` false positives.
-   Keep `CDP_GATE_MODE` inactive until `cdp.rs` lands.
+   Keep `CDP_GATE_MODE` at `warn` until `50` CI runs hold `< 2%` flake rate.
 
 ## Consequences
 
@@ -71,7 +72,7 @@ This record freezes the amendment specified in [design/testing.md](../design/tes
   Replaces brittle line scanners and stub mutation testing with lexical checks and nightly `cargo-mutants`.
 * **Trade-off:** External-only PRs rely on `audit-main.yml` rather than blocking a maintainer key using `--no-verify`.
   `cargo test --offline` prevents registry fetches but does not block arbitrary outbound TCP during untrusted build scripts; fork approval and scrubbed environments remain mandatory.
-* **Deferred:** `crates/srx-xtask/src/cdp.rs`, automated `Red-Compile` symbol-to-diff matching, dynamic `srx-verify hint --diff`, runtime mutant schemata, and `CiTier 2` hosted software-GPU runners.
+* **Deferred:** Automated `Red-Compile` symbol-to-diff matching, dynamic `srx-verify hint --diff`, runtime mutant schemata, and `CiTier 2` hosted software-GPU runners.
 
 ## Alternatives Considered
 
@@ -85,7 +86,7 @@ This record freezes the amendment specified in [design/testing.md](../design/tes
 Revisit this ADR when:
 
 * Phase 0A shows `srx-ui --features gpui-headless` requires display libraries on `ubuntu-latest` (isolate in excluded `crates/srx-ui-harness`).
-* Follow-up work lands `crates/srx-xtask/src/cdp.rs` or activates `CiTier 2` software-GPU runners.
+* Follow-up work activates `CiTier 2` software-GPU runners or adds automated `Red-Compile` symbol-to-diff matching.
 * Phase 4 `60–90`-day metrics miss the provisional `>= 70%` escaped-defect reduction target.
 
 ## Research Evidence Base

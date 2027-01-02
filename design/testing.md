@@ -2,7 +2,7 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
-* **Status:** Implemented (Phases 0–3 Core Tooling Live; Phase 4 Metrics and cdp.rs Open; ADR-0028 Proposed)
+* **Status:** Implemented (Phases 0–4 Core Tooling, `cdp.rs`, and Metrics Engine Live; [ADR-0028](../adr/0028-testing.md) Accepted)
 * **Date:** 2026-12-25
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 
@@ -624,11 +624,15 @@ Out of scope: `crates/srx-xtask/src/hook.rs` (`std`-only; cannot import `srx-sys
 
 ## Delivery Ledger
 
-* **Status summary:** Phases 0–3 core tooling are live. Phase 4 metrics and `cdp.rs` remain open.
+* **Status summary:** Phases 0–4 core tooling, `tools/srx-xtask/src/cdp.rs`, and `tools/srx-xtask/src/tdd_metrics.rs` are live. The `60–90`-day rolling window continues in [plan/testing-baseline.md](../plan/testing-baseline.md).
 * **Delivered scope:**
   * `d56ab760c`, `4e901e46c`, `7cb3d0811`, `fdfa85f45`, `6f3de6730`, `4810bfc23`, `75fc0e8eb`, and `132812ee3` deliver replay checks, clippy ratchets, nightly `cargo-mutants`, and `refinery/verified` CI.
+  * `c91f576a8` and `d4eb77a36` deliver `web_cdp_live_e2e`, hardened `tools/srx-xtask/src/cdp.rs` (`--runs`, `--check-env`, flake budget), and `tools/srx-xtask/src/tdd_metrics.rs` (`cargo xtask tdd metrics`).
 * **Live verification:**
-  * `srx-xtask --test tdd` passes `4/4`.
+  * `srx-xtask --test tdd` passes `7/7`.
+  * `srx-xtask --lib tdd_metrics` passes `4/4` and `srx-xtask --lib cdp` passes `4/4`.
   * `srx-xtask --test ratchet` passes `5/5`.
   * `srx-verify --lib lanes` passes `2/2`.
-* **Open ADR gate:** [ADR-0028](../adr/0028-testing.md) remains `Proposed` until Phase 4 (`60–90`-day metrics) and `cdp.rs` complete.
+  * `cargo xtask tdd cdp --offline` passes `5/5` real Chromium journeys (`31.18s`, `flake_rate=0.00%`, `mode=warn`).
+  * `cargo xtask tdd metrics --since-ref 66ee35c3c --markdown` records live LOC, landing, fix, revert, and GitHub guardrail values in [plan/testing-baseline.md](../plan/testing-baseline.md).
+* **ADR gate:** [ADR-0028](../adr/0028-testing.md) is `Accepted`.

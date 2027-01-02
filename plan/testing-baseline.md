@@ -2,7 +2,7 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
-* **Status:** Updated (Phase 3 Staged Enforcement Cutover)
+* **Status:** Updated (Phase 4 Metrics Engine and Live CDP Gate Verified)
 * **Date:** `2026-12-25`
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **References:** [Testing Design](../design/testing.md) | [ADR-0026](../adr/0026-tdd.md) | [ADR-0028](../adr/0028-testing.md)
@@ -156,3 +156,32 @@ Also note that `live_cli` skips its `srx-agent` streaming test when sibling `srx
 
 Server `srx-web` now returns HTTP `204 No Content` for `GET /favicon.ico` with `nosniff`, `same-origin`, and `no-store` headers.
 The `web_cdp_live_e2e` client fails closed on all HTTP `>= 400`, CSP, and console errors with zero exemptions (`5/5` passing).
+
+## 9. Phase 4 Defect Evaluation and Guardrail Report (`2027-01-02`)
+
+Pure-Rust `cargo xtask tdd metrics --since-ref 66ee35c3c --markdown` (`tools/srx-xtask/src/tdd_metrics.rs`, commit `d4eb77a36`) measured the values below against Phase 0A commit `66ee35c3c`.
+
+| Metric | Measured Value |
+| :--- | :--- |
+| Window / range | `66ee35c3c..HEAD` |
+| Non-doc LOC (`crates/` + `tools/`) | `1673688` (`1826` files; `crates=1403860`, `tools=269828`) |
+| Non-merge landings | `3873` |
+| `fix` commits | `1492` (`38.52` per `100` landings, `8.91` per `10k` non-doc LOC) |
+| `fix` rate change vs. Phase 0A (`20.72/100`) | `+85.91%` |
+| `Regressed-Commit:` trailers | `0` |
+| Revert commits | `1` (`0.03%` revert rate) |
+| Tracked escaped defects (`Regressed-Commit` + `Revert`) | `1` (`0.03` per `100` landings, `0.01` per `10k` non-doc LOC) |
+| Lead time (`ct - at`) | `p50=300s`, `p95=85461s` |
+| GitHub guardrails status | `ok` |
+| `Bug` issues (closed / reopened) | `40` / `0` (`0.00%` reopen rate) |
+| `audit-main.yml` bypass issues (total / open) | `100` / `1` |
+| `ci.yml` sampled runs / p95 duration | `17` / `1117s` |
+
+Live `cargo xtask tdd cdp --offline` executed `web_cdp_live_e2e` with `/Applications/Chromium.app/Contents/MacOS/Chromium`:
+
+* Result: `5/5` browser journeys passed (`31.18s` runtime).
+* Summary: `runs=1 passed=1 failed=0 infra=0 flake_rate=0.00% within_budget=true mode=warn`.
+
+The `60–90`-day Phase 4 evaluation window continues forward from this checkpoint.
+Maintainers should add `Regressed-Commit:` trailers on regression fixes so future `tdd metrics` runs track escaped defects with full fidelity.
+Gate `CDP_GATE_MODE` stays `warn` until `50` CI runs hold `< 2%` flake rate.
