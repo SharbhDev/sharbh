@@ -351,6 +351,7 @@ fn instance_state_dir(base: Option<PathBuf>, instance: Option<&str>) -> Result<P
 #[derive(Debug, Subcommand)]
 pub enum ThreadAction {
     /// Create a Multi-Agent Thread Hub thread.
+    #[command(alias = "start")]
     Create {
         title: String,
         #[arg(long)]
@@ -376,6 +377,7 @@ pub enum ThreadAction {
         json: bool,
     },
     /// Inspect one thread with its prompt queue and checkpoints.
+    #[command(alias = "show")]
     Inspect {
         id: String,
         #[arg(long)]
@@ -384,6 +386,7 @@ pub enum ThreadAction {
         json: bool,
     },
     /// Shortcut to steer an active thread immediately.
+    #[command(alias = "send")]
     Steer {
         id: String,
         prompt: String,
@@ -1358,6 +1361,38 @@ fn write_tasks_file_nofollow(out_path: &Path, text: &str) -> Result<(), String> 
         .map_err(|e| format!("failed writing {}: {e}", out_path.display()))
 }
 
+fn format_import_t3_summary(safe_path: &str, report: &srx_kernel::T3ImportReport) -> String {
+    let submodules = match report.lifecycle.worktree_submodules {
+        srx_kernel::T3WorktreeSubmodules::Recursive => "recursive",
+        srx_kernel::T3WorktreeSubmodules::TopLevel => "top-level",
+        srx_kernel::T3WorktreeSubmodules::None => "none",
+    };
+    let sparse = report
+        .lifecycle
+        .worktree_sparse_patterns_path
+        .as_deref()
+        .map(crate::audit::sanitize_terminal_text)
+        .unwrap_or_else(|| "none".to_owned());
+    let layout = match report.lifecycle.worktree_layout.as_ref() {
+        None => "none",
+        Some(l) if l.neutralized => "neutralized",
+        Some(_) => "active",
+    };
+    let mut out = format!(
+        "imported {} script(s) from {safe_path} (trust={:?}, submodules={submodules}, sparse={sparse}, ignored_repos={}, layout={layout}, hooks_neutralized={}, warnings={})",
+        report.scripts.len(),
+        report.trust,
+        report.lifecycle.ignore_repositories.len(),
+        report.lifecycle.auto_hooks_neutralized,
+        report.warnings.len()
+    );
+    for w in &report.warnings {
+        out.push_str("\nwarning: ");
+        out.push_str(&crate::audit::sanitize_terminal_text(w));
+    }
+    out
+}
+
 /// Executes `srx import-t3 <path>`.
 pub fn cmd_import_t3(
     path: &Path,
@@ -1378,13 +1413,7 @@ pub fn cmd_import_t3(
         write_tasks_file_nofollow(out_path, &toml_text)?;
     }
     let safe_path = crate::audit::sanitize_terminal_text(&path.display().to_string());
-    let human = format!(
-        "imported {} script(s) from {safe_path} (trust={:?}, hooks_neutralized={}, warnings={})",
-        report.scripts.len(),
-        report.trust,
-        report.lifecycle.auto_hooks_neutralized,
-        report.warnings.len()
-    );
+    let human = format_import_t3_summary(&safe_path, &report);
     emit(&report, json, &human)
 }
 
@@ -1500,6 +1529,64 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_t3_summary_surfaces_worktree_lifecycle_and_sanitizes_warnings() {
+        let doc = r#"{
+            "worktreeSubmodules": "top-level",
+            "worktreeSparsePatternsPath": ".t3/sparse-checkout",
+            "ignoreRepositories": ["vendor/big", "third_party/heavy"],
+            "worktreeLayout": {
+                "create": "git worktree add ../wt main"
+            },
+            "scripts": []
+        }"#;
+        let mut restricted = import_t3_json(doc, WorkspaceTrustDecision::Restricted)
+            .unwrap_or_else(|e| panic!("restricted import failed: {e}"));
+        restricted
+            .warnings
+            .push("\x1b[31mbad\x1b[0m\u{202E}warn".to_owned());
+        let summary = format_import_t3_summary("t3.json", &restricted);
+        assert!(summary.contains("submodules=top-level"));
+        assert!(summary.contains("sparse=.t3/sparse-checkout"));
+        assert!(summary.contains("ignored_repos=2"));
+        assert!(summary.contains("layout=neutralized"));
+        assert!(summary.contains("hooks_neutralized=true"));
+        assert!(summary.contains("\nwarning: "));
+        assert!(!summary.contains('\x1b'));
+        assert!(!summary.contains('\u{202E}'));
+
+        let trusted = import_t3_json(doc, WorkspaceTrustDecision::Trusted)
+            .unwrap_or_else(|e| panic!("trusted import failed: {e}"));
+        let t_summary = format_import_t3_summary("t3.json", &trusted);
+        assert!(t_summary.contains("layout=active"));
+        assert!(t_summary.contains("hooks_neutralized=false"));
+    }
+
+    #[test]
+    fn thread_action_accepts_t3_start_show_send_aliases() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct TestCli {
+            #[command(subcommand)]
+            action: ThreadAction,
+        }
+
+        let start = TestCli::try_parse_from(["test", "start", "Title"])
+            .unwrap_or_else(|e| panic!("start alias failed: {e}"));
+        assert!(matches!(start.action, ThreadAction::Create { title, .. } if title == "Title"));
+
+        let show = TestCli::try_parse_from(["test", "show", "t-1"])
+            .unwrap_or_else(|e| panic!("show alias failed: {e}"));
+        assert!(matches!(show.action, ThreadAction::Inspect { id, .. } if id == "t-1"));
+
+        let send = TestCli::try_parse_from(["test", "send", "t-1", "hi"])
+            .unwrap_or_else(|e| panic!("send alias failed: {e}"));
+        assert!(
+            matches!(send.action, ThreadAction::Steer { id, prompt, .. } if id == "t-1" && prompt == "hi")
+        );
     }
 
     #[test]
