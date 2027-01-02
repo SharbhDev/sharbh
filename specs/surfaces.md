@@ -1452,6 +1452,9 @@ pub trait ComputerControl: Send + Sync {
   `srx-relay` exposes `GET /api/v1/host-discovery/usage` and `POST /api/v1/host-discovery/usage/rescan` (`EXT_CAP_HOST_USAGE_ROLLUP_V1`) and denies `ReadOnlyKiosk` with `403`.
   `srx-web` exposes `GET /api/v1/daemon/host-discovery/usage`, Operator-only `POST /api/v1/daemon/host-discovery/usage/rescan`, and a zero-JS SSR section with Operator-only `/workspace/daemon/host-discovery/usage/rescan`; `DaemonSnapshot::for_kiosk()` strips `host_usage_rollup`.
   Apple (`SrxMobileKit`, `SrxMobileUI`) and Android (`GatewayClient.kt`, `SharbhApp.kt`) bind the relay routes with `!tvKiosk` guards inside `QuotaScreen` and leave `srx_mobile.h` unchanged.
+* **Usage rollup extensions (`v1.2` opt-in):** `srx auth usage [--rescan] [--models] [--json]` prints provider and optional model totals with invisible-character scrubbing.
+  `srx doctor --json` appends `"host_usage_rollup"` diagnostics while `DoctorReport` stays frozen.
+  `srx-tui` and `srx-ui` subscribe to `host_usage_rollup.updated`; `srx-relay` drops it on `ReadOnlyKiosk` SSE v2 streams.
 
 ### 6.16 Track A and Track B `VER-SURF` Suite Ownership
 

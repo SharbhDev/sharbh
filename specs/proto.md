@@ -2241,6 +2241,8 @@ CI executes every gate below before any commit lands on `main`.
 * **Lane and codec:** `srxd` routes `0x0381`, `0x0382`, and `0x0383` to `Lane::Quota` with `serde_json` (`#[serde(deny_unknown_fields)]`). Legacy clients without these tokens skip the RPCs.
 * **Precedence enum:** `EffectiveConfigSource` (`0..=5`) orders `BuiltIn < HostDetected < UserGlobal < TrustedRepoHead < Cli < OrgMdm`. It stays separate from frozen `ConfigLayer` (`0..=4`).
 * **Event topic:** `srxd` publishes `HOST_DISCOVERY_EVENT_TOPIC` (`"host_discovery.updated"`) with `{ discovery_epoch, probe_stage }` when Phase 1A or Phase 1B ends.
+* **Rollup topic and diagnostics (`v1.2`):** `srxd` publishes `HOST_USAGE_ROLLUP_EVENT_TOPIC` (`"host_usage_rollup.updated"`) with `HostUsageRollupEventPayload` (`enabled`, `rollup_epoch`, `files_tracked`, `provider_count`).
+  `HostUsageRollupResp::diagnostics()` projects `HostUsageRollupDiagnostics` (`#[serde(deny_unknown_fields)]`) for `srx doctor --json` without edits to `HostDiscoveryDiagnostics` or `DoctorReport`.
 
 | Opcode | Name | Direction | Notes |
 | :--- | :--- | :--- | :--- |

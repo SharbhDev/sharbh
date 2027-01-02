@@ -234,6 +234,9 @@ Clean-room review of Orca (`./orca/src/main/rate-limits/providers/` and `./orca/
   It reads zero tokens and sends zero network traffic.
   CLI, TUI (`/auth`), Desktop (`Providers`), Web (`/workspace`), and Apple and Android (`QuotaScreen`) render rollups with kiosk guards and keep `srx_mobile.h` unchanged.
   `srx-relay` serves `/api/v1/host-discovery/usage` and `/api/v1/host-discovery/usage/rescan`; `srx-web` serves `/api/v1/daemon/host-discovery/usage` and Operator-only `/api/v1/daemon/host-discovery/usage/rescan`.
+* **Implemented (`v1.2` opt-in):** Bounded `2 MiB` whole-JSON adapters read Gemini CLI (`~/.gemini/tmp/*/chats/session-*.json`, `gemini_json`) and OpenCode (`storage/message/*.json`, `opencode_json`) offline.
+  `srxd` publishes `HOST_USAGE_ROLLUP_EVENT_TOPIC` (`"host_usage_rollup.updated"`) when `rollup_epoch` advances, and `srx-relay` drops it on `ReadOnlyKiosk` SSE v2 streams.
+  `srx auth usage [--rescan] [--models] [--json]` prints rollups, and `srx doctor --json` adds `"host_usage_rollup"` diagnostics with `DoctorReport` and `srx_mobile.h` unchanged.
 * **Rejected (`ADR-0030` hard wall):** Private consumer rate-limit endpoint polling, `state.vscdb` or Keychain OAuth extraction, browser cookie scraping, and startup CLI probes (`agy -p /usage`, `gh auth status`).
 
 ### 5. `OrgMdm` 4-Knob Clamp and Surface Integration
