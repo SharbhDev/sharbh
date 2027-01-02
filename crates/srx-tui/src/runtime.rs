@@ -5579,6 +5579,37 @@ pub fn dispatch_submitted_line(
             start_live_chat(app, b, workspace_root, &prompt);
             return TuiLoopAction::Continue;
         }
+        "/todos" => {
+            let Some(b) = bridge else {
+                app.push_chat_line("[todos] Offline: connect with `--state-dir <path>`.");
+                return TuiLoopAction::Continue;
+            };
+            let sid = app.active_chat_session_id.clone().or_else(|| {
+                let repo_id = canonical_tui_repo_id(workspace_root);
+                b.list_chat_sessions()
+                    .ok()
+                    .and_then(|rows| newest_repo_chat(&rows, repo_id.as_deref()))
+            });
+            let Some(sid) = sid else {
+                app.push_chat_line("[todos] No active durable session.");
+                return TuiLoopAction::Continue;
+            };
+            match crate::daemon::read_cuj1_session_todos(b.state_dir(), &sid) {
+                Some(items) if !items.is_empty() => {
+                    let clean_sid = app.scrub_text(&sid);
+                    let total = items.len();
+                    app.push_chat_line(&format!("[todos] {total} item(s) in {clean_sid}:"));
+                    for item in items.into_iter().take(64) {
+                        app.push_chat_line(&format!("  {}", app.scrub_text(&item)));
+                    }
+                    if total > 64 {
+                        app.push_chat_line(&format!("  ... ({} more)", total - 64));
+                    }
+                }
+                _ => app.push_chat_line("[todos] No tasks recorded for active session."),
+            }
+            return TuiLoopAction::Continue;
+        }
         "/resume" => {
             let Some(b) = bridge else {
                 app.push_chat_line("[resume] Offline: connect with `--state-dir <path>`.");
@@ -16367,5 +16398,59 @@ mod browser_add_to_chat_tests {
         );
         assert_eq!(app.roam.active_doc_id, None);
         assert!(!app.roam.active_doc_outline);
+    }
+
+    #[test]
+    fn todos_slash_command_handles_offline_and_reads_session_todos() {
+        let mut offline = TuiApp::new();
+        let ctx = PathRedactionContext::default();
+        assert_eq!(
+            dispatch_submitted_line(&mut offline, "/todos", &ctx, None, None),
+            TuiLoopAction::Continue
+        );
+        assert!(
+            offline
+                .chat_lines
+                .iter()
+                .any(|l| l.contains("[todos] Offline: connect with `--state-dir <path>`."))
+        );
+
+        let base = std::env::temp_dir().join(format!(
+            "srx-tui-cmd-todos-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let sid = "sess_todos_live";
+        let dir = base.join("cuj1").join(sid);
+        std::fs::create_dir_all(&dir).expect("create cuj1 dir");
+        let secret = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef";
+        std::fs::write(
+            dir.join("todos.json"),
+            format!(r#"[{{"content":"Ship {secret}","status":"in_progress"}}]"#),
+        )
+        .expect("write todos");
+
+        let bridge = DaemonBridge::new(base.clone());
+        let mut app = TuiApp::new();
+        app.active_chat_session_id = Some(sid.to_owned());
+        assert_eq!(
+            dispatch_submitted_line(&mut app, "/todos", &ctx, None, Some(&bridge)),
+            TuiLoopAction::Continue
+        );
+        assert!(
+            app.chat_lines
+                .iter()
+                .any(|l| l.contains("[todos] 1 item(s)"))
+        );
+        assert!(app.chat_lines.iter().any(|l| l.contains("[~] Ship ")));
+        assert!(
+            app.chat_lines.iter().all(|l| !l.contains(secret)),
+            "/todos output must scrub secrets"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

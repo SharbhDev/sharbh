@@ -109,6 +109,63 @@ fn is_safe_diff_session_id(session_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Reads and formats the persistent session task checklist (`cuj1/<session_id>/todos.json`).
+///
+/// Refuses unsafe session IDs, symlinks, and files exceeding `256 KiB`.
+pub fn read_cuj1_session_todos(state_dir: &Path, session_id: &str) -> Option<Vec<String>> {
+    const MAX_TODOS_BYTES: u64 = 256 * 1024;
+    if !is_safe_diff_session_id(session_id) {
+        return None;
+    }
+    let path = state_dir.join("cuj1").join(session_id).join("todos.json");
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let bytes = srx_sys::read_regular_file_capped(&path, MAX_TODOS_BYTES, "cuj1-todos").ok()?;
+    let items: Vec<serde_json::Value> = serde_json::from_slice(&bytes).ok()?;
+    let mut lines = Vec::new();
+    for item in items.into_iter().take(200) {
+        if let Some(s) = item.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                lines.push(format!("[ ] {trimmed}"));
+            }
+            continue;
+        }
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let text = ["content", "title", "task", "text"]
+            .iter()
+            .find_map(|k| obj.get(*k).and_then(serde_json::Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(text) = text else {
+            continue;
+        };
+        let status = obj
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase());
+        let mark = match status.as_deref() {
+            Some("completed" | "done") => "[x]",
+            Some("in_progress" | "active") => "[~]",
+            Some("cancelled" | "canceled") => "[-]",
+            _ => "[ ]",
+        };
+        let prio = obj
+            .get("priority")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| format!(" ({p})"))
+            .unwrap_or_default();
+        lines.push(format!("{mark} {text}{prio}"));
+    }
+    Some(lines)
+}
+
 fn read_regular_diff_capped(path: &Path, cap: usize, label: &str) -> Option<(Vec<u8>, bool)> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.file_type().is_file() {
@@ -8162,5 +8219,61 @@ mod daemon_health_tests {
         assert!(bridge.note_daemon_health(&mut app, true));
         assert_eq!(app.chat_lines.len(), base + 2);
         assert!(app.chat_lines[base + 1].contains("restored"));
+    }
+
+    #[test]
+    fn read_cuj1_session_todos_formats_items_and_rejects_symlinks() {
+        let base = std::env::temp_dir().join(format!(
+            "srx-tui-todos-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let sid = "sess_todos_1";
+        let dir = base.join("cuj1").join(sid);
+        std::fs::create_dir_all(&dir).expect("create cuj1 dir");
+        std::fs::write(
+            dir.join("todos.json"),
+            r#"[
+                {"content":"Write tests","status":"completed"},
+                {"title":"Wire /todos","status":"in_progress","priority":"high"},
+                {"task":"Cleanup","status":"cancelled"},
+                "Plain string task"
+            ]"#,
+        )
+        .expect("write todos");
+
+        let lines = read_cuj1_session_todos(&base, sid).expect("read todos");
+        assert_eq!(
+            lines,
+            vec![
+                "[x] Write tests".to_owned(),
+                "[~] Wire /todos (high)".to_owned(),
+                "[-] Cleanup".to_owned(),
+                "[ ] Plain string task".to_owned(),
+            ]
+        );
+
+        let empty_sid = "sess_empty";
+        let empty_dir = base.join("cuj1").join(empty_sid);
+        std::fs::create_dir_all(&empty_dir).expect("create empty dir");
+        std::fs::write(empty_dir.join("todos.json"), "[]").expect("write empty");
+        assert_eq!(read_cuj1_session_todos(&base, empty_sid), Some(Vec::new()));
+
+        assert!(read_cuj1_session_todos(&base, "../escape").is_none());
+
+        #[cfg(unix)]
+        {
+            let sym_sid = "sess_sym";
+            let sym_dir = base.join("cuj1").join(sym_sid);
+            std::fs::create_dir_all(&sym_dir).expect("create sym dir");
+            std::os::unix::fs::symlink(dir.join("todos.json"), sym_dir.join("todos.json"))
+                .expect("create symlink");
+            assert!(read_cuj1_session_todos(&base, sym_sid).is_none());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

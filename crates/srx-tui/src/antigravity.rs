@@ -224,6 +224,10 @@ pub const SLASH_COMMAND_CATALOG: &[SlashCommandSpec] = &[
         summary: "Analyze workspace and create or update AGENTS.md",
     },
     SlashCommandSpec {
+        command: "/todos",
+        summary: "Show persistent task list for active session",
+    },
+    SlashCommandSpec {
         command: "/help",
         summary: "Show slash command reference",
     },
