@@ -1875,6 +1875,20 @@ const ACT1_PROOF_ANCHORS: &[Act1ProofAnchor] = &[
         boundary: "Adds Wave 7A native qwen2vl, qwen3vl, and qwen3vlmoe plus pure-Rust chameleon, grok, and ricursive GGUF support (54b28c557, 7193a552a), streams Tier A viewport PNGs via SHM_REF EXT_TAG_VIEWPORT_PNG (7a34360b4), implements FencedSessionPivot handoff to srx-pty --resume (5ce8bc699), wires live host_usage_rollup.updated SSE v2 auto-refresh across UI, TUI, and Mobile with E2E coverage (23654dc8c, 2fcc7a451, d82a8c43f), adds CMD_CONFINEMENT_ACK_RECORD and wrap TMPDIR isolation (3b8dc5a90, c0c90a3d2, 0ea3b60c1), and validates SPIR-V 1.3 headers in srx-kernel (870297c49).",
         local_cmd: "cargo test -p srx-llm --lib",
     },
+    Act1ProofAnchor {
+        title: "EXT_CAP_XR_PEER_V1 Handshake, Lane::Review Staging & Wave 48 Sort (216 Games)",
+        commit_ref: "d155f7eb8",
+        anchor_rel: "crates/srx-proto/src/xr.rs",
+        boundary: "Wires EXT_CAP_XR_PEER_V1 handshake and Lane::Review staging across srx-proto and srxd with end-to-end RPC tests (d155f7eb8), and ships Wave 48 Cyber Sort Kata 54 on Sharbh (e711c5658) plus Forge Sort Kata 54 on Shulni (08211ecf3) toward 216-game Vyuha parity.",
+        local_cmd: "cargo test -p srx-proto --test xr_wire",
+    },
+    Act1ProofAnchor {
+        title: "Clean-HOME Doctor, 3-OS Sandbox Confinement Gate, Sidecar Pruning & Mandrh K45-K46",
+        commit_ref: "f2589a7b3",
+        anchor_rel: "crates/srx-store/src/kernel_db.rs",
+        boundary: "Adds clean-HOME doctor and 3-OS sandbox confinement CI gate (f2589a7b3), prunes orphaned migration backup sidecars on open in srx-store (dc5db7c74), bumps mandrh to K45 PSCI 1.0 cpu_suspend and cntv wakeup (253a958a5, 35a1eb4e7) and K46 SMP vgicd cross-vCPU SGI IPI relay (95a56b32b, 2f901db0e), and syncs Shulni redacted fix-plan withholding (#422, 0f24cb5c3).",
+        local_cmd: "cargo test -p srx-store --lib",
+    },
 ];
 
 /// Renders the `0 B JS` build-verified Act-1 capability proofs section.
@@ -1921,7 +1935,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("render_act1_proofs_section failed: {e}"));
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(!html.contains("style=\""));
-        assert_eq!(ACT1_PROOF_ANCHORS.len(), 266);
+        assert_eq!(ACT1_PROOF_ANCHORS.len(), 268);
         for needle in [
             "import orca",
             "pqc_strict_tls",
@@ -2250,6 +2264,8 @@ mod tests {
             "1,264 dossiers",
             "ADR-0057",
             "qwen2vl, qwen3vl, and qwen3vlmoe",
+            "EXT_CAP_XR_PEER_V1",
+            "3-OS sandbox confinement CI gate",
         ] {
             assert!(html.contains(needle), "missing '{needle}' in proofs HTML");
         }
