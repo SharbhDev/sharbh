@@ -219,6 +219,16 @@ fn start_live_chat(
     workspace_root: Option<&Path>,
     prompt: &str,
 ) {
+    start_live_chat_with_retry(app, bridge, workspace_root, prompt, false);
+}
+
+fn start_live_chat_with_retry(
+    app: &mut TuiApp,
+    bridge: &DaemonBridge,
+    workspace_root: Option<&Path>,
+    prompt: &str,
+    retried_restart: bool,
+) {
     let repo_id = canonical_tui_repo_id(workspace_root);
     let mut taken_up = None;
     let session_id = match app.active_chat_session_id.clone() {
@@ -262,6 +272,7 @@ fn start_live_chat(
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let state_dir = bridge.state_dir().to_path_buf();
+    let saved_prompt = prompt.to_owned();
     let prompt = prompt.to_owned();
     let target = app.active_chat_session_id.clone();
     let active_mode = app.effective_agent_mode();
@@ -290,8 +301,50 @@ fn start_live_chat(
         events_started: false,
         events_shown: 0,
         assistant_line_open: false,
+        prompt: saved_prompt,
+        workspace_root: workspace_root.map(Path::to_path_buf),
+        retried_restart,
         rx,
     });
+}
+
+fn is_daemon_disconnected_error(err: &str) -> bool {
+    err.contains("Connection refused")
+        || err.contains("No such file or directory")
+        || err.contains("Broken pipe")
+        || err.contains("Connection reset")
+        || err.contains("cannot connect to srxd")
+}
+
+fn try_restart_srxd_once(state_dir: &Path, workspace_root: Option<&Path>) -> Result<(), String> {
+    let bin = srx_sys::resolve_helper_bin("srxd")
+        .ok_or_else(|| "srxd helper binary not found".to_owned())?;
+    let ws = workspace_root
+        .map(Path::to_path_buf)
+        .or_else(|| env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut cmd = std::process::Command::new(&bin);
+    cmd.arg("--state-dir")
+        .arg(state_dir)
+        .arg("--workspace")
+        .arg(&ws)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    for key in srx_sandbox_sys::PROVIDER_API_KEY_ENV {
+        cmd.env_remove(key);
+    }
+    let _child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to spawn {}: {e}", bin.display()))?;
+    let probe = DaemonBridge::new(state_dir.to_path_buf());
+    for _ in 0..60 {
+        if probe.list_chat_sessions().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err("srxd did not become ready within 3s".to_owned())
 }
 
 fn sanitize_tui_tool_field(raw: &str, max_chars: usize) -> String {
@@ -580,7 +633,40 @@ fn poll_live_chat(app: &mut TuiApp, bridge: Option<&DaemonBridge>) -> bool {
             true
         }
         Some(Ok(Err(err))) => {
-            app.live_chat = None;
+            let live = app.live_chat.take();
+            let disconnected = is_daemon_disconnected_error(&err);
+            if let Some(live) = live {
+                if disconnected
+                    && !live.retried_restart
+                    && let Some(b) = bridge
+                {
+                    match try_restart_srxd_once(b.state_dir(), live.workspace_root.as_deref()) {
+                        Ok(()) => {
+                            app.push_chat_line("[daemon] Restarted srxd; retrying prompt...");
+                            start_live_chat_with_retry(
+                                app,
+                                b,
+                                live.workspace_root.as_deref(),
+                                &live.prompt,
+                                true,
+                            );
+                            return true;
+                        }
+                        Err(restart_err) => {
+                            if app.composer.buffer.is_empty() {
+                                app.composer.buffer = live.prompt;
+                            }
+                            app.push_chat_line(&format!(
+                                "[chat error] srxd stopped and restart failed ({restart_err}). Prompt restored to composer."
+                            ));
+                            return true;
+                        }
+                    }
+                }
+                if disconnected && app.composer.buffer.is_empty() {
+                    app.composer.buffer = live.prompt;
+                }
+            }
             app.push_chat_line(&format!("[chat error] {err}"));
             true
         }
@@ -14875,6 +14961,9 @@ mod sublime_runtime_tests {
             events_started: false,
             events_shown: 0,
             assistant_line_open: false,
+            prompt: String::new(),
+            workspace_root: None,
+            retried_restart: false,
             rx,
         });
         let active_action = handle_key_event(&mut app, ctrl_c, &ctx, None, None);
@@ -15247,6 +15336,9 @@ mod browser_add_to_chat_tests {
             events_started: false,
             events_shown: 0,
             assistant_line_open: false,
+            prompt: String::new(),
+            workspace_root: None,
+            retried_restart: false,
             rx,
         });
         let bridge = DaemonBridge::new(dir.clone());
@@ -15288,6 +15380,9 @@ mod browser_add_to_chat_tests {
             events_started: false,
             events_shown: 0,
             assistant_line_open: false,
+            prompt: String::new(),
+            workspace_root: None,
+            retried_restart: false,
             rx,
         });
         let bridge = DaemonBridge::new(dir.clone());
@@ -15674,6 +15769,9 @@ mod browser_add_to_chat_tests {
             events_started: false,
             events_shown: 0,
             assistant_line_open: false,
+            prompt: String::new(),
+            workspace_root: None,
+            retried_restart: false,
             rx,
         });
         let record = srx_proto::ChatSessionRecord {
@@ -15811,6 +15909,54 @@ mod browser_add_to_chat_tests {
         assert_eq!(app.composer.buffer, "inspect @src/main.rs ");
         assert_eq!(app.active_mode, "Build");
         assert_eq!(app.active_pane, crate::app::TuiPane::ChatPty);
+    }
+
+    #[test]
+    fn is_daemon_disconnected_error_detects_refused_and_missing_socket() {
+        assert!(super::is_daemon_disconnected_error(
+            "cannot connect to srxd at /tmp/client.sock: Connection refused (os error 61)"
+        ));
+        assert!(super::is_daemon_disconnected_error(
+            "No such file or directory (os error 2)"
+        ));
+        assert!(super::is_daemon_disconnected_error("Broken pipe"));
+        assert!(!super::is_daemon_disconnected_error(
+            "HTTP 404 model not found"
+        ));
+    }
+
+    #[test]
+    fn poll_live_chat_restores_prompt_to_composer_when_daemon_recovery_fails() {
+        let mut app = TuiApp::new();
+        app.composer.buffer.clear();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = tx.send(Err(
+            "cannot connect to srxd at /tmp/missing/client.sock: Connection refused".to_owned(),
+        ));
+        app.live_chat = Some(crate::app::LiveChatWait {
+            session_id: "sess-1".to_owned(),
+            repo_id: None,
+            baseline: None,
+            turn_started: false,
+            shown: 0,
+            streamed_text: String::new(),
+            events_baseline: None,
+            events_started: false,
+            events_shown: 0,
+            assistant_line_open: false,
+            prompt: "restore my draft".to_owned(),
+            workspace_root: None,
+            retried_restart: true,
+            rx,
+        });
+        assert!(super::poll_live_chat(&mut app, None));
+        assert!(app.live_chat.is_none());
+        assert_eq!(app.composer.buffer, "restore my draft");
+        assert!(
+            app.chat_lines
+                .iter()
+                .any(|l| l.contains("[chat error] cannot connect to srxd"))
+        );
     }
 
     #[test]

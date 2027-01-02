@@ -1357,6 +1357,12 @@ pub struct LiveChatWait {
     pub events_shown: usize,
     /// True while the next streamed delta continues the chat entry of the last one.
     pub assistant_line_open: bool,
+    /// Prompt text submitted for this turn, kept so a failed daemon restart restores it.
+    pub prompt: String,
+    /// Workspace root for restarting `srxd` once on disconnect.
+    pub workspace_root: Option<std::path::PathBuf>,
+    /// True once a disconnect already triggered one `srxd` restart retry.
+    pub retried_restart: bool,
     pub rx: std::sync::mpsc::Receiver<Result<srx_proto::ChatPromptResp, String>>,
 }
 
