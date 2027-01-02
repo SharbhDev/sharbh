@@ -2,105 +2,123 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
-* **Status:** Draft
+* **Status:** Draft (5-Stage EGM Review Resolved)
 * **Date:** 2027-01-02
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Design Index](./README.md) | [Modular Apps](./apps.md) | [Websites](./websites.md) | [Web Platform](./portal.md) | [Feature Index](../features/README.md) | [ADR-0056](../adr/0056-apps.md)
+* **References:** [Design Index](./README.md) | [Modular Apps](./apps.md) | [Websites](./websites.md) | [Editorial Redesign](./editorial.md) | [Web Platform](./portal.md) | [Feature Index](../features/README.md) | [ADR-0056](../adr/0056-apps.md)
 
 ---
 
 ## Overview
 
-This design defines a five-repository documentation and feature audit across `Tantrh/sharbh`, `Tantrh/prangri`, `Tantrh/shulni`, `Tantrh/mandrh`, and `Tantrh/tantrh`. It also specifies an offline, `0 B JS` `/apps/` showcase on `tantrh.com` for the 14 modular application entries listed in `sharbh/apps/` (`ADR-0056`).
+This design specifies a five-repository documentation and feature audit across `Tantrh/sharbh`, `Tantrh/prangri`, `Tantrh/shulni`, `Tantrh/mandrh`, and `Tantrh/tantrh`. It also specifies an offline `0 B JS` `/apps/` page on `tantrh.com` for the 14 modular application entries listed in `sharbh/apps/` (`ADR-0056`).
 
-Developers use these five sites to evaluate Sharbh, sibling research tracks, and extractable pure-Rust engines. Every page keeps strict static guarantees: `script-src 'none'`, `0 B` Tier-1 JS, locked dark-default `nx.css` (`fc5e985af06b`), Rex tonal elevation, ASD-STE100 prose, and pre-GA honesty guards.
-
----
-
-## The Problem
-
-Direct inspection of `origin/main` and checked-out submodules surfaced seven concrete defects across the five websites:
-
-1. **Over-ingestion on three product sites and under-ingestion on one.** `srx-site`, `pn-site`, and `sn-site` already auto-scan `design/*.md` and `features/*.md`. Those three sites publish internal noise: `Draft` RFCs, `Resolved` review verdicts (`audit.md`, `verdict.md`, `critique.md`, `*-review.md`), `Superseded` stubs, ops memos, and `plan/` backlogs. Only `mn-site` uses static slug allowlists (`DESIGN_SLUGS`, `SPEC_SLUGS`, `ADR_SLUGS`, `LEARN_SLUGS`), and it drops `mandrh/design/assurance.md` and `mandrh/features/README.md`.
-2. **Broken links and ratchets under naive filtering.** Five fail-closed checks enforce 1:1 corpus emission today: `verify_corpus_propagation`, `check_internal_links`, `load_guide_docs_covers_all_active_design_docs`, `every_curated_guide_has_dedicated_docs_hub_eyebrow`, and `srx-docgen` XOR coverage. Active documents link `./verdict.md`, and `features/catalog.yaml` cites Draft docs (`grounding.md`, `browser.md`, `updater.md`) inside `built_today` items.
-3. **Stale `design/apps.md` header and missing `tantrh.com/apps/`.** Line 6 of `design/apps.md` reads `Wave 0 Complete; Waves 1–3 Planned`, while lines 486–521 record Waves 0, 1A–1E, seven path-linked submodules, and Waves 2A–2B (`srx --app <mode>`) as complete in source. `tantrh.com` displays zero of the 14 `apps/*` modules.
-4. **Trademark hold and pre-GA credibility risk.** Zero of the 14 modules ship on `crates.io` or as standalone installers. Seven domains have no extracted crate (`5` are non-standalone host modules). All 14 Sanskrit names are held under `OQ-S3(b)`, and `Vyuhh` collides with `Vyuha`. Internal labels (`Wave 0`, `ADR-*`, `FF-*`, `Track A/B`) trigger Zone-1 checks.
-5. **Landing-page drift and a live contradiction.** `sharbh`'s `build_gh_pages` Band 5 hardcodes four rows instead of reading `features/catalog.yaml`. `design/apps.md` sits in `non_product_design_docs`. The `sharbh.dev` homepage claims `Desktop / Mobile (Prangri)` while `/labs/` states zero `Prangri` Cargo edges. `built_today` UI labels clash with `v0.0.1` pre-ADE status.
-6. **`O(N^2)` sidebar bloat and `mn-site` raw HTML cap.** `render_doc_sidebar` embeds all 200+ document links inside every doc page, and `render_docs_hub` renders one flat grid with non-filtering `data-roles`. `mn-site` enforces `HTML_RAW_HARD_CAP = 128 KiB` uncompressed on every page, blocking auto-ingestion of large design documents.
-7. **Missing coverage telemetry and `tantrh.com` build drift.** `build-manifest.json` reports zero counters for emitted vs. filtered design docs or `/apps/` provenance. `mn-site` lacks `verify_corpus_propagation`. Hand-editing `site/apps/index.html` inside `Tantrh/tantrh` drifts immediately from `sharbh`.
+Developers read these five sites to evaluate Sharbh, its sibling repositories, and its extracted Rust engines. Every Tier-1 page keeps strict static invariants: `script-src 'none'`, `0 B` JavaScript, dark-default `nx.fc5e985af06b.css` (`<= 10,240 B` gz, `15 B` headroom), Rex tonal elevation, ASD-STE100 prose, and pre-GA claim guards.
 
 ---
 
-## Goals
+## Glossary
 
-* **Three-lane header-driven doc visibility:** Normalize `* **Status:**` headers across all four product repos (including `design/apps.md` line 6) and apply one fail-closed classifier (`Public Normative`, `Active Pointer`, `Excluded`) across `ingest`, `verify_corpus_propagation`, `sitemap.xml`, `llms.txt`, and `/docs/search/`.
-* **Zero broken internal links after pruning:** Automatically rewrite inbound relative Markdown links targeting excluded docs to `https://github.com/Tantrh/<repo>/blob/main/<relpath>` inside `build_doc_route_map`.
-* **`mn-site` auto-scan and split page caps:** Replace static slug arrays in `mn-site` with directory auto-scanning and `verify_corpus_propagation`. Apply the `128 KiB` raw cap strictly to `index.html`, and verify doc pages against `153,600 B` gzip.
-* **Bounded docs navigation:** Replace global 200-link sidebars and flat `/docs/` dumps with a 2-level categorized hub and an active-cluster sidebar.
-* **Source-verified landing and feature sync:** Remove hardcoded `sharbh` `build_gh_pages` Band 5 rows, surface missing built capabilities inside the existing 10 `features/catalog.yaml` domains, qualify `built_today` labels as `In Source (v0.0.1)`, fix the `Desktop / Mobile (Prangri)` contradiction, and align sibling landings with native manifests (`ledger.yaml`, `gates.yaml`, `reference-facts.yaml`, `features/*.md`).
-* **Offline `0 B JS` `tantrh.com/apps/` showcase:** Author strict 2-space block YAML `apps.yaml` in `Tantrh/tantrh`, render `/apps/index.html` via zero-dependency `tn-site`, style it with route-scoped `assets/apps.<sha12>.css` (`<= 4,096 B` gz), apply Function-First headings with 3-tier stratification (`Core 4` runnable modes, `3` extracted crates, compact `7`-row built-in modules table), include an `OQ-S3(b)` provisional-name notice, and add `301 /apps -> https://tantrh.com/apps/` on `sharbh.dev` after `tantrh.com/apps/` returns `200 OK`.
-* **`O(1)` cross-repo parity telemetry:** Emit `design_docs_*` coverage counters plus `apps_inventory` and `apps_catalog_sha256` inside `build-manifest.json` (`schema_version: 2`, additive). Verify `tantrh/apps.yaml` against `sharbh` in `parity.yml` via `allowed_apps_catalog_sha256: [prev, next]` with zero extra submodule clones.
-* **Zero regression on site invariants:** Preserve `0 B` Tier-1 JS, `script-src 'none'`, read-only `nx.css` (`fc5e985af06b`, `<= 10,240 B` gz), `site.css <= 20,480 B` gz, Rex tonal elevation, 5-slot top navigation, ASD-STE100 prose, and `verify.rs` claim guards.
+| Term | Meaning |
+| :--- | :--- |
+| **`srx-site` / `pn-site` / `sn-site` / `mn-site` / `tn-site`** | Independent pure-Rust static site generators for `sharbh.dev`, `prangri.dev`, `shulni.dev`, `mandrh.dev`, and `tantrh.com`. |
+| **`nx.css`** | Shared base stylesheet locked by SHA-256 across all five sites (`nx.fc5e985af06b.css`, `10,225 B` gz). |
+| **Rex tonal elevation** | Surface contrast tokens (`--nx-lvl-1`, `--nx-well`, `--nx-ring`) used instead of `1px solid` box borders. |
+| **Zone-1** | Public-facing web pages and copy subject to pre-GA claim guards and trademark checks. |
+| **Tier-1** | Static routes served with `script-src 'none'` and `0 B` JavaScript (excludes isolated interactive sandboxes). |
+| **Pre-GA claim guards** | Automated checks that block premature release claims, unshipped crate install commands, and internal IDs in Zone-1 copy. |
+| **`OQ-S3` / `OQ-S3(b)`** | Open trademark-clearance item covering the 14 provisional Sanskrit module names. |
+| **`Core 4`** | Four Layer 0 engines callable today via `srx --app <mode>` from a source build (`granth`, `shankh`, `netrh`, `sutrh`). |
+| **`M2` / `M3`** | Downstream roadmap gates that precede standalone app graduation (`ADR-0056`). |
+| **`HAVO`, `Checkers`, `Envelopes`, `Evolution`, `Speculate`, `Twin`** | Six existing Sharbh capability entries present in `features/catalog.yaml`. |
+| **`srx-docgen`** | Zero-dependency Rust tool that syncs repository indexes and validates `features/catalog.yaml` XOR coverage. |
+| **`srx-xtask wall`** | Pure-Rust check that enforces submodule and Track A/B boundary rules (`tools/srx-xtask/src/wall.rs`). |
+| **`gh-pages`** | Secondary `srx-site` output target published at `tantrh.github.io/sharbh/`. |
 
 ---
 
-## Non-Goals
+## Locked Decisions
 
-* Do not modify locked `nx.css` (`fc5e985af06b`) or redesign the `tantrh.com/` four-pillar homepage.
-* Do not publish `crates.io` install commands, standalone installer downloads, `lib<name>_*` C-ABI claims, or internal wave IDs (`Wave N`, `ADR-*`, `FF-*`, `Track A/B`) on Zone-1 surfaces before `M2`, `M3`, and `OQ-S3` / `OQ-S3(b)` clear.
-* Do not add cross-repo Cargo dependencies or clone the 14 `apps/*` submodules inside `parity.yml`.
-* Do not rewrite `tn-site` into a full static-site generator for `tantrh.com`'s existing four static HTML pages.
-* Do not publish `Draft` RFCs, Goldfish review reports, ops/GTM memos, or `plan/` backlogs on public docs sites.
-* Do not port `features/catalog.yaml` or its filter UI to `prangri`, `shulni`, or `mandrh`.
+These six decisions govern the revised design:
+
+1. **Visual contract:** Keep live dark-default Rex tonal elevation (`nx.fc5e985af06b.css`, `10,225 B` gz, cap `10,240 B` gz). This decision supersedes the flat-hairline proposal in `design/editorial.md` (`nx.1104b91ba98b.css`, `<= 8 KiB` gz) and the older `2c81960d82fc` digest in `design/websites.md`.
+2. **`/apps/` host and format:** Host `/apps/` on `tantrh.com/apps/`. Read one canonical `apps.json` file (RFC 8785 JCS) exported by `sharbh` and checked by SHA-256 golden vectors. Generate `apps/index.html` and `assets/apps.<sha12>.css` into ephemeral `dist/` during `tn-site` build and deploy. Drop custom block YAML, committed generated HTML, `[prev, next]` rotation, and `:has()` tier filters.
+3. **Doc-visibility policy:** Use one fail-closed `* **Status:**` leading-token classifier per product site generator. Do not add a vendored shared Rust crate (`docs_policy.rs`) or dual-file overlays.
+4. **Sibling manifests:** Audit `prangri`, `shulni`, and `mandrh` against their native manifests (`prangri/features/ledger.yaml`, `shulni/.srx/gates.yaml` and `shulni/features/*.md`, `mandrh/features/README.md`). Keep `features/catalog.yaml` scoped strictly to `sharbh`.
+5. **Navigation and redirect:** Keep `tantrh.com` top navigation at five slots (`Platform | Architecture | Research | Security | Investors`). Link `/apps/` from the `Platform` section and footer across all five sites. Add `301` redirects on `sharbh.dev/apps` and `sharbh.dev/apps/*` only after `tantrh.com/apps/` returns `HTTP/2 200`.
+6. **Open Graph image:** Close `OQ-1` by reusing `site/assets/og-foundry-1200x630.jpg` in Wave C until trademark review clears.
 
 ---
 
 ## Open Questions
 
-All six architectural decisions from `concepts_brief.md` are locked:
-1. **`/apps/` placement:** `tantrh.com/apps/` (`Modular Engines & Standalone Modes`), Function-First headings, 3-tier stratification, live `sharbh/crates/*` evidence, and `OQ-S3(b)` airlock.
-2. **`Status:` matrix and link policy:** 3-lane fail-closed classifier (`Active`/`Accepted`/`Approved`/`Implemented`, `Active Pointer`, and excluded denylist) with GitHub-blob link rewriting.
-3. **Sibling `features/` model:** Native sibling manifests (`ledger.yaml`, `gates.yaml`, `reference-facts.yaml`, `features/*.md`); `features/catalog.yaml` stays Sharbh-only.
-4. **Top-nav and redirect topology:** Keep `tantrh.com`'s 5-slot top nav unchanged (link `/apps/` from Platform/Architecture and Footer); add `301 /apps -> https://tantrh.com/apps/` on `sharbh.dev` after live `200 OK`.
-5. **CSS and `mn-site` cap policy:** Route-scoped `assets/apps.<sha12>.css` (`<= 4,096 B` gz); `mn-site` `128 KiB` raw cap on `index.html` and `153,600 B` gzip cap on doc pages.
-6. **Phase 0 baseline:** Completed against `origin/main` (`tantrh` `71f89e42374b`, `prangri` `1da9893d75c1`, `shulni` `ad556150de89`, `mandrh` `2ed52a4155a7`, `sharbh` `3674219983df`).
+* None. All architectural, visual, data-format, and rollout decisions are resolved above.
 
-Remaining open item for Step 5:
-* **OQ-1 (Open):** Generate a dedicated `assets/og/apps.png` (`<= 65,536 B`) in Wave 1 of `/apps/`, or reuse `assets/og-foundry-1200x630.jpg` until `OQ-S3(b)` clears?
+---
+
+## The Problem
+
+Direct inspection of `origin/main` and checked-out submodules found seven defects:
+
+1. **Over-ingestion on three product sites and under-ingestion on one.** `srx-site`, `pn-site`, and `sn-site` scan `design/` and `features/`, which publishes `Draft` RFCs, `Resolved` review reports, `Superseded` stubs, and `plan/` backlogs. `mn-site` uses static slug allowlists (`DESIGN_SLUGS`, `SPEC_SLUGS`, `ADR_SLUGS`, `LEARN_SLUGS`) in `mandrh/crates/mn-site/src/ingest.rs:127-205` and omits `mandrh/design/assurance.md` and `mandrh/features/README.md`.
+2. **Broken links and tests under naive filtering.** Five checks assume full corpus emission: `verify_corpus_propagation` (`tools/srx-site/src/verify.rs:2124-2240`), `check_internal_links`, `load_guide_docs_covers_all_active_design_docs` (`ingest.rs:3241-3289`), `scan_dir_collections_cover_all_specs_adrs_features_and_principles` (`ingest.rs:3313-3372`), and `srx_docgen::features::validate_catalog` XOR checks (`tools/srx-docgen/src/features.rs:1245-1298`). In `features/catalog.yaml`, two `built_today` items cite Draft docs (`design/updater.md` at line `357` and `design/grounding.md` at line `2158`). By contrast, `design/browser.md:5` is `Implemented`, not `Draft`.
+3. **Stale `design/apps.md` and `design/README.md` headers.** Line 6 of `design/apps.md` reads `* **Status:** Active (Wave 0 Complete & [ADR-0056](../adr/0056-apps.md) Accepted; Waves 1–3 Planned)`. However, lines `481–524` record Waves `0`, `1A–1E`, seven path-linked submodules, Waves `2A–2B`, and Wave 3 Item `17` tooling prep as complete in source. Only Item `18` remains deferred. `design/README.md:34` repeats the stale `Waves 1–3 Planned` text.
+4. **Trademark hold and unextracted modules.** Zero of the 14 modules ship on `crates.io` or as standalone installers. Seven Layer 0 engines live in `apps/*` submodules (`granth`, `shankh`, `netrh`, `sutrh`, `shakh`, `shodh`, `suchi`). Seven domains have no extracted crate (`5` host-only Sharbh modules and `2` unextracted workspace domains). All 14 Sanskrit names sit under `OQ-S3(b)`, and `vyuhh` collides with `Vyuha`.
+5. **Landing-page drift and live contradiction.** `build_gh_pages` Band 5 (`tools/srx-site/src/routes.rs:2601-2604`) uses hardcoded rows instead of `render_home_band5_rows` (which `build_website` already calls at `:3236-3245`). Both `build_gh_pages` (`routes.rs:2532`) and `build_website` (`routes.rs:3136`) display `Desktop / Mobile (Prangri)`, which contradicts `/labs/` (zero `Prangri` Cargo edges). `CapabilityMaturity::BuiltToday::label()` (`tools/srx-docgen/src/features.rs:76-83`) prints `"Built Today (Source)"` without `target_release` context.
+6. **Quadratic sidebar HTML growth and `mn-site` cap split.** `render_doc_sidebar` embeds every document link into every document page (`O(N^2)` total bytes). `render_docs_hub` (`routes.rs:1500-1560`) emits one flat grid with non-filtering `data-roles`. `mandrh/crates/mn-site/src/lib.rs` sets `HTML_RAW_HARD_CAP = 128 * 1024` (`:43`) and `INDEX_HTML_GZIP_HARD_CAP = 150 * 1024` (`:45`). Measured `mandrh` docs are small today (`design/assurance.md` is largest at `14,508 B` raw / `5,914 B` gz), so a `60 KiB` gz prose cap suffices.
+7. **Missing coverage telemetry and `/apps/` gap.** `tantrh.com` displays zero of the 14 `sharbh/apps/*` modules. `build-manifest.json` lacks document-visibility counters (`srx-site/src/manifest.rs` already emits `schema_version: 2`, while `sn-site/src/manifest.rs` emits `schema_version: 1`). `mn-site` lacks `verify_corpus_propagation`.
+
+---
+
+## Goals
+
+* **Decouple delivery into three independent PR waves:** Ship `sharbh` content and honesty fixes (`Wave A`), per-repo doc visibility and bounded `/docs/` IA (`Wave B`), and `tantrh.com/apps/` (`Wave C`) independently.
+* **Enforce one fail-closed status classifier:** Parse `* **Status:**` headers with explicit leading-token rules across `srx-site`, `pn-site`, `sn-site`, and `mn-site`. Apply the same partition to HTML, `sitemap.xml`, `llms.txt`, `llms-full.txt`, `rss.xml`, `/docs/search/`, and `--target gh-pages`.
+* **Fix Draft citations at source:** Remove `Draft` doc links (`design/grounding.md`, `design/updater.md`) from `built_today` items in `features/catalog.yaml` rather than masking them behind `blob/main/` rewrites.
+* **Bound docs navigation to `O(C)` per active category:** Replace global sidebars with a 2-level categorized hub and active-category sidebars capped at `25` sibling links per group.
+* **Upgrade `mn-site` safely:** Replace static slug arrays with directory auto-scanning, add `verify_corpus_propagation`, and enforce `<= 60 KiB` gz on prose doc pages (`128 KiB` raw cap on `index.html` only).
+* **Ship offline `0 B JS` `tantrh.com/apps/` from canonical `apps.json`:** Render three stacked sections (`Core 4`, `3` extracted crates, `7`-row table) into ephemeral `dist/` with route-scoped `assets/apps.<sha12>.css` (`<= 4,096 B` gz). Use plain-English headings, zero `:has()` filters, no `(OQ-S3)` ID in public prose, and `Task Board` without `vyuhh` until cleared.
+* **Preserve all static invariants:** Keep `script-src 'none'`, `0 B` JavaScript, `nx.fc5e985af06b.css` (`<= 10,240 B` gz), `site.css <= 20,480 B` gz, Rex tonal elevation, 5-slot top navigation, ASD-STE100 prose, and pre-GA claim guards.
+
+---
+
+## Non-Goals
+
+* Do not add cross-repo Cargo dependencies, vendored Rust modules (`docs_policy.rs`), dual-file overlays, or `repository_dispatch` PR bots.
+* Do not publish standalone installers, `crates.io` commands, or `lib<name>_*` C-ABI promises before `M2`, `M3`, and `OQ-S3(b)` clear.
+* Do not rewrite `nx.css` or `site.css`, change `tantrh.com`'s 5-slot top navigation, or clone the 14 `apps/*` submodules in `parity.yml`.
+* Do not add JavaScript or `:has()` tier-filter widgets on `tantrh.com/apps/`.
+* Do not display `Track A/B`, `ADR-*`, `FF-*`, `Wave N`, `OQ-S3`, `OQ-S3(b)`, `M2`, `M3`, or standalone uppercase `SRX` in Zone-1 copy.
 
 ---
 
 ## Critical User Journeys (CUJs)
 
-### CUJ 1: Developer Discovers Modular Engines on `tantrh.com/apps/`
-
+### CUJ 1: Developer Evaluates Standalone Sharbh Modules on `tantrh.com/apps/`
 * **Given:** A developer visits `https://tantrh.com/apps/` with JavaScript disabled.
-* **When:** The page loads with `script-src 'none'` and route-scoped `assets/apps.<sha12>.css`.
-* **Then:** The visitor sees plain-English Function-First headings grouped into three honest tiers (`Core 4` runnable via `srx --app <mode>`, `3` extracted internal crates, and a compact `7`-row built-in Sharbh modules table), secondary `Tantrh/<slug>` repo links, live `Tantrh/sharbh` source links, zero `crates.io` promises, and an explicit pre-GA plus provisional-name (`OQ-S3`) notice.
+* **When:** The browser loads `apps/index.html` and `assets/apps.<sha12>.css` under `script-src 'none'`.
+* **Then:** The page displays three labeled sections with plain-English headings: `Core 4` runnable modes (`granth`, `shankh`, `netrh`, `sutrh`), `3` extracted crates (`shakh`, `shodh`, `suchi`), and one compact `7`-row table (`Task Board` omits `vyuhh`).
+* **Then:** Every `srx --app <mode>` command states that it requires building `srx` from source. No `crates.io` install command appears. A plain-English notice marks names provisional pending trademark review.
 
-### CUJ 2: Reader Browses `/docs/` Without Internal Noise or Broken Links
-
+### CUJ 2: Engineer Searches Active Documentation on a Product Site
 * **Given:** A reader opens `/docs/` on `sharbh.dev`, `prangri.dev`, `shulni.dev`, or `mandrh.dev`.
-* **When:** The reader selects a category and opens an active design guide that cites a `Draft` doc or `Resolved` review verdict.
-* **Then:** The 2-level hub and active-cluster sidebar display only Lane 1 documents (no `Draft` RFCs, reviews, or `plan/` backlogs, and no 200-link sidebar dump). Links to excluded docs open their canonical GitHub `blob/main` URL instead of returning `404`.
+* **When:** The reader opens a category hub and selects an active specification.
+* **Then:** Draft RFCs, review reports, superseded stubs, and `plan/` backlogs do not appear in HTML, `sitemap.xml`, `llms.txt`, `llms-full.txt`, `rss.xml`, `/docs/search/`, or `gh-pages`. The sidebar lists only the active category (`<= 25` sibling links).
 
-### CUJ 3: Maintainer Edits a Doc Header or App Submodule
+### CUJ 3: Maintainer Updates an App Entry or Doc Status Header
+* **Given:** A maintainer edits a doc `* **Status:**` header or updates `apps.json` in `sharbh`.
+* **When:** CI builds the product site and runs `Tantrh/tantrh` `parity.yml`.
+* **Then:** A missing `* **Status:**` header fails the build. `parity.yml` reads live `build-manifest.json` files (fixed set of five manifests, zero submodule clones), checks `design_docs_unaccounted == 0`, and compares canonical `apps_catalog_sha256` against `tantrh`'s `apps.json` digest.
 
-* **Given:** A maintainer flips a doc's `* **Status:**` line or updates an `apps/*` submodule entry in `sharbh`.
-* **When:** `cargo test` and `Tantrh/tantrh` `parity.yml` run.
-* **Then:** Unclassified or missing `Status:` headers fail the build immediately (`design_docs_unaccounted == 0`), and `apps_catalog_sha256` drift surfaces a field-level diff between `sharbh`'s `build-manifest.json` and `tantrh/apps.yaml`.
+### CUJ 4: Maintainer Reverts One Wave
+* **Given:** One site deploy introduces a regression after merge.
+* **When:** The maintainer runs `git revert` on that single repository commit.
+* **Then:** Because Waves A, B, and C merge as independent PRs, reverting one wave restores the prior output with zero cross-repo deadlock.
 
-### CUJ 4: Evaluator Compares Landing Claims Against Built Source
-
-* **Given:** A technical evaluator reads `sharbh.dev/`, `prangri.dev/`, `shulni.dev/`, and `mandrh.dev/`.
-* **When:** The evaluator inspects homepage feature rows, capability badges, and architecture claims.
-* **Then:** Every claim matches source-of-truth manifests (`features/catalog.yaml` or native sibling manifests), `built_today` renders as `In Source (v0.0.1)` with target release, and `sharbh.dev/` contains zero `Prangri` linkage contradiction.
-
-### CUJ 5: Operator Executes Zero-Downtime Five-Repo Rollout
-
-* **Given:** Changes span five independent repositories with live `parity.yml` checks.
-* **When:** The operator rolls out Waves 1 through 4 (`Expand -> Migrate -> Contract`).
-* **Then:** `tantrh.com/apps/` returns `HTTP/2 200` before `sharbh.dev` enables `/apps` redirects or cross-links, dual-hash `allowed_apps_catalog_sha256` prevents CI deadlocks during updates, and every rollback uses a clean single-repo `git revert`.
+### CUJ 5: User Follows a Legacy `sharbh.dev/apps/` Link
+* **Given:** A user opens `https://sharbh.dev/apps/` or `https://sharbh.dev/apps/<subpath>` after Wave C deploys.
+* **When:** Cloudflare applies `WEBSITE_REDIRECTS`.
+* **Then:** The host returns `HTTP/2 301` to `https://tantrh.com/apps/`. The destination returns `HTTP/2 200` with `script-src 'none'`.
 
 ---
 
@@ -108,259 +126,225 @@ Remaining open item for Step 5:
 
 ### 1. System Architecture and Artifact-Boundary Flow
 
-Each repository builds 100% offline with zero cross-repo Cargo dependencies. `Tantrh/tantrh` `parity.yml` verifies invariants at the emitted artifact boundary (`build-manifest.json`, live HTTP headers, and dual-hash locks).
+Each repository builds offline with zero cross-repo Cargo edges. `sharbh` owns the canonical `apps.json` export. `Tantrh/tantrh` consumes a vendored copy of `apps.json` verified by SHA-256 and renders `/apps/` into ephemeral `dist/`.
 
 ```mermaid
 flowchart TD
-    S["Tantrh/sharbh (design, features, apps/*)"] --> SB["srx-site build"]
-    P["Tantrh/prangri (design, ledger.yaml)"] --> PB["pn-site build"]
-    N["Tantrh/shulni (design, features/*.md)"] --> NB["sn-site build"]
-    M["Tantrh/mandrh (design, features/README.md)"] --> MB["mn-site build"]
+  subgraph S["Tantrh/sharbh"]
+    SRC["design/, specs/, adr/, features/"] --> SD["srx-docgen (XOR + label)"]
+    SRC --> SX["srx-site (3-lane filter)"]
+    APPS["apps.json (RFC 8785 JCS)"] --> SX
+    WALL["srx-xtask wall (.gitmodules)"] --> APPS
+    SX --> SM["sharbh.dev + build-manifest.json (v2)"]
+  end
 
-    SB --> SM["sharbh.dev + build-manifest.json (apps_inventory, apps_catalog_sha256)"]
-    PB --> PM["prangri.dev + build-manifest.json"]
-    NB --> NM["shulni.dev + build-manifest.json"]
-    MB --> MM["mandrh.dev + build-manifest.json"]
+  subgraph SIB["Sibling Product Repos"]
+    PN["prangri (pn-site)"] --> PM["prangri.dev + build-manifest.json"]
+    SN["shulni (sn-site)"] --> NM["shulni.dev + build-manifest.json (v2)"]
+    MN["mandrh (mn-site)"] --> MM["mandrh.dev + build-manifest.json"]
+  end
 
-    Y["Tantrh/tantrh/apps.yaml"] --> TB["tn-site render-apps + check"]
-    TB --> TM["tantrh.com/apps/ + assets/apps.hash.css + build-manifest.json"]
+  subgraph T["Tantrh/tantrh"]
+    AJ["apps.json (SHA-256 locked)"] --> TN["tn-site render-apps (dist/)"]
+    TN --> TM["tantrh.com/apps/ + assets/apps.sha12.css"]
+    SP["site-parity.yaml"] --> PY["parity.yml"]
+  end
 
-    SP["site-parity.yaml (allowed_nx_css_sha256, allowed_apps_catalog_sha256)"] --> PY["parity.yml (O(1) artifact checks)"]
-    SM --> PY
-    PM --> PY
-    NM --> PY
-    MM --> PY
-    TM --> PY
+  SM -. "HTTP manifest" .-> PY
+  PM -. "HTTP manifest" .-> PY
+  NM -. "HTTP manifest" .-> PY
+  MM -. "HTTP manifest" .-> PY
+  TM -. "HTTP 200 + manifest" .-> PY
+  SM -. "301 /apps" .-> TM
 ```
 
-### 2. Three-Lane `* **Status:**` Classifier and Automatic Link Rewriting
+### 2. Three-Lane Status Classifier and Link Policy
 
-All four product site generators (`srx-site`, `pn-site`, `sn-site`, `mn-site`) enforce one fail-closed leading-token parser on every Markdown file under `design/`, `specs/`, `adr/`, and `features/`:
+All four product generators parse the leading token of `* **Status:**` across their declared directories. The parser strips bold/link markers, matches two-word `Active Pointer` before `Active`, and accepts delimiters `' '`, `'('`, `':'`, `'—'`, or end-of-line.
 
-| Lane | Matching Leading Token / Rule | Site Behavior |
+| Lane | Leading Status Token / Path Rule | Output Behavior |
 | :--- | :--- | :--- |
-| **Lane 1 — Public Normative** | `Active`, `Accepted`, `Approved`, or `Implemented` (excluding `Active Pointer`, `*-review.md`, and `non_product_design_docs`) | Emit HTML route; index in `/docs/`, `sitemap.xml`, `llms.txt`, and `/docs/search/`. |
-| **Lane 2 — Active Pointer** | `Active Pointer` (cross-repo stub pointing to `shulni`, `prangri`, or `mandrh`) | Emit minimal outbound canonical pointer link or `301` redirect; exclude from local search body counts. |
-| **Lane 3 — Excluded** | `Draft`, `Proposed`, `Superseded`, `Resolved`, `Non-Normative`, `*-review.md`, `plan/`, ops/GTM memos, or missing header | Omit from site output, `sitemap.xml`, `llms.txt`, and `/docs/search/`. Fail the build if header is missing. |
+| **Lane 1 — Public Normative** | `Active`, `Accepted`, `Approved`, `Implemented` | Emit HTML, `sitemap.xml`, `llms.txt`, `llms-full.txt`, `rss.xml`, `/docs/search/`, and `gh-pages`. |
+| **Lane 2 — Active Pointer** | `Active Pointer` | Emit pointer page (or redirect stub) linking the canonical sibling repo URL. Exclude from normative guide counts. |
+| **Lane 3 — Excluded** | `Draft`, `Proposed`, `Superseded`, `Resolved`, `Non-Normative`, `*-review.md`, `plan/`, `design/reviews/` | Omit from all public outputs listed above. Do not recurse into `design/reviews/`. |
+| **Error — Missing / Unknown** | Missing `* **Status:**` line or unrecognized leading token | **Fail the build immediately.** Never silently omit or default to `Active`. |
 
-* **Inbound Link Rewriting:** Before `check_internal_links` runs, `build_doc_route_map` maps every Lane 3 relative Markdown target (for example, `./verdict.md` or `../design/browser.md`) to `https://github.com/Tantrh/<repo>/blob/main/<relpath>`. Active pages never produce `404` links when referencing internal drafts or reviews.
-* **Ratchet Alignment:** `verify_corpus_propagation`, `load_guide_docs_covers_all_active_design_docs`, and `srx-docgen` consume the same Lane 1 / Lane 2 / Lane 3 partition. `every_curated_guide_has_dedicated_docs_hub_eyebrow` derives eyebrows from header metadata with a deterministic `humanize_slug` fallback so adding a doc never requires manual Rust match-arm churn.
+* **Scanned directories per repo:**
+  * `sharbh`: `design/`, `specs/`, `adr/`, `features/` (non-recursive; `design/reviews/` excluded).
+  * `prangri`: `design/`, `specs/`, `adr/`, `features/`, `principles/`, `research/`, `learn/`, `dossiers/`.
+  * `shulni`: `design/`, `specs/`, `adr/`, `features/`.
+  * `mandrh`: `design/`, `specs/`, `adr/`, `features/` (with explicit exception to ingest `features/README.md` at `/docs/features/`), `learn/`.
+* **Existing `sanitize_href` behavior:** `build_doc_route_map` lives in `tools/srx-site/src/routes.rs:324-384`. `sanitize_href` (`tools/srx-site/src/markdown.rs:550-564`) already rewrites relative links absent from `route_map` to `https://github.com/Tantrh/<repo>/blob/main/{resolved}`. Before any rewrite occurs, checks validate local target existence in the worktree and preserve `#fragment` anchors while rejecting `..` escapes outside repo root. Public-to-Draft citations in `features/catalog.yaml` (`grounding.md`, `updater.md`) are fixed at source rather than rewritten.
+* **Deprecated route policy:** When Lane 3 pruning removes previously live routes on a product site, emit `301` redirects to the nearest active index (`/docs/`) or return `410` via Cloudflare `_redirects` rather than silent `404`s.
 
-### 3. Bounded Docs IA, `mn-site` Auto-Scan, and Split Page Caps
+### 3. Bounded Docs IA and `mn-site` Auto-Scan
 
-* **2-Level `/docs/` Hub:** Group Lane 1 guides into fixed domain categories (Architecture, Security and Policy, Surfaces and UX, Operations, Subsystems) with per-category counts. Remove non-filtering `data-roles="intern dev arch pm"` attributes from the hub cards.
-* **Active-Cluster Sidebar:** Replace the global 200+ link `render_doc_sidebar` dump with a two-part sidebar: (a) top-level category links (`<= 8` items) and (b) sibling pages inside the active category only. This eliminates `O(N^2)` HTML growth.
-* **`mn-site` Parity Upgrade:** Replace static `DESIGN_SLUGS`, `SPEC_SLUGS`, `ADR_SLUGS`, and `LEARN_SLUGS` arrays in `mandrh/crates/mn-site/src/ingest.rs` with directory auto-scanning under the 3-lane classifier. Add `verify_corpus_propagation` inside `mn-site` and extract doc rendering out of `mn-site/src/lib.rs` into dedicated modules (`docs.rs`).
-* **`mn-site` Split Page Caps:** Apply `HTML_RAW_HARD_CAP = 128 * 1024` strictly to `index.html`. Check generated doc pages against `PAGE_GZIP_HARD_CAP = 153_600` bytes (matching `srx-site`).
+* **2-level `/docs/` hub:** Group Lane 1 guides into five fixed categories (`Architecture`, `Security and Policy`, `Surfaces and UX`, `Operations`, `Subsystems`). Remove non-filtering `data-roles` attributes from `render_docs_hub`.
+* **Category assignment:** Map `design/`, `adr/`, `specs/`, and `features/` entries via an explicit static table per repo. Fail the build on uncategorized Lane 1 slugs (zero silent fallback).
+* **Bounded `O(C)` active-category sidebar:** Render only siblings inside the active category, capped at `25` links (split oversized categories into sub-groups at `25`). This keeps per-page sidebar bytes bounded to `O(C)` instead of `O(N)`.
+* **`mn-site` auto-scan and caps:** Replace `DESIGN_SLUGS`, `SPEC_SLUGS`, `ADR_SLUGS`, and `LEARN_SLUGS` (`mandrh/crates/mn-site/src/ingest.rs:127-205`) with directory scanning and H1 title extraction (fallback `humanize_slug`). Keep `HTML_RAW_HARD_CAP = 128 * 1024` on `index.html` only. Replace `INDEX_HTML_GZIP_HARD_CAP` doc-wide usage with `PAGE_GZIP_HARD_CAP = 61_440` (`60 KiB` gz) for prose docs (measured max is `design/assurance.md` at `5,914 B` gz). Add `verify_corpus_propagation` inside `mn-site`.
 
-### 4. Offline `tantrh.com/apps/` Showcase (`apps.yaml` + `tn-site`)
+### 4. Offline `tantrh.com/apps/` Showcase (`apps.json` + Ephemeral `dist/`)
 
-`Tantrh/tantrh` keeps its four existing static HTML pages hand-maintained. `crates/tn-site` stays zero-dependency pure Rust and gains strictly two deterministic subcommands: `render-apps` (generates `site/apps/index.html` and `site/assets/apps.<sha12>.css`) and an extended `check` (asserts byte-exact match against committed `site/apps/index.html`).
+* **Single source of truth (`apps.json`):** `sharbh` owns `apps.json` formatted strictly as RFC 8785 JCS (UTF-8, sorted object keys, no trailing spaces, trailing LF) and emits its SHA-256 digest (`apps_catalog_sha256`). One golden test vector lives in both `sharbh` and `tantrh`. All 14 entries carry:
+  * `id` (unique lowercase slug, e.g., `"shankh"`)
+  * `domain_name` (plain-English heading, e.g., `"Terminal Engine"`)
+  * `repo_slug` (`"Tantrh/<id>"`, omitted in Zone-1 heading for `vyuhh` until cleared)
+  * `tier` (enum: `"runnable_mode"` | `"extracted_crate"` | `"builtin_module"`)
+  * `status_label` (`"In Source (v0.0.1)"`)
+  * `standalone_cmd` (string for `runnable_mode` only, e.g., `"srx --app terminal"`; `null` for other tiers)
+  * `source_build_note` (required whenever `standalone_cmd` is non-null: `"Requires building srx from source."`)
+  * `workspace_crates` (sorted array of crate names; empty array `[]` when no crate exists)
+  * `engine_repo_paths` (sorted array of `apps/<name>` submodule paths; empty array `[]` when built-in)
+  * `wrapper_crates` (sorted array of wrapper crate paths, e.g., `["crates/srx-pty/src/lib.rs"]`)
+  * `summary` (plain-English sentence, `<= 18` words)
+  * Top-level `trademark_notice`: `"Module names are provisional pending trademark review."` (zero internal IDs)
+  * Top-level `trademark_status`: enum (`"provisional"` | `"cleared"`)
+* **Three stacked tiers (zero `:has()` filters):**
+  1. **Runnable Modes (`Core 4`):** `Terminal Engine` (`shankh`: `srx --app terminal`), `Editor Engine` (`granth`: `srx --app editor`), `Chat Thread Engine` (`sutrh`: `srx --app chat`), and `Browser Engine` (`netrh`: `srx --app browser`). Rendered as elevated Rex cards (`--nx-lvl-1`, `--nx-well`, `--nx-ring`).
+  2. **Extracted Crates (`3`):** `shakh`, `shodh`, `suchi` linked to `Tantrh/<slug>` source repos. Rendered as standard Rex cards.
+  3. **Built-In Sharbh Modules (`7`):** One compact table listing the `5` host-only Sharbh modules and `2` unextracted workspace domains (`Task Board` omits `vyuhh` until trademark review clears).
+* **Zone-1 claim checks in `tn-site check`:** Enforce case-insensitive word-boundary checks rejecting `ADR-\d+`, `FF-\d+`, `Wave\s+\d+`, `Track\s+[AB]`, `OQ-S3`, `OQ-S3\(b\)`, `M2`, `M3`, `lib[a-z0-9_]+`, `cargo add`, and standalone uppercase `SRX` in prose copy. Allow explicit disclaimers (`"not published on crates.io"`).
+* **Ephemeral `dist/` build:** `tn-site render-apps --repo-root <dir> --out-dir <dir>` validates `apps.json` (rejects symlinks, duplicate IDs, unknown keys, missing required fields, max `64 KiB` input), writes `<out-dir>/apps/index.html`, and writes `<out-dir>/assets/apps.<sha12>.css` (`<= 4,096 B` gz). Generated HTML and hashed CSS are NOT committed into `site/`. `deploy.yml` runs `render-apps` before uploading `dist/`.
+* **Cache rule:** Scope `Cache-Control: public, max-age=31536000, immutable` strictly to `/assets/apps.*.css` inside `_headers`.
 
-* **Strict 2-Space Block YAML Schema (`apps.yaml`):**
+### 5. Additive `build-manifest.json` Telemetry
 
-```yaml
-schema_version: 1
-trademark_notice: "Names are provisional pending Class 9/42 review (OQ-S3)."
-apps:
-  - id: "shankh"
-    tier: "runnable_mode"          # runnable_mode | extracted_crate | builtin_module
-    domain_name: "Terminal Engine" # Zone-1 primary heading (Function-First)
-    repo_slug: "shankh"            # Secondary monospaced ID: Tantrh/shankh
-    trademark_status: "pending_oq_s3b"
-    status_label: "In Source (v0.0.1)"
-    standalone_cmd: "srx --app terminal"
-    workspace_crates: ["srx-pty"]
-    evidence_paths: ["crates/srx-pty/src/lib.rs"]
-    sharbh_route: "https://sharbh.dev/features/"
-    summary: "Headless terminal VT core and multiplexed PTY peer."
-```
-
-* **Three-Tier Stratification (14 Entries):**
-  1. **Runnable Standalone Modes (Core 4):** `Terminal Engine` (`shankh`), `Text Editor Engine` (`granth`), `Agent Thread Engine` (`sutrh`), `Browser Viewport Engine` (`netrh`). Rendered as lifted Rex-elevation cards with copyable `srx --app <mode>` commands, live `Tantrh/sharbh` source links, and secondary `Tantrh/<slug>` repo links.
-  2. **Extracted Internal Crates (3):** `VCS and Worktree Engine` (`shakh`), `Debugger Protocol Codec` (`shodh`), `Search and Graph Index` (`suchi`). Rendered as medium cards linking directly to compiled workspace crates and extraction repos.
-  3. **Built-In Sharbh Modules (7):** `Diff and Review` (`bhedh`), `Outliner and Notes` (`kramh`), `Diagram Preview` (`chitr`), `Task Board` (`vyuhh`), `Tabular Explorer` (`sarni`), `Voice Dictation` (`swarh`), `Collab Room` (`sabha`). Rendered as one compact horizontal table with zero standalone installer claims.
-* **`OQ-S3(b)` Trademark Airlock and Zone-1 Hygiene:** Primary headings always show `domain_name` (plain English). `Tantrh/<repo_slug>` appears only as secondary monospaced metadata while `trademark_status == pending_oq_s3b`. Reject `crates.io`, `cargo add`, `lib<name>_*`, `ADR-*`, `FF-*`, `Wave N`, and standalone uppercase `SRX` inside `tn-site check`.
-* **Route-Scoped CSS (`assets/apps.<sha12>.css`):** Keep `nx.css` (`fc5e985af06b`) and `site.css` untouched. Load `assets/apps.<sha12>.css` (`<= 4,096 B` gz, Rex `--nx-lvl-1` / `--nx-well` / `--nx-ring` tokens, zero `1px solid` wireframe boxes, precomputed `O(T + R)` `:has()` tier filter controls) solely on `/apps/`. Register `/assets/apps.*` immutable caching in `_headers`.
-* **Navigation & Cross-Links:** Keep `tantrh.com`'s 5-slot top navigation unchanged (`Platform | Architecture | Research | Security | Investors`). Link `/apps/` from the Platform/Architecture sections and the Footer `Tantrh Suite` block across all five sites. Add `301 /apps -> https://tantrh.com/apps/` and `301 /apps/* -> https://tantrh.com/apps/` in `sharbh`'s `_redirects` after live `tantrh.com/apps/` verification.
-
-### 5. Additive `build-manifest.json` Telemetry (`schema_version: 2`)
-
-Every product site emits additive audit counters (zero breaking changes to existing keys):
-* `design_docs_emitted`
-* `design_docs_filtered_draft`
-* `design_docs_filtered_review`
-* `design_docs_pointer_count`
-* `design_docs_unaccounted` (must equal `0`)
-
-`sharbh` additionally emits `apps_inventory` (sorted list of the 14 `{ id, tier, status_label, workspace_crates }` records verified against `.gitmodules` by `srx-xtask`) and `apps_catalog_sha256`. `tantrh` emits `apps_catalog_count` (`14`), `apps_yaml_sha256`, `apps_catalog_sha256` (matching `sharbh`'s canonical digest), and `apps_page_gzip_bytes`.
-
-`site-parity.yaml` adds `allowed_apps_catalog_sha256: [prev, next]` so `parity.yml` validates cross-repo `/apps/` parity in `O(1)` by reading emitted manifests without cloning `sharbh` or the 14 `apps/*` submodules.
-
-### 6. Four-Wave `Expand -> Migrate -> Contract` Rollout
-
-1. **Wave 1 — `Tantrh/tantrh` (Expand):** Add `apps.yaml`, `tn-site render-apps` + `check`, `site/apps/index.html`, route-scoped `assets/apps.<sha12>.css`, and dual-hash `allowed_apps_catalog_sha256` in `site-parity.yaml`. Deploy and confirm live `https://tantrh.com/apps/` returns `HTTP/2 200`, `script-src 'none'`, and `0 B JS`.
-2. **Wave 2 — `Tantrh/sharbh` (Migrate):** Update `design/apps.md` line 6, fix `build_gh_pages` Band 5 rows and `Desktop / Mobile (Prangri)` contradiction, qualify `built_today` as `In Source (v0.0.1)`, activate 3-lane filter + link rewriting + 2-level docs hub + cluster sidebar, emit `design_docs_*` + `apps_inventory` + `apps_catalog_sha256`, and add `/apps` `301` redirect + Footer cross-link.
-3. **Wave 3 — `Tantrh/prangri`, `Tantrh/shulni`, `Tantrh/mandrh` (Migrate):** Activate 3-lane filter + link rewriting + 2-level docs hub + cluster sidebar + `design_docs_*` counters across all three repos; upgrade `mn-site` to auto-scan + `verify_corpus_propagation` + split raw/gzip caps; reconcile landing highlights with native manifests.
-4. **Wave 4 — `Tantrh/tantrh` (Contract):** Tighten `parity.yml` to assert `design_docs_unaccounted == 0`, `apps_catalog_sha256` match, `https://tantrh.com/apps/` `200 OK`, and `sharbh.dev/apps/` `301 -> https://tantrh.com/apps/`. Prune superseded transition hash from `allowed_apps_catalog_sha256`.
+* `srx-site/src/manifest.rs` already emits `"schema_version": 2`. Bump `sn-site/src/manifest.rs` from `1` to `2` (and verify `pn-site` and `mn-site` emit `schema_version: 2`).
+* Emit four integer counters on every product site:
+  * `design_docs_emitted` (Lane 1 count)
+  * `design_docs_pointer_count` (Lane 2 count)
+  * `design_docs_excluded` (Lane 3 count)
+  * `design_docs_unaccounted = total_scanned - emitted - pointer - excluded` (must equal `0`)
+* `sharbh` additionally emits `apps_catalog_sha256`. `tantrh` emits `apps_catalog_count` (`14`), `apps_catalog_sha256`, and `apps_page_gzip_bytes`.
+* `parity.yml` fetches the five live HTTPS `build-manifest.json` endpoints (fixed set of five HTTP GETs, zero submodule clones). During Waves A and B, absent new fields trigger warnings only (`skip-if-absent`); Wave C flips them to hard failure.
 
 ---
 
 ## Alternatives Considered
 
-### Alternative A: Showcase All 14 Modules as Standalone Usable Binaries on the `tantrh.com` Homepage
-
-* **Pros:** Gives immediate top-level visibility to all 14 `Tantrh/<name>` repositories on the main landing page.
-* **Cons:** Overclaims readiness for the seven modules without extracted crates (`bhedh`, `kramh`, `chitr`, `vyuhh`, `sarni`, `swarh`, `sabha`). Violates pre-GA claim guards, Zone-1 terminology walls, and the four-pillar homepage layout.
-* **Reason for Rejection:** Rejected by author: presenting Wave 0 or host-only modules as standalone binaries breaks pre-GA honesty rules.
-
-### Alternative B: Hand-Authored Static `site/apps/index.html` Without `apps.yaml`
-
-* **Pros:** Leaves `crates/tn-site` unchanged as a validator-only binary.
-* **Cons:** Every submodule migration, status transition, or `OQ-S3(b)` trademark rename requires manual HTML edits with zero schema validation or canonical digest check against `sharbh`.
-* **Reason for Rejection:** Rejected by author: manual HTML drifts immediately as Waves 1–3 progress.
-
-### Alternative C: Fetch `sharbh` or Query GitHub Inside `tn-site` at Build Time
-
-* **Pros:** Eliminates the need for an offline `apps.yaml` file inside `Tantrh/tantrh`.
-* **Cons:** Breaks deterministic offline builds, adds network failure modes and rate limits, and forces cloning `sharbh` plus 14 `apps/*` submodules inside CI.
-* **Reason for Rejection:** Rejected by author: violates offline deterministic build requirements.
-
-### Alternative D: Audit `sharbh` and `tantrh` Only First, or Keep Manual Doc Allowlists
-
-* **Pros:** Reduces initial pull-request scope across the sibling repositories.
-* **Cons:** Leaves `mn-site` dropping `design/assurance.md` and `features/README.md`, leaves `pn-site` and `sn-site` leaking `Draft` and `Resolved` review files, and perpetuates drift on future doc commits.
-* **Reason for Rejection:** Rejected by author: requested a full five-repo audit with deterministic doc ingestion.
-
-### Alternative E: Defer `/apps/` to `sharbh.dev` Until Post-`M3` and `OQ-S3` Clearance
-
-* **Pros:** Keeps ownership of Sharbh's internal sub-crates inside `Tantrh/sharbh` and leaves `tn-site` strictly a static verifier.
-* **Cons:** Hides the 14 public `Tantrh/<name>` modular repositories from visitors entering through the `tantrh.com` umbrella domain.
-* **Reason for Rejection:** Rejected by author during brainstorm review: adopting Function-First headings, 3-tier stratification, live `sharbh/crates/*` source links, and the `OQ-S3(b)` trademark airlock resolves pre-GA credibility risk on `tantrh.com/apps/`.
+* **Alternative A: Present all 14 `apps/*` modules as standalone crates or installers.**
+  * *Trade-off:* Creates high top-level visibility, but falsely implies shipped `crates.io` packages when zero installers exist and seven modules have no extracted crate. Violates pre-GA claim guards.
+* **Alternative B: Hand-edit static `site/apps/index.html` inside `Tantrh/tantrh`.**
+  * *Trade-off:* Zero generator edits in `tn-site`, but duplicates 14 module descriptions manually and drifts from `sharbh` with no automated digest check.
+* **Alternative C: Fetch `sharbh` or query GitHub API inside `tn-site` at build time.**
+  * *Trade-off:* Avoids storing `apps.json` in `Tantrh/tantrh`, but breaks offline deterministic builds and introduces network timeouts and rate limits.
+* **Alternative D1: Audit only `sharbh` and `tantrh` first without sibling repos.**
+  * *Trade-off:* Smaller initial diff, but leaves `prangri`, `shulni`, and `mandrh` publishing internal noise and lacking `verify_corpus_propagation`. Solved instead by decoupling Waves A, B, and C as independent PRs.
+* **Alternative D2: Keep manual slug allowlists (`DESIGN_SLUGS`, `SPEC_SLUGS`, `ADR_SLUGS`, `LEARN_SLUGS`).**
+  * *Trade-off:* Tight control over emitted routes, but repeatedly drops new normative docs (such as `mandrh/design/assurance.md` and `mandrh/features/README.md`).
+* **Alternative E: Host `/apps/` on `sharbh.dev/apps/` with a link from `tantrh.com`.**
+  * *Trade-off:* Eliminates `apps.json` mirroring in `Tantrh/tantrh`, but hides reusable Layer 0 engines inside one product site instead of presenting the cross-suite catalog under `tantrh.com`.
+* **Alternative F: Use YAML frontmatter `visibility:` instead of `* **Status:**` headers.**
+  * *Trade-off:* Cleaner machine parsing, but requires migrating ~200+ existing ASD-STE100 header files across four repos to a second metadata format that duplicates `* **Status:**`.
+* **Alternative G: Fail the build on every public-to-Draft reference instead of rewriting.**
+  * *Trade-off:* Prevents `blob/main/` drift completely. Adopted for `features/catalog.yaml` `built_today` items (`B-5`), while preserving `sanitize_href`'s existing `blob/main/` fallback for non-normative historical footnotes inside prose docs.
+* **Alternative H: Maintain a custom strict block-YAML `apps.yaml` mirror plus `[prev, next]` hash rotation.**
+  * *Trade-off:* Human-editable YAML syntax, but requires a second bespoke zero-dependency parser in `tn-site`, breaks on flow arrays (`["srx-pty"]`), and forces a 4-commit rotation dance per row update. Replaced by canonical `apps.json` (RFC 8785 JCS) + ephemeral `dist/` build.
 
 ---
 
 ## Non-Functional Requirements
 
 ### Security, Privacy, and Compliance
-
-* **Zero Executable JS & Strict CSP:** Every Tier-1 page across all five domains serves `script-src 'none'`, `0 B` JavaScript, zero inline styles, and `Referrer-Policy: strict-origin-when-cross-origin`. Only valid `application/ld+json` metadata blocks are permitted.
-* **Zone-1 Hygiene and Trademark Airlock:** `tn-site check` and `verify.rs` reject `crates.io`, `cargo add`, `lib<name>_*`, `ADR-*`, `FF-*`, `Wave N`, and standalone uppercase `SRX` inside public `/apps/` copy and Zone-1 cards. Every `pending_oq_s3b` entry displays plain-English `domain_name` as its primary heading.
-* **Offline Determinism & Safe Paths:** `tn-site render-apps` parses strict 2-space block YAML with zero external crates, zero network I/O, and symlink-rejecting file writes. Rewritten GitHub URLs target strictly `https://github.com/Tantrh/<repo>/blob/main/<relpath>`.
+* **Full Tier-1 CSP:** Serve `default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; object-src 'none'` plus `Referrer-Policy: strict-origin-when-cross-origin` across all five sites. Allow `application/ld+json` only inside `<head>`. Preserve existing `! Content-Security-Policy` detach blocks on interactive Sandbox routes (`/learn/play/*`, `/learn/studio/*`, `/contain/replay/*`, `/play/*`).
+* **Offline parser safety:** `tn-site render-apps` reads at most `64 KiB`, enforces zero network I/O, rejects symlinks, rejects duplicate/unknown keys, and writes only inside `--out-dir`.
 
 ### Performance and Size Budgets
+* `nx.fc5e985af06b.css`: `10,225 B` gz (cap `10,240 B` gz; `15 B` headroom — read-only).
+* `site.css`: `<= 20,480 B` gz.
+* `assets/apps.<sha12>.css`: `<= 4,096 B` gz.
+* `tantrh.com/apps/index.html`: `<= 32 KiB` gz.
+* `mn-site` doc pages: `<= 60 KiB` gz (`61,440 B`); `index.html` retains `128 KiB` raw cap.
+* `features.css`: `<= 4,096 B` gz (`FEATURES_CSS_GZIP_HARD_CAP`, `tools/srx-site/src/verify.rs:18`).
 
-* **Locked Shared Stylesheet:** `nx.css` remains read-only at `fc5e985af06b` (`10,225 B` fixed-Huffman gz, cap `10,240 B`).
-* **Route-Scoped `/apps/` CSS:** `assets/apps.<sha12>.css` stays `<= 4,096 B` gz and adds `0 B` to global `site.css` (`<= 20,480 B` gz).
-* **Bounded HTML Sizes:** Cluster-scoped sidebars remove `O(N^2)` link growth across all 200+ doc pages. `mn-site` enforces `128 KiB` raw strictly on `index.html` and `153,600 B` gz on doc pages. `tantrh.com/apps/index.html` stays well under `153,600 B` gz.
-* **`O(1)` Parity CI Cost:** `parity.yml` compares prebuilt `build-manifest.json` digests without cloning `sharbh` or the 14 `apps/*` submodules.
+---
 
-### Rollout and Rollback
+## Risks & Mitigations
 
-* **Zero-`404` Launch Sequence:** Wave 1 deploys and live-smokes `https://tantrh.com/apps/` (`HTTP/2 200`) before Wave 2 adds `sharbh.dev/apps` `301` redirects or cross-links.
-* **Deadlock-Free Hash Rotation:** `allowed_apps_catalog_sha256: [prev, next]` accepts both the prior and updated catalog digests during Wave 2–3 transitions before Wave 4 contracts to a single digest.
-* **Single-Repo Rollback:** Every wave lands as an atomic SSH-signed commit per repository. Any regression rolls back cleanly with `git revert` in the affected repository without breaking sibling builds.
+| Risk | Likelihood | Impact | Mitigation |
+| :--- | :--- | :--- | :--- |
+| External `404`s or anchor breakage from `blob/main/` rewrites | Medium | Low | Validate local target existence and `#fragment` before rewrite; fix `built_today` Draft links directly in `features/catalog.yaml`. |
+| Lost bookmarks when Lane 3 pages leave live sites | Medium | Medium | Emit Cloudflare `_redirects` `301` to `/docs/` (or `410`) for pruned legacy URLs. |
+| CDN cache skew during `parity.yml` live manifest fetches | Low | Low | Retry transient HTTP mismatch once with cache-busting query string and log exact manifest timestamp. |
+| Trademark confusion from provisional Sanskrit names on `tantrh.com` | Low | High | Display plain-English primary headings, omit `vyuhh` on `Task Board`, and include plain-English provisional-name notice. |
+| Schema drift between `sharbh/apps.json` and `tantrh/apps.json` | Low | Medium | Enforce identical RFC 8785 JCS SHA-256 golden test vector in both repos and hard-fail `parity.yml` starting Wave C. |
+| `nx.css` headroom exhaustion (`15 B` remaining) | Medium | Medium | Keep `nx.css` read-only; place `/apps/` styles solely in route-scoped `assets/apps.<sha12>.css`. |
 
 ---
 
 ## Detailed Implementation Plan
 
-All file paths below were verified against `origin/main` (`tantrh` `71f89e42374b`, `prangri` `1da9893d75c1`, `shulni` `ad556150de89`, `mandrh` `2ed52a4155a7`, `sharbh` `3674219983df`). Each repo change runs in a detached worktree under `~/Knowledge/worktrees/`. No implementation code is included here.
+Each wave merges as independent PRs so a single-wave revert restores prior state. Verified against `origin/main` inside `/Users/sarvex/Knowledge/sharbh` and checked-out submodules (`prangri`, `shulni`, `mandrh`). `Tantrh/tantrh` lives in a separate top-level clone and was not mounted locally during Stage 9B inspection.
 
-### Target Files to Create/Modify
+### Wave A — `Tantrh/sharbh` Content and Honesty Fixes (Standalone PR)
 
-#### Wave 1 — `Tantrh/tantrh` (Expand: Offline `/apps/` Showcase & Dual-Hash Parity Spec)
+1. **`design/apps.md` and `design/README.md`:**
+   * Update `design/apps.md:6` to preserve the leading `Active (` token and ADR link:
+     `* **Status:** Active (Waves 0–2B and Wave 3 Item 17 Prep Complete; [ADR-0056](../adr/0056-apps.md) Accepted; Item 18 Deferred Post-M2/M3/OQ-S3)`
+   * Update `design/README.md:34` to match.
+2. **`features/catalog.yaml` and `tools/srx-docgen/src/features.rs`:**
+   * Add a `Modular Engines` capability in `features/catalog.yaml` owning `design/apps.md`.
+   * Remove `- path: design/apps.md` from `non_product_design_docs` (`features/catalog.yaml:2340`) so `validate_catalog` (`tools/srx-docgen/src/features.rs:1245-1298`) passes XOR checks.
+   * Fix the two `built_today` entries citing Draft docs (`design/updater.md` at `:357` and `design/grounding.md` at `:2158`): reclassify maturity or cite implemented source files/specs. (Leave `design/browser.md` unchanged; line `5` is `Implemented`.)
+   * Update `CapabilityMaturity::BuiltToday::label()` (`tools/srx-docgen/src/features.rs:76-83`) from `"Built Today (Source)"` to `"In Source (v0.0.1)"` so docs and `features_page.rs` (`:194, :211, :249`) stay aligned. Optionally render `target_release` next to `m.label()` in `features_page.rs`.
+3. **`tools/srx-site/src/routes.rs`:**
+   * Fix `Desktop / Mobile (Prangri)` at line `2532` (`build_gh_pages`) and line `3136` (`build_website`) to `Desktop / Mobile (native Rust GPUI / C-ABI; Prangri Track B isolated)`.
+   * Replace hardcoded Band 5 rows in `build_gh_pages` (`routes.rs:2601-2604`) with `render_home_band5_rows` (matching `build_website` at `:3236-3245`).
 
-##### 1. `apps.yaml` (Create)
-* **Type / Scope:** Data ledger (`schema_version: 1`, strict 2-space block YAML).
-* **Proposed Changes:** Enumerate all 14 modular engines stratified across `runnable_mode` (Core 4: `shankh`, `granth`, `sutrh`, `netrh`), `extracted_crate` (3: `shakh`, `shodh`, `suchi`), and `builtin_module` (7: `bhedh`, `kramh`, `chitr`, `vyuhh`, `sarni`, `swarh`, `sabha`). Include `domain_name` (plain English primary heading), `repo_slug`, `trademark_status: "pending_oq_s3b"`, `status_label: "In Source (v0.0.1)"`, `standalone_cmd` (Core 4 only), `workspace_crates`, `evidence_paths`, `sharbh_route`, and `summary`.
+### Wave B — Doc Visibility, Bounded `/docs/` IA, and `mn-site` Auto-Scan (One PR per Product Repo)
 
-##### 2. `crates/tn-site/src/apps.rs` (Create) and `crates/tn-site/src/main.rs` (Modify)
-* **Type / Scope:** Zero-dependency Rust CLI/generator module + unit tests.
-* **Proposed Changes:** Parse strict 2-space block YAML (`apps.yaml`), compute canonical `apps_catalog_sha256` and `apps_yaml_sha256`, enforce Zone-1 banned tokens (`crates.io`, `cargo add`, `lib<name>_*`, `ADR-*`, `FF-*`, `Wave N`, standalone uppercase `SRX`), and add `render-apps` subcommand emitting deterministic `site/apps/index.html` and route-scoped `site/assets/apps.css`. Extend `check` to assert byte-exact parity against committed `site/apps/index.html`, enforce `apps.css <= 4,096 B` gz, and emit `apps_catalog_count`, `apps_yaml_sha256`, `apps_catalog_sha256`, and `apps_page_gzip_bytes` into `build-manifest.json`. Reuse `site/assets/og-foundry-1200x630.jpg` for Open Graph until `OQ-S3(b)` clears (`OQ-1`).
+4. **`Tantrh/sharbh` (`tools/srx-site/src/ingest.rs`, `routes.rs`, `manifest.rs`, `verify.rs`):**
+   * Add fail-closed `* **Status:**` leading-token parser in `ingest.rs` (`Active Pointer` before `Active`; fail build on missing/unknown header).
+   * Exclude Lane 3 docs from `build_doc_route_map` (`routes.rs:324-384`); reuse existing `sanitize_href` (`markdown.rs:550-564`) with local-existence and `#fragment` validation.
+   * Update `render_docs_hub` (`routes.rs:1500-1560`) to the 2-level 5-category hub and remove `data-roles`. Scope `render_doc_sidebar` to active category (`<= 25` siblings). Keep existing `humanize_slug` fallback (`routes.rs:1536-1545`).
+   * Update `verify_corpus_propagation` (`verify.rs:2124-2240`) to check `sitemap.xml`, `llms.txt`, `llms-full.txt`, `rss.xml`, `docs/search/index.html`, and `--target gh-pages`.
+   * Emit `design_docs_emitted`, `design_docs_pointer_count`, `design_docs_excluded`, and `design_docs_unaccounted` inside `manifest.rs` (already `schema_version: 2`).
+   * Update the three breaking unit tests in `ingest.rs`: `load_guide_docs_covers_all_active_design_docs` (`:3241-3289`), `scan_dir_collections_cover_all_specs_adrs_features_and_principles` (`:3313-3372`), and `every_curated_guide_has_dedicated_docs_hub_eyebrow` (`:3292-3311`).
+5. **`Tantrh/prangri` (`crates/pn-site/src/prangri/ingest/docs.rs`, `routes/hubs.rs`, `routes/docs_routes.rs`, `routes/reference.rs`, `routes/shell.rs`, `routes/home.rs`, `core/verify/corpus.rs`):**
+   * Replace fail-open `"Active"` default (`ingest/docs.rs:309`) with the fail-closed 3-lane parser across all 8 declared dirs.
+   * Update `render_docs_hub` (`routes/hubs.rs:183`), doc routes, sidebar, and homepage reconciliation against `features/ledger.yaml`.
+   * Emit `design_docs_*` counters in `pn-site`'s manifest emitter and update `verify_corpus_propagation`.
+6. **`Tantrh/shulni` (`crates/sn-site/src/ingest.rs`, `routes.rs`, `manifest.rs`, `verify.rs`):**
+   * Apply the 3-lane parser and bounded 2-level `/docs/` hub + active-category sidebar.
+   * Reconcile homepage highlights against `features/*.md` and `GateLedger` (`primary`, `pqc`).
+   * Bump `manifest.rs` from `schema_version: 1` to `2` and emit `design_docs_*` counters.
+7. **`Tantrh/mandrh` (`crates/mn-site/src/docs.rs` [create], `ingest.rs`, `lib.rs`):**
+   * Replace static `DESIGN_SLUGS`, `SPEC_SLUGS`, `ADR_SLUGS`, `LEARN_SLUGS` (`ingest.rs:127-205`) with auto-scanning under the 3-lane parser, H1 title extraction, and explicit `features/README.md` route `/docs/features/`.
+   * Extract doc hub and cluster-sidebar rendering into `docs.rs`. Add `verify_corpus_propagation` and `design_docs_*` manifest counters.
+   * Keep `HTML_RAW_HARD_CAP = 128 * 1024` (`lib.rs:43`) on `index.html` only; enforce `PAGE_GZIP_HARD_CAP = 61_440` (`60 KiB` gz) on prose doc pages. Reconcile homepage highlights against `features/README.md`.
 
-##### 3. `site/assets/apps.css` (Create) and `site/apps/index.html` (Create, generated)
-* **Type / Scope:** Route-scoped stylesheet and generated static `0 B JS` page.
-* **Proposed Changes:** Style `/apps/` with Rex elevation tokens (`--nx-lvl-1`, `--nx-well`, `--nx-ring`, zero `1px solid` wireframe boxes) and precomputed `O(T + R)` `:has()` tier filter controls without touching `nx.css` or `site.css`. Render the 3-tier layout, `"What You Can Run Today (v0.0.1)"` block, and `OQ-S3` provisional-name notice.
+### Wave C — Canonical `apps.json`, `tantrh.com/apps/`, Redirects, and `parity.yml`
 
-##### 4. `site/_headers` (Modify), `site/sitemap.xml` (Modify), `site/llms.txt` (Modify)
-* **Type / Scope:** Edge config and discovery metadata.
-* **Proposed Changes:** Add immutable cache header block for `/assets/apps.*` inside `_headers`, register `https://tantrh.com/apps/` in `sitemap.xml`, and add one summary entry in `llms.txt`.
-
-##### 5. `site/index.html`, `site/about/index.html`, `site/security/index.html`, `site/investors/index.html` (Modify)
-* **Type / Scope:** Static HTML cross-links (keep 5-slot top nav unchanged).
-* **Proposed Changes:** Add `/apps/` (`Modular Engines`) links in the Footer `Tantrh Suite` section across all four pages and in the Platform/Architecture section of `site/index.html`.
-
-##### 6. `site-parity.yaml` (Modify)
-* **Type / Scope:** Cross-repo parity contract.
-* **Proposed Changes:** Add `allowed_apps_catalog_sha256` dual-hash list (`[initial_hash]`), `apps_css_gzip_cap_bytes: 4096`, and `route_ownership.apps` (`owner: "tantrh.com"`, `product_redirect: 301`).
-
-#### Wave 2 — `Tantrh/sharbh` (Migrate: 3-Lane Filter, Landing Fixes, & Manifest Contract)
-
-##### 7. `design/apps.md` (Modify)
-* **Type / Scope:** Design doc header alignment.
-* **Proposed Changes:** Update stale line-6 `Status:` header from `Wave 0 Complete; Waves 1–3 Planned` to reflect lines 486–521 (`Waves 0–2B Complete in Source; Wave 3 Deferred Post-M2/M3/OQ-S3`).
-
-##### 8. `features/catalog.yaml` (Modify) and `tools/srx-site/src/features_page.rs` (Modify)
-* **Type / Scope:** Feature catalog and UI renderer.
-* **Proposed Changes:** Confirm built capabilities (`HAVO`, `Checkers`, `Envelopes`, `Evolution`, `Speculate`, `Twin`, `Modular Engines`) are represented inside the existing 10 domains (respecting `FEATURES_CSS_GZIP_HARD_CAP = 4,096 B`). Reconcile references to Draft docs (`grounding.md`, `browser.md`, `updater.md`) via GitHub-blob URLs or active design docs. Update UI copy so `built_today` renders as `In Source (v0.0.1)` alongside `target_release`.
-
-##### 9. `tools/srx-site/src/ingest.rs` (Modify)
-* **Type / Scope:** Doc ingestion and visibility classifier.
-* **Proposed Changes:** Add fail-closed 3-lane `* **Status:**` leading-token parser (`Public Normative`, `Active Pointer`, `Excluded`). Move `design/apps.md` out of `non_product_design_docs`. Add unit tests asserting zero stale `curated` paths and zero missing `Status:` headers.
-
-##### 10. `tools/srx-site/src/markdown.rs` (Modify), `tools/srx-site/src/routes.rs` (Modify)
-* **Type / Scope:** Link rewriting, bounded docs IA, and landing/redirect fixes.
-* **Proposed Changes:** Rewrite inbound relative Markdown links targeting Lane 3 docs to `https://github.com/Tantrh/sharbh/blob/main/<relpath>` inside `build_doc_route_map`. Replace hardcoded `build_gh_pages` Band 5 rows with `render_home_band5_rows`. Fix the live `Desktop / Mobile (Prangri)` homepage contradiction (lines 2483 and 4073). Switch `render_docs_hub` to a 2-level categorized hub (drop non-filtering `data-roles`), scope `render_doc_sidebar` to the active category, and derive `guide_eyebrow` from metadata with `humanize_slug` fallback. Add `301 /apps -> https://tantrh.com/apps/` and `301 /apps/* -> https://tantrh.com/apps/` to `_redirects`, and add Footer link to `https://tantrh.com/apps/`.
-
-##### 11. `tools/srx-site/src/manifest.rs` (Modify), `tools/srx-site/src/verify.rs` (Modify), `tools/srx-xtask/src/wall.rs` (Modify)
-* **Type / Scope:** Build telemetry and parity guards.
-* **Proposed Changes:** Emit additive `design_docs_emitted`, `design_docs_filtered_draft`, `design_docs_filtered_review`, `design_docs_pointer_count`, `design_docs_unaccounted`, `apps_inventory`, and `apps_catalog_sha256` inside `build-manifest.json`. Update `verify_corpus_propagation` to enforce the 3-lane partition identically across HTML, `sitemap.xml`, `llms.txt`, and `/docs/search/`. Extend `srx-xtask wall` to cross-check `apps_inventory` against `.gitmodules`.
-
-#### Wave 3 — `Tantrh/prangri`, `Tantrh/shulni`, `Tantrh/mandrh` (Migrate: 3-Lane Filter & Native Manifest Sync)
-
-##### 12. `prangri/crates/pn-site/src/prangri/ingest/docs.rs`, `prangri/crates/pn-site/src/prangri/routes.rs`, `prangri/crates/pn-site/src/core/verify/corpus.rs` (Modify)
-* **Type / Scope:** Prangri doc ingestion, docs IA, and verifier.
-* **Proposed Changes:** Replace fail-open `"Active"` status fallback with the strict 3-lane leading-token classifier. Rewrite Lane 3 inbound links to `https://github.com/Tantrh/prangri/blob/main/<relpath>`. Apply 2-level `/docs/` hub + active-cluster sidebar, emit `design_docs_*` counters in `build-manifest.json`, and reconcile homepage highlights against `features/ledger.yaml`.
-
-##### 13. `shulni/crates/sn-site/src/ingest.rs`, `shulni/crates/sn-site/src/routes.rs`, `shulni/crates/sn-site/src/manifest.rs`, `shulni/crates/sn-site/src/verify.rs` (Modify)
-* **Type / Scope:** Shulni doc ingestion, docs IA, manifest, and verifier.
-* **Proposed Changes:** Apply the strict 3-lane classifier and GitHub-blob link rewriting (`https://github.com/Tantrh/shulni/blob/main/<relpath>`). Exclude `Draft` RFCs, reviews, and `plan/` backlogs from public output. Apply 2-level `/docs/` hub + active-cluster sidebar, emit `design_docs_*` counters, and reconcile homepage highlights against `features/*.md` and `.srx/gates.yaml`.
-
-##### 14. `mandrh/crates/mn-site/src/docs.rs` (Create), `mandrh/crates/mn-site/src/ingest.rs` (Modify), `mandrh/crates/mn-site/src/lib.rs` (Modify)
-* **Type / Scope:** Mandrh auto-scan ingestion, docs module split, verifier, and split caps.
-* **Proposed Changes:** Replace static `DESIGN_SLUGS`, `SPEC_SLUGS`, `ADR_SLUGS`, and `LEARN_SLUGS` arrays with directory auto-scanning under the 3-lane classifier (bringing in `design/assurance.md` and `features/README.md`). Extract doc hub and cluster-sidebar rendering into `docs.rs`. Add `verify_corpus_propagation` and `design_docs_*` manifest counters. Apply `HTML_RAW_HARD_CAP = 128 * 1024` solely to `index.html` and enforce `PAGE_GZIP_HARD_CAP = 153_600` on doc pages.
-
-#### Wave 4 — `Tantrh/tantrh` (Contract: Parity Enforcement)
-
-##### 15. `.github/workflows/parity.yml` (Modify) and `site-parity.yaml` (Modify)
-* **Type / Scope:** Live cross-repo CI contract.
-* **Proposed Changes:** Assert `https://tantrh.com/apps/` returns `HTTP/2 200` (`script-src 'none'`, `0 B JS`, `assets/apps.<sha12>.css`), `https://sharbh.dev/apps/` returns `301 -> https://tantrh.com/apps/`, `design_docs_unaccounted == 0` in all four product `build-manifest.json` files, and `sharbh` `apps_catalog_sha256` matches `allowed_apps_catalog_sha256`. Contract `allowed_apps_catalog_sha256` to the single canonical digest after Wave 2–3 settle.
+8. **`Tantrh/sharbh` (`apps.json` [create], `tools/srx-xtask/src/wall.rs`, `tools/srx-site/src/manifest.rs`, `tools/srx-site/src/routes.rs`):**
+   * Generate canonical `apps.json` (RFC 8785 JCS) with all 14 entries and golden SHA-256 test vector.
+   * Extend `tools/srx-xtask/src/wall.rs` to parse `.gitmodules` against `APP_SUBMODULE_DIRS` (`14` entries) and accept `--manifest <path>` to verify `apps_catalog_sha256`.
+   * Emit `apps_catalog_sha256` inside `build-manifest.json`.
+   * Wait until `tantrh.com/apps/` returns `HTTP/2 200`, then add `/apps https://tantrh.com/apps/ 301` and `/apps/* https://tantrh.com/apps/ 301` to `WEBSITE_REDIRECTS` (`routes.rs:24`) and add the `/apps/` link to both `compact_footer` (`:843-856`) and full footer (`:858-906`) in `page_shell_with_meta`.
+9. **`Tantrh/tantrh` (`apps.json` [create], `crates/tn-site/src/apps.rs` [create], `main.rs`, `assets/apps.css`, `_headers`, `sitemap.xml`, `llms.txt`, `deploy.yml`, `site/*.html`, `site-parity.yaml`, `.github/workflows/parity.yml`):**
+   * Copy canonical `apps.json` and golden SHA-256 vector from `sharbh`.
+   * Add `tn-site render-apps --repo-root <dir> --out-dir <dir>` (zero external crates, symlink-safe, `<= 64 KiB` input) outputting `<out-dir>/apps/index.html` and `<out-dir>/assets/apps.<sha12>.css` (`<= 4,096 B` gz). Do not commit generated HTML or hashed CSS into `site/`.
+   * Wire `render-apps` into `deploy.yml` before upload. Add `/assets/apps.*.css` immutable cache header in `_headers`.
+   * Register `https://tantrh.com/apps/` in `sitemap.xml`, `llms.txt`, `site/index.html` (`Platform` section), and the `Tantrh Suite` footer across `site/index.html`, `site/about/index.html`, `site/security/index.html`, and `site/investors/index.html`.
+   * Update `site-parity.yaml` with `apps_css_gzip_cap_bytes: 4096` and `route_ownership.apps`. Update `.github/workflows/parity.yml` to fetch the five live HTTPS `build-manifest.json` files, require `design_docs_unaccounted == 0`, enforce `apps_catalog_sha256` match, and verify `HTTP/2 200` on `tantrh.com/apps/` plus `301` on `sharbh.dev/apps/`.
 
 ### Verification Plan
 
-* **Compilation and Unit/Integration Tests (per repo):**
-  * `tantrh`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --manifest-path crates/tn-site/Cargo.toml`, and `cargo run --manifest-path crates/tn-site/Cargo.toml -- check` (verifying `apps.yaml`, byte-exact `site/apps/index.html`, `apps.css <= 4,096 B` gz, `site.css <= 20,480 B` gz, `nx.css <= 10,240 B` gz).
-  * `sharbh`: `cargo test --manifest-path tools/srx-site/Cargo.toml --test '*'` and `cargo xtask wall check` (verifying `apps_inventory` matches `.gitmodules`, zero stale `curated` paths, zero broken links, zero `Prangri` contradiction).
-  * `prangri`: `cargo test --manifest-path crates/pn-site/Cargo.toml`.
-  * `shulni`: `cargo test --manifest-path crates/sn-site/Cargo.toml`.
-  * `mandrh`: `cargo test --manifest-path crates/mn-site/Cargo.toml` (confirming `design/assurance.md` and `features/README.md` emit cleanly under split caps).
-* **Cross-Repo Parity and Live Smoke Checks:**
-  * Run `Tantrh/tantrh` `parity.yml` (`source-parity` and `live-headers`).
-  * Verify `HTTP/2 200`, `script-src 'none'`, `0` executable scripts, `nx.fc5e985af06b.css`, and `design_docs_unaccounted == 0` across all five live domains, plus `301` redirect on `https://sharbh.dev/apps/`.
-* **Visual QA:**
-  * Inspect `https://tantrh.com/apps/` (light and dark modes, mobile and desktop widths, tier filter `:has()` states, zero horizontal overflow, Rex elevation) and one updated `/docs/` hub page per product site in a headless browser session.
+* **`sharbh`:** Run `cargo test --manifest-path tools/srx-site/Cargo.toml` (unit and integration tests), `cargo test --manifest-path tools/srx-docgen/Cargo.toml`, `cargo xtask docs check`, and `cargo xtask wall check`. Verify zero matches for `Desktop / Mobile (Prangri)` in `tools/srx-site/src/routes.rs`.
+* **`prangri`:** Run `cargo test --manifest-path crates/pn-site/Cargo.toml` (confirm missing `Status:` fails build and `design_docs_unaccounted == 0`).
+* **`shulni`:** Run `cargo test --manifest-path crates/sn-site/Cargo.toml` (confirm `schema_version == 2` and `design_docs_unaccounted == 0`).
+* **`mandrh`:** Run `cargo test --manifest-path crates/mn-site/Cargo.toml` (confirm `design/assurance.md` and `features/README.md` emit under `<= 60 KiB` gz).
+* **`tantrh`:** Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --manifest-path crates/tn-site/Cargo.toml` (test banned Zone-1 tokens, invalid JSON/symlinks/duplicate IDs, and golden SHA-256 vector), and `tn-site check`.
+* **Live Parity & Visual QA:** Run `Tantrh/tantrh` `parity.yml`. Inspect `https://tantrh.com/apps/` and one `/docs/` hub per product site at `1280x800` and `375x812` in dark and light modes: confirm zero horizontal overflow, zero console errors, `>= 4.5:1` luminance contrast, Rex tonal elevation, and `HTTP/2 200` / `301` headers.
 
 ---
 
 ## Research Evidence Base
 
+These catalog papers ground the inherited static-site guardrails (CSP minimization, palette separability, and interactive latency targets):
+
 | Paper | Relation | Domain | Grounding in This Design |
 | :--- | :--- | :--- | :--- |
-| Machado, Oliveira, & Fernandes (2009), [`10.1109/tvcg.2009.113`](https://doi.org/10.1109/tvcg.2009.113) | `adopt` | [editor](../research/editor.md) | Grounds linear-RGB CVD simulation matrices used to verify Rex elevation and Light/Dark contrast across `tantrh.com/apps/` and sibling `/docs/` hubs. |
-| Liu et al. (2023), [`2306.05499v3`](https://arxiv.org/abs/2306.05499v3) | `threat` | [security](../research/security.md) | Illustrates indirect untrusted-content threat classes in AI ecosystems; Tier-1 `script-src 'none'` and strict 3-lane filtering prevent untrusted script execution and draft leakage. |
-| Miller (1968), [`10.1145/1476589.1476628`](https://doi.org/10.1145/1476589.1476628) | `baseline` | [editor](../research/editor.md) | Sets the `< 100 ms` interactive response threshold guiding zero-JS `:has()` tier filtering and bounded `O(N)` cluster sidebars. |
-
----
-
-*Drafted with EGM*
+| Machado, Oliveira, & Fernandes (2009), [`10.1109/tvcg.2009.113`](https://doi.org/10.1109/tvcg.2009.113) | `adopt` | [editor](../research/editor.md) | Grounds linear-RGB CVD simulation matrices for chromatic palette separability (separate from WCAG `4.5:1` luminance contrast checks). |
+| Liu et al. (2023), [`2306.05499v3`](https://arxiv.org/abs/2306.05499v3) | `threat` | [security](../research/security.md) | Documents indirect prompt-injection threat classes in LLM-integrated applications; Tier-1 `script-src 'none'` applies least-privilege CSP minimization independently. |
+| Miller (1968), [`10.1145/1476589.1476628`](https://doi.org/10.1145/1476589.1476628) | `adopt` | [editor](../research/editor.md) | Sets the `< 100 ms` interactive response threshold informing fast static page loads and bounded `O(C)` category sidebars. |
