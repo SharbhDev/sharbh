@@ -7412,6 +7412,7 @@ pub struct ChatWorkerEventReq {
 mod workbench_chat_stream_tests {
     use super::*;
     use crate::CapFlags;
+    use alloc::borrow::ToOwned;
     use alloc::string::ToString;
     use alloc::vec;
 
