@@ -265,7 +265,7 @@ async fn run() -> ExitCode {
         let shutdown = Arc::new(tokio::sync::Notify::new());
         let sig_notify = Arc::clone(&shutdown);
         tokio::spawn(async move {
-            let _ = tokio::signal::ctrl_c().await;
+            stop_signal().await;
             sig_notify.notify_waiters();
         });
         if let Err(err) = srxd::server::serve_daemon(Arc::clone(&runtime), shutdown).await {
@@ -286,6 +286,20 @@ async fn run() -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+/// Waits for SIGINT (`Ctrl-C`) or for SIGTERM (`kill`, `launchd`, `systemd`).
+#[cfg(unix)]
+async fn stop_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let Ok(mut term) = signal(SignalKind::terminate()) else {
+        let _ = tokio::signal::ctrl_c().await;
+        return;
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
 }
 
 /// Writes one scrubbed fault line to `state_dir/srxd.log`.

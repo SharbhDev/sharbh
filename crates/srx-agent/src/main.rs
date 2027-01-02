@@ -499,7 +499,7 @@ fn print_help() {
         "  srx-agent mode-check <build|plan|general|explore> <tool_name> [--path <rel>] [--tainted] [--json]"
     );
     println!(
-        "  srx-agent run --workspace <dir> --model <m> --prompt <text> (--port <p> [--host 127.0.0.1] [--upstream-host <host>] [--request-path <path>] [--receipt-stdin] | --provider <preset>|--base-url https://... --credential keychain://service/account --egress airgap-local|lan-vpn-mesh|internet-relay [--proxy-bin <path>]) [--protocol openai|anthropic|srx] [--steer-file <path>] [--cancel-file <path>] [--stream-file <path>] [--events-file <path>] [--approval-dir <path>] [--daemon-state-dir <path>] [--max-turns 8] [--btw] [--json] [--state-dir <path>] [--ephemeral-checkpoints]"
+        "  srx-agent run --workspace <dir> --model <m> --prompt <text> (--port <p> [--host 127.0.0.1] [--upstream-host <host>] [--request-path <path>] [--receipt-stdin] | --provider <preset>|--base-url https://... --credential keychain://service/account --egress airgap-local|lan-vpn-mesh|internet-relay [--proxy-bin <path>]) [--protocol openai|anthropic|srx] [--steer-file <path>] [--cancel-file <path>] [--parent-pid <pid>] [--stream-file <path>] [--events-file <path>] [--approval-dir <path>] [--daemon-state-dir <path>] [--max-turns 8] [--btw] [--json] [--state-dir <path>] [--ephemeral-checkpoints]"
     );
     println!(
         "  srx-agent undo [turn_id] [--workspace <dir>] [--state-dir <path>] [--force] [--json]"
@@ -1148,6 +1148,7 @@ const RUN_VALUE_FLAGS: &[&str] = &[
     "--request-path",
     "--steer-file",
     "--cancel-file",
+    "--parent-pid",
     "--stream-file",
     "--events-file",
     "--approval-dir",
@@ -1217,6 +1218,10 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
     let history_file = parse_flag(args, "--history-file")?.map(PathBuf::from);
     let steer_file = parse_flag(args, "--steer-file")?.map(PathBuf::from);
     let cancel_file = parse_flag(args, "--cancel-file")?.map(PathBuf::from);
+    let parent_pid = parse_flag(args, "--parent-pid")?
+        .map(str::parse::<u32>)
+        .transpose()
+        .map_err(|_| "--parent-pid needs a process ID".to_owned())?;
     let stream_file = parse_flag(args, "--stream-file")?.map(PathBuf::from);
     let events_file = parse_flag(args, "--events-file")?.map(PathBuf::from);
     let approval_dir = parse_flag(args, "--approval-dir")?.map(PathBuf::from);
@@ -1283,14 +1288,18 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
     }
     // Poll the cancel file in the background so an interrupt reaches the turn even
     // while a command runs and no event fires. The token is shared with the loop,
-    // so a running command and the LLM stream both observe it.
+    // so a running command and the LLM stream both observe it. The end of `srxd`
+    // also cancels the turn: an exit here would leave a running command behind.
     let watch_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let watch_handle = cancel_file.clone().map(|path| {
+    let watch_handle = (cancel_file.is_some() || parent_pid.is_some()).then(|| {
+        let path = cancel_file.clone();
         let token = cancel.clone();
         let done = watch_done.clone();
         std::thread::spawn(move || {
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                if path.is_file() {
+                if path.as_ref().is_some_and(|p| p.is_file())
+                    || parent_pid.is_some_and(srx_sys::parent_is_gone)
+                {
                     token.cancel();
                     break;
                 }
