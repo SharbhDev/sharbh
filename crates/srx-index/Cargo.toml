@@ -89,7 +89,7 @@ rusqlite = { workspace = true, features = ["hooks"], optional = true }
 async-trait = { workspace = true, optional = true }
 blake3 = { workspace = true }
 serde = { workspace = true, features = ["std"] }
-serde_json = { workspace = true }
+serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true, features = ["std"] }
 thiserror = { workspace = true, features = ["std"] }
 tokio = { version = "1", default-features = false, features = ["rt", "macros"], optional = true }
@@ -108,6 +108,7 @@ store = [
     "dep:srx-sandbox",
     "dep:srx-sys",
     "dep:tokio",
+    "dep:serde_json",
     "dep:async-trait",
     "dep:srx-editor",
     "dep:toml",

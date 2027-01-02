@@ -7,7 +7,7 @@ pub use srx_policy::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
 #[cfg(not(all(not(target_arch = "wasm32"), feature = "kit-ade")))]
 pub use sutrh::secret_compat::{LinearSecretMatcher, ScrubStatus, SecretMatcher};
 
-#[cfg(any(feature = "kit-ade", feature = "kit-shell", test))]
+#[cfg(any(feature = "kit-ade", feature = "kit-shell"))]
 pub(crate) use sutrh::secret_compat::is_bidi_or_invisible_control;
 
 #[cfg(any(feature = "kit-shell", test))]

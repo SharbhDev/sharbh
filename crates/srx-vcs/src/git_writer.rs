@@ -666,7 +666,7 @@ fn create_private_scratch_dir_with_clock(
 ) -> Result<PathBuf, VcsError> {
     for _ in 0..8 {
         let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
-        let now_ns = u64::try_from(clock.now_ns()).unwrap_or(0);
+        let now_ns = clock.now_ns();
         let path = std::env::temp_dir().join(format!(
             "srx-vcs-probe-{}-{seq}-{now_ns:x}",
             std::process::id()

@@ -555,7 +555,7 @@ impl DebugController for StoredDebugController {
             )));
         }
         let sid = session_to_uuid(session);
-        let now_ns = self.clock.now_ns();
+        let now_ns = i64::try_from(self.clock.now_ns()).unwrap_or(i64::MAX);
         for item in items {
             if item.id.trim().is_empty() || item.id.len() > MAX_HYPOTHESIS_ID_BYTES {
                 return Err(DebugError::Storage(format!(
@@ -603,7 +603,7 @@ impl DebugController for StoredDebugController {
             is_source_marker: probe.is_source_marker,
             marker_digest,
             removed: false,
-            created_ns: self.clock.now_ns(),
+            created_ns: i64::try_from(self.clock.now_ns()).unwrap_or(i64::MAX),
         };
         if let Err(e) = self.store.insert_debug_probe(&rec) {
             if probe.is_source_marker {

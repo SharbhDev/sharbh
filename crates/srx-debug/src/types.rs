@@ -16,9 +16,9 @@ pub struct SystemDebugClock;
 
 #[cfg(feature = "worker")]
 impl EngineClock for SystemDebugClock {
-    fn now_ns(&self) -> i64 {
+    fn now_ns(&self) -> u64 {
         use srx_sys::OsClock;
-        srx_sys::SystemClock.now_ns()
+        u64::try_from(srx_sys::SystemClock.now_ns()).unwrap_or(0)
     }
 }
 

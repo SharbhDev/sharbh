@@ -540,7 +540,7 @@ impl DapWorkerState {
     }
 
     fn handle_evaluate(&mut self, req: DapEvaluateReq) -> Result<DapEvaluateResp, DapWorkerError> {
-        let now_ns = self.clock.now_ns();
+        let now_ns = i64::try_from(self.clock.now_ns()).unwrap_or(i64::MAX);
         let context = req.context.as_deref().unwrap_or("watch");
         let (raw_result, raw_ty, variables_reference) = {
             let session = self.require_session_mut(&req.session_id)?;
