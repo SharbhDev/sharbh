@@ -1198,7 +1198,9 @@ impl<T: LspTransport> LspClient<T> {
             "rootUri": root_uri,
             "capabilities": {
                 "general": {
-                    "positionEncodings": ["utf-8", "utf-16"],
+                    // `CMD_LSP_*` DTOs carry UTF-16 positions, and the pool passes them through
+                    // unchanged, so the client offers only the LSP default encoding.
+                    "positionEncodings": ["utf-16"],
                 },
                 "textDocument": {
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
@@ -2223,10 +2225,7 @@ mod batch_ah_tests {
         assert!(caps.pull_diagnostics);
         assert!(caps.inline_completion);
         let init_caps = &client.transport_mut().sent[0]["params"]["capabilities"];
-        assert_eq!(
-            init_caps["general"]["positionEncodings"],
-            json!(["utf-8", "utf-16"])
-        );
+        assert_eq!(init_caps["general"]["positionEncodings"], json!(["utf-16"]));
         assert_eq!(
             init_caps["textDocument"]["diagnostic"]["dynamicRegistration"],
             json!(false)
