@@ -1263,8 +1263,8 @@ jobs:
           path: target/ver-surf-gate-report.json
 
   provenance:
-    uses: Tantrh/.github/.github/workflows/reusable-provenance.yml@e21b5b89668301494bd3693c51186f00d60da87a # reusable-provenance
+    uses: Tantrh/.github/.github/workflows/reusable-provenance.yml@6dea8b8408c7a9e6f27451159e884bf0f5c1dc58 # reusable-provenance
     with:
       run_cargo_deny: true
       run_surface_ratchet: true
-      submodule_paths: "apps/granth apps/shankh apps/netrh"
+      submodule_paths: "apps/granth apps/shankh apps/netrh apps/sutrh"
