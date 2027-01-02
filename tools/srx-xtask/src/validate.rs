@@ -1019,7 +1019,7 @@ fn check_k_inv_15_workspace_walls(repo_root: &Path, errors: &mut Vec<String>) {
     for &pkg in K_INV_15_PACKAGES {
         let modes: &[&str] = match pkg {
             "srxd" | "srx-sandbox" | "srx-ui" | "srx-drive" | "srx-llm" | "srx-collab"
-            | "srx-wasm" | "srx" => &["--no-default-features"],
+            | "srx-wasm" | "srx" | "srx-editor" | "srx-webview" => &["--no-default-features"],
             _ => &["--no-default-features", "--all-features"],
         };
         for &mode in modes {
@@ -1108,7 +1108,15 @@ fn check_k_inv_15_workspace_walls(repo_root: &Path, errors: &mut Vec<String>) {
             ],
         ),
         (
-            &["tree", "-p", "srx-llm", "--features", "local-infer"],
+            &[
+                "tree",
+                "--edges",
+                "no-dev",
+                "-p",
+                "srx-llm",
+                "--features",
+                "local-infer",
+            ],
             "srx-llm (--features local-infer)",
             &[
                 "iroh",
@@ -1145,6 +1153,80 @@ fn check_k_inv_15_workspace_walls(repo_root: &Path, errors: &mut Vec<String>) {
                 "srx-store",
                 "rusqlite",
                 "srxd",
+            ],
+        ),
+        (
+            &[
+                "tree",
+                "--edges",
+                "no-dev",
+                "--no-default-features",
+                "--features",
+                "ade,native-ts,grammars",
+                "-p",
+                "srx-editor",
+            ],
+            "srx-editor (--no-default-features --features ade,native-ts,grammars)",
+            &[
+                "rusqlite",
+                "tokio",
+                "srxd",
+                "rustls",
+                "native-tls",
+                "openssl-sys",
+                "aws-lc-rs",
+                "hyper",
+            ],
+        ),
+        (
+            &[
+                "tree",
+                "--edges",
+                "no-dev",
+                "--no-default-features",
+                "--features",
+                "worker",
+                "-p",
+                "srx-webview",
+            ],
+            "srx-webview (--no-default-features --features worker)",
+            &[
+                "hyper",
+                "tokio",
+                "rustls",
+                "native-tls",
+                "rusqlite",
+                "srxd",
+                "webkit2gtk-sys",
+                "gtk4-sys",
+                "mupdf",
+                "wry",
+                "tao",
+                "openssl-sys",
+                "aws-lc-rs",
+            ],
+        ),
+        (
+            &[
+                "tree",
+                "--edges",
+                "no-dev",
+                "--all-features",
+                "-p",
+                "srx-webview",
+            ],
+            "srx-webview (--all-features)",
+            &[
+                "rusqlite",
+                "srxd",
+                "webkit2gtk-sys",
+                "gtk4-sys",
+                "mupdf",
+                "wry",
+                "tao",
+                "openssl-sys",
+                "native-tls",
+                "aws-lc-rs",
             ],
         ),
     ];
