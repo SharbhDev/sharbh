@@ -5216,6 +5216,137 @@ impl SharbhDesktopView {
         Ok(changed)
     }
 
+    /// Opens the inline Find bar, auto-seeding from a single-line selection if present.
+    pub fn open_editor_find(&mut self) {
+        self.active_stage_overlay = None;
+        self.active_input = InputTarget::EditorFind;
+        let seeded = self.workspace.active_doc.as_ref().and_then(|doc| {
+            let sel = doc.cursors.selections.get(doc.cursors.primary)?;
+            if sel.is_empty() {
+                return None;
+            }
+            let (sc, ec) = sel.ordered();
+            let sb = doc.buffer.char_to_byte(sc).ok()?;
+            let eb = doc.buffer.char_to_byte(ec).ok()?;
+            if eb.0.saturating_sub(sb.0) > 128 {
+                return None;
+            }
+            let text = doc.buffer.slice_utf8(sb..eb).ok()?;
+            if text.is_empty() || text.contains('\n') || text.contains('\r') {
+                return None;
+            }
+            Some(text)
+        });
+        if let Some(target) = seeded {
+            self.editor_find_buf = target.clone();
+            self.search_active_document(&target);
+            self.workspace.active_find_index = 0;
+        } else if !self.editor_find_buf.is_empty() {
+            let q = self.editor_find_buf.clone();
+            self.search_active_document(&q);
+        }
+        self.status_message = "Find in file active. Type query and press Enter.".to_owned();
+    }
+
+    /// Formats the live Sublime Find counter (`"1/5"`, `"No results"`, or `"0 hits"`).
+    #[must_use]
+    pub fn format_find_match_counter(&self) -> String {
+        if self.editor_find_buf.is_empty() {
+            return "0 hits".to_owned();
+        }
+        let total = self
+            .workspace
+            .active_doc
+            .as_ref()
+            .map_or(0, |d| d.search_matches.len());
+        if total == 0 {
+            return "No results".to_owned();
+        }
+        let shown = if self.workspace.active_find_index == 0 {
+            1
+        } else {
+            self.workspace.active_find_index.min(total)
+        };
+        format!("{shown}/{total}")
+    }
+
+    /// Selects every active Find match as a multi-cursor selection (`Alt+Enter` / Find All).
+    pub fn select_all_find_matches_as_cursors(&mut self) -> Result<usize, SurfaceError> {
+        let query = self.editor_find_buf.clone();
+        if query.is_empty() {
+            return Ok(0);
+        }
+        let needs_search = self
+            .workspace
+            .active_doc
+            .as_ref()
+            .is_some_and(|d| d.search_query != query || d.search_matches.is_empty());
+        if needs_search {
+            self.search_active_document(&query);
+        }
+        let Some(doc) = self.workspace.active_doc.as_mut() else {
+            return Err(SurfaceError::Platform(
+                "no active editor document".to_owned(),
+            ));
+        };
+        let mut next = Vec::with_capacity(
+            doc.search_matches
+                .len()
+                .min(srx_editor::MAX_MULTI_CURSOR_LIMIT),
+        );
+        for m in doc
+            .search_matches
+            .iter()
+            .take(srx_editor::MAX_MULTI_CURSOR_LIMIT)
+        {
+            if let (Ok(sc), Ok(ec)) = (
+                doc.buffer.byte_to_char(m.range.start),
+                doc.buffer.byte_to_char(m.range.end),
+            ) {
+                next.push(srx_editor::CursorSelection {
+                    anchor: sc,
+                    head: ec,
+                    preferred_col: None,
+                });
+            }
+        }
+        if next.is_empty() {
+            self.status_message = format!("No matches for '{query}'.");
+            return Ok(0);
+        }
+        doc.cursors.selections = next;
+        doc.cursors.primary = 0;
+        doc.cursors
+            .normalize_with_cap(srx_editor::MAX_MULTI_CURSOR_LIMIT);
+        doc.sync_cursor_line_col_from_state();
+        let count = doc.cursors.selections.len();
+        self.workspace.sync_active_doc_into_map();
+        self.active_input = if self.shell.is_kiosk_tv() {
+            InputTarget::None
+        } else {
+            InputTarget::EditorCanvas
+        };
+        self.status_message = format!("Selected {count} match(es) across {count} cursor(s).");
+        Ok(count)
+    }
+
+    /// Closes the Find/Replace bar, clears inline highlights, and returns focus to the canvas.
+    pub fn close_editor_find(&mut self) {
+        self.editor_find_buf.clear();
+        self.editor_replace_buf.clear();
+        self.workspace.active_find_index = 0;
+        if let Some(doc) = self.workspace.active_doc.as_mut() {
+            doc.search_query.clear();
+            doc.search_matches.clear();
+        }
+        self.active_input = if !self.shell.is_kiosk_tv() && self.workspace.active_doc.is_some() {
+            InputTarget::EditorCanvas
+        } else {
+            InputTarget::None
+        };
+        self.status_message = "Closed Find bar.".to_owned();
+    }
+
     /// Copies the primary selection or word under caret into `editor_find_buf` without stealing focus.
     pub fn use_selection_for_find(&mut self) -> Result<Option<String>, SurfaceError> {
         let Some(target) = self

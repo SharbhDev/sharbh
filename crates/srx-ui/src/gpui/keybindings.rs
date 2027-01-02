@@ -983,9 +983,7 @@ impl SharbhDesktopView {
             return true;
         }
         if mod_primary && !shift && lower_key == "f" {
-            self.active_stage_overlay = None;
-            self.active_input = InputTarget::EditorFind;
-            self.status_message = "Find in file active. Type query and press Enter.".to_owned();
+            self.open_editor_find();
             return true;
         }
         if mod_primary && !shift && !alt && lower_key == "r" {
@@ -2060,6 +2058,11 @@ impl SharbhDesktopView {
                 if let Some(buf) = self.active_input_buf_mut() {
                     buf.pop();
                 }
+                if self.active_input == InputTarget::EditorFind {
+                    let q = self.editor_find_buf.clone();
+                    self.search_active_document(&q);
+                    self.workspace.active_find_index = 0;
+                }
                 return true;
             }
             "enter" => {
@@ -2072,7 +2075,15 @@ impl SharbhDesktopView {
                         }
                     }
                     InputTarget::WorkspaceSearch => self.run_workspace_search().map(|_| ()),
-                    InputTarget::EditorFind => self.submit_editor_find().map(|_| ()),
+                    InputTarget::EditorFind => {
+                        if alt {
+                            self.select_all_find_matches_as_cursors().map(|_| ())
+                        } else if shift {
+                            self.find_prev_in_active_doc().map(|_| ())
+                        } else {
+                            self.submit_editor_find().map(|_| ())
+                        }
+                    }
                     InputTarget::EditorReplace => {
                         if (ctrl && alt) || (mod_primary && shift) {
                             self.replace_all_in_active_doc().map(|_| ())
@@ -2222,6 +2233,10 @@ impl SharbhDesktopView {
             buf.push_str(chunk);
             if self.active_input == InputTarget::QuickOpen {
                 self.quick_open_selected = 0;
+            } else if self.active_input == InputTarget::EditorFind {
+                let q = self.editor_find_buf.clone();
+                self.search_active_document(&q);
+                self.workspace.active_find_index = 0;
             }
             return true;
         }

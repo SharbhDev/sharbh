@@ -19653,7 +19653,10 @@ fn rscode_phase3_activity_bar_virtualized_explorer_and_file_crud()
     assert!(dir.join("nested/sub/hello.rs").is_file());
     assert!(!view.explorer_empty_dirs.contains("nested/sub"));
     assert_eq!(
-        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.as_str()),
         Some("nested/sub/hello.rs")
     );
     assert!(view.open_tabs.iter().any(|p| p == "nested/sub/hello.rs"));
@@ -19664,7 +19667,10 @@ fn rscode_phase3_activity_bar_virtualized_explorer_and_file_crud()
     assert!(!dir.join("nested/sub/hello.rs").exists());
     assert!(dir.join("nested/sub/world.rs").is_file());
     assert_eq!(
-        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.as_str()),
         Some("nested/sub/world.rs")
     );
     assert!(view.open_tabs.iter().any(|p| p == "nested/sub/world.rs"));
@@ -19725,6 +19731,111 @@ fn rscode_phase3_activity_bar_virtualized_explorer_and_file_crud()
         kiosk.explorer_delete_path("nested"),
         Err(SurfaceError::TvKioskReadOnly)
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn gpui_sublime_wave7b_live_find_search_as_you_type_find_all_and_close() -> Result<(), SurfaceError>
+{
+    let dir = std::env::temp_dir().join(format!(
+        "sharbh_gpui_sublime_wave7b_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).map_err(|e| SurfaceError::Platform(e.to_string()))?;
+    std::fs::write(
+        src.join("find.rs"),
+        "let foo = 1;\nlet foobar = 2;\nlet foo = 3;\n",
+    )
+    .map_err(|e| SurfaceError::Platform(e.to_string()))?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("src/find.rs")?;
+
+    // 1. Cmd+F auto-seeds from a single-line selection and immediately highlights matches.
+    view.click_editor_canvas(0, 4, 2, false, false)?;
+    assert!(view.handle_key_input_full("f", Some("f"), false, true, false, false));
+    assert_eq!(view.active_input, InputTarget::EditorFind);
+    assert_eq!(view.editor_find_buf, "foo");
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.search_matches.len()),
+        Some(3)
+    );
+    assert_eq!(view.format_find_match_counter(), "1/3");
+
+    // 2. Search-as-you-type narrows on typing and widens on backspace.
+    assert!(view.handle_key_input_full("b", Some("b"), false, false, false, false));
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.search_matches.len()),
+        Some(1)
+    );
+    assert!(view.handle_key_input_full("backspace", None, false, false, false, false));
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.search_matches.len()),
+        Some(3)
+    );
+
+    // 3. Shift+Enter steps backward and Enter steps forward.
+    assert!(view.handle_key_input_full("enter", None, false, false, false, false));
+    assert!(view.handle_key_input_full("enter", None, false, false, true, false));
+
+    // 4. Alt+Enter selects all Find matches as multi-cursors and focuses EditorCanvas.
+    assert!(view.handle_key_input_full("enter", None, false, false, false, true));
+    assert_eq!(view.active_input, InputTarget::EditorCanvas);
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.cursors.selections.len()),
+        Some(3)
+    );
+
+    // 5. close_editor_find clears query/matches and keeps focus on EditorCanvas.
+    view.close_editor_find();
+    assert!(view.editor_find_buf.is_empty());
+    assert_eq!(view.format_find_match_counter(), "0 hits");
+    assert_eq!(
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.search_matches.len()),
+        Some(0)
+    );
+    assert_eq!(view.active_input, InputTarget::EditorCanvas);
+
+    // 6. TV kiosk stays read-only on close_editor_find.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("src/find.rs")?;
+    kiosk.open_editor_find();
+    kiosk.close_editor_find();
+    assert_eq!(kiosk.active_input, InputTarget::None);
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

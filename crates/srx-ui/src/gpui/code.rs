@@ -1584,9 +1584,15 @@ pub fn render_code_pane(
                     .py_1()
                     .child(
                         div()
+                            .id("find-input-focus")
                             .flex_1()
                             .text_xs()
+                            .cursor_pointer()
                             .text_color(rgba8(chrome.fg_primary))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let _ = this.focus_input(InputTarget::EditorFind);
+                                cx.notify();
+                            }))
                             .child(format!(
                                 "Find: {find_display}{}",
                                 if find_focused { "|" } else { "" }
@@ -1655,7 +1661,67 @@ pub fn render_code_pane(
                         div()
                             .text_xs()
                             .text_color(rgba8(chrome.fg_muted))
-                            .child(format!("{} hits", doc.search_matches.len())),
+                            .child(view.format_find_match_counter()),
+                    )
+                    .child(
+                        div()
+                            .id("find-btn-prev")
+                            .px_1()
+                            .text_xs()
+                            .cursor_pointer()
+                            .text_color(rgba8(chrome.fg_secondary))
+                            .hover(|s| s.text_color(rgba8(chrome.accent_primary)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.find_prev_in_active_doc().map(|_| ());
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                            .child("Prev"),
+                    )
+                    .child(
+                        div()
+                            .id("find-btn-next")
+                            .px_1()
+                            .text_xs()
+                            .cursor_pointer()
+                            .text_color(rgba8(chrome.fg_secondary))
+                            .hover(|s| s.text_color(rgba8(chrome.accent_primary)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.find_next_in_active_doc().map(|_| ());
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                            .child("Next"),
+                    )
+                    .when(!kiosk, |el| {
+                        el.child(
+                            div()
+                                .id("find-btn-all")
+                                .px_1()
+                                .text_xs()
+                                .cursor_pointer()
+                                .text_color(rgba8(chrome.accent_primary))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.select_all_find_matches_as_cursors().map(|_| ());
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("All"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("find-btn-close")
+                            .px_1()
+                            .text_xs()
+                            .cursor_pointer()
+                            .text_color(rgba8(chrome.fg_muted))
+                            .hover(|s| s.text_color(rgba8(chrome.fg_primary)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_editor_find();
+                                cx.notify();
+                            }))
+                            .child("×"),
                     );
                 let mut bar = div()
                     .flex()
@@ -1676,9 +1742,15 @@ pub fn render_code_pane(
                             .pb_1()
                             .child(
                                 div()
+                                    .id("replace-input-focus")
                                     .flex_1()
                                     .text_xs()
+                                    .cursor_pointer()
                                     .text_color(rgba8(chrome.fg_primary))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let _ = this.focus_input(InputTarget::EditorReplace);
+                                        cx.notify();
+                                    }))
                                     .child(format!(
                                         "Replace: {repl_display}{}",
                                         if replace_focused { "|" } else { "" }

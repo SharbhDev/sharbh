@@ -1597,6 +1597,137 @@ fn render_mcp_app(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Padd
     frame.render_widget(widget, area);
 }
 
+struct TuiEditorLineCtx<'a> {
+    tab_width: usize,
+    selections: &'a [srx_editor::CursorSelection],
+    find_matches: &'a [srx_editor::BufferFindMatch],
+    is_active_pane: bool,
+    cap: OutputCapability,
+    spec: &'a srx_icons::community::ThemePalette,
+}
+
+fn build_tui_editor_line<'a>(
+    gutter: String,
+    raw_line: &str,
+    line_start_char: u64,
+    line_byte_start: u64,
+    ctx: &TuiEditorLineCtx<'_>,
+) -> Line<'a> {
+    let tab_width = ctx.tab_width;
+    let selections = ctx.selections;
+    let find_matches = ctx.find_matches;
+    let is_active_pane = ctx.is_active_pane;
+    let cap = ctx.cap;
+    let spec = ctx.spec;
+    let line_chars: Vec<char> = raw_line.chars().collect();
+    let line_char_len = line_chars.len() as u64;
+    let line_end_char = line_start_char.saturating_add(line_char_len);
+    let step = tab_width.max(1);
+    let caret_style = Style::default().add_modifier(Modifier::REVERSED);
+    let sel_style = match cap {
+        OutputCapability::TrueColor => Style::default()
+            .bg(Color::Rgb(
+                spec.chrome().accent_primary.r,
+                spec.chrome().accent_primary.g,
+                spec.chrome().accent_primary.b,
+            ))
+            .fg(Color::Rgb(
+                spec.chrome().accent_on_primary.r,
+                spec.chrome().accent_on_primary.g,
+                spec.chrome().accent_on_primary.b,
+            )),
+        OutputCapability::Ansi256 => Style::default()
+            .bg(Color::Indexed(idx256_for_palette_role(
+                spec,
+                spec.ansi().role_accent,
+            )))
+            .fg(Color::Black),
+        _ => Style::default().add_modifier(Modifier::REVERSED),
+    };
+    let find_style = match cap {
+        OutputCapability::TrueColor => Style::default()
+            .bg(Color::Rgb(
+                spec.chrome().status_warn.r,
+                spec.chrome().status_warn.g,
+                spec.chrome().status_warn.b,
+            ))
+            .fg(Color::Rgb(
+                spec.chrome().bg_canvas.r,
+                spec.chrome().bg_canvas.g,
+                spec.chrome().bg_canvas.b,
+            )),
+        OutputCapability::Ansi256 => Style::default()
+            .bg(Color::Indexed(idx256_for_palette_role(
+                spec,
+                spec.ansi().role_warn,
+            )))
+            .fg(Color::Black),
+        _ => Style::default().add_modifier(Modifier::UNDERLINED),
+    };
+
+    let mut spans: Vec<Span<'a>> = vec![Span::raw(gutter)];
+    let mut cur_text = String::new();
+    let mut cur_style = Style::default();
+    let mut push_ch = |ch: char, st: Style| {
+        if !cur_text.is_empty() && st != cur_style {
+            spans.push(Span::styled(std::mem::take(&mut cur_text), cur_style));
+        }
+        cur_style = st;
+        cur_text.push(ch);
+    };
+
+    let mut byte_off = line_byte_start;
+    let mut vis_col = 0usize;
+    for (ci, ch) in line_chars.iter().copied().enumerate() {
+        let ch_abs = line_start_char.saturating_add(ci as u64);
+        let is_caret = is_active_pane && selections.iter().any(|s| s.head.0 == ch_abs);
+        let is_sel = selections.iter().any(|s| {
+            let (a, b) = s.ordered();
+            b.0 > a.0 && ch_abs >= a.0 && ch_abs < b.0
+        });
+        let is_find = find_matches
+            .iter()
+            .any(|m| byte_off >= m.range.start.0 && byte_off < m.range.end.0);
+        let st = if is_caret {
+            caret_style
+        } else if is_sel {
+            sel_style
+        } else if is_find {
+            find_style
+        } else {
+            Style::default()
+        };
+        if ch == '\t' {
+            let count = step - (vis_col % step);
+            for k in 0..count {
+                let cell_st = if k == 0 {
+                    st
+                } else if is_sel {
+                    sel_style
+                } else if is_find {
+                    find_style
+                } else {
+                    Style::default()
+                };
+                push_ch(' ', cell_st);
+                vis_col += 1;
+            }
+        } else {
+            push_ch(ch, st);
+            vis_col += 1;
+        }
+        byte_off = byte_off.saturating_add(ch.len_utf8() as u64);
+    }
+
+    if is_active_pane && selections.iter().any(|s| s.head.0 == line_end_char) {
+        push_ch(' ', caret_style);
+    }
+    if !cur_text.is_empty() {
+        spans.push(Span::styled(cur_text, cur_style));
+    }
+    Line::from(spans)
+}
+
 fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Padding) {
     let ed = &app.editor;
     let dirty_mark = if ed.dirty { "*" } else { "" };
@@ -1624,8 +1755,43 @@ fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Paddi
     let cursors = ed.session.cursors.selections.len();
     let bookmarked = ed.bookmarked_lines();
     let bookmarks = bookmarked.len();
+    let (primary_ln, primary_col) = ed
+        .session
+        .cursors
+        .selections
+        .get(ed.session.cursors.primary)
+        .or_else(|| ed.session.cursors.selections.first())
+        .and_then(|s| ed.session.buffer.char_to_byte(s.head).ok())
+        .and_then(|b| ed.session.buffer.byte_to_line_byte_col(b).ok())
+        .map_or((1usize, 1usize), |(ln, col_b)| {
+            (ln as usize + 1, col_b.0 as usize + 1)
+        });
+    let indent_norm = ed.indentation.normalized();
+    let indent_label = if indent_norm.use_spaces {
+        format!("Spaces:{}", indent_norm.tab_size)
+    } else {
+        format!("Tabs:{}", indent_norm.tab_size)
+    };
+    let eol_label = match ed.session.buffer.encoding().line_ending {
+        srx_editor::LineEnding::Lf => "LF",
+        srx_editor::LineEnding::Crlf => "CRLF",
+    };
+    let find_matches = if ed.find_query.is_empty() || ed.is_large_file_mode() {
+        Vec::new()
+    } else {
+        srx_editor::find_in_buffer(
+            &ed.session.buffer,
+            &srx_editor::BufferFindOptions {
+                query: ed.find_query.clone(),
+                case_sensitive: false,
+                whole_word: false,
+                selection_only: None,
+                max_matches: 1_024,
+            },
+        )
+    };
     let header = format!(
-        "{}{dirty_mark}{macro_badge}{keymap_badge}{large_badge}{ruler_badge} | cursors={cursors} bookmarks={bookmarks} | {}",
+        "{}{dirty_mark}{macro_badge}{keymap_badge}{large_badge}{ruler_badge} | Ln {primary_ln}, Col {primary_col} | {indent_label} | {eol_label} | cursors={cursors} bookmarks={bookmarks} | {}",
         app.scrub_text(&ed.rel_path),
         app.scrub_text(&ed.status_message)
     );
@@ -1658,7 +1824,17 @@ fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Paddi
         &split_divider,
         &widget_theme,
     ));
-    let find_bar = srx_kit::SearchFilterBarModel::new(1, "Find", "Search buffer...");
+    let find_bar_title = if ed.find_query.is_empty() {
+        "Find".to_owned()
+    } else {
+        format!("Find ({})", find_matches.len())
+    };
+    let find_bar = if ed.find_query.is_empty() {
+        srx_kit::SearchFilterBarModel::new(1, &find_bar_title, "Search buffer...")
+    } else {
+        srx_kit::SearchFilterBarModel::new(1, &find_bar_title, "Search buffer...")
+            .with_query(app.scrub_text(&ed.find_query))
+    };
     if let Some(find_line) = crate::widgets::render_search_filter_bar_line(&find_bar, &widget_theme)
     {
         lines.push(find_line);
@@ -1685,12 +1861,19 @@ fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Paddi
             .saturating_add(1)
             .saturating_sub(visible_rows)
             .min(all_lines.len().saturating_sub(visible_rows));
-        for (idx, line) in all_lines
-            .iter()
-            .enumerate()
-            .skip(scroll_top)
-            .take(visible_rows)
-        {
+        let palette_spec = app.active_palette();
+        let is_active_editor = app.active_pane == TuiPane::Editor;
+        let tab_width = usize::from(ed.indentation.normalized().tab_size);
+        let mut line_char_start = 0u64;
+        let mut line_byte_start = 0u64;
+        for (idx, line) in all_lines.iter().enumerate() {
+            let cur_char_start = line_char_start;
+            let cur_byte_start = line_byte_start;
+            line_char_start = line_char_start.saturating_add(line.chars().count() as u64 + 1);
+            line_byte_start = line_byte_start.saturating_add(line.len() as u64 + 1);
+            if idx < scroll_top || idx >= scroll_top.saturating_add(visible_rows) {
+                continue;
+            }
             let is_bm = bookmarked.binary_search(&(idx as u32)).is_ok();
             let is_cur = cursor_lines.contains(&idx);
             let mark = match (is_bm, is_cur) {
@@ -1699,9 +1882,23 @@ fn render_editor(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Paddi
                 (false, true) => "▸",
                 (false, false) => " ",
             };
-            let tab_width = usize::from(ed.indentation.normalized().tab_size);
-            let expanded = srx_kit::text::expand_tabs(&app.scrub_text(line), tab_width);
-            lines.push(Line::from(format!("{mark}{:>4} | {expanded}", idx + 1)));
+            let gutter = format!("{mark}{:>4} | ", idx + 1);
+            let scrubbed = app.scrub_text(line);
+            let line_ctx = TuiEditorLineCtx {
+                tab_width,
+                selections: &ed.session.cursors.selections,
+                find_matches: &find_matches,
+                is_active_pane: is_active_editor,
+                cap: app.output_cap,
+                spec: &palette_spec,
+            };
+            lines.push(build_tui_editor_line(
+                gutter,
+                &scrubbed,
+                cur_char_start,
+                cur_byte_start,
+                &line_ctx,
+            ));
         }
     } else {
         lines.push(Line::from("Read-only viewport pager active (> 4 MiB)."));
@@ -5221,6 +5418,59 @@ mod plugin_render_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn tui_render_editor_highlights_carets_selections_find_and_status() {
+        let mut app = TuiApp::new().with_layout_mode(LayoutMode::Full);
+        app.output_cap = OutputCapability::TrueColor;
+        app.active_pane = TuiPane::Editor;
+        app.editor = crate::editor::TuiEditorState::open_text(
+            "demo.rs",
+            "\tlet needle = 1;\nlet needle = 2;\n",
+        );
+        app.editor.indentation.tab_size = 2;
+        app.editor.find_query = "needle".to_owned();
+        app.editor.session.cursors.selections = vec![srx_editor::CursorSelection {
+            anchor: srx_editor::CharOffset(1),
+            head: srx_editor::CharOffset(4),
+            preferred_col: None,
+        }];
+
+        let mut terminal = match Terminal::new(TestBackend::new(100, 12)) {
+            Ok(t) => t,
+            Err(e) => panic!("test terminal failed: {e}"),
+        };
+        let _ = terminal.draw(|f| render_editor(f, f.area(), &app, Padding::ZERO));
+        let buf = terminal.backend().buffer();
+        let full_text: String = buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(full_text.contains("Ln 1, Col 5"), "{full_text}");
+        assert!(
+            full_text.contains("Spaces:2") || full_text.contains("Tabs:2"),
+            "{full_text}"
+        );
+        assert!(full_text.contains("LF"), "{full_text}");
+        assert!(full_text.contains("Find (2)"), "{full_text}");
+        assert!(
+            buf.content()
+                .iter()
+                .any(|c| c.modifier.contains(Modifier::REVERSED)),
+            "expected reversed caret cell"
+        );
+        let warn = app.active_palette().chrome().status_warn;
+        assert!(
+            buf.content()
+                .iter()
+                .any(|c| c.bg == Color::Rgb(warn.r, warn.g, warn.b)),
+            "expected find-match background highlight"
+        );
+        let accent = app.active_palette().chrome().accent_primary;
+        assert!(
+            buf.content()
+                .iter()
+                .any(|c| c.bg == Color::Rgb(accent.r, accent.g, accent.b)),
+            "expected selection background highlight"
+        );
     }
 
     #[test]
