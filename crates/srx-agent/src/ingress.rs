@@ -257,14 +257,14 @@ mod tests {
     }
 
     #[test]
-    fn tool_why_enforced_for_mutating_and_exec_risks_and_scrubbed() {
+    fn tool_why_enforced_for_mutating_and_exec_risks_and_scrubbed()
+    -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
-            validate_tool_why_in_args(ActionRisk::ReadOnly, r#"{"path":"a.rs"}"#).expect("ro"),
+            validate_tool_why_in_args(ActionRisk::ReadOnly, r#"{"path":"a.rs"}"#)?,
             None
         );
         assert_eq!(
-            validate_tool_why_in_args(ActionRisk::NetworkRead, r#"{"url":"https://x.test"}"#)
-                .expect("net"),
+            validate_tool_why_in_args(ActionRisk::NetworkRead, r#"{"url":"https://x.test"}"#)?,
             None
         );
         for risk in [
@@ -287,9 +287,9 @@ mod tests {
         let over = format!(r#"{{"why":"{}"}}"#, "x".repeat(MAX_TOOL_WHY_BYTES + 1));
         assert!(validate_tool_why_in_args(ActionRisk::LocalStateWrite, &over).is_err());
         let with_secret = r#"{"why":"fix ghp_1234567890abcdefghij1234567890123456 config"}"#;
-        let scrubbed = validate_tool_why_in_args(ActionRisk::LocalStateWrite, with_secret)
-            .expect("scrubbed ok")
-            .expect("some");
+        let scrubbed = validate_tool_why_in_args(ActionRisk::LocalStateWrite, with_secret)?
+            .ok_or("Expected a scrubbed reason")?;
         assert!(!scrubbed.contains("ghp_1234567890"));
+        Ok(())
     }
 }
