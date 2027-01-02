@@ -3500,12 +3500,13 @@ fn build_website(
 <h2>Native IDE CLI Commands</h2>\n\
 <p class=\"prose\">Inspect and manage <a href=\"{}\">Native IDE &amp; RSCode Parity</a> settings with <code>srx ide status</code>, <code>srx ide import-vscode</code>, <code>srx ide tasks list|plan</code>, <code>srx ide settings</code>, <code>srx ide keybindings</code>, <code>srx ide profiles</code>, <code>srx ide trust</code>, and <code>srx ide i18n</code>.</p>\n\
 <h2>Static JSON Schemas</h2>\n\
-<p class=\"prose\"><a href=\"{}\"><code>/schema/sharbh.json</code></a> &middot; <a href=\"{}\"><code>/schema/cli.json</code></a> &middot; <a href=\"{}\"><code>/schema/ide.json</code></a> &middot; <a href=\"{}\"><code>/schema/t3code.json</code></a> &middot; <a href=\"{}\"><code>/schema/roam.json</code></a> &middot; <a href=\"{}\"><code>/schema/roam-plugin.json</code></a> &middot; <a href=\"{}\"><code>/schema/zed-settings.json</code></a> &middot; <a href=\"{}\"><code>/schema/delta-rpc.json</code></a> &middot; <a href=\"{}\"><code>/schema/antigravity-settings.json</code></a> &middot; <a href=\"{}\"><code>/schema/customizations.json</code></a> &middot; <a href=\"{}\"><code>/schema/hooks.json</code></a></p>\n",
+<p class=\"prose\"><a href=\"{}\"><code>/schema/sharbh.json</code></a> &middot; <a href=\"{}\"><code>/schema/cli.json</code></a> &middot; <a href=\"{}\"><code>/schema/ide.json</code></a> &middot; <a href=\"{}\"><code>/schema/t3code.json</code></a> &middot; <a href=\"{}\"><code>/schema/t3.json</code></a> &middot; <a href=\"{}\"><code>/schema/roam.json</code></a> &middot; <a href=\"{}\"><code>/schema/roam-plugin.json</code></a> &middot; <a href=\"{}\"><code>/schema/zed-settings.json</code></a> &middot; <a href=\"{}\"><code>/schema/delta-rpc.json</code></a> &middot; <a href=\"{}\"><code>/schema/antigravity-settings.json</code></a> &middot; <a href=\"{}\"><code>/schema/customizations.json</code></a> &middot; <a href=\"{}\"><code>/schema/hooks.json</code></a></p>\n",
         resolver.href("/ide/"),
         resolver.href("/schema/sharbh.json"),
         resolver.href("/schema/cli.json"),
         resolver.href("/schema/ide.json"),
         resolver.href("/schema/t3code.json"),
+        resolver.href("/schema/t3.json"),
         resolver.href("/schema/roam.json"),
         resolver.href("/schema/roam-plugin.json"),
         resolver.href("/schema/zed-settings.json"),
@@ -3571,12 +3572,14 @@ fn build_website(
 <tr><td><strong>10/10 Settings</strong></td><td>Interactive chips persisted to <code>srxd</code></td><td>All 10 keys editable via zero-JS form (incl. port &amp; offset)</td><td>All 10 keys synced with tighten-only clamping</td><td><code>srx settings set</code> &amp; <code>/settings set</code></td></tr>\
 <tr><td><strong>Security</strong></td><td>Fail-closed sandbox, <code>AirgapLocal</code> Push guard</td><td>RBAC <code>401</code>/<code>403</code>, zero browser storage, <code>0 B JS</code></td><td>Pending device approval, TV kiosk read-only guard</td><td>Trust-gated <code>t3.json</code> hooks &amp; <code>CMD_PAIR_APPROVE</code></td></tr>\
 </tbody></table></div>\n\
-<p><a class=\"btn\" href=\"{}\">Migrate from T3 Code {}</a> <a class=\"btn\" href=\"{}\">T3 Code Guide {}</a> <a class=\"btn\" href=\"{}\">JSON Schema {}</a> <a class=\"btn\" href=\"{}\">Downloads {}</a></p>\n",
+<p><a class=\"btn\" href=\"{}\">Migrate from T3 Code {}</a> <a class=\"btn\" href=\"{}\">T3 Code Guide {}</a> <a class=\"btn\" href=\"{}\">JSON Schema {}</a> <a class=\"btn\" href=\"{}\">t3.json Schema {}</a> <a class=\"btn\" href=\"{}\">Downloads {}</a></p>\n",
         resolver.href("/migrate/t3code/"),
         icon("arrow-right"),
         resolver.href("/docs/guides/t3code/"),
         icon("arrow-right"),
         resolver.href("/schema/t3code.json"),
+        icon("arrow-right"),
+        resolver.href("/schema/t3.json"),
         icon("arrow-right"),
         resolver.href("/downloads/"),
         icon("arrow-right"),
@@ -3595,7 +3598,7 @@ fn build_website(
 <tr><td>Runtime &amp; Shell</td><td>Electron + Chromium + Node.js (<code>t3</code>)</td><td>Native GPUI desktop, Ratatui SSH TUI, <code>0 B JS</code> web, iOS, and Android</td></tr>\
 <tr><td>Lifecycle CLI</td><td><code>t3 up</code>, <code>serve</code>, <code>status</code>, <code>connect</code></td><td><code>srx up --yes</code>, <code>serve</code>, <code>status</code>, <code>connect --qr</code>, <code>thread inspect</code>, <code>thread steer</code></td></tr>\
 <tr><td>Env Overrides</td><td><code>T3CODE_PORT=3773</code>, <code>HOST</code>, <code>OFFSET</code>, <code>DEV_INSTANCE</code></td><td><code>SRX_PORT=3773</code>, <code>SRX_HOST</code>, <code>SRX_PORT_OFFSET</code>, <code>SRX_INSTANCE</code></td></tr>\
-<tr><td>Repo Config</td><td>Unsandboxed <code>t3.json</code> lifecycle hooks</td><td>Fail-closed <code>srx import-t3 t3.json</code> (hooks blocked on untrusted repos)</td></tr>\
+<tr><td>Repo Config</td><td>Unsandboxed <code>t3.json</code> lifecycle hooks</td><td>Fail-closed <code>srx import-t3 t3.json</code> (<code>worktreeSubmodules</code>, <code>worktreeSparsePatternsPath</code>, <code>ignoreRepositories</code>, and neutralized <code>worktreeLayout</code>/lifecycle hooks on untrusted repos)</td></tr>\
 <tr><td>Remote Pairing</td><td>Hosted <code>T3 Connect</code> relay</td><td><code>AirgapLocal</code> default plus opt-in self-hosted <code>srx-relay</code> and mandatory device approval</td></tr>\
 <tr><td>License</td><td><code>MIT</code></td><td>Clean-room <code>Apache-2.0</code> core (<code>ADR-0019</code>)</td></tr>\
 </tbody></table></div>\n\
@@ -3606,10 +3609,12 @@ fn build_website(
 <li>Inspect health, threads, and hints: <code>srx status</code></li>\
 <li>Issue a pairing card and approve explicitly: <code>srx connect --qr</code> then <code>srx pair approve &lt;device_id&gt;</code></li>\
 </ol>\n\
-<p><a class=\"btn\" href=\"{}\">T3 Code Parity {}</a> <a class=\"btn\" href=\"{}\">T3 Code Guide {}</a> <a class=\"btn\" href=\"{}\">Workflows {}</a> <a class=\"btn\" href=\"{}\">Settings &amp; Schema {}</a> <a class=\"btn\" href=\"{}\">Downloads {}</a></p>\n",
+<p><a class=\"btn\" href=\"{}\">T3 Code Parity {}</a> <a class=\"btn\" href=\"{}\">T3 Code Guide {}</a> <a class=\"btn\" href=\"{}\">t3.json Schema {}</a> <a class=\"btn\" href=\"{}\">Workflows {}</a> <a class=\"btn\" href=\"{}\">Settings &amp; Schema {}</a> <a class=\"btn\" href=\"{}\">Downloads {}</a></p>\n",
         resolver.href("/t3code/"),
         icon("arrow-right"),
         resolver.href("/docs/guides/t3code/"),
+        icon("arrow-right"),
+        resolver.href("/schema/t3.json"),
         icon("arrow-right"),
         resolver.href("/workflows/"),
         icon("arrow-right"),
@@ -3969,6 +3974,10 @@ srx acp --state-dir ~/.srx</code></pre>\n\
     static_files.insert(
         "schema/t3code.json".to_owned(),
         "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"Sharbh T3 Code Parity Settings\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"default_thread_provider\": { \"type\": \"string\", \"default\": \"claude\" },\n    \"default_thread_env_mode\": { \"enum\": [\"worktree\", \"local\"], \"default\": \"worktree\" },\n    \"default_prompt_delivery\": { \"enum\": [\"steer\", \"queue\"], \"default\": \"steer\" },\n    \"auto_checkpoint_per_turn\": { \"type\": \"boolean\", \"default\": true },\n    \"default_pr_base_branch\": { \"type\": \"string\", \"default\": \"main\" },\n    \"control_plane_port\": { \"type\": \"integer\", \"minimum\": 1, \"maximum\": 65535, \"default\": 3773 },\n    \"control_plane_port_offset\": { \"type\": \"integer\", \"minimum\": 0, \"maximum\": 1000, \"default\": 0 },\n    \"t3_untrusted_hooks_blocked\": { \"type\": \"boolean\", \"default\": true },\n    \"require_approval_for_new_devices\": { \"type\": \"boolean\", \"default\": true },\n    \"show_byo_quota_telemetry\": { \"type\": \"boolean\", \"default\": true }\n  }\n}\n".to_owned(),
+    );
+    static_files.insert(
+        "schema/t3.json".to_owned(),
+        "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"$id\": \"https://sharbh.dev/schema/t3.json\",\n  \"title\": \"Sharbh Fail-Closed t3.json Project Configuration\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"$schema\": { \"type\": \"string\", \"maxLength\": 512 },\n    \"iconPath\": { \"type\": \"string\", \"maxLength\": 512 },\n    \"defaultThreadEnvMode\": { \"enum\": [\"local\", \"worktree\"], \"default\": \"worktree\" },\n    \"worktreeSubmodules\": { \"enum\": [\"recursive\", \"top-level\", \"none\"], \"default\": \"recursive\" },\n    \"worktreeSparsePatternsPath\": { \"type\": \"string\", \"maxLength\": 512 },\n    \"ignoreRepositories\": { \"type\": \"array\", \"maxItems\": 64, \"items\": { \"type\": \"string\", \"maxLength\": 512 }, \"default\": [] },\n    \"worktreeLayout\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"create\": { \"type\": \"string\", \"maxLength\": 4096 },\n        \"remove\": { \"type\": \"string\", \"maxLength\": 4096 }\n      }\n    },\n    \"scripts\": {\n      \"type\": \"array\",\n      \"maxItems\": 64,\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\"name\", \"command\"],\n        \"properties\": {\n          \"name\": { \"type\": \"string\", \"minLength\": 1, \"maxLength\": 128 },\n          \"command\": { \"type\": \"string\", \"minLength\": 1, \"maxLength\": 4096 },\n          \"icon\": { \"type\": \"string\", \"maxLength\": 64 },\n          \"runOnWorktreeCreate\": { \"type\": \"boolean\", \"default\": false },\n          \"runOnSettle\": { \"type\": \"boolean\", \"default\": false },\n          \"stopOnSettle\": { \"type\": \"boolean\", \"default\": false },\n          \"async\": { \"type\": \"boolean\", \"default\": false },\n          \"previewUrl\": { \"type\": \"string\", \"maxLength\": 512 },\n          \"autoOpenPreview\": { \"type\": \"boolean\", \"default\": false }\n        }\n      }\n    }\n  }\n}\n".to_owned(),
     );
     static_files.insert(
         "schema/roam.json".to_owned(),

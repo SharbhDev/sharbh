@@ -305,6 +305,8 @@ fn t3code_parity_website_routes_and_schema_stay_zero_js() {
         .is_ok()
     );
     assert!(mig.contains("srx import-t3"));
+    assert!(mig.contains("worktreeLayout"));
+    assert!(mig.contains("/schema/t3.json"));
     assert!(mig.contains("3773"));
     assert!(mig.contains("AirgapLocal"));
     assert!(mig.contains("/t3code/"));
@@ -314,6 +316,26 @@ fn t3code_parity_website_routes_and_schema_stay_zero_js() {
     assert!(schema.contains("t3_untrusted_hooks_blocked"));
     assert!(schema.contains("require_approval_for_new_devices"));
     assert!(schema.contains("3773"));
+
+    let t3_schema_raw = fs::read_to_string(out.join("schema/t3.json"))
+        .unwrap_or_else(|e| panic!("read schema/t3.json: {e}"));
+    let open_braces = t3_schema_raw.bytes().filter(|&b| b == b'{').count();
+    let close_braces = t3_schema_raw.bytes().filter(|&b| b == b'}').count();
+    assert!(open_braces > 0 && open_braces == close_braces);
+    assert!(t3_schema_raw.contains("https://json-schema.org/draft/2020-12/schema"));
+    for key in [
+        "\"worktreeSubmodules\"",
+        "\"worktreeSparsePatternsPath\"",
+        "\"ignoreRepositories\"",
+        "\"worktreeLayout\"",
+        "\"stopOnSettle\"",
+        "\"previewUrl\"",
+    ] {
+        assert!(
+            t3_schema_raw.contains(key),
+            "missing {key} in schema/t3.json"
+        );
+    }
 
     let roam_html = fs::read_to_string(out.join("roam/index.html"))
         .unwrap_or_else(|e| panic!("read roam/index.html: {e}"));
