@@ -1176,6 +1176,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: beekeeper-studio
+    name: beekeeper-studio
+    track: Host Apps — DB & Tabular Explorer (apps/sarni)
+    verdict: Disqualified
+    license: "Strong copyleft + commercial split, GPL-3.0-or-later (LICENSE.md) plus LICENSE-COMMERCIAL.md (src-commercial)"
+    dossier_path: dossiers/beekeeper-studio/README.md
+    local_checkout: null
+    upstream_repo: beekeeper-studio/beekeeper-studio
+    poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: bentoml
     name: BentoML
     track: "Section 10. Database, Schema, Migration & Data-Engineering Agents (Domain B)"
@@ -4068,6 +4080,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: delve
+    name: delve
+    track: Secondary Apps — Debugger & Profiler (apps/shodh)
+    verdict: Interop
+    license: "Open-source permissive, MIT (LICENSE)"
+    dossier_path: dossiers/delve/README.md
+    local_checkout: null
+    upstream_repo: go-delve/delve
+    poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: deno
     name: Deno
     track: "Section 12. CI/CD, Build, Monorepo & Release Automation (Domain D)"
@@ -6180,6 +6204,18 @@ sources:
     last_checked_ref: null
     last_release_tag: v0.30.0
     last_polled_at: 2026-12-20
+  - slug: harlequin
+    name: harlequin
+    track: Host Apps — DB & Tabular Explorer (apps/sarni)
+    verdict: Supersede
+    license: "Open-source permissive, MIT (LICENSE)"
+    dossier_path: dossiers/harlequin/README.md
+    local_checkout: null
+    upstream_repo: tconbeer/harlequin
+    poll_tier: tier2-supersede
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: harper-core
     name: Harper (Automattic/harper)
     track: "Section 14. Documentation, Prose & ASD-STE100 Quality Engines"
@@ -6861,6 +6897,18 @@ sources:
     local_checkout: null
     upstream_repo: kubernetes-sigs/jobset
     poll_tier: tier4-interop
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: joplin
+    name: joplin
+    track: Secondary Apps — Outliner & Notes (apps/kramh)
+    verdict: Disqualified
+    license: "Strong copyleft default, AGPL-3.0-or-later (LICENSE; sub-directory LICENSE.md overrides such as packages/server, trad..."
+    dossier_path: dossiers/joplin/README.md
+    local_checkout: null
+    upstream_repo: laurent22/joplin
+    poll_tier: none
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -8288,6 +8336,18 @@ sources:
     dossier_path: dossiers/lightdash/README.md
     local_checkout: null
     upstream_repo: lightdash/lightdash
+    poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: lightpanda
+    name: lightpanda
+    track: Core 4 Apps — Headless AI Browser (apps/netrh)
+    verdict: Disqualified
+    license: "Strong copyleft + CLA, AGPL-3.0 (LICENSE, LICENSING.md, CLA.md)"
+    dossier_path: dossiers/lightpanda/README.md
+    local_checkout: null
+    upstream_repo: lightpanda-io/browser
     poll_tier: none
     last_checked_ref: null
     last_release_tag: null
@@ -11700,6 +11760,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: qutebrowser
+    name: qutebrowser
+    track: Core 4 Apps — Browser Engine (apps/netrh)
+    verdict: Disqualified
+    license: "Strong copyleft, GPL-3.0 (LICENSE)"
+    dossier_path: dossiers/qutebrowser/README.md
+    local_checkout: null
+    upstream_repo: qutebrowser/qutebrowser
+    poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: qwen-code
     name: Qwen Code (QwenLM/qwen-code)
     track: Section 4. Terminal & Headless Coding Agents & Model-Vendor CLIs
@@ -13776,6 +13848,18 @@ sources:
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
+  - slug: tig
+    name: tig
+    track: Secondary Apps — VCS & Worktrees (apps/shakh)
+    verdict: Disqualified
+    license: "Strong copyleft, GPL-2.0 (COPYING)"
+    dossier_path: dossiers/tig/README.md
+    local_checkout: null
+    upstream_repo: jonas/tig
+    poll_tier: none
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
   - slug: tikv
     name: TiKV
     track: "Section 10. Database, Schema, Migration & Data-Engineering Agents (Domain B)"
@@ -13989,6 +14073,18 @@ sources:
     local_checkout: null
     upstream_repo: tree-sitter/tree-sitter
     poll_tier: tier3-foundation
+    last_checked_ref: null
+    last_release_tag: null
+    last_polled_at: null
+  - slug: trilium
+    name: trilium
+    track: Secondary Apps — Outliner & Notes (apps/kramh)
+    verdict: Disqualified
+    license: "Strong copyleft, AGPL-3.0 (LICENSE)"
+    dossier_path: dossiers/trilium/README.md
+    local_checkout: null
+    upstream_repo: TriliumNext/Trilium
+    poll_tier: none
     last_checked_ref: null
     last_release_tag: null
     last_polled_at: null
@@ -45389,6 +45485,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: ca8d03b93934d1c9
+  - id: FEAT-BEEKEEPER-STUDIO-001
+    kind: feature
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: License exclusion gate
+    summary: "GPL-3.0-or-later and LICENSE-COMMERCIAL.md both fail the Sharbh allowlist in AGENTS.md, mandating Disqualified."
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L43
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ea76c56d3c1afe12
+  - id: FEAT-BEEKEEPER-STUDIO-002
+    kind: feature
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Electron and Vue monorepo
+    summary: "Uses pnpm-workspace.yaml, apps/, vetur.config.js, postcss.config.js, and tsconfig.base.json."
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L44
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3e0fd1fa6c10e72e
+  - id: FEAT-BEEKEEPER-STUDIO-003
+    kind: feature
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Broad SQL dialect support
+    summary: "Topics cover PostgreSQL, MySQL, MariaDB, SQLite, SQL Server, ClickHouse, CockroachDB, and Firebird."
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L45
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8251e3486d96b2a5
+  - id: FEAT-BEEKEEPER-STUDIO-004
+    kind: feature
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Commercial split inside repo
+    summary: "LICENSE.md routes src-commercial code to LICENSE-COMMERCIAL.md, complicating downstream license audits."
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L46
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5c188dfd9be71f86
+  - id: FEAT-BEEKEEPER-STUDIO-005
+    kind: feature
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Docs and dev tooling
+    summary: "Root ships SECURITY.md, CLAUDE.md, ATTRIBUTIONS.md, mise.toml, mkdocs.yml, docker-compose.yml, and requirements.txt."
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L47
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a700c3bc8cc19d43
+  - id: FEAT-BEEKEEPER-STUDIO-006
+    kind: feature
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: SSH tunnel MITM bug (#5284)
+    summary: "Open security issue (2026-12-23) reports SSH tunnels never verify host keys, exposing credentials and DB traffic to interception."
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L48
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 49cf1f528c2ed7d6
+  - id: FEAT-BEEKEEPER-STUDIO-007
+    kind: feature
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: CSV encoding corruption (#5285)
+    summary: Open issue (2026-12-23) reports CSV import silently damages non-UTF-8 text.
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L49
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3a3453eb4f76d85e
+  - id: FEAT-BEEKEEPER-STUDIO-008
+    kind: feature
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: MongoDB refresh stall (#5296)
+    summary: Open issue (2026-12-27) reports Refresh is ignored while MongoDB schema validation loads.
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L50
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c374f44581b2042d
+  - id: FEAT-BEEKEEPER-STUDIO-009
+    kind: feature
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Vault auth request (#5308)
+    summary: Open request (2026-12-30) asks for HashiCorp Vault authentication for PostgreSQL and MySQL.
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L51
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0fca5a13e035de9d
+  - id: FEAT-BEEKEEPER-STUDIO-010
+    kind: feature
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Rapid v6.3.x cadence
+    summary: "Five patch releases between 2026-11-19 and 2026-12-24 indicate active maintenance across 1,279 open issues."
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L52
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 402f8e76627e180c
+  - id: FEAT-BEEKEEPER-STUDIO-011
+    kind: feature
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Why Sharbh disqualifies it
+    summary: "Beyond GPL-3.0-or-later + commercial licensing and Electron overhead, unverified SSH host keys (#5284) violate fail-closed transport security; apps/sarni replaces it cleanly."
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L53
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c64ddab7cc07c6ac
+  - id: FEAT-BEEKEEPER-STUDIO-012
+    kind: feature
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "Clean SQL GUI ergonomics (24,028 stars, v6.3.7 cadence) spanning Postgres, MySQL, SQLit..."
+    summary: "Clean SQL GUI ergonomics (24,028 stars, v6.3.7 cadence) spanning Postgres, MySQL, SQLite, MSSQL, and ClickHouse with root SECURITY.md."
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L205
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c92a09c99d93c21e
   - id: FEAT-BENTOML-001
     kind: feature
     source_slug: bentoml
@@ -113969,6 +114305,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: bdd74d89e4379128
+  - id: FEAT-DELVE-001
+    kind: feature
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Canonical Go debugger
+    summary: "Implements Go-aware goroutine, stack frame, DWARF, and runtime inspection under pkg/ and cmd/."
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L43
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d85c92fb6c623da2
+  - id: FEAT-DELVE-002
+    kind: feature
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Open DAP server
+    summary: service/ exposes Debug Adapter Protocol (DAP) endpoints so external clients debug Go binaries cleanly.
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L44
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d49b7ebe68645fa5
+  - id: FEAT-DELVE-003
+    kind: feature
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Permissive license
+    summary: "Ships under MIT (LICENSE), allowing clean Interop invocation via open DAP wire protocol."
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L45
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 521318131a26bb67
+  - id: FEAT-DELVE-004
+    kind: feature
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Vendored dependency hygiene
+    summary: Commits vendor/ alongside go.mod and go.sum for reproducible builds.
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L46
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 91f8693cc5db527a
+  - id: FEAT-DELVE-005
+    kind: feature
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Release and CI tooling
+    summary: "Uses .goreleaser.yaml, .plumber.yaml, .teamcity/, and Makefile."
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L47
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4d5ca58c31dc92b9
+  - id: FEAT-DELVE-006
+    kind: feature
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Agent guidance files
+    summary: Root ships AGENTS.md and CLAUDE.md alongside Documentation/ and _fixtures/.
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L48
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a1668a8bfe8094f1
+  - id: FEAT-DELVE-007
+    kind: feature
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Call-injection bug (#4363)
+    summary: "Open issue (2026-06-06) logs pkg/proc: evalCallInjectionSetTarget missing an argument."
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L49
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a6bf62b641aa445a
+  - id: FEAT-DELVE-008
+    kind: feature
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Fuzz flag omission (#4236)
+    summary: Open issue (2026-01-17) notes dlv test does not forward -test.fuzzcachedir=.
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L50
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5d94a3b3696b0e50
+  - id: FEAT-DELVE-009
+    kind: feature
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Index panic in fncallPeek (#4085)
+    summary: Open issue (2025-08-09) reports an index error while resuming a call injection.
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L51
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 03e9f9f5dcce7763
+  - id: FEAT-DELVE-010
+    kind: feature
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: DAP command-exec report (#4069)
+    summary: Open issue (2025-07-29) flags (DAP) Arbitrary command execution concerns.
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L52
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3fb68e527009854d
+  - id: FEAT-DELVE-011
+    kind: feature
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Security and Sandboxing
+    title: Why Sharbh uses it as Interop
+    summary: Sharbh does not rewrite language-specific Go DWARF debuggers; apps/shodh (srx-debug) speaks open DAP to external dlv inside srx-sandbox.
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L53
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c6b478bb6eb4e6ff
+  - id: FEAT-DELVE-012
+    kind: feature
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Industry-standard MIT Go debugger (24,998 stars, 79 open issues, v1.28.0) speaking open..."
+    summary: "Industry-standard MIT Go debugger (24,998 stars, 79 open issues, v1.28.0) speaking open DAP with AGENTS.md and CLAUDE.md support."
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L207
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f76111dba532578d
   - id: FEAT-DENO-001
     kind: feature
     source_slug: deno
@@ -164349,6 +164925,246 @@ items:
     approved_at: 2026-12-20
     decision_note: Deferred optional Interop capability; Sharbh invokes external targets out-of-process.
     fingerprint: 80e83b46e42f3f92
+  - id: FEAT-HARLEQUIN-001
+    kind: feature
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Terminal SQL IDE plus hsql
+    summary: Combines an interactive Textual TUI with the hsql non-interactive agent SQL client.
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L43
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: aba87e8b4b2f55d0
+  - id: FEAT-HARLEQUIN-002
+    kind: feature
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Plug-in adapter model
+    summary: "Topics cover duckdb, postgres, sqlite, mysql, mariadb, mssql, odbc, redshift, and snowflake."
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L44
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 05506511364a3f65
+  - id: FEAT-HARLEQUIN-003
+    kind: feature
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Agent integration assets
+    summary: "Ships .claude-plugin/, .claude/, AGENTS.md, and CLAUDE.md in the root repository."
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L45
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d9c2b7b56f798494
+  - id: FEAT-HARLEQUIN-004
+    kind: feature
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Modern Python packaging
+    summary: "Uses pyproject.toml, uv.lock, .python-version, .pre-commit-config.yaml, and stubs/."
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L46
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b048660cfde43114
+  - id: FEAT-HARLEQUIN-005
+    kind: feature
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Permissive license
+    summary: Ships under MIT (LICENSE) with low issue backlog (57).
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L47
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: fb016431ac51554c
+  - id: FEAT-HARLEQUIN-006
+    kind: feature
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Read-only bypass bug (#1254)
+    summary: "Open issue (2026-12-03) reports SQLite adapter ignores --read-only when given file: URIs."
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L48
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a4c4adf1dfa14b1a
+  - id: FEAT-HARLEQUIN-007
+    kind: feature
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Lost-write SQLite bug (#1253)
+    summary: Open issue (2026-12-03) reports SQLite writes are lost on Python 3.10 and 3.11 plus two connect-time bugs.
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L49
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 402bb39ead915d50
+  - id: FEAT-HARLEQUIN-008
+    kind: feature
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Plugin crash bug (#1263)
+    summary: Open issue (2026-12-29) reports adapter plugins raising non-ImportError crash hsql with exit 70.
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L50
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8c8b7dcb71957352
+  - id: FEAT-HARLEQUIN-009
+    kind: feature
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: IPv6 fallback bug (#1262)
+    summary: Open issue (2026-12-28) reports IPv6 connect failures followed by v4 timeout shut down Harlequin.
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L51
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: be9d96c408065252
+  - id: FEAT-HARLEQUIN-010
+    kind: feature
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Packaging and docs
+    summary: "Maintains CHANGELOG.md, CONTRIBUTING.md, Makefile, packaging/, docs/, static/, and tests/."
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L52
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: b863f990117cb511
+  - id: FEAT-HARLEQUIN-011
+    kind: feature
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Security and Sandboxing
+    title: Why Sharbh supersedes it
+    summary: "Python/Textual overhead and --read-only URI bypass (#1254) fail Sharbh's pure-Rust fail-closed policy bar; apps/sarni pairs TUI, GUI, Web, and Cedar-gated srx-mcp."
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L53
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a32b6af449101922
+  - id: FEAT-HARLEQUIN-012
+    kind: feature
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: "Thoughtful MIT terminal SQL IDE (6,580 stars, 0 GHSAs, v2.18.0) pairing Textual TUI erg..."
+    summary: "Thoughtful MIT terminal SQL IDE (6,580 stars, 0 GHSAs, v2.18.0) pairing Textual TUI ergonomics with hsql and .claude-plugin."
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L205
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c5f1a88f3e1da1ce
   - id: FEAT-HARPER-CORE-001
     kind: feature
     source_slug: harper-core
@@ -180029,6 +180845,266 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 84c48dc029fef3f8
+  - id: FEAT-JOPLIN-001
+    kind: feature
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: License exclusion gate
+    summary: "AGPL-3.0-or-later fails the Sharbh Cargo license allowlist in AGENTS.md, which mandates Disqualified."
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L43
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4d074fd35a629843
+  - id: FEAT-JOPLIN-002
+    kind: feature
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Multi-surface JS monorepo
+    summary: "packages/ coordinates Electron desktop, React Native mobile, app-cli, Web Clipper, and packages/server."
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L44
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: eafd61c6978389a7
+  - id: FEAT-JOPLIN-003
+    kind: feature
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Sync protocol breadth
+    summary: "Topics cover nextcloud, webdav, dropbox, onedrive, enex-files, and custom Joplin Server."
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L45
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9d0ef502b35b4734
+  - id: FEAT-JOPLIN-004
+    kind: feature
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Transcription containers
+    summary: "Ships Dockerfile.transcribe, Dockerfile.transcribe.gpu, and docker-compose.transcribe.yml."
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L46
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 00ea64c323d7ad35
+  - id: FEAT-JOPLIN-005
+    kind: feature
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Agent guidance files
+    summary: "Root includes AGENTS.md, CLAUDE.md, GEMINI.md, SECURITY.md, and .coderabbit.yaml."
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L47
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e7d176cbb0b13d0f
+  - id: FEAT-JOPLIN-006
+    kind: feature
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Account takeover (CVE-2026-105786)
+    summary: "GHSA-435m-gr6q-2fg6 (HIGH, 2026-09-09) reports unauthenticated account takeover via an attacker-chosen application-authorization ID."
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L48
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 26c65116f3a1254c
+  - id: FEAT-JOPLIN-007
+    kind: feature
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Shared-note leak (CVE-2026-128768)
+    summary: "GHSA-4wqf-rvqx-fgxc (MEDIUM, 2026-11-30) keeps a published note publicly accessible after removing the publisher from the shared notebook."
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L49
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 176abdef1ed0d481
+  - id: FEAT-JOPLIN-008
+    kind: feature
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Session revocation gap (GHSA-2j3q-h77f-c3pp)
+    summary: Medium advisory (2026-11-16) notes Joplin Server 3.7.3 API password change fails to revoke pre-change sessions (CWE-613).
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L50
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 29e3bdd24d43a9a6
+  - id: FEAT-JOPLIN-009
+    kind: feature
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: MFA recovery bug (GHSA-hh9f-h7x6-m8m3)
+    summary: Medium advisory (2026-11-16) lets Joplin Server 3.7.2 regenerate MFA recovery codes without re-authentication.
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L51
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 01df4c9bccc13138
+  - id: FEAT-JOPLIN-010
+    kind: feature
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: External URL scheme bug (GHSA-v9jp-q5hw-w3p3)
+    summary: Medium advisory (2026-09-09) passes unvalidated x-success/x-error callbacks to shell.openExternal().
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L52
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c1bd18f4049d12f0
+  - id: FEAT-JOPLIN-011
+    kind: feature
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Mermaid import freeze (#17526)
+    summary: Open issue (2027-01-02) reports Joplin freezes when importing Mermaid .md files.
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L53
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4db5ea4c421db663
+  - id: FEAT-JOPLIN-012
+    kind: feature
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Why Sharbh disqualifies it
+    summary: "AGPL-3.0-or-later, Electron/Node bloat, and 35 published GHSAs rule out adoption; apps/kramh delivers clean pure-Rust dual-grammar notes."
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L54
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 78bdde2ae3ce119d
+  - id: FEAT-JOPLIN-013
+    kind: feature
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "Wide cross-platform reach (57,927 stars, v3.7.28), desktop/CLI/mobile parity, WebDAV/Ne..."
+    summary: "Wide cross-platform reach (57,927 stars, v3.7.28), desktop/CLI/mobile parity, WebDAV/Nextcloud sync, and active SECURITY.md disclosure (35 GHSAs)."
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L209
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e846239e3644cb64
   - id: FEAT-JOYCODE-001
     kind: feature
     source_slug: joycode
@@ -210689,6 +211765,266 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 59d325b0e6a470c2
+  - id: FEAT-LIGHTPANDA-001
+    kind: feature
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: License and CLA exclusion gate
+    summary: "AGPL-3.0 (LICENSE, LICENSING.md) and CLA.md fail Sharbh's Apache-2.0 DCO-only rules, mandating Disqualified."
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L43
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7fbaad535cb5bd12
+  - id: FEAT-LIGHTPANDA-002
+    kind: feature
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Zig headless AI browser
+    summary: "Built in Zig (build.zig, build.zig.zon) with orderfile layout tuning for fast startup and low RAM."
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L44
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 72be5959c154b002
+  - id: FEAT-LIGHTPANDA-003
+    kind: feature
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: CDP automation interface
+    summary: "Exposes Chrome DevTools Protocol (cdp) compatible with playwright, puppeteer, and chromedp."
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L45
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: bc0c61810bb03cae
+  - id: FEAT-LIGHTPANDA-004
+    kind: feature
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Nix and container packaging
+    summary: "Provides flake.nix, flake.lock, nix/, Dockerfile, and Makefile."
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L46
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c53dc8e8a22566e5
+  - id: FEAT-LIGHTPANDA-005
+    kind: feature
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Agent guidance files
+    summary: "Root ships AGENTS.md, CLAUDE.md, .plumber.yaml, and SECURITY.md."
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L47
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5d5fb19948d763cb
+  - id: FEAT-LIGHTPANDA-006
+    kind: feature
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: CRITICAL SOP bypass (GHSA-x3j6-53mg-jwg2)
+    summary: "Published 2027-01-02 — same-origin policy bypass allows running a javascript: URL in a cross-origin window."
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L48
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 701fdc08b9bc674c
+  - id: FEAT-LIGHTPANDA-007
+    kind: feature
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: HIGH UAF-to-RCE (GHSA-crxp-9hr5-37jg)
+    summary: Published 2027-01-02 — use-after-free in AbortSignal dependent dispatch leads to remote code execution.
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L49
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3f90fd64095de9cd
+  - id: FEAT-LIGHTPANDA-008
+    kind: feature
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: CSS parser DoS (GHSA-j6wq-x637-jv22)
+    summary: Published 2026-12-27 (MEDIUM) — uncontrolled recursion in the CSS selector parser triggers remote DoS.
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L50
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e57cb24b98f96fc4
+  - id: FEAT-LIGHTPANDA-009
+    kind: feature
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: WebCodecs OOB read (GHSA-32q7-cjxf-c462)
+    summary: Published 2026-12-18 (MEDIUM) — integer overflow in AudioData causes OOB read DoS.
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L51
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 19b675b8a247a1ec
+  - id: FEAT-LIGHTPANDA-010
+    kind: feature
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Cross-origin cookie leak (GHSA-656q-q495-92hx)
+    summary: Published 2026-11-25 (HIGH) — history.pushState/replaceState cross-origin URL change leaks cookies of other origins.
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L52
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 159c6b4309bb186d
+  - id: FEAT-LIGHTPANDA-011
+    kind: feature
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: "Open CDP & CLI bugs (#5620, #5618, #5617)"
+    summary: "--wait-selector/--wait-script timeout masks BotChallenge, DOM.setChildNodes routes to primary instead of auxiliary CDP session, and #5617 asks to enable private vulnerability re..."
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L53
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ec95cf02ecff4d8b
+  - id: FEAT-LIGHTPANDA-012
+    kind: feature
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Why Sharbh disqualifies it
+    summary: "AGPL-3.0 + CLA.md, Zig memory-corruption RCE (GHSA-crxp-9hr5-37jg), and same-origin bypasses (GHSA-x3j6-53mg-jwg2) mandate Disqualified; apps/netrh targets safe Rust isolation."
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L54
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2b667e5f95dd3ae1
+  - id: FEAT-LIGHTPANDA-013
+    kind: feature
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: "High momentum (44,207 stars, 1.0.12 weekly cadence) targeting low-RAM headless AI brows..."
+    summary: "High momentum (44,207 stars, 1.0.12 weekly cadence) targeting low-RAM headless AI browsing over CDP with Nix/Docker packaging and AGENTS.md."
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L207
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d81f05a507942942
   - id: FEAT-LIMA-001
     kind: feature
     source_slug: lima
@@ -294449,6 +295785,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: f28670ef2495975e
+  - id: FEAT-QUTEBROWSER-001
+    kind: feature
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: License exclusion gate
+    summary: "GPL-3.0 fails the Sharbh Cargo license allowlist in AGENTS.md, which mandates Disqualified."
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L43
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 083bcdc5001aef9c
+  - id: FEAT-QUTEBROWSER-002
+    kind: feature
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Modal Vim-like navigation
+    summary: "Link hinting, command mode (:open, :tab-close), and keyboard-first browsing without heavy mouse chrome."
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L44
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 60011ec7bc19a74c
+  - id: FEAT-QUTEBROWSER-003
+    kind: feature
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Python plus QtWebEngine wrapper
+    summary: Pairs a Python UI controller (qutebrowser/) with external Qt/Chromium (QtWebEngine) rendering.
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L45
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3693e4526e6a8eb8
+  - id: FEAT-QUTEBROWSER-004
+    kind: feature
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Static-analysis discipline
+    summary: "Root includes .mypy.ini, pyrightconfig.json, .flake8, .pylintrc, .yamllint, and tox.ini."
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L46
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: dfd833caf0a49a30
+  - id: FEAT-QUTEBROWSER-005
+    kind: feature
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Governance clarity
+    summary: Root ships AI_POLICY.md alongside README.asciidoc and .bumpversion.toml.
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L47
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6f17fb3c564f4896
+  - id: FEAT-QUTEBROWSER-006
+    kind: feature
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Windows URL handler RCE (CVE-2021-41146)
+    summary: "GHSA-vw27-fwjf-5qxm (HIGH, 2021-10-21) enabled arbitrary command execution via URL handling on Windows."
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L48
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 34858a7c619029c3
+  - id: FEAT-QUTEBROWSER-007
+    kind: feature
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: TLS indicator bug (CVE-2020-11054)
+    summary: "GHSA-4rcq-jv2f-898j (LOW, 2020-05-07) showed a green URL bar after reloading a page with certificate errors."
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L49
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4ace50d9c9200df7
+  - id: FEAT-QUTEBROWSER-008
+    kind: feature
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Arch media bug (#9092)
+    summary: Open issue (2027-01-01) reports YouTube playback stops around 40 seconds with spsrejectfailure.
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L50
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a1cc8b695059b6fe
+  - id: FEAT-QUTEBROWSER-009
+    kind: feature
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Blank page regression (#9090)
+    summary: Open issue (2026-12-29) reports blank pages for all sites under affected configs.
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L51
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5587a8ea976810fc
+  - id: FEAT-QUTEBROWSER-010
+    kind: feature
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: "Tab and session bugs (#9085, #9084)"
+    summary: Open issues track unexpected Ctrl-tab behavior and windows restoring after sway closes without auto_save.session.
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L52
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ee2267324b7066a8
+  - id: FEAT-QUTEBROWSER-011
+    kind: feature
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Why Sharbh disqualifies it
+    summary: "GPL-3.0 copyleft and heavy Python + Qt + Chromium (QtWebEngine) dependencies violate Sharbh's pure-Rust posture; apps/netrh (srx-webview) replaces it cleanly."
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L53
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c807231781ebde72
+  - id: FEAT-QUTEBROWSER-012
+    kind: feature
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: "Proven GPL-3.0 Vim-like link-hint UX (11,824 stars) with strong Python static-analysis ..."
+    summary: "Proven GPL-3.0 Vim-like link-hint UX (11,824 stars) with strong Python static-analysis checks (mypy, pyright, pytest)."
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L203
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f9e12c24e7951b31
   - id: FEAT-QWEN-CODE-001
     kind: feature
     source_slug: qwen-code
@@ -344269,6 +345845,246 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: a5241ca1d3aaa86d
+  - id: FEAT-TIG-001
+    kind: feature
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: License exclusion gate
+    summary: "GPL-2.0 fails the Sharbh Cargo license allowlist in AGENTS.md, which mandates Disqualified."
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L43
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a6749560e5816ae9
+  - id: FEAT-TIG-002
+    kind: feature
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: C and ncurses frontend
+    summary: "Renders commit logs, trees, diffs, and staging views directly in terminal grids using C and ncurses."
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L44
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: fa59a6e4300b20f4
+  - id: FEAT-TIG-003
+    kind: feature
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Autotools build chain
+    summary: "Ships Makefile, config.make.in, configure.ac, autogen.sh, and appveyor.yml."
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L45
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: f2cd0febe08d38d2
+  - id: FEAT-TIG-004
+    kind: feature
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Configuration grammar
+    summary: "Default views, colors, and keybindings live in tigrc with user overrides."
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L46
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: fb031bef0080f736
+  - id: FEAT-TIG-005
+    kind: feature
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Shell-out Git integration
+    summary: Invokes the external git CLI (GPL-2.0) rather than a pure-Rust object store.
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L47
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7bcb1d7484ec2b8d
+  - id: FEAT-TIG-006
+    kind: feature
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Packaging targets
+    summary: "Includes snap/, doc/, book.json, book.md, and INSTALL.adoc."
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L48
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 27c238fdb61a19c8
+  - id: FEAT-TIG-007
+    kind: feature
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Long-line split-pane bug (#1486)
+    summary: Open issue (2026-12-30) asks tig to respect split-pane width when wrapping long diff lines.
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L49
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c4700593b0b7e81e
+  - id: FEAT-TIG-008
+    kind: feature
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Missing private disclosure channel (#1485)
+    summary: Open issue (2026-12-29) requests a private contact to report a security issue in tig 2.6.1.
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L50
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 32fe56f450fa461e
+  - id: FEAT-TIG-009
+    kind: feature
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Ref filtering gap (#1476)
+    summary: Open issue (2026-12-12) notes no way to exclude git-annex refs.
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L51
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: db8a43cf5606cea2
+  - id: FEAT-TIG-010
+    kind: feature
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Background command bug (#1468)
+    summary: Open issue (2026-11-18) reports @ fails to run commands in the background as expected.
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L52
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 3580624af83d15db
+  - id: FEAT-TIG-011
+    kind: feature
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: VCS and Worktrees
+    title: Why Sharbh disqualifies it
+    summary: "GPL-2.0 copyleft, C memory surface, and missing SECURITY.md (#1485) conflict with Sharbh; apps/shakh (srx-vcs) delivers pure-Rust VCS and worktree control."
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L53
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a855e1c793eb07c7
+  - id: FEAT-TIG-012
+    kind: feature
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: "Lean, familiar GPL-2.0 C/ncurses Git browser (13,405 stars, tig-2.6.1) with compact tig..."
+    summary: "Lean, familiar GPL-2.0 C/ncurses Git browser (13,405 stars, tig-2.6.1) with compact tigrc keymaps."
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L207
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: bb75d8edbf408bc3
   - id: FEAT-TIKV-001
     kind: feature
     source_slug: tikv
@@ -348849,6 +350665,266 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 7d4173ba08dea607
+  - id: FEAT-TRILIUM-001
+    kind: feature
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: License exclusion gate
+    summary: "AGPL-3.0 fails the Sharbh Cargo license allowlist in AGENTS.md, which mandates Disqualified."
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L43
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 6a61ed8a8aee6e3d
+  - id: FEAT-TRILIUM-002
+    kind: feature
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Hierarchical note graph
+    summary: "Organizes scriptable notes, attributes, relations, and cloned subtrees in a self-hosted workspace."
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L44
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d7fd40dcd79d360e
+  - id: FEAT-TRILIUM-003
+    kind: feature
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: TypeScript monorepo
+    summary: "pnpm-workspace.yaml manages apps/, packages/, plugins/, and patches/ under vitest.config.ts."
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L45
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 03e77ca55f855be3
+  - id: FEAT-TRILIUM-004
+    kind: feature
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: MCP configuration
+    summary: Root ships .mcp.json alongside CLAUDE.md and SECURITY.md.
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L46
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a5fcee515f97f18b
+  - id: FEAT-TRILIUM-005
+    kind: feature
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Nix and container packaging
+    summary: "Provides flake.nix, flake.lock, .envrc, and docker-compose.yml."
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L47
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 796605cd04a1b1ff
+  - id: FEAT-TRILIUM-006
+    kind: feature
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Token Optimization
+    title: ETAPI TOTP bypass (GHSA-fwwh-23g6-28fh)
+    summary: Medium advisory (2026-12-01) reports ETAPI login issues tokens without checking the TOTP second factor.
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L48
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9becfca4baefbabe
+  - id: FEAT-TRILIUM-007
+    kind: feature
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Protected-note bypass (GHSA-pxgg-f9rc-mxw9)
+    summary: Medium advisory (2026-12-01) reports ETAPI note export bypasses protected-note content restrictions.
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L49
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5ba16f34e46b31f3
+  - id: FEAT-TRILIUM-008
+    kind: feature
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Stale session cookie (GHSA-5p37-9mc3-6pr2)
+    summary: Medium advisory (2026-12-01) notes password changes fail to invalidate existing stolen session cookies.
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L50
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: bd41f60fa8a288ca
+  - id: FEAT-TRILIUM-009
+    kind: feature
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Share search leak (GHSA-4v9j-mxhw-v99g)
+    summary: Low advisory (2026-10-25) discloses existence/match status of protected notes during unlocked owner sessions.
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L51
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c2931f9f148425f8
+  - id: FEAT-TRILIUM-010
+    kind: feature
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Setup rate-limit bypass (GHSA-fq4c-jvch-7jr8)
+    summary: Low advisory (2026-10-25) skips login rate limiting on failed setup-wizard auth.
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L52
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e085e772b9257580
+  - id: FEAT-TRILIUM-011
+    kind: feature
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "Open UX issues (#13456, #13449, #13446)"
+    summary: "Mermaid inline text wrapping fails, API keys lack root/role scoping, and side pane stalls after switching from collection notes."
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L53
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7a232ca610d25e66
+  - id: FEAT-TRILIUM-012
+    kind: feature
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Why Sharbh disqualifies it
+    summary: "AGPL-3.0, Electron overhead, and 42 GHSAs across auth/ETAPI/protected notes rule out reuse; apps/kramh uses plain Git-tracked text files."
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L54
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d679df69b6f21703
+  - id: FEAT-TRILIUM-013
+    kind: feature
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "Strong AGPL-3.0 hierarchical knowledge-graph community (39,813 stars, v0.109.1), rapid ..."
+    summary: "Strong AGPL-3.0 hierarchical knowledge-graph community (39,813 stars, v0.109.1), rapid TriliumNext maintenance, .mcp.json, Nix flake, and transparent SECURITY.md (42 GHSAs)."
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L208
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a25be780721589a7
   - id: FEAT-TRINO-001
     kind: feature
     source_slug: trino
@@ -396529,6 +398605,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 90fa2f626ee87046
+  - id: PAIN-BEEKEEPER-STUDIO-001
+    kind: pain-point
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Mixed licensing friction
+    summary: GPL-3.0-or-later combined with LICENSE-COMMERCIAL.md blocks clean permissive reuse or single-license audits.
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L110
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ac9328fad62e3550
+  - id: PAIN-BEEKEEPER-STUDIO-002
+    kind: pain-point
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Electron footprint
+    summary: Bundles Chromium and Node for tabular SQL viewing rather than a lightweight pure-Rust grid.
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L111
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: aee446ff0472aa2e
+  - id: PAIN-BEEKEEPER-STUDIO-003
+    kind: pain-point
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Transport verification gap
+    summary: Skipping SSH host-key validation (#5284) breaks basic zero-trust guarantees.
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L112
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cad872891338870f
+  - id: PAIN-BEEKEEPER-STUDIO-004
+    kind: pain-point
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Backlog weight
+    summary: "1,279 open issues across wide database dialect coverage."
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L113
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1de59023a9c8a73e
+  - id: PAIN-BEEKEEPER-STUDIO-005
+    kind: pain-point
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Mixed GPL-3.0-or-later and commercial (src-commercial) repository licensing.
+    summary: Mixed GPL-3.0-or-later and commercial (src-commercial) repository licensing.
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L215
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 0f25fc8e2f6c7bae
+  - id: PAIN-BEEKEEPER-STUDIO-006
+    kind: pain-point
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: SSH tunnels that skip host-key verification (#5284).
+    summary: SSH tunnels that skip host-key verification (#5284).
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L216
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 36b1a403ea17d04f
+  - id: PAIN-BEEKEEPER-STUDIO-007
+    kind: pain-point
+    source_slug: beekeeper-studio
+    source_name: beekeeper-studio
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Silent non-UTF-8 CSV corruption (#5285) and Electron memory overhead.
+    summary: Silent non-UTF-8 CSV corruption (#5285) and Electron memory overhead.
+    origin: dossier
+    origin_ref: dossiers/beekeeper-studio/README.md#L217
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a92117d0e7e3b66d
   - id: PAIN-BENTOML-001
     kind: pain-point
     source_slug: bentoml
@@ -434029,6 +436245,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 05b7fe7c9ab28a27
+  - id: PAIN-DELVE-001
+    kind: pain-point
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Go-only scope
+    summary: "Deep Go runtime specialization means separate debuggers remain mandatory for Rust, C++, Python, or JS."
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L111
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: bac64dee9832f552
+  - id: PAIN-DELVE-002
+    kind: pain-point
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Call-injection fragility
+    summary: "Injecting Go function calls into a live inferior causes occasional crashes (#4363, #4085)."
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L112
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 44c840cadc19ba80
+  - id: PAIN-DELVE-003
+    kind: pain-point
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Privileged DAP surface
+    summary: Exposing DAP over TCP without strict auth enables arbitrary code execution (#4069).
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L113
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1f62c74681d5ee51
+  - id: PAIN-DELVE-004
+    kind: pain-point
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: No embedded ADE state
+    summary: "Lacks workspace checkpointing, secret scrubbing (K-INV-12), or policy auditing."
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L114
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cc76602309960b1c
+  - id: PAIN-DELVE-005
+    kind: pain-point
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: Unauthenticated TCP DAP command execution risk (#4069).
+    summary: Unauthenticated TCP DAP command execution risk (#4069).
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L217
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c30974ca3db96ea1
+  - id: PAIN-DELVE-006
+    kind: pain-point
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Security and Sandboxing
+    title: Unsandboxed inferior process execution with raw secret exposure in watch panes.
+    summary: Unsandboxed inferior process execution with raw secret exposure in watch panes.
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L218
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 695760a5181b3c40
+  - id: PAIN-DELVE-007
+    kind: pain-point
+    source_slug: delve
+    source_name: delve
+    verdict: Interop
+    domain: Ecosystem and Interop
+    title: "Call-injection panics (#4363, #4085) leaking into the host ADE process."
+    summary: "Call-injection panics (#4363, #4085) leaking into the host ADE process."
+    origin: dossier
+    origin_ref: dossiers/delve/README.md#L219
+    sharbh_owner: srx-sandbox
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d89c1ddf4e3eb14d
   - id: PAIN-DENO-001
     kind: pain-point
     source_slug: deno
@@ -460849,6 +463205,146 @@ items:
     approved_at: 2026-12-20
     decision_note: Tracked as structural weakness that Sharbh avoids.
     fingerprint: 65048c7a57a8142b
+  - id: PAIN-HARLEQUIN-001
+    kind: pain-point
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Python runtime dependency
+    summary: "Requires Python interpreter, uv.lock, and version-specific DB drivers (#1253)."
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L110
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: d24e6bc46aca0114
+  - id: PAIN-HARLEQUIN-002
+    kind: pain-point
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Fail-open read-only parsing
+    summary: "Checking URI strings naively led to #1254."
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L111
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: dd7445530189adb1
+  - id: PAIN-HARLEQUIN-003
+    kind: pain-point
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: In-process plugin discovery
+    summary: Loading third-party Python adapters crashes hsql on arbitrary exceptions (#1263).
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L112
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 069adafb65308d24
+  - id: PAIN-HARLEQUIN-004
+    kind: pain-point
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: TUI/CLI only
+    summary: "No native desktop GUI, Web wasm32, or integrated ADE editor buffer sharing."
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L113
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c28aca5b0c60d693
+  - id: PAIN-HARLEQUIN-005
+    kind: pain-point
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Ignored --read-only flag on SQLite file
+    summary: URIs (#1254).
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L215
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 026c661d0f64b2b2
+  - id: PAIN-HARLEQUIN-006
+    kind: pain-point
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: Lost SQLite writes on older Python versions (#1253).
+    summary: Lost SQLite writes on older Python versions (#1253).
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L216
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: dcc03bdde9504964
+  - id: PAIN-HARLEQUIN-007
+    kind: pain-point
+    source_slug: harlequin
+    source_name: harlequin
+    verdict: Supersede
+    domain: Ecosystem and Interop
+    title: In-process plugin load crashes (#1263) and IPv6 fallback shutdowns (#1262).
+    summary: In-process plugin load crashes (#1263) and IPv6 fallback shutdowns (#1262).
+    origin: dossier
+    origin_ref: dossiers/harlequin/README.md#L217
+    sharbh_owner: srx-mcp
+    sharbh_spec: ""
+    status: pending-approval
+    priority: high
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: fee291d27e6be9a3
   - id: PAIN-HARPER-CORE-001
     kind: pain-point
     source_slug: harper-core
@@ -469329,6 +471825,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: f73cd12223dbf896
+  - id: PAIN-JOPLIN-001
+    kind: pain-point
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Copyleft + mixed-license overhead
+    summary: Root AGPL-3.0-or-later plus per-package LICENSE.md overrides complicate compliance reviews.
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L114
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 19d6a97228934fb6
+  - id: PAIN-JOPLIN-002
+    kind: pain-point
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Heavy Electron + Node + React Native stack
+    summary: High memory footprint across desktop and mobile vs. pure-Rust srx-editor.
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L115
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: cd932b06a51c1377
+  - id: PAIN-JOPLIN-003
+    kind: pain-point
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Recurring auth/session flaws
+    summary: "35 published GHSAs span server auth, MFA, callbacks, and sharing revocation."
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L116
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: fcbc8f260dffe602
+  - id: PAIN-JOPLIN-004
+    kind: pain-point
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Mermaid freeze edge cases
+    summary: Complex Markdown imports can hang the desktop UI (#17526).
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L117
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a980c5a90edbf38c
+  - id: PAIN-JOPLIN-005
+    kind: pain-point
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: AGPL-3.0-or-later mixed sub-directory licensing and Electron/Node overhead.
+    summary: AGPL-3.0-or-later mixed sub-directory licensing and Electron/Node overhead.
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L219
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 225b5e3849893cd1
+  - id: PAIN-JOPLIN-006
+    kind: pain-point
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "35 GHSAs including CVE-2026-105786 ATO, CWE-613 session retention, and shell.openExtern..."
+    summary: "35 GHSAs including CVE-2026-105786 ATO, CWE-613 session retention, and shell.openExternal() callback leaks."
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L220
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 13feda3505a6fe32
+  - id: PAIN-JOPLIN-007
+    kind: pain-point
+    source_slug: joplin
+    source_name: joplin
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Desktop UI freezes on Mermaid Markdown imports (#17526).
+    summary: Desktop UI freezes on Mermaid Markdown imports (#17526).
+    origin: dossier
+    origin_ref: dossiers/joplin/README.md#L221
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 440c3a73d9658002
   - id: PAIN-JOYCODE-001
     kind: pain-point
     source_slug: joycode
@@ -485689,6 +488325,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 77b9b857f1bfca4c
+  - id: PAIN-LIGHTPANDA-001
+    kind: pain-point
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Copyleft + CLA barrier
+    summary: "AGPL-3.0 (LICENSING.md) plus CLA.md directly contradict Sharbh's Apache-2.0 DCO-only posture."
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L112
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9ae3a2c1ed0ef0f7
+  - id: PAIN-LIGHTPANDA-002
+    kind: pain-point
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Manual-memory Zig surface
+    summary: "Writing DOM, JS bindings, and CSS parsers in Zig reintroduces UAF RCE (GHSA-crxp-9hr5-37jg) and integer overflow OOB reads (GHSA-32q7-cjxf-c462)."
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L113
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 626721bab48d1aee
+  - id: PAIN-LIGHTPANDA-003
+    kind: pain-point
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Immature origin isolation
+    summary: "Same-origin javascript: execution (GHSA-x3j6-53mg-jwg2) and history.pushState cookie leaks (GHSA-656q-q495-92hx) jeopardize multi-origin agent tasks."
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L114
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 419a7a0a1f0468e6
+  - id: PAIN-LIGHTPANDA-004
+    kind: pain-point
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: CDP routing edge cases
+    summary: Auxiliary session bugs (#5618) break chromedp.WithTargetID automation.
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L115
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 59ac471818769687
+  - id: PAIN-LIGHTPANDA-005
+    kind: pain-point
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: AGPL-3.0 + CLA.md licensing incompatibility.
+    summary: AGPL-3.0 + CLA.md licensing incompatibility.
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L217
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 1d5970fec57aa633
+  - id: PAIN-LIGHTPANDA-006
+    kind: pain-point
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: 2027-01-02 CRITICAL same-origin bypass (GHSA-x3j6-53mg-jwg2) and HIGH AbortSignal UAF-R...
+    summary: 2027-01-02 CRITICAL same-origin bypass (GHSA-x3j6-53mg-jwg2) and HIGH AbortSignal UAF-RCE (GHSA-crxp-9hr5-37jg).
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L218
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: eb90e74902414b2c
+  - id: PAIN-LIGHTPANDA-007
+    kind: pain-point
+    source_slug: lightpanda
+    source_name: lightpanda
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Cross-origin history.pushState cookie leaks (GHSA-656q-q495-92hx) and silent timeout ma...
+    summary: Cross-origin history.pushState cookie leaks (GHSA-656q-q495-92hx) and silent timeout masking (#5620).
+    origin: dossier
+    origin_ref: dossiers/lightpanda/README.md#L219
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 10ef4cdddb08f537
   - id: PAIN-LIMA-001
     kind: pain-point
     source_slug: lima
@@ -530909,6 +533685,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 33bb113495bcfb87
+  - id: PAIN-QUTEBROWSER-001
+    kind: pain-point
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Copyleft license
+    summary: GPL-3.0 blocks clean integration into Apache-2.0 Sharbh core crates.
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L108
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e15bdd2b6f5ac210
+  - id: PAIN-QUTEBROWSER-002
+    kind: pain-point
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Heavy Qt + Python + Chromium stack
+    summary: Inheriting QtWebEngine brings massive native dependency weight and distro coupling (#9092).
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L109
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e8484c2078dd2d09
+  - id: PAIN-QUTEBROWSER-003
+    kind: pain-point
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: Slow release cadence
+    summary: "9 months since v3.7.0 (2026-04-03) alongside 1,375 open issues."
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L110
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: e56c5d98b0005b10
+  - id: PAIN-QUTEBROWSER-004
+    kind: pain-point
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: No headless agent API
+    summary: Built for human desktop browsing rather than deterministic agent snapshots.
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L111
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 8b26315bc0e3f83e
+  - id: PAIN-QUTEBROWSER-005
+    kind: pain-point
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: GPL-3.0 copyleft and heavy Python + Qt/QtWebEngine runtime stack.
+    summary: GPL-3.0 copyleft and heavy Python + Qt/QtWebEngine runtime stack.
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L213
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 2990fc276996f011
+  - id: PAIN-QUTEBROWSER-006
+    kind: pain-point
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: URL-handler command execution (CVE-2021-41146) and reload TLS badge regression (CVE-202...
+    summary: URL-handler command execution (CVE-2021-41146) and reload TLS badge regression (CVE-2020-11054).
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L214
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 547bb741cedcb803
+  - id: PAIN-QUTEBROWSER-007
+    kind: pain-point
+    source_slug: qutebrowser
+    source_name: qutebrowser
+    verdict: Disqualified
+    domain: Surfaces and Packaging
+    title: "Distro-coupled blank-page (#9090), media (#9092), and session-restore (#9084) regressions."
+    summary: "Distro-coupled blank-page (#9090), media (#9092), and session-restore (#9084) regressions."
+    origin: dossier
+    origin_ref: dossiers/qutebrowser/README.md#L215
+    sharbh_owner: srx-webview
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: ff2e9dd93682809f
   - id: PAIN-QWEN-CODE-001
     kind: pain-point
     source_slug: qwen-code
@@ -557909,6 +560825,146 @@ items:
     approved_at: null
     decision_note: null
     fingerprint: 4831718403153bf9
+  - id: PAIN-TIG-001
+    kind: pain-point
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Copyleft license
+    summary: "GPL-2.0 bars code linkage inside Sharbh's Apache-2.0 core."
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L111
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 9247e058d5c5c979
+  - id: PAIN-TIG-002
+    kind: pain-point
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Legacy C and ncurses
+    summary: Manual memory management and Unix-only ncurses limit Windows/Web/wasm32 parity.
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L112
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: a96f2648f907f700
+  - id: PAIN-TIG-003
+    kind: pain-point
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: VCS and Worktrees
+    title: Missing worktree DAG support
+    summary: Built around single-checkout git browsing rather than parallel agent worktree graphs.
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L113
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 49d312ca1f7e0764
+  - id: PAIN-TIG-004
+    kind: pain-point
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Disclosure gap
+    summary: Absent SECURITY.md delays coordinated vulnerability handling (#1485).
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L114
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 4991334178db4e3b
+  - id: PAIN-TIG-005
+    kind: pain-point
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: GPL-2.0 copyleft and C/ncurses platform limits.
+    summary: GPL-2.0 copyleft and C/ncurses platform limits.
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L217
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 36169b4f1bb4c717
+  - id: PAIN-TIG-006
+    kind: pain-point
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Missing SECURITY.md private disclosure policy (#1485).
+    summary: Missing SECURITY.md private disclosure policy (#1485).
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L218
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c90f96adfd6d65ff
+  - id: PAIN-TIG-007
+    kind: pain-point
+    source_slug: tig
+    source_name: tig
+    verdict: Disqualified
+    domain: Multi-Agent Orchestration
+    title: Split-pane long-line wrapping defects (#1486) and lack of ref-exclusion filters (#1476).
+    summary: Split-pane long-line wrapping defects (#1486) and lack of ref-exclusion filters (#1476).
+    origin: dossier
+    origin_ref: dossiers/tig/README.md#L219
+    sharbh_owner: srx-vcs
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: c13bc3d3ef6752ec
   - id: PAIN-TIKV-001
     kind: pain-point
     source_slug: tikv
@@ -560629,6 +563685,146 @@ items:
     approved_at: 2026-12-20
     decision_note: Tracked as structural weakness that Sharbh avoids.
     fingerprint: 279543d8b4eef4c5
+  - id: PAIN-TRILIUM-001
+    kind: pain-point
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Copyleft license
+    summary: "AGPL-3.0 blocks clean inclusion in Sharbh's Apache-2.0 workspace."
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L113
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 450cf4c5fcd89d01
+  - id: PAIN-TRILIUM-002
+    kind: pain-point
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Alternate-API bypass surface
+    summary: "42 GHSAs show how hard it is to keep web UI, public share search, and ETAPI authorization consistent."
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L114
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: badb7805aa717613
+  - id: PAIN-TRILIUM-003
+    kind: pain-point
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Heavy Electron stack
+    summary: Higher memory footprint than pure-Rust srx-editor panes.
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L115
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: debc208ca68b88f9
+  - id: PAIN-TRILIUM-004
+    kind: pain-point
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Unscoped API keys
+    summary: Still missing root/role restrictions (#13449).
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L116
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 507ff08c429e249f
+  - id: PAIN-TRILIUM-005
+    kind: pain-point
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: AGPL-3.0 copyleft and Electron memory overhead.
+    summary: AGPL-3.0 copyleft and Electron memory overhead.
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L218
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 7a689e8510670f9b
+  - id: PAIN-TRILIUM-006
+    kind: pain-point
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: "42 published GHSAs spanning ETAPI TOTP bypass, protected-note export leaks, and stale s..."
+    summary: "42 published GHSAs spanning ETAPI TOTP bypass, protected-note export leaks, and stale session cookies."
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L219
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 5a1a7cc8b6db0619
+  - id: PAIN-TRILIUM-007
+    kind: pain-point
+    source_slug: trilium
+    source_name: trilium
+    verdict: Disqualified
+    domain: Ecosystem and Interop
+    title: Unscoped API keys (#13449) and broken inline Mermaid text wrapping (#13456).
+    summary: Unscoped API keys (#13449) and broken inline Mermaid text wrapping (#13456).
+    origin: dossier
+    origin_ref: dossiers/trilium/README.md#L220
+    sharbh_owner: srx-editor
+    sharbh_spec: ""
+    status: pending-approval
+    priority: low
+    first_seen: 2027-01-02
+    last_seen: 2027-01-02
+    approved_by: null
+    approved_at: null
+    decision_note: null
+    fingerprint: 68119c5ddbb22eb6
   - id: PAIN-TRINO-001
     kind: pain-point
     source_slug: trino

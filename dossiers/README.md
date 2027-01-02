@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1274 (7 manual source-level audits + 1267 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 287 | `Foundation`: 67 | `Interop`: 778 | `Disqualified`: 142
+* **Total Tool Dossiers:** 1282 (7 manual source-level audits + 1275 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 288 | `Foundation`: 67 | `Interop`: 779 | `Disqualified`: 148
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 57 ADRs | 38 feature docs (34 subsystem) | 692 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -1485,3 +1485,11 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | rainfrog | [rainfrog](./rainfrog/README.md) | Open-source, **MIT** *(Rust edition 2024 ratatui DB TUI -> apps/sarni; v0.4.7, #355, #364)* | **Supersede** |
 | excalidraw | [excalidraw](./excalidraw/README.md) | Open-source, **MIT** *(TypeScript whiteboard -> apps/chitr; v0.18.1, 3 XSS CVEs incl. CVE-2025-54881)* | **Supersede** |
 | d2 | [d2](./d2/README.md) | Weak copyleft, **`MPL-2.0`** *(Go 1.27.5 diagram compiler/LSP/MCP -> apps/chitr; v0.12.2, excluded license)* | **Disqualified** |
+| tig | [tig](./tig/README.md) | Strong copyleft, **`GPL-2.0`** *(C/ncurses Git TUI -> apps/shakh; tig-2.6.1, no SECURITY.md #1485, excluded license)* | **Disqualified** |
+| delve | [delve](./delve/README.md) | Open-source, **MIT** *(Go DAP debugger -> apps/shodh; v1.28.0, #4069 DAP command-exec report)* | **Interop** |
+| beekeeper-studio | [beekeeper-studio](./beekeeper-studio/README.md) | Strong copyleft + commercial, **`GPL-3.0-or-later`** *(Electron SQL client -> apps/sarni; v6.3.7, #5284 SSH MITM)* | **Disqualified** |
+| harlequin | [harlequin](./harlequin/README.md) | Open-source, **MIT** *(Python/Textual SQL TUI + hsql -> apps/sarni; v2.18.0, #1254 --read-only bypass)* | **Supersede** |
+| joplin | [joplin](./joplin/README.md) | Strong copyleft, **`AGPL-3.0-or-later`** *(Electron/RN/CLI notes -> apps/kramh; v3.7.28, 35 GHSAs incl. ATO)* | **Disqualified** |
+| trilium | [trilium](./trilium/README.md) | Strong copyleft, **`AGPL-3.0`** *(Electron note graph -> apps/kramh; v0.109.1, 42 GHSAs incl. ETAPI/TOTP)* | **Disqualified** |
+| qutebrowser | [qutebrowser](./qutebrowser/README.md) | Strong copyleft, **`GPL-3.0`** *(Python/QtWebEngine Vim browser -> apps/netrh; v3.7.0, excluded license)* | **Disqualified** |
+| lightpanda | [lightpanda](./lightpanda/README.md) | Strong copyleft + CLA, **`AGPL-3.0`** *(Zig headless AI browser -> apps/netrh; 1.0.12, 2027-01-02 CRITICAL SOP + UAF-RCE)* | **Disqualified** |
