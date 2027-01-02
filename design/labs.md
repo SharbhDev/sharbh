@@ -3,7 +3,7 @@
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Date:** 2026-12-28
 * **Version:** `0.0.1`
-* **Status:** Implemented (All Stages Complete; 977 Verified SharbhLabs Snapshots Across All 16 Tracks; 517 Offline Bundles; Kernel Read-Deny & Multi-Runtime Hooks Active)
+* **Status:** Implemented (All Stages Complete; 999 Verified SharbhLabs Snapshots Across All 16 Tracks; 539 Offline Bundles; Kernel Read-Deny & Multi-Runtime Hooks Active)
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Sovereignty Defense](./sovereignty.md) | [P-01 Clean-Room](../principles/cleanroom.md) | [ADR-0019](../adr/0019-licensing.md) | [ADR-0023](../adr/0023-benchmarks.md) | [ADR-0033](../adr/0033-mandrh.md) | [Dossier Catalog](../dossiers/README.md) | [Workspace Rules](../AGENTS.md)
 
@@ -13,7 +13,7 @@
 
 This design defines the Room A reference corpus in the `SharbhLabs` GitHub organization and its boundary against `Tantrh/sharbh`. **Room A** is the isolated workspace for competitor source inspection. **Room B** is the clean-room `Tantrh/sharbh` implementation workspace.
 
-`SharbhLabs` holds zero-commit public forks of `977` active open-source tools across Tracks `1` to `16` of [dossiers/README.md](../dossiers/README.md), including `12` UI/toolkit mirrors. Initial targets are `opencode`, `rscode`, `zed`, and `orca`. One standalone index repository (`SharbhLabs/corpus`) tracks these forks in `manifest.yaml` with zero `.gitmodules`.
+`SharbhLabs` holds zero-commit public forks of `999` active open-source tools across Tracks `1` to `16` of [dossiers/README.md](../dossiers/README.md), including `12` UI/toolkit mirrors. Initial targets are `opencode`, `rscode`, `zed`, and `orca`. One standalone index repository (`SharbhLabs/corpus`) tracks these forks in `manifest.yaml` with zero `.gitmodules`.
 
 `Tantrh/sharbh` stays decoupled from `SharbhLabs`. It preserves [ADR-0019](../adr/0019-licensing.md) and its six-submodule HTTPS allowlist (`shulni`, `prangri`, `mandrh`, `gateway`, `hub`, `catalog` per [ADR-0033](../adr/0033-mandrh.md)). All Sharbh components remain pure-Rust rewrites that inspect only observable Room A behavior. Zero code, prompts, templates, or verbatim schemas cross from `SharbhLabs` or Room A checkouts into `sharbh`. Under [design/sovereignty.md](./sovereignty.md) Section 3.1, single-operator Room A/B separation provides procedural hygiene, not legal clean-room immunity.
 
@@ -25,7 +25,7 @@ This design defines the Room A reference corpus in the `SharbhLabs` GitHub organ
 | `D2` | `Tantrh` cleanup | Exclude all `12` first-party `Tantrh` repos; replace third-party rival forks with fresh upstream forks and delete old forks. |
 | `D3` | Sync and isolation | Standalone `SharbhLabs/corpus` (`manifest.yaml` + 3-command `labs-sync`), ephemeral `SRX_ROOM_A_DIR`, and `deny.toml` `allow-git` check (empty `[]` or scoped `Tantrh/prangri` only). |
 | `D4` | Zone 2 reconciliation | Zero code reuse from Room A; keep `ADR-0019` Zone 2 open strictly to audited `crates.io` or canonical permissive patches. |
-| `D5` | Corpus taxonomy | Mirror active, non-archived, OSI-licensed individual GitHub repos across all `16` tracks (`Supersede`, `Foundation`, `Interop` Waves 1–3, and catch-up; `977` total). |
+| `D5` | Corpus taxonomy | Mirror active, non-archived, OSI-licensed individual GitHub repos across all `16` tracks (`Supersede`, `Foundation`, `Interop` Waves 1–3, and catch-up; `999` total). |
 
 ### Document Scope Split
 
@@ -75,7 +75,7 @@ Sharbh tracks external tools in [dossiers/README.md](../dossiers/README.md). Arc
 ## Open Questions
 
 * **`OQ-L1` (Closed — `Tantrh` inventory review):** Audited via `gh api /orgs/Tantrh/repos` on `2026-12-28` (`24` repos total): `12` first-party repos (`first-party-exclude`, including `tantrh`) and `12` third-party forks (`disposable-refork`, all `ahead_by == 0`, zero archived). Snapshot saved to `$SRX_ROOM_A_DIR/tantrh-inventory-2026-12-28.json`.
-* **`OQ-L2` (Closed — Full Tracks 1–16B expansion and dossier catch-up):** Expanded `SharbhLabs/corpus/manifest.yaml` to `977` verified active snapshots (`144` from Tracks `1`–`4`, `89` `Supersede` and `49` `Foundation` from Tracks `5`–`16`, `173` Wave 1 `Interop`, `102` Wave 2 Track `10` `Interop`, `357` Wave 3 Track `16B` `Interop`, `10` catch-up snapshots, `7` Wave 117 `Interop` snapshots, `14` `1,198`-dossier catch-up snapshots, `6` `1,206`-dossier catch-up snapshots, `13` `1,222`-dossier catch-up snapshots, `7` `1,230`-dossier catch-up snapshots, and `6` `1,240`-dossier catch-up snapshots; `31` skipped total; `0` failed).
+* **`OQ-L2` (Closed — Full Tracks 1–16B expansion and dossier catch-up):** Expanded `SharbhLabs/corpus/manifest.yaml` to `999` verified active snapshots (`144` from Tracks `1`–`4`, `89` `Supersede` and `49` `Foundation` from Tracks `5`–`16`, `173` Wave 1 `Interop`, `102` Wave 2 Track `10` `Interop`, `357` Wave 3 Track `16B` `Interop`, `10` catch-up snapshots, `7` Wave 117 `Interop` snapshots, `14` `1,198`-dossier catch-up snapshots, `6` `1,206`-dossier catch-up snapshots, `13` `1,222`-dossier catch-up snapshots, `7` `1,230`-dossier catch-up snapshots, `6` `1,240`-dossier catch-up snapshots, and `22` `1,274`-dossier catch-up snapshots; `34` skipped total; `0` failed).
 
 ---
 
@@ -165,7 +165,7 @@ Do not call `POST /repos/Tantrh/{repo}/transfer` for third-party rival forks. Ze
 
 #### 3.1 Corpus Taxonomy and Two-Axis Intake Contract (`D5`)
 
-* **Track scope:** Mirror active, non-archived, OSI-licensed individual GitHub repositories across all `16` tracks (`1` to `16B`) in [dossiers/README.md](../dossiers/README.md), including `12` UI/toolkit mirrors (`977` total). Exclude proprietary tools, grouped clusters, archived repos, stale repos, truncated GitHub trees, and fork-network duplicates.
+* **Track scope:** Mirror active, non-archived, OSI-licensed individual GitHub repositories across all `16` tracks (`1` to `16B`) in [dossiers/README.md](../dossiers/README.md), including `12` UI/toolkit mirrors (`999` total). Exclude proprietary tools, grouped clusters, archived repos, stale repos, truncated GitHub trees, and fork-network duplicates.
 * **Activity rule:** An entry is `active` if it is non-archived and has at least one upstream commit or release within `12` months.
 * **Two-axis license contract:**
   1. *Room A manifest tier (`license_tier`):* Strictly `permissive` (`MIT`, `Apache-2.0`, `BSD-*`, `ISC`) or `copyleft` (`GPL-*`, `AGPL-*`, `LGPL-*`, `MPL-*`, `EPL-*`). Multi-licensed tools declare their strictest public tier: `zed` is `copyleft` (`crates/gpui` is `Apache-2.0`, while the editor is `GPL-3.0-or-later` and collab is `AGPL-3.0-or-later`); `orca` is `permissive` (`MIT`, private `cloud/` connectors excluded); `rscode` is `permissive` (`Apache-2.0`, preserves VS Code `MIT` `NOTICE.txt`).
@@ -436,6 +436,10 @@ Execution runs in two stages: Stage `1` locks down `SharbhLabs`, builds `SharbhL
   * Archived `38` Wave 1 `Interop` snapshots (`copilot-sdk` through `holmesgpt`, `--offset 316`) plus `100/101` snapshots (`ik-llama-cpp` through `zoekt`, `--offset 354 --limit 101 --min-free-gib 20`).
   * Deferred `lean-4` (`~8.2 GiB` repo) after two `~1 h` HTTPS `fetch-pack` sideband EOF disconnects; zero stale temp directories remain.
   * Local storage holds `517` `.bundle` files and `517` `.bundle.sha256` sidecars (`73G` total, `85G` free afterward).
+* **`1,274`-dossier catch-up and `22`-snapshot bundle archival (Complete):**
+  * Expanded `SharbhLabs/corpus` (`f349eb7`) with `22` verified active snapshots (`9` `Supersede`, `1` `Foundation`, `12` `Interop`; `9` `Disqualified` excluded; `3` skipped: `ladybird` `truncated_tree`, `cargo-autoinherit` and `cargo-cache` stale; `999` total).
+  * Verified all `22/22` new snapshots via `labs-sync sync --all --offset 977 --verify --wait-rate-limit --json` (`"ok":true`, `0` drift; `cargo-sort` has `0` root license files) and archived all `22/22` offline bundles (`--offset 977 --min-free-gib 20`, `"ok":true,"count":22,"halted_low_disk":false,"failed":[]`).
+  * Local storage holds `539` `.bundle` files and `539` `.bundle.sha256` sidecars (`76G` total, `90G` free afterward).
 
 ---
 
