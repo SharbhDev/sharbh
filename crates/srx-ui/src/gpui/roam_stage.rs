@@ -45,7 +45,7 @@ pub(crate) fn render_roam_stage(
         .border_color(rgba8_to_gpui(chrome.bg_recessed));
 
     let mut tabs = div().flex().flex_row().flex_wrap().items_center().gap_1();
-    let tab_defs: [(Option<RoamStagePanel>, &'static str, String); 8] = [
+    let tab_defs: [(Option<RoamStagePanel>, &'static str, String); 9] = [
         (Some(RoamStagePanel::Home), "home", "Home".to_owned()),
         (None, "coding", "Coding".to_owned()),
         (Some(RoamStagePanel::Canvas), "canvas", "Canvas".to_owned()),
@@ -62,6 +62,11 @@ pub(crate) fn render_roam_stage(
             } else {
                 "Inbox".to_owned()
             },
+        ),
+        (
+            Some(RoamStagePanel::Invites),
+            "invites",
+            format!("Invites ({})", view.roam.workspace.invites.len()),
         ),
         (
             Some(RoamStagePanel::StepsInfo),
@@ -380,6 +385,75 @@ pub(crate) fn render_roam_stage(
                 }
                 body = body.child(inbox_box);
             }
+
+            // Craft Your Sharbh onboarding card
+            let cur_step = usize::from(view.roam.workspace.onboarding.current_step.min(11));
+            let step_title = srx_kit::ROAM_ONBOARDING_STEPS
+                .get(cur_step)
+                .copied()
+                .unwrap_or("Explore Sharbh");
+            let mut onb_card = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .p_2()
+                .rounded(px(chip_r))
+                .bg(rgba8_to_gpui(chrome.bg_recessed))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba8_to_gpui(chrome.fg_primary))
+                        .child(format!(
+                            "Craft Your Sharbh ({}/12 · {}%): {step_title}",
+                            cur_step + 1,
+                            view.roam.workspace.onboarding_percent()
+                        )),
+                );
+            if !kiosk {
+                onb_card = onb_card.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("roam-onb-complete")
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                .text_xs()
+                                .text_color(rgba8_to_gpui(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.roam_complete_onboarding_step_live().map(|_| ());
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("Complete Step"),
+                        )
+                        .child(
+                            div()
+                                .id("roam-onb-reset")
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                .text_xs()
+                                .text_color(rgba8_to_gpui(chrome.fg_muted))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.roam_reset_onboarding_live();
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("Reset"),
+                        ),
+                );
+            }
+            body = body.child(onb_card);
         }
         RoamStagePanel::Canvas => {
             let mut tool_row = div().flex().flex_row().flex_wrap().gap_1();
@@ -678,6 +752,159 @@ pub(crate) fn render_roam_stage(
                                         .child("Decline"),
                                 ),
                         );
+                    }
+                    body = body.child(row);
+                }
+            }
+        }
+        RoamStagePanel::Invites => {
+            if !kiosk {
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(render_roam_text_field(
+                            view,
+                            "roam-stage-principal-input",
+                            InputTarget::RoamPrincipalDraft,
+                            &view.roam.principal_draft,
+                            "Principal ID...",
+                            chip_r,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .id("roam-stage-set-editor")
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                .text_xs()
+                                .text_color(rgba8_to_gpui(chrome.accent_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.roam_set_editor_role_live();
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("Set Editor"),
+                        )
+                        .child(
+                            div()
+                                .id("roam-stage-invite-create")
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                .text_xs()
+                                .text_color(rgba8_to_gpui(chrome.fg_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let res = this.roam_create_invite_live().map(|_| ());
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child("+ Participant Invite"),
+                        ),
+                );
+            }
+            let now_ns = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as i64)
+                .unwrap_or(0);
+            body = body.child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba8_to_gpui(chrome.fg_muted))
+                    .child(format!("INVITES ({})", view.roam.workspace.invites.len())),
+            );
+            if view.roam.workspace.invites.is_empty() {
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba8_to_gpui(chrome.fg_muted))
+                        .child("No invite links created yet."),
+                );
+            } else {
+                let invites = view.roam.workspace.invites.clone();
+                for inv in invites.iter().take(32) {
+                    let badge = crate::gpui::plugins::roam_invite_status_badge(inv, now_ns)
+                        .unwrap_or("[active]");
+                    let redeemable = crate::gpui::plugins::roam_invite_redeemable(inv, now_ns);
+                    let slug = inv.slug.clone();
+                    let inv_id = inv.invite_id.clone();
+                    let mut row = div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .p_2()
+                        .rounded(px(chip_r))
+                        .bg(rgba8_to_gpui(chrome.bg_recessed))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgba8_to_gpui(chrome.fg_primary))
+                                .child(format!(
+                                    "/r/{} ({}/{}) {badge} · {:?} on {}",
+                                    clean_text(&inv.slug),
+                                    inv.used_count,
+                                    inv.max_uses,
+                                    inv.role,
+                                    clean_text(&inv.scope_place_id)
+                                )),
+                        );
+                    if !kiosk {
+                        let mut acts = div().flex().flex_row().gap_1();
+                        if redeemable {
+                            acts = acts.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "roam-inv-redeem-{}",
+                                        inv.invite_id
+                                    )))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(chip_r))
+                                    .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                    .text_xs()
+                                    .text_color(rgba8_to_gpui(chrome.accent_primary))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let res = this.roam_redeem_invite_live(&slug);
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                    .child("Redeem"),
+                            );
+                        }
+                        if inv.revoked_ns.is_none() {
+                            acts = acts.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "roam-inv-revoke-{}",
+                                        inv.invite_id
+                                    )))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(chip_r))
+                                    .bg(rgba8_to_gpui(chrome.bg_elevated))
+                                    .text_xs()
+                                    .text_color(rgba8_to_gpui(chrome.fg_muted))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let res = this.roam_revoke_invite_live(&inv_id);
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                    .child("Revoke"),
+                            );
+                        }
+                        row = row.child(acts);
                     }
                     body = body.child(row);
                 }

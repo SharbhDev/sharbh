@@ -3963,6 +3963,22 @@ pub fn render_rail(
                                 cx.notify();
                             }))
                             .child("Docs"),
+                    )
+                    .child(
+                        div()
+                            .id("ab-roam-open-invites")
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.bg_recessed))
+                            .text_xs()
+                            .text_color(rgba8(chrome.accent_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.roam_open_stage_panel(crate::roam::RoamStagePanel::Invites);
+                                cx.notify();
+                            }))
+                            .child("Invites"),
                     ),
             );
 

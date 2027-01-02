@@ -72,6 +72,7 @@ pub enum InputTarget {
     RoamSearchQuery,
     RoamHandoffDraft,
     RoamCanvasDraft,
+    RoamPrincipalDraft,
     ScmCommitMessage,
 }
 

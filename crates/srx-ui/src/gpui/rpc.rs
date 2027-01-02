@@ -3573,6 +3573,204 @@ impl SharbhDesktopView {
         self.mark_region_dirty(PartRegion::MainStage);
     }
 
+    /// Creates a scoped participant invite link for the active Place.
+    pub fn roam_create_invite_live(&mut self) -> Result<String, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let place_id = self.roam.workspace.active_place_id.clone();
+        let slug = if let Some(dir) = self.shell.daemon_state_dir() {
+            let inv = crate::daemon::DesktopDaemonClient::new(dir).roam_invite_create(
+                &srx_proto::RoamInviteCreateReq {
+                    scope_place_id: place_id,
+                    scope_thing_id: None,
+                    role: srx_proto::RoamRole::Participant,
+                    max_uses: 5,
+                    ttl_secs: 3600,
+                    is_tv_kiosk: false,
+                },
+            )?;
+            let s = inv.slug.clone();
+            self.roam.workspace.invites.insert(0, inv);
+            s
+        } else {
+            let id = crate::gpui::plugins::next_roam_desk_id("inv-desk");
+            let slug = format!("s-{}", id.trim_start_matches("inv-desk-"));
+            self.roam
+                .workspace
+                .invites
+                .insert(
+                    0,
+                    srx_proto::RoamInviteDto {
+                        invite_id: id,
+                        slug: slug.clone(),
+                        scope_place_id: place_id,
+                        scope_thing_id: None,
+                        role: srx_proto::RoamRole::Participant,
+                        max_uses: 5,
+                        used_count: 0,
+                        expires_ns: 0,
+                        revoked_ns: None,
+                    },
+                );
+            slug
+        };
+        self.status_message = format!("Created invite /r/{slug}.");
+        self.mark_region_dirty(PartRegion::MainStage);
+        Ok(slug)
+    }
+
+    /// Redeems an invite slug for `self.roam.principal_draft`.
+    pub fn roam_redeem_invite_live(&mut self, slug: &str) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let principal = self.roam.principal_draft.trim().to_owned();
+        if principal.is_empty() {
+            return Err(SurfaceError::Platform(
+                "Principal ID must not be empty.".to_owned(),
+            ));
+        }
+        if let Some(dir) = self.shell.daemon_state_dir() {
+            let bridge = crate::daemon::DesktopDaemonClient::new(dir);
+            let resp = bridge.roam_role_set(&srx_proto::RoamRoleSetReq {
+                principal_id: principal.clone(),
+                principal_kind: "person".to_owned(),
+                invite_slug: Some(slug.to_owned()),
+                ..srx_proto::RoamRoleSetReq::default()
+            })?;
+            if let Ok(list) = bridge.roam_invite_list() {
+                self.roam.workspace.invites = list.invites;
+            }
+            self.status_message = format!(
+                "Redeemed /r/{slug} for {} ({:?}).",
+                resp.principal_id, resp.role
+            );
+        } else if let Some(inv) = self
+            .roam
+            .workspace
+            .invites
+            .iter_mut()
+            .find(|i| i.slug == slug)
+        {
+            inv.used_count = inv.used_count.saturating_add(1);
+            self.status_message = format!("Redeemed /r/{slug} for {principal}.");
+        }
+        self.mark_region_dirty(PartRegion::MainStage);
+        Ok(())
+    }
+
+    /// Revokes an invite link by `invite_id`.
+    pub fn roam_revoke_invite_live(&mut self, invite_id: &str) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        if let Some(dir) = self.shell.daemon_state_dir() {
+            let _ = crate::daemon::DesktopDaemonClient::new(dir).roam_invite_revoke(
+                &srx_proto::RoamInviteRevokeReq {
+                    invite_id: invite_id.to_owned(),
+                    is_tv_kiosk: false,
+                },
+            )?;
+        }
+        if let Some(inv) = self
+            .roam
+            .workspace
+            .invites
+            .iter_mut()
+            .find(|i| i.invite_id == invite_id)
+        {
+            inv.revoked_ns = Some(1);
+        }
+        self.status_message = format!("Revoked invite {invite_id}.");
+        self.mark_region_dirty(PartRegion::MainStage);
+        Ok(())
+    }
+
+    /// Grants `Editor` role on the active Place to `self.roam.principal_draft`.
+    pub fn roam_set_editor_role_live(&mut self) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let principal = self.roam.principal_draft.trim().to_owned();
+        if principal.is_empty() {
+            return Err(SurfaceError::Platform(
+                "Principal ID must not be empty.".to_owned(),
+            ));
+        }
+        let place_id = self.roam.workspace.active_place_id.clone();
+        if let Some(dir) = self.shell.daemon_state_dir() {
+            let resp = crate::daemon::DesktopDaemonClient::new(dir).roam_role_set(
+                &srx_proto::RoamRoleSetReq {
+                    place_id,
+                    principal_id: principal.clone(),
+                    principal_kind: "person".to_owned(),
+                    role: srx_proto::RoamRole::Editor,
+                    is_tv_kiosk: false,
+                    ..srx_proto::RoamRoleSetReq::default()
+                },
+            )?;
+            self.status_message = format!(
+                "Set role {:?} for {} on {}.",
+                resp.role, resp.principal_id, resp.place_id
+            );
+        } else {
+            self.status_message = format!("Set Editor for {principal} on {place_id} (offline).");
+        }
+        self.roam.principal_draft.clear();
+        if self.active_input == InputTarget::RoamPrincipalDraft {
+            self.active_input = InputTarget::None;
+        }
+        self.mark_region_dirty(PartRegion::MainStage);
+        Ok(())
+    }
+
+    /// Marks the current `Craft Your Sharbh` onboarding step complete and persists to `srxd`.
+    pub fn roam_complete_onboarding_step_live(&mut self) -> Result<u8, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let step = self.roam.workspace.onboarding.current_step.min(11);
+        self.roam.workspace.complete_onboarding_step(step);
+        if let Some(dir) = self.shell.daemon_state_dir() {
+            let req = self.roam.workspace.onboarding.clone();
+            if let Ok(dto) =
+                crate::daemon::DesktopDaemonClient::new(dir).roam_onboarding_sync(&req)
+            {
+                self.roam.workspace.onboarding = dto;
+            }
+        }
+        let pct = self.roam.workspace.onboarding_percent();
+        self.status_message = format!("Onboarding progress: {pct}%.");
+        self.mark_region_dirty(PartRegion::MainStage);
+        Ok(pct)
+    }
+
+    /// Resets the `Craft Your Sharbh` onboarding checklist and persists to `srxd`.
+    pub fn roam_reset_onboarding_live(&mut self) -> Result<(), SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        self.roam.workspace.onboarding.completed_mask = 0;
+        self.roam.workspace.onboarding.current_step = 0;
+        self.roam.workspace.onboarding.dismissed = false;
+        if let Some(dir) = self.shell.daemon_state_dir() {
+            let req = srx_proto::RoamOnboardingDto {
+                profile_id: "default".to_owned(),
+                reset: true,
+                ..srx_proto::RoamOnboardingDto::default()
+            };
+            if let Ok(dto) =
+                crate::daemon::DesktopDaemonClient::new(dir).roam_onboarding_sync(&req)
+            {
+                self.roam.workspace.onboarding = dto;
+            }
+        }
+        self.status_message = "Onboarding reset.".to_owned();
+        self.mark_region_dirty(PartRegion::MainStage);
+        Ok(())
+    }
+
     /// Toggles an optional Roam plugin in memory and persists to `srxd` when connected.
     pub fn toggle_roam_plugin_live(&mut self, name: &str, enabled: bool) -> Result<(), String> {
         if self.shell.is_kiosk_tv() {

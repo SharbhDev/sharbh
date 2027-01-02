@@ -28,6 +28,7 @@ pub enum RoamStagePanel {
     Canvas,
     Widgets,
     Inbox,
+    Invites,
     StepsInfo,
     Plugins,
     Docs,
@@ -41,6 +42,7 @@ impl RoamStagePanel {
             Self::Canvas => "Canvas",
             Self::Widgets => "Widgets",
             Self::Inbox => "Inbox",
+            Self::Invites => "Invites & Roles",
             Self::StepsInfo => "Steps & Info",
             Self::Plugins => "Plugins",
             Self::Docs => "Docs",
@@ -94,6 +96,7 @@ pub struct RoamDesktopState {
     pub stage_panel: RoamStagePanel,
     pub canvas_draft: String,
     pub canvas_tool: srx_proto::RoamCanvasTool,
+    pub principal_draft: String,
 }
 
 impl Default for RoamDesktopState {
@@ -190,6 +193,7 @@ impl Default for RoamDesktopState {
             stage_panel: RoamStagePanel::Home,
             canvas_draft: String::new(),
             canvas_tool: srx_proto::RoamCanvasTool::Text,
+            principal_draft: String::new(),
         }
     }
 }

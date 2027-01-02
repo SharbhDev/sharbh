@@ -2853,6 +2853,7 @@ impl SharbhDesktopView {
                     | InputTarget::RoamThingDraft
                     | InputTarget::RoamHandoffDraft
                     | InputTarget::RoamCanvasDraft
+                    | InputTarget::RoamPrincipalDraft
             )
         {
             return Err(SurfaceError::TvKioskReadOnly);
@@ -3673,6 +3674,7 @@ impl SharbhDesktopView {
             InputTarget::RoamSearchQuery => Some(&mut self.roam.search_query),
             InputTarget::RoamHandoffDraft => Some(&mut self.roam.handoff_draft),
             InputTarget::RoamCanvasDraft => Some(&mut self.roam.canvas_draft),
+            InputTarget::RoamPrincipalDraft => Some(&mut self.roam.principal_draft),
             InputTarget::ScmCommitMessage => Some(&mut self.scm.commit_message),
         }
     }

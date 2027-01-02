@@ -3623,7 +3623,10 @@ pub(crate) fn next_roam_desk_id(prefix: &str) -> String {
     format!("{prefix}-{millis}-{seq}")
 }
 
-fn roam_invite_status_badge(inv: &srx_proto::RoamInviteDto, now_ns: i64) -> Option<&'static str> {
+pub(crate) fn roam_invite_status_badge(
+    inv: &srx_proto::RoamInviteDto,
+    now_ns: i64,
+) -> Option<&'static str> {
     if inv.revoked_ns.is_some() {
         Some("[revoked]")
     } else if inv.expires_ns > 0 && now_ns >= inv.expires_ns {
@@ -3635,7 +3638,7 @@ fn roam_invite_status_badge(inv: &srx_proto::RoamInviteDto, now_ns: i64) -> Opti
     }
 }
 
-fn roam_invite_redeemable(inv: &srx_proto::RoamInviteDto, now_ns: i64) -> bool {
+pub(crate) fn roam_invite_redeemable(inv: &srx_proto::RoamInviteDto, now_ns: i64) -> bool {
     roam_invite_status_badge(inv, now_ns).is_none()
 }
 

@@ -20495,6 +20495,73 @@ fn wave45_desktop_roam_main_stage_panels_canvas_inbox_and_plugins()
 }
 
 #[test]
+fn wave48_desktop_roam_invites_roles_and_onboarding_guards()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::roam::RoamStagePanel;
+
+    let mut view = SharbhDesktopView::with_workspace(None, None, false, ThemeId::SharbhDark, false);
+    view.roam_open_stage_panel(RoamStagePanel::Invites);
+    assert_eq!(view.roam.stage_panel, RoamStagePanel::Invites);
+
+    // Blank principal rejected on both redeem and set editor.
+    let slug = view.roam_create_invite_live()?;
+    assert_eq!(view.roam.workspace.invites.len(), 1);
+    assert!(view.roam_redeem_invite_live(&slug).is_err());
+    assert!(view.roam_set_editor_role_live().is_err());
+
+    // Valid principal redeems and sets editor (clearing draft).
+    view.focus_input(InputTarget::RoamPrincipalDraft)?;
+    view.roam.principal_draft = "alice".to_owned();
+    view.roam_redeem_invite_live(&slug)?;
+    assert_eq!(view.roam.workspace.invites[0].used_count, 1);
+    view.roam_set_editor_role_live()?;
+    assert!(view.roam.principal_draft.is_empty());
+
+    // Revoke marks invite revoked.
+    let inv_id = view.roam.workspace.invites[0].invite_id.clone();
+    view.roam_revoke_invite_live(&inv_id)?;
+    assert!(view.roam.workspace.invites[0].revoked_ns.is_some());
+
+    // Onboarding complete & reset.
+    let pct = view.roam_complete_onboarding_step_live()?;
+    assert!(pct > 0);
+    view.roam_reset_onboarding_live()?;
+    assert_eq!(view.roam.workspace.onboarding_percent(), 0);
+
+    // TV kiosk refuses all mutating invite/role/onboarding actions.
+    let mut kiosk = SharbhDesktopView::with_workspace(None, None, true, ThemeId::SharbhDark, false);
+    assert_eq!(
+        kiosk.focus_input(InputTarget::RoamPrincipalDraft),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.roam_create_invite_live(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.roam_redeem_invite_live(&slug),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.roam_revoke_invite_live(&inv_id),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.roam_set_editor_role_live(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.roam_complete_onboarding_step_live(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.roam_reset_onboarding_live(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    Ok(())
+}
+
+#[test]
 fn rscode_phase4_quick_access_commands_lsp_hover_and_live_git_scm()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::process::Command;
