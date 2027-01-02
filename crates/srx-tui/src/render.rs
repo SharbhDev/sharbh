@@ -1084,16 +1084,18 @@ fn format_chat_lines(app: &TuiApp) -> Vec<Line<'static>> {
         app.output_cap,
     );
 
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(app.chat_lines.len());
     let mut in_code_fence = false;
-    app.chat_lines
-        .iter()
-        .map(|raw| {
-            let clean = srx_kit::text::expand_tabs(&app.scrub_text(raw), 4);
-            if clean.trim_start().starts_with("```") {
+    for raw in &app.chat_lines {
+        // One entry can hold a full answer. Split it only here, so that the index of the
+        // streamed answer stays valid.
+        let scrubbed = srx_kit::text::expand_tabs(&app.scrub_text(raw), 4);
+        for clean in scrubbed.split('\n') {
+            let line = if clean.trim_start().starts_with("```") {
                 in_code_fence = !in_code_fence;
-                Line::from(Span::styled(clean, muted_style))
+                Line::from(Span::styled(clean.to_owned(), muted_style))
             } else if in_code_fence {
-                Line::from(Span::styled(clean, code_style))
+                Line::from(Span::styled(clean.to_owned(), code_style))
             } else if let Some(rest) = clean.strip_prefix("> ") {
                 Line::from(vec![
                     Span::styled("> ".to_owned(), accent_bold),
@@ -1123,7 +1125,7 @@ fn format_chat_lines(app: &TuiApp) -> Vec<Line<'static>> {
                 || clean.starts_with("## ")
                 || clean.starts_with("# ")
             {
-                Line::from(Span::styled(clean, accent_bold))
+                Line::from(Span::styled(clean.to_owned(), accent_bold))
             } else if let Some((prefix, rest)) = clean
                 .strip_prefix("- ")
                 .map(|r| ("- ", r))
@@ -1141,10 +1143,12 @@ fn format_chat_lines(app: &TuiApp) -> Vec<Line<'static>> {
                     Span::raw(clean[split..].to_owned()),
                 ])
             } else {
-                Line::from(inline_code_spans(&clean, code_style))
-            }
-        })
-        .collect()
+                Line::from(inline_code_spans(clean, code_style))
+            };
+            lines.push(line);
+        }
+    }
+    lines
 }
 
 fn render_chat(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, padding: Padding) {
@@ -6300,5 +6304,83 @@ mod chat_indent_tests {
         assert!(render_screen(&app).contains("demo-plugin"));
         app.overlay = crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Docs);
         assert!(render_screen(&app).contains("roam.apps"));
+    }
+
+    #[test]
+    fn chat_splits_multiline_entry_into_rows() {
+        // One stored entry holds a full streamed answer with embedded newlines. The
+        // drawing must split it into one row per line (Refs #2162). CRLF and a lone CR
+        // must not draw control characters.
+        let mut app = TuiApp::new();
+        let answer = concat!(
+            "intro line\n",
+            "\n",
+            "```rust\n",
+            "let x = 1;\n",
+            "```\n",
+            "- item one\n",
+            "| col a | col b |\n",
+            "with\r\n",
+            "crlf\n",
+            "lone\rcr",
+        );
+        app.chat_lines = vec![answer.to_owned()];
+
+        let spec = app.active_palette();
+        let expected_code_style = fg_style(
+            spec.ansi().role_hunk,
+            spec.diff().hunk_fg,
+            idx256_for_palette_role(&spec, spec.ansi().role_hunk),
+            app.output_cap,
+        );
+
+        let lines = format_chat_lines(&app);
+        // One entry expands into ten drawn rows; the old code drew a single row.
+        assert_eq!(lines.len(), 10, "multi-line entry must split per line");
+
+        // Empty line inside the answer stays as a blank row.
+        assert_eq!(lines[1].to_string(), "");
+
+        // Code fence body uses the code style even though the fence opened on an
+        // earlier line of the same entry.
+        assert_eq!(lines[3].spans.len(), 1);
+        assert_eq!(lines[3].spans[0].style, expected_code_style);
+        assert_eq!(lines[3].to_string(), "let x = 1;");
+
+        // List item keeps its bullet styling.
+        assert_eq!(lines[5].spans[0].content.as_ref(), "- ");
+
+        // Table row stays as plain text.
+        assert_eq!(lines[6].to_string(), "| col a | col b |");
+
+        // CRLF splits cleanly with no stray carriage return.
+        assert_eq!(lines[7].to_string(), "with");
+        assert_eq!(lines[8].to_string(), "crlf");
+
+        // A lone CR is dropped, not drawn, so the row joins without a break.
+        assert_eq!(lines[9].to_string(), "lonecr");
+
+        for line in &lines {
+            let rendered = line.to_string();
+            assert!(
+                !rendered.chars().any(|c| c == '\r' || c == '\u{1b}'),
+                "control character leaked into drawn row: {rendered:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn chat_scrubs_escape_codes_from_model_text() {
+        // Model text must not inject escape sequences into the drawn output.
+        let mut app = TuiApp::new();
+        app.chat_lines = vec!["before\u{1b}[31mRED\u{1b}[0mafter".to_owned()];
+        let lines = format_chat_lines(&app);
+        assert_eq!(lines.len(), 1);
+        let rendered = lines[0].to_string();
+        assert_eq!(rendered, "beforeREDafter");
+        assert!(
+            !rendered.contains('\u{1b}'),
+            "escape code leaked: {rendered:?}"
+        );
     }
 }

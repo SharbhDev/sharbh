@@ -442,7 +442,7 @@ fn poll_live_chat(app: &mut TuiApp, bridge: Option<&DaemonBridge>) -> bool {
             if let Some(line) = answer.and_then(|i| app.chat_lines.get_mut(i)) {
                 line.push_str(&delta);
             } else {
-                app.push_chat_line(&delta);
+                app.push_chat_text(&delta);
                 app.lines_after_answer = 0;
                 if let Some(live) = app.live_chat.as_mut() {
                     live.assistant_line_open = true;
@@ -492,7 +492,7 @@ fn poll_live_chat(app: &mut TuiApp, bridge: Option<&DaemonBridge>) -> bool {
             if !started {
                 // The poll saw no write for this turn, so nothing was shown. Show
                 // the complete final text, even when it equals the last answer.
-                app.push_chat_line(&resp.assistant_text);
+                app.push_chat_text(&resp.assistant_text);
             } else if resp.assistant_text != "Steered immediately" {
                 // The final text repeats the streamed answer and may add a trailing
                 // note. Show only the part the stream did not already show.
@@ -851,7 +851,7 @@ fn replay_session_nodes_into_chat(app: &mut TuiApp, nodes: &[srx_proto::ChatNode
             "assistant" => "assistant> ".to_owned(),
             _ => format!("[{}] ", app.scrub_text(&node.role)),
         };
-        app.push_chat_line(&format!("{prefix}{content}"));
+        app.push_chat_text(&format!("{prefix}{content}"));
     }
 }
 
@@ -2698,7 +2698,7 @@ pub fn handle_key_event(
                             if resp.assistant_text == "Steered immediately" {
                                 app.push_chat_line("Steered immediately");
                             } else {
-                                app.push_chat_line(&resp.assistant_text);
+                                app.push_chat_text(&resp.assistant_text);
                             }
                         }
                         Err(err) => {
@@ -3751,7 +3751,7 @@ pub fn dispatch_submitted_line(
                     Some(app.active_model.as_str()),
                     repo_id.as_deref(),
                 ) {
-                    Ok(resp) => app.push_chat_line(&resp.assistant_text),
+                    Ok(resp) => app.push_chat_text(&resp.assistant_text),
                     Err(err) => {
                         app.composer.buffer = text.to_owned();
                         app.browser_context = attached;
@@ -3797,7 +3797,7 @@ pub fn dispatch_submitted_line(
                 Some(app.active_model.as_str()),
                 repo_id.as_deref(),
             ) {
-                Ok(resp) => app.push_chat_line(&resp.assistant_text),
+                Ok(resp) => app.push_chat_text(&resp.assistant_text),
                 Err(err) => {
                     app.composer.buffer = text.to_owned();
                     app.push_chat_line(&format!(
@@ -14787,6 +14787,29 @@ mod sublime_runtime_tests {
             approval_decision_note(ApprovalDecisionOption::AskQuestion),
             None
         );
+    }
+
+    #[test]
+    fn a_stored_chat_keeps_the_line_breaks_of_its_messages() {
+        let mut app = TuiApp::new();
+        let node = srx_proto::ChatNodeRecord {
+            node_id: "n-1".to_owned(),
+            session_id: "sess-r".to_owned(),
+            turn_index: 1,
+            role: "assistant".to_owned(),
+            content: "intro\n- item\n    code".to_owned(),
+            model_id: None,
+            reasoning: None,
+            trust_rank: 0,
+            tainted: false,
+            payload_cas_hex: String::new(),
+            created_ns: 0,
+        };
+        replay_session_nodes_into_chat(&mut app, &[node]);
+        assert_eq!(app.chat_lines, vec!["assistant> intro\n- item\n    code"]);
+        // A notice stays one line.
+        app.push_chat_line("a\nb");
+        assert_eq!(app.chat_lines[1], "a b");
     }
 
     #[test]

@@ -3540,8 +3540,18 @@ impl TuiApp {
 
     /// Appends one scrubbed single-line entry into `chat_lines`, keeping at most 256 entries.
     pub fn push_chat_line(&mut self, line: &str) {
-        const MAX_CHAT_LINES: usize = 256;
         let clean = self.scrub_single_line(line);
+        self.push_chat_entry(clean);
+    }
+
+    /// Appends one scrubbed entry that keeps its line breaks, for the text of a message.
+    pub(crate) fn push_chat_text(&mut self, text: &str) {
+        let clean = self.scrub_text(text);
+        self.push_chat_entry(clean);
+    }
+
+    fn push_chat_entry(&mut self, clean: String) {
+        const MAX_CHAT_LINES: usize = 256;
         self.chat_lines.push(clean);
         self.lines_after_answer = self.lines_after_answer.saturating_add(1);
         if self.chat_lines.len() > MAX_CHAT_LINES {
@@ -3553,6 +3563,7 @@ impl TuiApp {
                 let inner_w = self.chat_inner_width.get().max(1);
                 let dropped_rows: usize = self.chat_lines[..overflow]
                     .iter()
+                    .flat_map(|l| l.split('\n'))
                     .map(|l| {
                         srx_kit::text::display_cell_width(l)
                             .max(1)
