@@ -3313,6 +3313,23 @@ impl SharbhDesktopView {
         Ok(true)
     }
 
+    /// Opens a fresh untitled scratch buffer tab and focuses the editor canvas.
+    pub fn new_untitled_editor_tab(&mut self) -> Result<String, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let name = self.workspace.open_untitled_buffer();
+        if !self.open_tabs.iter().any(|t| t == &name) {
+            self.open_tabs.push(name.clone());
+        }
+        self.active_stage_overlay = None;
+        self.inline_hunk_preview = None;
+        self.editor_line_buf.clear();
+        self.active_input = InputTarget::EditorCanvas;
+        self.status_message = format!("Opened untitled buffer {name}.");
+        Ok(name)
+    }
+
     /// Adjusts the Zed buffer font size by `delta` points, clamped to `8..=36`.
     pub fn adjust_zed_font_size(&mut self, delta: i16) -> Result<u16, SurfaceError> {
         let next = (i32::from(self.zed_delta.settings.buffer_font_size) + i32::from(delta))

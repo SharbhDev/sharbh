@@ -13,8 +13,8 @@ use crate::workspace::GutterMarkKind;
 use gpui::{
     AnyElement, Context, FontStyle, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, canvas, div, prelude::FluentBuilder, px,
-    relative, uniform_list,
+    StatefulInteractiveElement, Styled, StyledText, UnderlineStyle, canvas, div,
+    prelude::FluentBuilder, px, relative, uniform_list,
 };
 use srx_editor::{BufferRev, TextBuffer};
 use std::collections::{BTreeMap, VecDeque};
@@ -403,6 +403,78 @@ pub(crate) fn line_word_occurrence_ranges(line_text: &str, needle: &str) -> Vec<
             .is_none_or(|c| !is_ident_char(c));
         if prev_ok && next_ok {
             out.push(idx..end);
+        }
+    }
+    out
+}
+
+/// Returns the non-whitespace byte span on `line_text` suitable for a wavy diagnostic squiggle.
+pub(crate) fn line_diagnostic_underline_range(line_text: &str) -> Option<Range<usize>> {
+    let trimmed = line_text.trim_end_matches(['\r', '\n']);
+    let start = trimmed
+        .char_indices()
+        .find(|(_, c)| !c.is_whitespace())
+        .map(|(i, _)| i)?;
+    let end = trimmed
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !c.is_whitespace())
+        .map(|(i, c)| i + c.len_utf8())?;
+    (end > start).then_some(start..end)
+}
+
+/// Overlays a wavy [`UnderlineStyle`] over `span` while preserving existing syntax/selection styles.
+pub(crate) fn overlay_diagnostic_underline(
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    span: Option<Range<usize>>,
+    color: gpui::Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(span) = span else {
+        return highlights;
+    };
+    if span.is_empty() {
+        return highlights;
+    }
+    let mut bounds = Vec::with_capacity(highlights.len() * 2 + 2);
+    bounds.push(span.start);
+    bounds.push(span.end);
+    for (r, _) in &highlights {
+        bounds.push(r.start);
+        bounds.push(r.end);
+    }
+    bounds.sort_unstable();
+    bounds.dedup();
+    let underline = Some(UnderlineStyle {
+        thickness: px(1.0),
+        color: Some(color),
+        wavy: true,
+    });
+    let mut out = Vec::new();
+    for pair in bounds.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        if a >= b {
+            continue;
+        }
+        let base = highlights
+            .iter()
+            .rev()
+            .find(|(r, _)| r.start <= a && r.end >= b)
+            .map(|(_, s)| *s);
+        let in_span = a >= span.start && b <= span.end;
+        if let Some(mut style) = base {
+            if in_span {
+                style.underline = underline;
+            }
+            out.push((a..b, style));
+        } else if in_span {
+            out.push((
+                a..b,
+                HighlightStyle {
+                    underline,
+                    ..HighlightStyle::default()
+                },
+            ));
         }
     }
     out
@@ -1351,6 +1423,45 @@ pub fn render_code_pane(
                 }),
         );
     }
+    if !kiosk {
+        tabs_row = tabs_row
+            .child(
+                div()
+                    .id("code-tab-new-untitled")
+                    .debug_selector(|| "code-tab-new-untitled".to_owned())
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(chip_r))
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_muted))
+                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let res = this.new_untitled_editor_tab().map(|_| ());
+                        this.apply_action_status(res);
+                        cx.notify();
+                    }))
+                    .child("+"),
+            )
+            .child(
+                div()
+                    .id("code-tab-strip-spacer")
+                    .flex_1()
+                    .min_w(px(16.0))
+                    .h_full()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            if ev.click_count >= 2 && !this.shell.is_kiosk_tv() {
+                                let res = this.new_untitled_editor_tab().map(|_| ());
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }
+                        }),
+                    ),
+            );
+    }
 
     let tab_strip = div()
         .id("code-tab-strip")
@@ -2290,6 +2401,20 @@ pub fn render_code_pane(
                             &sel_ranges,
                             hsla8(chrome.bg_selection),
                         );
+                        let highlights = if let Some((sev, _)) = diag_here.as_ref() {
+                            let diag_color = if *sev == 1 {
+                                chrome.status_fail
+                            } else {
+                                chrome.status_warn
+                            };
+                            overlay_diagnostic_underline(
+                                highlights,
+                                line_diagnostic_underline_range(&text),
+                                hsla8(diag_color),
+                            )
+                        } else {
+                            highlights
+                        };
                         let (display_text, highlights) = render_visible_whitespace_and_remap(
                             &text,
                             show_ws,

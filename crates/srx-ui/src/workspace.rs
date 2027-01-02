@@ -1009,6 +1009,52 @@ impl EditorDocument {
         Ok(doc)
     }
 
+    /// Creates an empty in-memory untitled scratch document without requiring a backing file.
+    pub fn untitled(name: &str) -> Self {
+        let buffer = RopeBuffer::from_str("");
+        let expected_blake3 = *blake3::hash(b"").as_bytes();
+        let session = EditorSession::new(
+            buffer.clone(),
+            MAX_EDITOR_FILE_BYTES,
+            MAX_UNDO_BYTES,
+            MAX_MULTI_CURSOR_LIMIT,
+            20,
+        );
+        Self {
+            rel_path: name.to_owned(),
+            buffer,
+            original_bytes: Vec::new(),
+            dirty: false,
+            cursor_line: 0,
+            cursor_col: 0,
+            search_query: String::new(),
+            search_matches: Vec::new(),
+            undo_tree: UndoTree::new(),
+            folds: FoldIndex::new(),
+            cursors: MultiCursorState::new(CursorSelection::caret(CharOffset(0))),
+            modal: DefaultModalEngine::new(),
+            token_store: TokenStore::new(),
+            derived_dirty: false,
+            derived_token_lines: 0,
+            diagnostics: Vec::new(),
+            modeline: None,
+            indentation: IndentationStyle {
+                tab_size: 4,
+                use_spaces: true,
+            },
+            trim_trailing_whitespace_on_save: false,
+            ensure_newline_at_eof_on_save: false,
+            gutter_marks: BTreeMap::new(),
+            session,
+            expected_blake3,
+            edit_ts_seq: 1,
+            soft_undo_stack: SoftUndoStack::new(),
+            macro_recorder: MacroRecorder::default(),
+            last_macro: None,
+            replaying_macro: false,
+        }
+    }
+
     /// Highlights and folds the buffer with the native grammar of its file type.
     ///
     /// Returns `false`, with no change, when no grammar applies or the buffer exceeds
@@ -5180,6 +5226,30 @@ impl WorkspaceWorkbenchState {
     /// Opens a confined file into `active_doc` and/or `active_preview` based on its kind.
     ///
     /// This function never discards unsaved edits. Use [`EditorDocument::revert`] for that.
+    /// Opens a fresh `untitled-{n}` scratch buffer in the focused pane (works with no workspace root).
+    pub fn open_untitled_buffer(&mut self) -> String {
+        self.sync_active_doc_into_map();
+        let active_name = self.active_doc.as_ref().map(|d| d.rel_path.clone());
+        let mut chosen = "untitled-1".to_owned();
+        for n in 1..=9999u32 {
+            let candidate = format!("untitled-{n}");
+            if !self.open_docs.contains_key(&candidate)
+                && active_name.as_deref() != Some(candidate.as_str())
+            {
+                chosen = candidate;
+                break;
+            }
+        }
+        let doc = EditorDocument::untitled(&chosen);
+        self.open_docs.insert(chosen.clone(), doc.clone());
+        self.splits.open_tab(&chosen, &chosen, false, false);
+        self.active_doc = Some(doc);
+        self.active_preview = None;
+        self.editor_scroll_line = 0;
+        self.active_find_index = 0;
+        chosen
+    }
+
     pub fn open_file(&mut self, rel_path: &str) -> Result<FilePreviewKind, SurfaceError> {
         let Some(root) = self.root.clone() else {
             return Err(SurfaceError::Platform(

@@ -342,6 +342,7 @@ impl SharbhDesktopView {
             ("Editor: Close All Tabs", "Cmd+K Cmd+W", "x"),
             ("File: Copy File Path", "File", "file"),
             ("File: Copy Relative Path", "File", "file"),
+            ("File: New Untitled File", "Cmd+N", "file"),
             ("View: Center Cursor", "Cmd+K Cmd+C", "eye"),
             ("View: Scroll Line Up", "Ctrl+Alt+Up", "chevron-up"),
             ("View: Scroll Line Down", "Ctrl+Alt+Down", "chevron-down"),
@@ -1665,6 +1666,10 @@ impl SharbhDesktopView {
             }
             "File: Copy Relative Path" => {
                 let res = self.execute_palette_action("file: copy relative path");
+                self.apply_action_status(res);
+            }
+            "File: New Untitled File" => {
+                let res = self.execute_palette_action("workspace: new file");
                 self.apply_action_status(res);
             }
             "View: Center Cursor" => {
@@ -4027,6 +4032,9 @@ impl SharbhDesktopView {
             }
             "file: copy relative path" => {
                 let _ = self.copy_active_file_path(true)?;
+            }
+            "workspace: new file" => {
+                let _ = self.new_untitled_editor_tab()?;
             }
             "view: center cursor" => {
                 let _ = self.center_view_on_cursor();

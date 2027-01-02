@@ -21386,3 +21386,117 @@ fn zed_phase53_default_zed_delta_layout_places_file_tree_on_right()
     );
     Ok(())
 }
+
+#[test]
+fn zed_phase52_wavy_diagnostic_squiggles_and_hard_tabs()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::gpui::code::{line_diagnostic_underline_range, overlay_diagnostic_underline};
+    use crate::gpui::tokens::hsla8;
+    use gpui::HighlightStyle;
+
+    // Underline span trims leading/trailing whitespace and stays UTF-8 safe.
+    assert_eq!(
+        line_diagnostic_underline_range("    let x = \"hé\";  \n"),
+        Some(4..18)
+    );
+    assert_eq!(line_diagnostic_underline_range("   \t  \n"), None);
+
+    // Overlay preserves syntax color and sets wavy underline strictly inside span.
+    let err_color = hsla8(srx_icons::theme::Rgba8 {
+        r: 255,
+        g: 80,
+        b: 80,
+        a: 255,
+    });
+    let kw_color = hsla8(srx_icons::theme::Rgba8 {
+        r: 120,
+        g: 180,
+        b: 255,
+        a: 255,
+    });
+    let base = vec![(
+        0..6,
+        HighlightStyle {
+            color: Some(kw_color),
+            ..HighlightStyle::default()
+        },
+    )];
+    let out = overlay_diagnostic_underline(base, Some(2..8), err_color);
+    assert_eq!(out.len(), 3);
+    assert_eq!(out[0].0, 0..2);
+    assert!(out[0].1.underline.is_none());
+    assert_eq!(out[0].1.color, Some(kw_color));
+    assert_eq!(out[1].0, 2..6);
+    assert_eq!(out[1].1.color, Some(kw_color));
+    assert!(out[1].1.underline.is_some_and(|u| u.wavy));
+    assert_eq!(out[2].0, 6..8);
+    assert!(out[2].1.underline.is_some_and(|u| u.wavy));
+
+    // Tab respects hard_tabs = false (spaces) vs true (literal tab).
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    view.new_untitled_editor_tab()?;
+    view.zed_delta.settings.tab_size = 2;
+    view.zed_delta.settings.hard_tabs = false;
+    assert!(view.handle_key_input_full("tab", None, false, false, false, false));
+    let line_spaces = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.visible_lines(0, 1).into_iter().next().map(|(_, t)| t))
+        .unwrap_or_default();
+    assert_eq!(line_spaces, "  ");
+
+    view.zed_delta.settings.hard_tabs = true;
+    assert!(view.handle_key_input_full("tab", None, false, false, false, false));
+    let line_tab = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.visible_lines(0, 1).into_iter().next().map(|(_, t)| t))
+        .unwrap_or_default();
+    assert_eq!(line_tab, "  \t");
+    Ok(())
+}
+
+#[test]
+fn zed_phase52_new_untitled_buffer_shortcut_and_kiosk_guard()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Works even with workspace.root == None.
+    let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+    assert!(view.workspace.root.is_none());
+
+    assert!(view.handle_key_input_full("n", None, false, true, false, false));
+    assert_eq!(view.active_input, InputTarget::EditorCanvas);
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("untitled-1")
+    );
+    assert!(view.handle_key_input_full("a", Some("a"), false, false, false, false));
+    let typed = view
+        .workspace
+        .active_doc
+        .as_ref()
+        .and_then(|d| d.visible_lines(0, 1).into_iter().next().map(|(_, t)| t))
+        .unwrap_or_default();
+    assert_eq!(typed, "a");
+
+    // Palette action opens a second untitled tab alongside untitled-1.
+    view.execute_palette_action("workspace: new file")?;
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("untitled-2")
+    );
+    assert_eq!(view.open_tabs, vec!["untitled-1", "untitled-2"]);
+
+    // TV kiosk refuses untitled buffer creation.
+    let mut kiosk = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
+    assert_eq!(
+        kiosk.new_untitled_editor_tab(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.execute_palette_action("workspace: new file"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    Ok(())
+}

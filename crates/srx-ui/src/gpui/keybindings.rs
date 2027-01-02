@@ -674,6 +674,11 @@ impl SharbhDesktopView {
                     }
                     return true;
                 }
+                "n" if !shift && !alt && self.active_input != InputTarget::TerminalLive => {
+                    let res = self.new_untitled_editor_tab().map(|_| ());
+                    self.apply_action_status(res);
+                    return true;
+                }
                 "=" | "+" | "equal" | "plus"
                     if !alt && self.active_input != InputTarget::TerminalLive =>
                 {
@@ -2052,8 +2057,12 @@ impl SharbhDesktopView {
                         self.apply_action_status(res);
                         return true;
                     }
-                    let spaces = " ".repeat(self.zed_delta.settings.tab_size.clamp(1, 16));
-                    let res = doc.insert_text_at_cursor(&spaces, kiosk);
+                    let indent_text = if self.zed_delta.settings.hard_tabs {
+                        "\t".to_owned()
+                    } else {
+                        " ".repeat(self.zed_delta.settings.tab_size.clamp(1, 16))
+                    };
+                    let res = doc.insert_text_at_cursor(&indent_text, kiosk);
                     if res.is_ok() {
                         self.zed_prediction.dismiss();
                         let _ = self.zed_collab.on_local_edit();
