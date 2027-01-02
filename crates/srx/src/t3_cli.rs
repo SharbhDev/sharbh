@@ -641,7 +641,7 @@ pub fn cmd_status(state_dir: Option<PathBuf>, json: bool) -> Result<(), String> 
         rpc_call_empty(&dir, SocketPlane::Client, CMD_THREAD_LIST).unwrap_or_default();
     let worktrees: Vec<WorktreeRecord> =
         rpc_call_empty(&dir, SocketPlane::Client, CMD_WORKTREE_LIST).unwrap_or_default();
-    let sessions: Vec<LiveSessionInfo> =
+    let terminals: Vec<LiveSessionInfo> =
         rpc_call_empty(&dir, SocketPlane::Client, CMD_SESSION_LIST).unwrap_or_default();
     let pairs: Vec<PairedDeviceRecord> =
         rpc_call_empty(&dir, SocketPlane::Client, CMD_PAIR_LIST).unwrap_or_default();
@@ -659,6 +659,7 @@ pub fn cmd_status(state_dir: Option<PathBuf>, json: bool) -> Result<(), String> 
         base_port.saturating_add(s.control_plane_port_offset)
     });
     let pending_approvals = pairs.iter().filter(|p| !p.revoked && !p.approved).count();
+    let chats = usage.as_ref().map_or(0, |u| u.active_sessions);
     let t3_json_detected = Path::new("t3.json").is_file();
     let val = serde_json::json!({
         "daemon_online": ping.is_some(),
@@ -666,7 +667,8 @@ pub fn cmd_status(state_dir: Option<PathBuf>, json: bool) -> Result<(), String> 
         "control_plane_port": eff_port,
         "threads": threads.len(),
         "worktrees": worktrees.len(),
-        "sessions": sessions.len(),
+        "sessions": chats,
+        "terminals": terminals.len(),
         "paired_devices": pairs.len(),
         "pending_device_approvals": pending_approvals,
         "t3_json_detected": t3_json_detected,
@@ -675,12 +677,13 @@ pub fn cmd_status(state_dir: Option<PathBuf>, json: bool) -> Result<(), String> 
         "settings": settings,
     });
     let mut human = format!(
-        "daemon: {}\nstate_dir: {}\nthreads: {}\nworktrees: {}\nsessions: {}\ndevices: {} (pending approval: {})",
+        "daemon: {}\nstate_dir: {}\nthreads: {}\nworktrees: {}\nsessions: {}\nterminals: {}\ndevices: {} (pending approval: {})",
         if ping.is_some() { "online" } else { "offline" },
         dir.display(),
         threads.len(),
         worktrees.len(),
-        sessions.len(),
+        chats,
+        terminals.len(),
         pairs.len(),
         pending_approvals
     );

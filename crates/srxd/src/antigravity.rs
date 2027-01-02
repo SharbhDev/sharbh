@@ -2682,16 +2682,16 @@ impl DaemonRuntime {
 
     /// Handles `CMD_USAGE_SUMMARY` (`0x006D`).
     pub fn handle_usage_summary(&self) -> Result<UsageSummaryResp, DaemonError> {
-        let active_sessions = self
-            .pty_mgr
-            .list()
-            .map(|list| u32::try_from(list.len()).unwrap_or(u32::MAX))
-            .unwrap_or(0);
-        let (active_schedules, prompt_tokens, completion_tokens, total_usd_micros) = {
+        let (active_sessions, active_schedules, prompt_tokens, completion_tokens, total_usd_micros) = {
             let db = self
                 .kernel_db
                 .lock()
                 .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            // "Active sessions" is the count of durable chat sessions, the same set
+            // that `srx sessions list` shows: non-archived rows of the `sessions`
+            // table. It counted live PTYs before, so it read 0 with no terminal open
+            // and disagreed with `srx sessions list`.
+            let sessions = db.count_chat_sessions(false).unwrap_or(0);
             let schedules = db
                 .list_local_automations()
                 .map(|rows| rows.into_iter().filter(|r| r.enabled).count())
@@ -2707,6 +2707,7 @@ impl DaemonRuntime {
                 }
             }
             (
+                u32::try_from(sessions).unwrap_or(u32::MAX),
                 u32::try_from(schedules).unwrap_or(u32::MAX),
                 in_tok,
                 out_tok,
@@ -4900,10 +4901,70 @@ mod tests {
                     recorded_ns: 1_700_000_000_000_000_000,
                 })?;
             }
+            // Active sessions must equal the durable chat-session count that
+            // `srx sessions list` shows (non-archived rows), not the live PTY count.
+            {
+                let db = runtime
+                    .kernel_db
+                    .lock()
+                    .map_err(|_| "kernel_db lock poisoned")?;
+                let root = uuid::Uuid::now_v7();
+                db.create_chat_session(
+                    *root.as_bytes(),
+                    None,
+                    "repo-a",
+                    "root chat",
+                    "Build",
+                    "manual",
+                    "workspace-write",
+                    "proxied",
+                    1_700_000_000_000_000_001,
+                )?;
+                // A subagent/child session counts too: there is no parent filter.
+                let child = uuid::Uuid::now_v7();
+                db.create_chat_session(
+                    *child.as_bytes(),
+                    Some(*root.as_bytes()),
+                    "repo-a",
+                    "",
+                    "Explore",
+                    "manual",
+                    "workspace-write",
+                    "proxied",
+                    1_700_000_000_000_000_002,
+                )?;
+                // An archived chat must not count toward active sessions.
+                let archived = uuid::Uuid::now_v7();
+                db.create_chat_session(
+                    *archived.as_bytes(),
+                    None,
+                    "repo-a",
+                    "old chat",
+                    "Build",
+                    "manual",
+                    "workspace-write",
+                    "proxied",
+                    1_700_000_000_000_000_003,
+                )?;
+                db.archive_chat_session(*archived.as_bytes(), 1_700_000_000_000_000_004)?;
+            }
             let usage = runtime.handle_usage_summary()?;
             assert!(usage.prompt_tokens >= 1200);
             assert!(usage.completion_tokens >= 340);
             assert!(usage.total_usd_micros >= 42_000);
+            // The field equals the non-archived chat-session count that
+            // `srx sessions list` displays, and excludes the archived chat.
+            {
+                let db = runtime
+                    .kernel_db
+                    .lock()
+                    .map_err(|_| "kernel_db lock poisoned")?;
+                let non_archived = db.count_chat_sessions(false)?;
+                let with_archived = db.count_chat_sessions(true)?;
+                assert_eq!(u64::from(usage.active_sessions), non_archived);
+                assert_eq!(with_archived, non_archived + 1);
+                assert!(usage.active_sessions >= 2);
+            }
 
             // Customization scan finds .agent rule with frontmatter trigger, dedups rules.json, finds sidecar.
             let custom = runtime.handle_customization_list()?;
