@@ -543,6 +543,7 @@ fn negotiated_is_acceptable(negotiated: crate::ProtoVersion, allow_older_n1: boo
         && negotiated.minor.checked_add(1) == Some(crate::ProtoVersion::CURRENT.minor)
 }
 
+#[cfg(any(unix, windows))]
 impl LocalRpcClient {
     /// Connects to `socket_path` with default client capabilities (`0`).
     pub fn connect(
