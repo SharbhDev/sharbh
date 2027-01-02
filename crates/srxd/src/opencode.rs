@@ -48,13 +48,115 @@ const MAX_MANAGED_MACHINES: usize = 256;
 const MAX_REVERT_TRACKED_SESSIONS: usize = 128;
 /// Maximum undo frames retained per session for `RevertPhaseDto::Redo`.
 const MAX_REVERT_UNDO_FRAMES: usize = 16;
+/// Maximum persisted redo stack JSON file size (`4 MiB`).
+const MAX_REDO_STACK_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
 /// One undone or committed revert that a redo can put back.
+#[derive(Clone)]
 pub(crate) struct RevertFrame {
     /// Chat nodes that the revert removed.
     rows: Vec<SessionNodeRow>,
     /// Restore Points that the undo restored, newest first. Empty for a revert that kept files.
     restore_points: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredSessionNodeRow {
+    node_id: [u8; 16],
+    session_id: [u8; 16],
+    parent_node_id: Option<[u8; 16]>,
+    turn_index: u32,
+    trust_rank: u8,
+    tainted: bool,
+    payload_cas: [u8; 32],
+    created_ns: i64,
+}
+
+impl From<&SessionNodeRow> for StoredSessionNodeRow {
+    fn from(row: &SessionNodeRow) -> Self {
+        Self {
+            node_id: row.node_id,
+            session_id: row.session_id,
+            parent_node_id: row.parent_node_id,
+            turn_index: row.turn_index,
+            trust_rank: row.trust_rank,
+            tainted: row.tainted,
+            payload_cas: row.payload_cas,
+            created_ns: row.created_ns,
+        }
+    }
+}
+
+impl From<StoredSessionNodeRow> for SessionNodeRow {
+    fn from(row: StoredSessionNodeRow) -> Self {
+        Self {
+            node_id: row.node_id,
+            session_id: row.session_id,
+            parent_node_id: row.parent_node_id,
+            turn_index: row.turn_index,
+            trust_rank: row.trust_rank,
+            tainted: row.tainted,
+            payload_cas: row.payload_cas,
+            created_ns: row.created_ns,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredRevertFrame {
+    rows: Vec<StoredSessionNodeRow>,
+    restore_points: Vec<String>,
+}
+
+fn revert_redo_stack_path(state_dir: &Path, session_id: &str) -> PathBuf {
+    state_dir
+        .join("cuj1")
+        .join(session_id)
+        .join("redo-stack.json")
+}
+
+fn load_persisted_redo_stack(state_dir: &Path, session_id: &str) -> Vec<RevertFrame> {
+    let path = revert_redo_stack_path(state_dir, session_id);
+    let Ok(bytes) =
+        srx_sys::read_regular_file_capped(&path, MAX_REDO_STACK_JSON_BYTES, "redo stack")
+    else {
+        return Vec::new();
+    };
+    let Ok(mut stored) = serde_json::from_slice::<Vec<StoredRevertFrame>>(&bytes) else {
+        return Vec::new();
+    };
+    if stored.len() > MAX_REVERT_UNDO_FRAMES {
+        let drop_count = stored.len().saturating_sub(MAX_REVERT_UNDO_FRAMES);
+        stored.drain(..drop_count);
+    }
+    stored
+        .into_iter()
+        .map(|frame| RevertFrame {
+            rows: frame.rows.into_iter().map(SessionNodeRow::from).collect(),
+            restore_points: frame.restore_points,
+        })
+        .collect()
+}
+
+fn persist_redo_stack(
+    state_dir: &Path,
+    session_id: &str,
+    stack: &[RevertFrame],
+) -> Result<(), DaemonError> {
+    let path = revert_redo_stack_path(state_dir, session_id);
+    if stack.is_empty() {
+        let _ = srx_sys::remove_regular_file_nofollow(&path, "redo stack");
+        return Ok(());
+    }
+    let stored: Vec<StoredRevertFrame> = stack
+        .iter()
+        .map(|frame| StoredRevertFrame {
+            rows: frame.rows.iter().map(StoredSessionNodeRow::from).collect(),
+            restore_points: frame.restore_points.clone(),
+        })
+        .collect();
+    let bytes = serde_json::to_vec(&stored).map_err(|e| DaemonError::Store(e.to_string()))?;
+    crate::cuj1::write_regular_atomic(&path, &bytes, "redo stack")
 }
 /// Minimum voice confidence (`85.00%`) before preview warning is suppressed.
 const VOICE_CONFIDENCE_THRESHOLD_BPS: u16 = 8_500;
@@ -618,7 +720,10 @@ impl DaemonRuntime {
         self.config.state_dir.join("chat-cas")
     }
 
-    fn write_chat_cas(&self, payload: &StoredNodePayload) -> Result<[u8; 32], DaemonError> {
+    pub(crate) fn write_chat_cas(
+        &self,
+        payload: &StoredNodePayload,
+    ) -> Result<[u8; 32], DaemonError> {
         let raw = serde_json::to_vec(payload).map_err(|e| DaemonError::Io(e.to_string()))?;
         let digest = sha256_bytes(&raw);
         let dir = self.chat_cas_dir();
@@ -1532,6 +1637,7 @@ impl DaemonRuntime {
             .lock()
             .map_err(|_| DaemonError::Store("opencode_revert_undo_stack lock poisoned".to_owned()))?
             .remove(&sid);
+        let _ = persist_redo_stack(&self.config.state_dir, &req.session_id, &[]);
 
         // In Roam "people" mode, record and index human messages without invoking the agent
         // unless the message explicitly @mentions @srx, @agent, or @pi.
@@ -1592,6 +1698,52 @@ impl DaemonRuntime {
             });
         }
 
+        // Persist the user prompt before launching the agent so a daemon crash or SIGKILL
+        // never loses the prompt or leaves the session without a title (`#2222`).
+        let user_tainted = self.chat_session_web_tainted(&req.session_id);
+        let user_rank = if user_tainted {
+            TrustRank::UntrustedExternal as u8
+        } else {
+            3
+        };
+        let title_source = chat_title_source(&prompt_redacted);
+        {
+            let db = self
+                .kernel_db
+                .lock()
+                .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
+            db.append_session_node(
+                user_nid,
+                sid,
+                parent_nid,
+                next_turn,
+                user_rank,
+                user_tainted,
+                user_cas,
+                now_ns,
+            )
+            .map_err(|e| DaemonError::Store(e.to_string()))?;
+            let _ = db.index_roam_message(
+                &format!("msg-{}", uuid::Uuid::from_bytes(user_nid).simple()),
+                &req.session_id,
+                &roam_ctx.place_id,
+                "user",
+                &prompt_redacted,
+                now_ns,
+            );
+            if req.delivery == InboxDeliveryMode::Steer {
+                let _ = db.mark_session_inbox_delivered(sid, inbox_id);
+            }
+            if let Ok(Some(sess)) = db.get_chat_session(sid)
+                && sess.title.is_empty()
+            {
+                let auto_title = sanitize_session_title(&title_source, 72);
+                if !auto_title.is_empty() {
+                    let _ = db.update_chat_session(sid, Some(&auto_title), None, None, now_ns);
+                }
+            }
+        }
+
         let asst_turn = next_turn.saturating_add(1);
         let turn_id = format!("turn-{asst_turn}");
         let live = self.cuj1_run_live_turn(
@@ -1618,25 +1770,17 @@ impl DaemonRuntime {
 
         // Read again: a web steer can arrive while the turn runs.
         let tainted = self.chat_session_web_tainted(&req.session_id);
-        let (user_rank, asst_rank) = if tainted {
-            (
-                TrustRank::UntrustedExternal as u8,
-                TrustRank::UntrustedExternal as u8,
-            )
+        let asst_rank = if tainted {
+            TrustRank::UntrustedExternal as u8
         } else {
-            (3, 2)
+            2
         };
-        let title_source = chat_title_source(&prompt_redacted);
 
         {
             let db = self
                 .kernel_db
                 .lock()
                 .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
-            db.append_session_node(
-                user_nid, sid, parent_nid, next_turn, user_rank, tainted, user_cas, now_ns,
-            )
-            .map_err(|e| DaemonError::Store(e.to_string()))?;
             db.append_session_node(
                 asst_nid,
                 sid,
@@ -1649,14 +1793,6 @@ impl DaemonRuntime {
             )
             .map_err(|e| DaemonError::Store(e.to_string()))?;
             let _ = db.index_roam_message(
-                &format!("msg-{}", uuid::Uuid::from_bytes(user_nid).simple()),
-                &req.session_id,
-                &roam_ctx.place_id,
-                "user",
-                &prompt_redacted,
-                now_ns,
-            );
-            let _ = db.index_roam_message(
                 &format!("msg-{}", uuid::Uuid::from_bytes(asst_nid).simple()),
                 &req.session_id,
                 &roam_ctx.place_id,
@@ -1664,17 +1800,6 @@ impl DaemonRuntime {
                 &assistant_redacted,
                 now_ns.saturating_add(1),
             );
-            if req.delivery == InboxDeliveryMode::Steer {
-                let _ = db.mark_session_inbox_delivered(sid, inbox_id);
-            }
-            if let Ok(Some(sess)) = db.get_chat_session(sid)
-                && sess.title.is_empty()
-            {
-                let auto_title = sanitize_session_title(&title_source, 72);
-                if !auto_title.is_empty() {
-                    let _ = db.update_chat_session(sid, Some(&auto_title), None, None, now_ns);
-                }
-            }
         }
 
         self.append_oc_audit(
@@ -2105,23 +2230,31 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                 let files_restored = !restore_points.is_empty();
                 let turns = self.count_turns(&removed_rows);
                 if !removed_rows.is_empty() || !restore_points.is_empty() {
-                    let mut undo_map = self.opencode_revert_undo_stack.lock().map_err(|_| {
-                        DaemonError::Store("opencode_revert_undo_stack lock poisoned".to_owned())
-                    })?;
-                    if !undo_map.contains_key(&sid)
-                        && undo_map.len() >= MAX_REVERT_TRACKED_SESSIONS
-                        && let Some(oldest) = undo_map.keys().next().copied()
-                    {
-                        undo_map.remove(&oldest);
-                    }
-                    let stack = undo_map.entry(sid).or_default();
-                    if stack.len() >= MAX_REVERT_UNDO_FRAMES {
-                        stack.remove(0);
-                    }
-                    stack.push(RevertFrame {
-                        rows: removed_rows,
-                        restore_points,
-                    });
+                    self.hydrate_redo_stack_if_missing(sid, &req.session_id)?;
+                    let snapshot = {
+                        let mut undo_map =
+                            self.opencode_revert_undo_stack.lock().map_err(|_| {
+                                DaemonError::Store(
+                                    "opencode_revert_undo_stack lock poisoned".to_owned(),
+                                )
+                            })?;
+                        if !undo_map.contains_key(&sid)
+                            && undo_map.len() >= MAX_REVERT_TRACKED_SESSIONS
+                            && let Some(oldest) = undo_map.keys().next().copied()
+                        {
+                            undo_map.remove(&oldest);
+                        }
+                        let stack = undo_map.entry(sid).or_default();
+                        if stack.len() >= MAX_REVERT_UNDO_FRAMES {
+                            stack.remove(0);
+                        }
+                        stack.push(RevertFrame {
+                            rows: removed_rows,
+                            restore_points,
+                        });
+                        stack.clone()
+                    };
+                    persist_redo_stack(&self.config.state_dir, &req.session_id, &snapshot)?;
                 }
                 if matches!(req.phase, RevertPhaseDto::Commit) {
                     ("committed", turns)
@@ -2140,15 +2273,14 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                 }
             }
             RevertPhaseDto::Redo => {
+                self.hydrate_redo_stack_if_missing(sid, &req.session_id)?;
+                // Peek without popping so a failed restore-point apply or DB write keeps
+                // the frame available for retry (`#2223`).
                 let frame = {
-                    let mut undo_map = self.opencode_revert_undo_stack.lock().map_err(|_| {
+                    let undo_map = self.opencode_revert_undo_stack.lock().map_err(|_| {
                         DaemonError::Store("opencode_revert_undo_stack lock poisoned".to_owned())
                     })?;
-                    let popped = undo_map.get_mut(&sid).and_then(Vec::pop);
-                    if undo_map.get(&sid).is_some_and(Vec::is_empty) {
-                        undo_map.remove(&sid);
-                    }
-                    popped
+                    undo_map.get(&sid).and_then(|s| s.last().cloned())
                 };
                 if let Some(RevertFrame {
                     rows,
@@ -2157,23 +2289,43 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
                 {
                     self.cuj1_redo_restore_points(&req.session_id, &restore_points)?;
                     let restored = self.count_turns(&rows);
-                    let db = self
-                        .kernel_db
-                        .lock()
-                        .map_err(|_| DaemonError::Store("kernel_db lock poisoned".to_owned()))?;
-                    for row in rows {
-                        db.append_session_node(
-                            row.node_id,
-                            row.session_id,
-                            row.parent_node_id,
-                            row.turn_index,
-                            row.trust_rank,
-                            row.tainted,
-                            row.payload_cas,
-                            row.created_ns,
-                        )
-                        .map_err(|e| DaemonError::Store(e.to_string()))?;
+                    {
+                        let db = self.kernel_db.lock().map_err(|_| {
+                            DaemonError::Store("kernel_db lock poisoned".to_owned())
+                        })?;
+                        for row in rows {
+                            db.append_session_node(
+                                row.node_id,
+                                row.session_id,
+                                row.parent_node_id,
+                                row.turn_index,
+                                row.trust_rank,
+                                row.tainted,
+                                row.payload_cas,
+                                row.created_ns,
+                            )
+                            .map_err(|e| DaemonError::Store(e.to_string()))?;
+                        }
                     }
+                    let remaining = {
+                        let mut undo_map =
+                            self.opencode_revert_undo_stack.lock().map_err(|_| {
+                                DaemonError::Store(
+                                    "opencode_revert_undo_stack lock poisoned".to_owned(),
+                                )
+                            })?;
+                        if let Some(stack) = undo_map.get_mut(&sid) {
+                            stack.pop();
+                            let copy = stack.clone();
+                            if stack.is_empty() {
+                                undo_map.remove(&sid);
+                            }
+                            copy
+                        } else {
+                            Vec::new()
+                        }
+                    };
+                    persist_redo_stack(&self.config.state_dir, &req.session_id, &remaining)?;
                     if restore_points.is_empty() {
                         // The chat moved forward, but no Restore Point was re-applied,
                         // so no file changed.
@@ -2192,6 +2344,31 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
             status: status.to_owned(),
             affected_turns,
         })
+    }
+
+    fn hydrate_redo_stack_if_missing(
+        &self,
+        sid: [u8; 16],
+        session_id: &str,
+    ) -> Result<(), DaemonError> {
+        let missing = {
+            let undo_map = self.opencode_revert_undo_stack.lock().map_err(|_| {
+                DaemonError::Store("opencode_revert_undo_stack lock poisoned".to_owned())
+            })?;
+            !undo_map.contains_key(&sid)
+        };
+        if !missing {
+            return Ok(());
+        }
+        let loaded = load_persisted_redo_stack(&self.config.state_dir, session_id);
+        if loaded.is_empty() {
+            return Ok(());
+        }
+        let mut undo_map = self.opencode_revert_undo_stack.lock().map_err(|_| {
+            DaemonError::Store("opencode_revert_undo_stack lock poisoned".to_owned())
+        })?;
+        undo_map.entry(sid).or_insert(loaded);
+        Ok(())
     }
 
     /// Returns the turn index that a revert without an explicit node starts from. This is the last
@@ -3075,6 +3252,7 @@ An undo would overwrite your edits. Save or discard the files, then undo again."
             }
         }
 
+        self.reject_if_dead_turn_approval(&req.approval_id)?;
         let approval = self.orch.approval_decide(&ApprovalDecideReq {
             approval_id: req.approval_id.clone(),
             allow: req.allow,
@@ -7761,5 +7939,192 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
+    }
+
+    #[test]
+    fn redo_stack_survives_daemon_restart_and_new_turn_clears_it() {
+        let tmp = std::env::temp_dir().join(format!(
+            "srxd-redo-persist-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        let state = tmp.join("state");
+        let ws = tmp.join("ws");
+        fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("mkdir ws: {e}"));
+
+        let sid_str;
+        {
+            let rt =
+                DaemonRuntime::open(crate::DaemonConfig::zero_config(state.clone(), ws.clone()))
+                    .unwrap_or_else(|e| panic!("open rt1: {e}"));
+            let sess = rt
+                .handle_chat_session_create(&ChatSessionCreateReq {
+                    repo_id: None,
+                    title: Some("Redo Persist".to_owned()),
+                    agent_mode: Some("Build".to_owned()),
+                    ..ChatSessionCreateReq::default()
+                })
+                .unwrap_or_else(|e| panic!("create sess: {e}"));
+            sid_str = sess.session_id.clone();
+            let sid = parse_uuid16(&sid_str, "sid").unwrap_or_else(|e| panic!("parse sid: {e}"));
+            let u_cas = rt
+                .write_chat_cas(&StoredNodePayload {
+                    role: "user".to_owned(),
+                    content: "first prompt".to_owned(),
+                    model_id: None,
+                    reasoning: None,
+                })
+                .unwrap_or_else(|e| panic!("write u_cas: {e}"));
+            let a_cas = rt
+                .write_chat_cas(&StoredNodePayload {
+                    role: "assistant".to_owned(),
+                    content: "first reply".to_owned(),
+                    model_id: None,
+                    reasoning: None,
+                })
+                .unwrap_or_else(|e| panic!("write a_cas: {e}"));
+            let u_nid = *uuid::Uuid::now_v7().as_bytes();
+            let a_nid = *uuid::Uuid::now_v7().as_bytes();
+            {
+                let db = rt
+                    .kernel_db
+                    .lock()
+                    .unwrap_or_else(|e| panic!("lock db: {e}"));
+                db.append_session_node(u_nid, sid, None, 0, 3, false, u_cas, 1)
+                    .unwrap_or_else(|e| panic!("append u: {e}"));
+                db.append_session_node(a_nid, sid, Some(u_nid), 1, 2, false, a_cas, 2)
+                    .unwrap_or_else(|e| panic!("append a: {e}"));
+            }
+            let undo = rt
+                .handle_chat_revert(&ChatRevertReq {
+                    session_id: sid_str.clone(),
+                    target_node_id: None,
+                    expected_worktree_digest: None,
+                    phase: RevertPhaseDto::Undo,
+                })
+                .unwrap_or_else(|e| panic!("undo: {e}"));
+            assert_eq!(undo.status, "undo_chat_only");
+            assert_eq!(undo.affected_turns, 1);
+            assert!(revert_redo_stack_path(&state, &sid_str).is_file());
+        }
+
+        // Reopen daemon: redo frame must survive restart and restore both nodes.
+        {
+            let rt2 =
+                DaemonRuntime::open(crate::DaemonConfig::zero_config(state.clone(), ws.clone()))
+                    .unwrap_or_else(|e| panic!("open rt2: {e}"));
+            let redo = rt2
+                .handle_chat_revert(&ChatRevertReq {
+                    session_id: sid_str.clone(),
+                    target_node_id: None,
+                    expected_worktree_digest: None,
+                    phase: RevertPhaseDto::Redo,
+                })
+                .unwrap_or_else(|e| panic!("redo after restart: {e}"));
+            assert_eq!(redo.status, "redo_chat_only");
+            assert_eq!(redo.affected_turns, 1);
+            let sid = parse_uuid16(&sid_str, "sid").unwrap_or_else(|e| panic!("parse sid: {e}"));
+            let nodes = {
+                let db = rt2
+                    .kernel_db
+                    .lock()
+                    .unwrap_or_else(|e| panic!("lock db2: {e}"));
+                db.list_session_nodes(sid)
+                    .unwrap_or_else(|e| panic!("list nodes2: {e}"))
+            };
+            assert_eq!(nodes.len(), 2);
+            assert!(!revert_redo_stack_path(&state, &sid_str).exists());
+
+            // Undo again, then simulate a new prompt clearing persisted redo stack.
+            let _ = rt2
+                .handle_chat_revert(&ChatRevertReq {
+                    session_id: sid_str.clone(),
+                    target_node_id: None,
+                    expected_worktree_digest: None,
+                    phase: RevertPhaseDto::Undo,
+                })
+                .unwrap_or_else(|e| panic!("undo2: {e}"));
+            assert!(revert_redo_stack_path(&state, &sid_str).is_file());
+            let _ = rt2.handle_chat_prompt(&ChatPromptReq {
+                session_id: sid_str.clone(),
+                prompt: "new prompt clears redo".to_owned(),
+                delivery: InboxDeliveryMode::Queue,
+                agent_mode: "Build".to_owned(),
+                model_id: None,
+                attachments: Vec::new(),
+                btw: false,
+            });
+            assert!(!revert_redo_stack_path(&state, &sid_str).exists());
+        }
+
+        // Reopen again: redo must be redo_noop after the new prompt cleared it.
+        let rt3 = DaemonRuntime::open(crate::DaemonConfig::zero_config(state, ws))
+            .unwrap_or_else(|e| panic!("open rt3: {e}"));
+        let redo_empty = rt3
+            .handle_chat_revert(&ChatRevertReq {
+                session_id: sid_str,
+                target_node_id: None,
+                expected_worktree_digest: None,
+                phase: RevertPhaseDto::Redo,
+            })
+            .unwrap_or_else(|e| panic!("redo empty: {e}"));
+        assert_eq!(redo_empty.status, "redo_noop");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn redo_keeps_frame_when_restore_point_apply_fails() {
+        let tmp = std::env::temp_dir().join(format!(
+            "srxd-redo-keep-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        let state = tmp.join("state");
+        let ws = tmp.join("ws");
+        fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("mkdir ws: {e}"));
+        let rt = DaemonRuntime::open(crate::DaemonConfig::zero_config(state.clone(), ws))
+            .unwrap_or_else(|e| panic!("open rt: {e}"));
+        let sess = rt
+            .handle_chat_session_create(&ChatSessionCreateReq {
+                repo_id: None,
+                title: Some("Redo Keep".to_owned()),
+                agent_mode: Some("Build".to_owned()),
+                ..ChatSessionCreateReq::default()
+            })
+            .unwrap_or_else(|e| panic!("create sess: {e}"));
+        let sid_str = sess.session_id;
+        let sid = parse_uuid16(&sid_str, "sid").unwrap_or_else(|e| panic!("parse sid: {e}"));
+        let frame = RevertFrame {
+            rows: Vec::new(),
+            restore_points: vec!["missing-restore-point-stem".to_owned()],
+        };
+        {
+            let mut map = rt
+                .opencode_revert_undo_stack
+                .lock()
+                .unwrap_or_else(|e| panic!("lock stack: {e}"));
+            map.insert(sid, vec![frame.clone()]);
+        }
+        persist_redo_stack(&state, &sid_str, &[frame]).unwrap_or_else(|e| panic!("persist: {e}"));
+
+        let err = rt.handle_chat_revert(&ChatRevertReq {
+            session_id: sid_str.clone(),
+            target_node_id: None,
+            expected_worktree_digest: None,
+            phase: RevertPhaseDto::Redo,
+        });
+        assert!(err.is_err());
+
+        // Frame must stay in memory and on disk for retry.
+        let in_mem = rt
+            .opencode_revert_undo_stack
+            .lock()
+            .unwrap_or_else(|e| panic!("lock stack after err: {e}"))
+            .get(&sid)
+            .map(Vec::len);
+        assert_eq!(in_mem, Some(1));
+        assert_eq!(load_persisted_redo_stack(&state, &sid_str).len(), 1);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

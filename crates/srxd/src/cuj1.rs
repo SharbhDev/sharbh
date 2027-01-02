@@ -939,7 +939,11 @@ fn cuj1_dir(state_dir: &Path, session_id: &str) -> PathBuf {
     state_dir.join("cuj1").join(session_id)
 }
 
-fn write_regular_atomic(path: &Path, bytes: &[u8], label: &str) -> Result<(), DaemonError> {
+pub(crate) fn write_regular_atomic(
+    path: &Path,
+    bytes: &[u8],
+    label: &str,
+) -> Result<(), DaemonError> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -2279,6 +2283,121 @@ pub fn reap_worktree_leases(runtime: &DaemonRuntime) {
     reap_orphan_turn_worktrees(runtime);
 }
 
+/// Resets stale `"active"` turns left by a crashed `srxd`, appends an interruption note
+/// for unanswered user prompts, denies orphaned approval requests, and expires dead
+/// turn-bound approvals in `OrchestrationStore` (`#2222`, `#2221`).
+pub fn recover_stale_turns_on_startup(runtime: &DaemonRuntime) -> usize {
+    let cuj1_root = runtime.config.state_dir.join("cuj1");
+    let mut recovered = 0usize;
+    if let Ok(root_meta) = fs::symlink_metadata(&cuj1_root)
+        && !root_meta.file_type().is_symlink()
+        && root_meta.file_type().is_dir()
+        && let Ok(entries) = fs::read_dir(&cuj1_root)
+    {
+        for entry in entries.flatten() {
+            let sess_dir = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&sess_dir) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                continue;
+            }
+            let Some(session_id) = entry.file_name().to_str().map(ToOwned::to_owned) else {
+                continue;
+            };
+
+            let bucket_path = sess_dir.join("bucket");
+            let was_active = read_utf8_capped(&bucket_path, MAX_CUJ1_SMALL_FILE_BYTES, "bucket")
+                .ok()
+                .as_deref()
+                .map(str::trim)
+                == Some("active");
+            if was_active {
+                let _ = write_flag(&bucket_path, "failed");
+                let _ = write_flag(&sess_dir.join("cancel"), "1");
+                if let Ok(parsed_uuid) = uuid::Uuid::parse_str(&session_id) {
+                    let sid = *parsed_uuid.as_bytes();
+                    let last_user_node = runtime
+                        .kernel_db
+                        .lock()
+                        .ok()
+                        .and_then(|db| db.get_chat_session(sid).ok().flatten().map(|_| db))
+                        .and_then(|db| db.list_session_nodes(sid).ok())
+                        .and_then(|nodes| nodes.into_iter().last());
+                    if let Some(last) = last_user_node
+                        && runtime.read_chat_cas(&last.payload_cas).role == "user"
+                        && let Ok(note_cas) =
+                            runtime.write_chat_cas(&crate::opencode::StoredNodePayload {
+                                role: "assistant".to_owned(),
+                                content:
+                                    "Turn interrupted: srxd restarted before the turn finished."
+                                        .to_owned(),
+                                model_id: None,
+                                reasoning: Some("srxd-startup-recovery".to_owned()),
+                            })
+                    {
+                        let note_nid = *uuid::Uuid::now_v7().as_bytes();
+                        let now_ns = SystemClock.now_ns();
+                        if let Ok(db) = runtime.kernel_db.lock() {
+                            let _ = db.append_session_node(
+                                note_nid,
+                                sid,
+                                Some(last.node_id),
+                                last.turn_index.saturating_add(1),
+                                2,
+                                last.tainted,
+                                note_cas,
+                                now_ns,
+                            );
+                        }
+                    }
+                }
+                recovered = recovered.saturating_add(1);
+            }
+
+            let approvals_dir = sess_dir.join("approvals");
+            if let Ok(ap_meta) = fs::symlink_metadata(&approvals_dir)
+                && !ap_meta.file_type().is_symlink()
+                && ap_meta.file_type().is_dir()
+                && let Ok(ap_entries) = fs::read_dir(&approvals_dir)
+            {
+                for ap_entry in ap_entries.flatten() {
+                    let ap_path = ap_entry.path();
+                    let Ok(fmeta) = fs::symlink_metadata(&ap_path) else {
+                        continue;
+                    };
+                    if !fmeta.file_type().is_file() {
+                        continue;
+                    }
+                    let name = ap_entry.file_name();
+                    let name = name.to_string_lossy();
+                    let Some(seq_str) = name
+                        .strip_prefix("req-")
+                        .and_then(|s| s.strip_suffix(".json"))
+                    else {
+                        continue;
+                    };
+                    if seq_str.parse::<u64>().is_err() {
+                        continue;
+                    }
+                    let res_path = approvals_dir.join(format!("res-{seq_str}.json"));
+                    if !res_path.exists() {
+                        let _ = write_regular_atomic(
+                            &res_path,
+                            br#"{"decision":"deny"}"#,
+                            "cuj1-startup-approval-deny",
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let _ = runtime
+        .orch
+        .expire_stale_turn_approvals("srxd-startup", "expired: turn ended before daemon restart");
+    recovered
+}
+
 /// Removes leftover `cuj1-<nonce>` directories that have no live lease.
 fn reap_orphan_turn_worktrees(runtime: &DaemonRuntime) {
     let live: BTreeSet<String> = runtime
@@ -2711,6 +2830,7 @@ impl DaemonRuntime {
             "--approval-dir".to_owned(),
             approval_bridge.dir().to_string_lossy().into_owned(),
         ];
+        args.extend(srx_sys::parent_pid_args());
         if let Some(hp) = history_file.as_ref() {
             args.push("--history-file".to_owned());
             args.push(hp.to_string_lossy().into_owned());
@@ -7399,6 +7519,147 @@ mod tests {
         super::SecondaryWorktreeGuard::remove_now(&repo_b, &wt_keep);
         assert!(!wt_keep.exists());
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn recover_stale_turns_on_startup_resets_active_bucket_appends_note_and_expires_approvals() {
+        let base = std::env::temp_dir().join(format!(
+            "srxd-batch-ae-recover-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        let state = base.join("state");
+        let ws = base.join("ws");
+        fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("mkdir ws: {e}"));
+
+        let sid_str;
+        let dead_approval_id;
+        {
+            let rt = crate::DaemonRuntime::open(crate::DaemonConfig::zero_config(
+                state.clone(),
+                ws.clone(),
+            ))
+            .unwrap_or_else(|e| panic!("open rt1: {e}"));
+            let sess = rt
+                .handle_chat_session_create(&srx_proto::ChatSessionCreateReq {
+                    repo_id: None,
+                    title: Some("Crash Recovery".to_owned()),
+                    agent_mode: Some("Build".to_owned()),
+                    ..srx_proto::ChatSessionCreateReq::default()
+                })
+                .unwrap_or_else(|e| panic!("create session: {e}"));
+            sid_str = sess.session_id.clone();
+            let sid = *uuid::Uuid::parse_str(&sid_str)
+                .unwrap_or_else(|e| panic!("parse sid: {e}"))
+                .as_bytes();
+            let user_cas = rt
+                .write_chat_cas(&crate::opencode::StoredNodePayload {
+                    role: "user".to_owned(),
+                    content: "Please fix bug".to_owned(),
+                    model_id: None,
+                    reasoning: None,
+                })
+                .unwrap_or_else(|e| panic!("write user cas: {e}"));
+            let user_nid = *uuid::Uuid::now_v7().as_bytes();
+            {
+                let db = rt
+                    .kernel_db
+                    .lock()
+                    .unwrap_or_else(|e| panic!("lock kernel_db: {e}"));
+                db.append_session_node(user_nid, sid, None, 0, 3, false, user_cas, 1)
+                    .unwrap_or_else(|e| panic!("append user node: {e}"));
+            }
+            let sess_dir = state.join("cuj1").join(&sid_str);
+            let ap_dir = sess_dir.join("approvals");
+            fs::create_dir_all(&ap_dir).unwrap_or_else(|e| panic!("mkdir approvals: {e}"));
+            fs::write(sess_dir.join("bucket"), "active")
+                .unwrap_or_else(|e| panic!("write bucket: {e}"));
+            fs::write(ap_dir.join("req-1.json"), b"{}")
+                .unwrap_or_else(|e| panic!("write req-1: {e}"));
+            let rec = rt
+                .orch
+                .approval_create_bound(
+                    Some(&sid_str),
+                    Some("turn-1"),
+                    "write .srx/blobs/x",
+                    "fs:write",
+                    None,
+                    Some("Reversible"),
+                )
+                .unwrap_or_else(|e| panic!("create approval: {e}"));
+            dead_approval_id = rec.id;
+        }
+
+        // Reopen triggers `recover_stale_turns_on_startup`.
+        let rt2 = crate::DaemonRuntime::open(crate::DaemonConfig::zero_config(state.clone(), ws))
+            .unwrap_or_else(|e| panic!("open rt2: {e}"));
+        assert_eq!(
+            super::session_action_bucket(&state, &sid_str, false),
+            "failed"
+        );
+        let sid = *uuid::Uuid::parse_str(&sid_str)
+            .unwrap_or_else(|e| panic!("parse sid2: {e}"))
+            .as_bytes();
+        let nodes = {
+            let db = rt2
+                .kernel_db
+                .lock()
+                .unwrap_or_else(|e| panic!("lock kernel_db2: {e}"));
+            db.list_session_nodes(sid)
+                .unwrap_or_else(|e| panic!("list nodes: {e}"))
+        };
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(
+            rt2.read_chat_cas(&nodes[0].payload_cas).content,
+            "Please fix bug"
+        );
+        assert!(
+            rt2.read_chat_cas(&nodes[1].payload_cas)
+                .content
+                .contains("Turn interrupted")
+        );
+        let (status, note) = rt2
+            .orch
+            .approval_status_and_note(&dead_approval_id)
+            .unwrap_or_else(|e| panic!("status_and_note: {e}"))
+            .unwrap_or_else(|| panic!("missing approval row"));
+        assert_eq!(status, "denied");
+        assert!(
+            note.as_deref().is_some_and(|n| n.contains("expired")),
+            "unexpected note: {note:?}"
+        );
+        let res1 = fs::read_to_string(
+            state
+                .join("cuj1")
+                .join(&sid_str)
+                .join("approvals/res-1.json"),
+        )
+        .unwrap_or_default();
+        assert!(res1.contains("\"deny\""), "unexpected res-1: {res1}");
+
+        // Live RPC reject_if_dead_turn_approval expires a turn-bound approval with no live turn.
+        let orphan = rt2
+            .orch
+            .approval_create_bound(
+                Some(&sid_str),
+                Some("turn-99"),
+                "write file",
+                "fs:write",
+                None,
+                Some("Reversible"),
+            )
+            .unwrap_or_else(|e| panic!("create orphan approval: {e}"));
+        let err = rt2.reject_if_dead_turn_approval(&orphan.id);
+        assert!(matches!(err, Err(crate::DaemonError::BadRequest(_))));
+        let (orphan_status, _) = rt2
+            .orch
+            .approval_status_and_note(&orphan.id)
+            .unwrap_or_else(|e| panic!("orphan status: {e}"))
+            .unwrap_or_else(|| panic!("missing orphan row"));
+        assert_eq!(orphan_status, "denied");
+
+        drop(rt2);
         let _ = fs::remove_dir_all(&base);
     }
 }

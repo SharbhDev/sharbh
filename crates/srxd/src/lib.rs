@@ -1978,6 +1978,7 @@ impl DaemonRuntime {
             restore_keys: restore::os_restore_keys(),
         };
         cuj1::reap_worktree_leases(&runtime);
+        let _ = cuj1::recover_stale_turns_on_startup(&runtime);
         twin::reap_stale_runtime_twins(&runtime);
         let init_spec_frozen = runtime
             .kernel_db
@@ -2991,6 +2992,29 @@ impl DaemonRuntime {
     /// Dispatches one JSON-body `RpcEnvelope` on the given socket plane with no negotiated ext caps.
     ///
     /// Returns `(response_json_bytes, should_shutdown)`.
+    pub(crate) fn reject_if_dead_turn_approval(
+        &self,
+        approval_id: &str,
+    ) -> Result<(), DaemonError> {
+        if let Some(binding) = self.orch.pending_approval_turn_binding(approval_id)?
+            && let (Some(session_id), Some(thread_id)) = (binding.session_id, binding.thread_id)
+            && thread_id.starts_with("turn-")
+            && !self.cuj1_turn_in_flight(&session_id)
+        {
+            let _ = self.orch.approval_decide(&ApprovalDecideReq {
+                approval_id: approval_id.to_owned(),
+                allow: false,
+                actor: "srxd-cuj1".to_owned(),
+                note: Some("expired: no live turn waiting for approval".to_owned()),
+                payload_blake3: None,
+            });
+            return Err(DaemonError::BadRequest(
+                "approval expired: no live turn is waiting for this decision".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn handle_rpc(
         &self,
         plane: SocketPlane,
@@ -3395,6 +3419,7 @@ impl DaemonRuntime {
                 {
                     encode_json(&settled)
                 } else {
+                    self.reject_if_dead_turn_approval(&req.approval_id)?;
                     encode_json(&self.orch.approval_decide(&req)?)
                 }
             }

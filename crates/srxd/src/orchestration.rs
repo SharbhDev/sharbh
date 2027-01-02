@@ -379,6 +379,13 @@ CREATE TABLE IF NOT EXISTS thread_checkpoints (
 ) STRICT;
 "#;
 
+/// Session and thread binding for a pending approval row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingApprovalBinding {
+    pub session_id: Option<String>,
+    pub thread_id: Option<String>,
+}
+
 /// Single-writer SQLite WAL store backing `srxd` live ORCA-parity commands.
 pub struct OrchestrationStore {
     conn: Mutex<Connection>,
@@ -2213,6 +2220,42 @@ impl OrchestrationStore {
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
         )
         .optional()
+        .map_err(store_err)
+    }
+
+    /// Returns `(session_id, thread_id)` for a pending approval row by ID.
+    pub fn pending_approval_turn_binding(
+        &self,
+        approval_id: &str,
+    ) -> Result<Option<PendingApprovalBinding>, DaemonError> {
+        let conn = self.conn.lock().map_err(|_| lock_err())?;
+        conn.query_row(
+            "SELECT session_id, thread_id FROM approvals WHERE id = ?1 AND status = 'pending'",
+            params![approval_id],
+            |r| {
+                Ok(PendingApprovalBinding {
+                    session_id: r.get::<_, Option<String>>(0)?,
+                    thread_id: r.get::<_, Option<String>>(1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(store_err)
+    }
+
+    /// Marks all pending turn-bound approvals (`thread_id LIKE 'turn-%'`) as denied on startup.
+    pub fn expire_stale_turn_approvals(
+        &self,
+        actor: &str,
+        note: &str,
+    ) -> Result<usize, DaemonError> {
+        let now_ns = SystemClock.now_ns();
+        let conn = self.conn.lock().map_err(|_| lock_err())?;
+        conn.execute(
+            "UPDATE approvals SET status = 'denied', actor = ?1, note = ?2, decided_ns = ?3
+             WHERE status = 'pending' AND thread_id LIKE 'turn-%'",
+            params![actor, note, now_ns],
+        )
         .map_err(store_err)
     }
 
