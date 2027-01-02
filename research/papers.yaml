@@ -709,6 +709,28 @@
   relation: threat
   sharbh_components: "srx-agent, srx-sandbox"
   summary: This journal survey classifies cyberattack techniques against LLM-based agents and compares layered defense strategies.
+- id: 10.1145/3793302.3797249
+  canonical_id: doi:10.1145/3793302.3797249
+  channel: doi
+  title: "AIDev: Studying AI Coding Agents on GitHub"
+  authors:
+    - Hao Li
+    - Haoxiang Zhang
+    - Ahmed E. Hassan
+  published: 2026-04-13
+  venue: Proceedings of the 23rd International Conference on Mining Software Repositories
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3793302.3797249
+  pdf_url: null
+  doi: 10.1145/3793302.3797249
+  domain: agents
+  subdomain: agent-pr-outcomes
+  trust_tier: T1
+  grade_confidence: high
+  relation: counterpoint
+  sharbh_components: "srx-agent, srx-flow"
+  summary: AIDev aggregates real-world agent-authored pull requests across GitHub repositories to measure integration outcomes beyond synthetic benchmarks.
 - id: 2602.05892v3
   canonical_id: arxiv:2602.05892
   channel: arxiv
@@ -2311,6 +2333,29 @@
   relation: validate
   sharbh_components: srx-kernel
   summary: HASE matches concurrent inference tasks to heterogeneous GPU nodes through real-time hardware telemetry to cut co-location interference and total makespan.
+- id: 10.1109/access.2026.3683900
+  canonical_id: doi:10.1109/access.2026.3683900
+  channel: doi
+  title: "Beyond Single-Framework Architectures: A Systematic Evaluation and Hybrid Design for Scalable Multi-Agent Coordination"
+  authors:
+    - Muhammad Saleem Khan
+    - Muhammad Janas Khan
+    - Muhammad Sharif
+    - Sadaf Yasmin
+  published: 2026-01-01
+  venue: IEEE Access
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1109/access.2026.3683900
+  pdf_url: null
+  doi: 10.1109/access.2026.3683900
+  domain: orchestration
+  subdomain: framework-coordination-limits
+  trust_tier: T1
+  grade_confidence: high
+  relation: counterpoint
+  sharbh_components: "srx-flow, srx-kernel"
+  summary: This study shows single-framework multi-agent stacks hit coordination and conflict-resolution limits at scale and proposes a hybrid design.
 - id: 10.1109/ojcs.2026.3664314
   canonical_id: doi:10.1109/ojcs.2026.3664314
   channel: doi
@@ -4086,6 +4131,32 @@
   relation: threat
   sharbh_components: "srx-sandbox, AgentPolicyGate"
   summary: Prompt Injection 2.0 catalogs hybrid threats combining prompt injection with classical application vulnerabilities.
+- id: 10.1145/3728937
+  canonical_id: doi:10.1145/3728937
+  channel: doi
+  title: "Wemby’s Web: Hunting for Memory Corruption in WebAssembly"
+  authors:
+    - Oussama Draissi
+    - Tobias Cloosters
+    - David Klein
+    - Michael Rodler
+    - Marius Musch
+    - Martin Johns
+    - Lucas Davi
+  published: 2025-06-22
+  venue: Proceedings of the ACM on Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3728937
+  pdf_url: null
+  doi: 10.1145/3728937
+  domain: security
+  subdomain: wasm-host-trust-boundary
+  trust_tier: T1
+  grade_confidence: high
+  relation: counterpoint
+  sharbh_components: "srx-sandbox, srx-wasm"
+  summary: Wemby shows that WebAssembly sandboxing does not protect host applications that blindly trust corrupted outputs from guest linear memory.
 - id: 10.1145/3669940.3707249
   canonical_id: doi:10.1145/3669940.3707249
   channel: doi
@@ -5308,6 +5379,31 @@
   relation: baseline
   sharbh_components: srx-verify
   summary: "This PACMPL 2026 paper introduces Pincer, a modular demand-driven typestate analyzer for unsafe Rust raw-pointer memory bugs."
+- id: 10.1609/aaai.v40i17.38445
+  canonical_id: doi:10.1609/aaai.v40i17.38445
+  channel: doi
+  title: LLM-Guided Quantified SMT Solving over Uninterpreted Functions
+  authors:
+    - Kunhang Lv
+    - Yuhang Dong
+    - Rui Han
+    - Fuqi Jia
+    - Feifei Ma
+    - Jian Zhang
+  published: 2026-03-14
+  venue: Proceedings of the AAAI Conference on Artificial Intelligence
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1609/aaai.v40i17.38445
+  pdf_url: null
+  doi: 10.1609/aaai.v40i17.38445
+  domain: verification
+  subdomain: smt-quantifier-timeouts
+  trust_tier: T1
+  grade_confidence: high
+  relation: counterpoint
+  sharbh_components: srx-verify
+  summary: AquaForte documents how classical SMT solvers time out on quantified uninterpreted functions and keeps soundness via validator-backed fallback.
 - id: 2603.10558v1
   canonical_id: arxiv:2603.10558
   channel: arxiv
@@ -6199,6 +6295,31 @@
   relation: counterpoint
   sharbh_components: srx-memory
   summary: This VLDB 2026 paper argues naive chunking and static extractors fail for stateful agents and builds event-entity VikingMem.
+- id: 10.1145/3786609
+  canonical_id: doi:10.1145/3786609
+  channel: doi
+  title: "U-NIAH: Unified RAG and LLM Evaluation for Long Context Needle-in-a-Haystack"
+  authors:
+    - Yunfan Gao
+    - Yun Xiong
+    - Wenlong Wu
+    - Bohan Li
+    - Yijie Zhong
+    - Haofen Wang
+  published: 2026-03-31
+  venue: ACM Transactions on Information Systems
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3786609
+  pdf_url: null
+  doi: 10.1145/3786609
+  domain: memory
+  subdomain: rag-vs-long-context
+  trust_tier: T1
+  grade_confidence: high
+  relation: counterpoint
+  sharbh_components: "srx-memory, srx-index"
+  summary: U-NIAH compares RAG and long-context LLMs under one controlled framework and exposes position and paradigm biases in fragmented tests.
 - id: 10.1109/access.2026.3693560
   canonical_id: doi:10.1109/access.2026.3693560
   channel: doi
@@ -8296,6 +8417,32 @@
   relation: threat
   sharbh_components: "srx-llm, llguidance"
   summary: FITD escalates malicious intent across multiple turns with bridge prompts and self-corruption to bypass single-turn LLM safety guardrails.
+- id: 10.18653/v1/2025.emnlp-main.879
+  canonical_id: doi:10.18653/v1/2025.emnlp-main.879
+  channel: doi
+  title: "Dovetail: A CPU/GPU Heterogeneous Speculative Decoding for LLM inference"
+  authors:
+    - Libo Zhang
+    - Zhaoning Zhang
+    - Xubaizhou
+    - Rui Li
+    - Zhiliang Tian
+    - Songzhu Mei
+    - Dongsheng Li
+  published: 2025-01-01
+  venue: Proceedings of the 2025 Conference on Empirical Methods in Natural Language Processing
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/v1/2025.emnlp-main.879
+  pdf_url: null
+  doi: 10.18653/v1/2025.emnlp-main.879
+  domain: decoding
+  subdomain: heterogeneous-speculative-decoding
+  trust_tier: T1
+  grade_confidence: high
+  relation: counterpoint
+  sharbh_components: srx-llm
+  summary: Dovetail runs a GPU draft model with a CPU target verifier and highlights transfer-overhead and draft-length trade-offs in consumer hardware.
 - id: 10.18653/v1/2025.findings-acl.177
   canonical_id: doi:10.18653/v1/2025.findings-acl.177
   channel: doi
@@ -9426,6 +9573,28 @@
   relation: counterpoint
   sharbh_components: srx-collab
   summary: This ICSOFT 2026 paper analyzes time and space bottlenecks inside pure operation-based CRDT implementations.
+- id: 10.5381/jot.2026.25.3.a27
+  canonical_id: doi:10.5381/jot.2026.25.3.a27
+  channel: doi
+  title: "Hybrid Collaborative Modeling: Problem Analysis, Requirements, and Architectural Principles."
+  authors:
+    - Léo Olivier
+    - Marcos Didonet Del Fabro
+    - Sébastien Gérard
+  published: 2026-01-01
+  venue: The Journal of Object Technology
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.5381/jot.2026.25.3.a27
+  pdf_url: null
+  doi: 10.5381/jot.2026.25.3.a27
+  domain: crdt
+  subdomain: hybrid-collaboration
+  trust_tier: T1
+  grade_confidence: high
+  relation: counterpoint
+  sharbh_components: srx-collab
+  summary: This paper shows that pure real-time or pure asynchronous collaboration tools break hybrid team workflows and motivates local-first CRDT architectures.
 - id: 2510.18893v1
   canonical_id: arxiv:2510.18893
   channel: arxiv
@@ -10444,6 +10613,31 @@
   relation: counterpoint
   sharbh_components: srx-verify
   summary: This PACMSE 2026 paper shows commit bisection alone falls short for compiler fuzz-bug deduplication without optimization-level signals.
+- id: 10.1145/3832249
+  canonical_id: doi:10.1145/3832249
+  channel: doi
+  title: "NCFuzz: Configuration-Guided Network Service Fuzzing"
+  authors:
+    - Xuesong Bai
+    - Hengkai Ye
+    - Shenghan Zheng
+    - Fenglu Zhang
+    - Hong Hu
+    - Zhou Li
+  published: 2026-10-01
+  venue: Proceedings of the ACM on Software Engineering
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3832249
+  pdf_url: null
+  doi: 10.1145/3832249
+  domain: fuzzing
+  subdomain: configuration-blind-fuzzing
+  trust_tier: T1
+  grade_confidence: high
+  relation: counterpoint
+  sharbh_components: srx-verify
+  summary: NCFuzz exposes how default-config protocol fuzzers miss configuration-dependent bugs unless configs and messages co-evolve.
 - id: 10.1145/3797066
   canonical_id: doi:10.1145/3797066
   channel: doi
@@ -11773,6 +11967,29 @@
   relation: baseline
   sharbh_components: "srx-editor, srx-agent"
   summary: This PACMSE 2026 baseline splits code edits between large-model edit sketches and fine-tuned small-model multi-file apply steps.
+- id: 10.1145/3820165
+  canonical_id: doi:10.1145/3820165
+  channel: doi
+  title: "Faster Code, Deeper Debt? A Multivocal Literature Review on Technical Debt and Its Early Signs in LLM-Assisted Software Development"
+  authors:
+    - Ramtin Ehsani
+    - Shriya Rawal
+    - Yuanfang Cai
+    - Preetha Chatterjee
+  published: 2026-06-09
+  venue: ACM Transactions on Software Engineering and Methodology
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1145/3820165
+  pdf_url: null
+  doi: 10.1145/3820165
+  domain: editor
+  subdomain: llm-technical-debt
+  trust_tier: T1
+  grade_confidence: high
+  relation: counterpoint
+  sharbh_components: "srx-editor, srx-verify"
+  summary: "This TOSEM review documents how LLM coding assistants accelerate fast-integration, prompt, data, and provenance technical debt."
 - id: 10.1109/noms69089.2026.11668187
   canonical_id: doi:10.1109/noms69089.2026.11668187
   channel: doi
@@ -13487,6 +13704,36 @@
   relation: threat
   sharbh_components: "srx-pty, srx-sandbox"
   summary: "This EMNLP 2026 Findings paper introduces AdvCLI, a multi-host MITRE ATT&CK benchmark with 140 tasks and deterministic OS-state verifiers for CLI agents."
+- id: 10.18653/2026.findings-emnlp.707
+  canonical_id: doi:10.18653/2026.findings-emnlp.707
+  channel: doi
+  title: "DeployBench : Benchmarking LLM Agents for Research Artifact Deployment"
+  authors:
+    - Yuanli Wang
+    - Yaoyao Qian
+    - Yue Zhang
+    - Hanhan Zhou
+    - Jindan Huang
+    - Tianfu Fu
+    - Qiuyang Mang
+    - Huanzhi Mao
+    - Wenhao Chai
+    - Wendong Fan
+    - Liqiang Jing
+  published: 2026-01-01
+  venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/2026.findings-emnlp.707
+  pdf_url: null
+  doi: 10.18653/2026.findings-emnlp.707
+  domain: terminal
+  subdomain: deployment-completion-judgment
+  trust_tier: T1
+  grade_confidence: high
+  relation: counterpoint
+  sharbh_components: "srx-pty, srx-oracle"
+  summary: DeployBench tests LLM agents on 51 multi-language deployment tasks and exposes premature self-stopping on weak validation targets.
 - id: 10.18653/v1/2026.acl-long.1515
   canonical_id: doi:10.18653/v1/2026.acl-long.1515
   channel: doi
@@ -14179,6 +14426,29 @@
   relation: threat
   sharbh_components: "srx-collab, srx-relay"
   summary: Proves multi-class side-channel mutual information remains strictly positive under budgeted traffic defenses and validates leakage on 100-class QUIC/TCP traces.
+- id: 10.1109/wisee68101.2026.11806453
+  canonical_id: doi:10.1109/wisee68101.2026.11806453
+  channel: doi
+  title: "Deploying QUIC in Challenged Networks: Profiling and Volume-Aware Congestion Control"
+  authors:
+    - Oriol Fusté
+    - Juan A. Fraire
+    - Anna Calveras Augé
+    - Joan A. Ruiz-de-Azua
+  published: 2026-09-01
+  venue: 2026 IEEE International Conference on Wireless for Space and Extreme Environments (WiSEE)
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.1109/wisee68101.2026.11806453
+  pdf_url: null
+  doi: 10.1109/wisee68101.2026.11806453
+  domain: transport
+  subdomain: quic-challenged-networks
+  trust_tier: T1
+  grade_confidence: high
+  relation: counterpoint
+  sharbh_components: srx-proto
+  summary: This paper shows standard QUIC congestion controllers break under extreme delays and intermittent links where contact volume bounds delivery.
 - id: 10.23919/srdscps00116.2026.00017
   canonical_id: doi:10.23919/srdscps00116.2026.00017
   channel: doi
@@ -15941,6 +16211,31 @@
   relation: validate
   sharbh_components: srx-voice
   summary: This ACL 2026 Best Resource Paper evaluates spoken dialogue models on 452 natural multi-turn human recordings.
+- id: 10.18653/v1/2026.acl-long.1797
+  canonical_id: doi:10.18653/v1/2026.acl-long.1797
+  channel: doi
+  title: "HalluAudio: A Comprehensive Benchmark for Hallucination Detection in Large Audio-Language Models"
+  authors:
+    - Feiyu Zhao
+    - Yiming Chen
+    - Wenhuan Lu
+    - Daipeng Zhang
+    - Xianghu Yue
+    - Jianguo Wei
+  published: 2026-01-01
+  venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+  peer_reviewed: true
+  primary_category: crossref
+  abs_url: https://doi.org/10.18653/v1/2026.acl-long.1797
+  pdf_url: null
+  doi: 10.18653/v1/2026.acl-long.1797
+  domain: voice
+  subdomain: audio-llm-hallucination
+  trust_tier: T1
+  grade_confidence: high
+  relation: counterpoint
+  sharbh_components: srx-voice
+  summary: "HalluAudio evaluates audio-language models on over 5,000 human-verified QA pairs and exposes widespread acoustic grounding and temporal hallucinations."
 - id: 10.18653/v1/2026.acl-short.4
   canonical_id: doi:10.18653/v1/2026.acl-short.4
   channel: doi

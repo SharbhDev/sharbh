@@ -1277,6 +1277,27 @@ swept:
     admitted: 12
     rejected: 333
     notes: "Batch 60 targeted T1 peer-reviewed threat sweep across all 12 domains (656 -> 668 papers, 444 -> 456 peer-reviewed, 776 -> 788 claims, 114 -> 126 threat)."
+  - from: 2018-01-01
+    to: 2027-01-02
+    run: 2027-01-02
+    battery: targeted
+    domains:
+      - agents
+      - orchestration
+      - security
+      - verification
+      - memory
+      - decoding
+      - crdt
+      - fuzzing
+      - editor
+      - terminal
+      - transport
+      - voice
+    hits_evaluated: 510
+    admitted: 12
+    rejected: 498
+    notes: "Batch 61 targeted T1 peer-reviewed counterpoint sweep across all 12 domains (668 -> 680 papers, 456 -> 468 peer-reviewed, 788 -> 800 claims, 109 -> 121 counterpoint)."
 papers:
   - canonical_id: arxiv:2310.06770
     pinned_id: "2310.06770"
@@ -31257,6 +31278,523 @@ papers:
         sharbh_implication: Validate decoded `srx-voice` commands through the same text-level policy gates as typed inputs.
         target_artifact: specs/surfaces.md
     limitations: Broad multimodal survey does not measure real-time voice barge-in latency under adversarial audio.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3793302.3797249
+    pinned_id: 10.1145/3793302.3797249
+    channel: doi
+    title: "AIDev: Studying AI Coding Agents on GitHub"
+    authors:
+      - Hao Li
+      - Haoxiang Zhang
+      - Ahmed E. Hassan
+    published: 2026-04-13
+    venue: Proceedings of the 23rd International Conference on Mining Software Repositories
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3793302.3797249
+    pdf_url: null
+    doi: 10.1145/3793302.3797249
+    code_url: null
+    domain: agents
+    subdomain: agent-pr-outcomes
+    sharbh_components:
+      - srx-agent
+      - srx-flow
+    target_artifacts:
+      - specs/agent.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: AIDev aggregates real-world agent-authored pull requests across GitHub repositories to measure integration outcomes beyond synthetic benchmarks.
+    claims:
+      - id: C1
+        claim: Synthetic repair scores do not predict real-world GitHub pull request acceptance and human review effort.
+        evidence: "AIDev (MSR 2026) tracks agent-authored pull requests from Codex, Devin, Copilot, Cursor, and Claude Code across real repositories."
+        sharbh_implication: Track accepted-diff rates and review churn in `srx-agent` evaluations alongside benchmark pass scores.
+        target_artifact: specs/agent.md
+    limitations: Focuses on public GitHub pull requests and omits private enterprise review policies.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.5381/jot.2026.25.3.a27
+    pinned_id: 10.5381/jot.2026.25.3.a27
+    channel: doi
+    title: "Hybrid Collaborative Modeling: Problem Analysis, Requirements, and Architectural Principles."
+    authors:
+      - Léo Olivier
+      - Marcos Didonet Del Fabro
+      - Sébastien Gérard
+    published: 2026-01-01
+    venue: The Journal of Object Technology
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.5381/jot.2026.25.3.a27
+    pdf_url: null
+    doi: 10.5381/jot.2026.25.3.a27
+    code_url: null
+    domain: crdt
+    subdomain: hybrid-collaboration
+    sharbh_components:
+      - srx-collab
+    target_artifacts:
+      - specs/collab.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This paper shows that pure real-time or pure asynchronous collaboration tools break hybrid team workflows and motivates local-first CRDT architectures.
+    claims:
+      - id: C1
+        claim: Purely synchronous or purely asynchronous collaboration architectures fail teams that switch between live and offline work.
+        evidence: "Olivier, Del Fabro, and Gerard (JOT 2026, vol. 25, no. 3) classify tool limits and demonstrate a local-first CRDT reference."
+        sharbh_implication: Support explicit handoffs between live `srx-collab` sessions and asynchronous operation-based branch merges.
+        target_artifact: specs/collab.md
+    limitations: Evaluates model-based systems engineering tools rather than multi-file Rust source trees.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.18653/v1/2025.emnlp-main.879
+    pinned_id: 10.18653/v1/2025.emnlp-main.879
+    channel: doi
+    title: "Dovetail: A CPU/GPU Heterogeneous Speculative Decoding for LLM inference"
+    authors:
+      - Libo Zhang
+      - Zhaoning Zhang
+      - Xubaizhou
+      - Rui Li
+      - Zhiliang Tian
+      - Songzhu Mei
+      - Dongsheng Li
+    published: 2025-01-01
+    venue: Proceedings of the 2025 Conference on Empirical Methods in Natural Language Processing
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/v1/2025.emnlp-main.879
+    pdf_url: null
+    doi: 10.18653/v1/2025.emnlp-main.879
+    code_url: null
+    domain: decoding
+    subdomain: heterogeneous-speculative-decoding
+    sharbh_components:
+      - srx-llm
+    target_artifacts:
+      - specs/agent.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: Dovetail runs a GPU draft model with a CPU target verifier and highlights transfer-overhead and draft-length trade-offs in consumer hardware.
+    claims:
+      - id: C1
+        claim: Naive speculative decoding adds transfer and verification overhead on split CPU/GPU setups unless draft length stays small.
+        evidence: Dovetail (EMNLP 2025) trims transfer granularity and draft count to achieve 1.79x to 10.1x speedups on consumer GPUs.
+        sharbh_implication: Gate speculative drafting in `srx-llm` on measured bus transfer cost and local draft acceptance rates.
+        target_artifact: specs/agent.md
+    limitations: Benchmarks single-user 13B setups rather than concurrent multi-worktree inference pools.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3820165
+    pinned_id: 10.1145/3820165
+    channel: doi
+    title: "Faster Code, Deeper Debt? A Multivocal Literature Review on Technical Debt and Its Early Signs in LLM-Assisted Software Development"
+    authors:
+      - Ramtin Ehsani
+      - Shriya Rawal
+      - Yuanfang Cai
+      - Preetha Chatterjee
+    published: 2026-06-09
+    venue: ACM Transactions on Software Engineering and Methodology
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3820165
+    pdf_url: null
+    doi: 10.1145/3820165
+    code_url: null
+    domain: editor
+    subdomain: llm-technical-debt
+    sharbh_components:
+      - srx-editor
+      - srx-verify
+    target_artifacts:
+      - specs/surfaces.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "This TOSEM review documents how LLM coding assistants accelerate fast-integration, prompt, data, and provenance technical debt."
+    claims:
+      - id: C1
+        claim: "AI code generation trades short-term speed for deeper code, design, documentation, and provenance technical debt."
+        evidence: Ehsani et al. (ACM TOSEM 2026) identify fast-integration debt and note missing standardized metrics for LLM-induced debt.
+        sharbh_implication: Pair `srx-editor` completion UX with provenance tags and automated debt checks before commit.
+        target_artifact: specs/surfaces.md
+    limitations: Multivocal review synthesizes early studies without a controlled longitudinal Rust codebase trial.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3832249
+    pinned_id: 10.1145/3832249
+    channel: doi
+    title: "NCFuzz: Configuration-Guided Network Service Fuzzing"
+    authors:
+      - Xuesong Bai
+      - Hengkai Ye
+      - Shenghan Zheng
+      - Fenglu Zhang
+      - Hong Hu
+      - Zhou Li
+    published: 2026-10-01
+    venue: Proceedings of the ACM on Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3832249
+    pdf_url: null
+    doi: 10.1145/3832249
+    code_url: null
+    domain: fuzzing
+    subdomain: configuration-blind-fuzzing
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: NCFuzz exposes how default-config protocol fuzzers miss configuration-dependent bugs unless configs and messages co-evolve.
+    claims:
+      - id: C1
+        claim: Protocol fuzzers that fix one static config miss code paths and bugs gated by runtime options.
+        evidence: NCFuzz (PACMSE 2026) co-evolves paired config and message seeds with runtime feedback to find ConfBugs in network services.
+        sharbh_implication: Mutate both `.srx` configuration flags and RPC payloads inside `srx-verify` fuzz harnesses.
+        target_artifact: specs/verify.md
+    limitations: Targets C/C++ network services such as DNS and FTP rather than Rust async daemons.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3786609
+    pinned_id: 10.1145/3786609
+    channel: doi
+    title: "U-NIAH: Unified RAG and LLM Evaluation for Long Context Needle-in-a-Haystack"
+    authors:
+      - Yunfan Gao
+      - Yun Xiong
+      - Wenlong Wu
+      - Bohan Li
+      - Yijie Zhong
+      - Haofen Wang
+    published: 2026-03-31
+    venue: ACM Transactions on Information Systems
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3786609
+    pdf_url: null
+    doi: 10.1145/3786609
+    code_url: null
+    domain: memory
+    subdomain: rag-vs-long-context
+    sharbh_components:
+      - srx-memory
+      - srx-index
+    target_artifacts:
+      - specs/kernel.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: U-NIAH compares RAG and long-context LLMs under one controlled framework and exposes position and paradigm biases in fragmented tests.
+    claims:
+      - id: C1
+        claim: Fragmented needle-in-a-haystack benchmarks skew RAG versus long-context conclusions across retrieval positions.
+        evidence: U-NIAH (ACM TOIS 2026) standardizes controlled comparison of RAG and long-context LLMs across context lengths and positions.
+        sharbh_implication: Evaluate `srx-memory` retrieval against full-context baselines under one fixed position-swept harness.
+        target_artifact: specs/kernel.md
+    limitations: Measures synthetic needle retrieval rather than multi-file code dependency reasoning.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1109/access.2026.3683900
+    pinned_id: 10.1109/access.2026.3683900
+    channel: doi
+    title: "Beyond Single-Framework Architectures: A Systematic Evaluation and Hybrid Design for Scalable Multi-Agent Coordination"
+    authors:
+      - Muhammad Saleem Khan
+      - Muhammad Janas Khan
+      - Muhammad Sharif
+      - Sadaf Yasmin
+    published: 2026-01-01
+    venue: IEEE Access
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1109/access.2026.3683900
+    pdf_url: null
+    doi: 10.1109/access.2026.3683900
+    code_url: null
+    domain: orchestration
+    subdomain: framework-coordination-limits
+    sharbh_components:
+      - srx-flow
+      - srx-kernel
+    target_artifacts:
+      - specs/kernel.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This study shows single-framework multi-agent stacks hit coordination and conflict-resolution limits at scale and proposes a hybrid design.
+    claims:
+      - id: C1
+        claim: Single-framework multi-agent selections often reflect convenience and degrade in large-scale coordination tasks.
+        evidence: "Khan et al. (IEEE Access 2026, vol. 14, pp. 59688-59705) benchmark single-framework stacks and compare a hybrid coordination design."
+        sharbh_implication: Keep `srx-flow` orchestration modular behind traits rather than locked to one coordination pattern.
+        target_artifact: specs/kernel.md
+    limitations: Evaluates general coordination benchmarks rather than parallel Git worktree merges.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1145/3728937
+    pinned_id: 10.1145/3728937
+    channel: doi
+    title: "Wemby’s Web: Hunting for Memory Corruption in WebAssembly"
+    authors:
+      - Oussama Draissi
+      - Tobias Cloosters
+      - David Klein
+      - Michael Rodler
+      - Marius Musch
+      - Martin Johns
+      - Lucas Davi
+    published: 2025-06-22
+    venue: Proceedings of the ACM on Software Engineering
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1145/3728937
+    pdf_url: null
+    doi: 10.1145/3728937
+    code_url: null
+    domain: security
+    subdomain: wasm-host-trust-boundary
+    sharbh_components:
+      - srx-sandbox
+      - srx-wasm
+    target_artifacts:
+      - specs/sandbox.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: Wemby shows that WebAssembly sandboxing does not protect host applications that blindly trust corrupted outputs from guest linear memory.
+    claims:
+      - id: C1
+        claim: Wasm linear-memory isolation fails to stop host compromise when callers pass unvalidated guest outputs to sensitive sinks.
+        evidence: Draissi et al. (PACMSE 2025) use binary instrumentation and AFL++ fuzzing to uncover live memory-corruption bugs across Wasm websites.
+        sharbh_implication: Validate every payload returned by `srx-sandbox` Wasm guests with strict typed schemas before host use.
+        target_artifact: specs/sandbox.md
+    limitations: Focuses on browser JavaScript-to-Wasm bridges rather than server-side WASI component hosts.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.18653/2026.findings-emnlp.707
+    pinned_id: 10.18653/2026.findings-emnlp.707
+    channel: doi
+    title: "DeployBench : Benchmarking LLM Agents for Research Artifact Deployment"
+    authors:
+      - Yuanli Wang
+      - Yaoyao Qian
+      - Yue Zhang
+      - Hanhan Zhou
+      - Jindan Huang
+      - Tianfu Fu
+      - Qiuyang Mang
+      - Huanzhi Mao
+      - Wenhao Chai
+      - Wendong Fan
+      - Liqiang Jing
+    published: 2026-01-01
+    venue: "Findings of the Association for Computational Linguistics: EMNLP 2026"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/2026.findings-emnlp.707
+    pdf_url: null
+    doi: 10.18653/2026.findings-emnlp.707
+    code_url: null
+    domain: terminal
+    subdomain: deployment-completion-judgment
+    sharbh_components:
+      - srx-pty
+      - srx-oracle
+    target_artifacts:
+      - specs/pty.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: DeployBench tests LLM agents on 51 multi-language deployment tasks and exposes premature self-stopping on weak validation targets.
+    claims:
+      - id: C1
+        claim: Terminal agents frequently halt early after weaker checks pass instead of the true target task.
+        evidence: DeployBench (Findings EMNLP 2026) reports 7.8% to 51.0% pass rates across five LLMs on 51 artifact deployment tasks.
+        sharbh_implication: Require explicit target-bound `srx-oracle` exit predicates before `srx-pty` agents declare completion.
+        target_artifact: specs/pty.md
+    limitations: Covers research artifact deployment with GPU and legacy toolchains rather than web or mobile builds.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1109/wisee68101.2026.11806453
+    pinned_id: 10.1109/wisee68101.2026.11806453
+    channel: doi
+    title: "Deploying QUIC in Challenged Networks: Profiling and Volume-Aware Congestion Control"
+    authors:
+      - Oriol Fusté
+      - Juan A. Fraire
+      - Anna Calveras Augé
+      - Joan A. Ruiz-de-Azua
+    published: 2026-09-01
+    venue: 2026 IEEE International Conference on Wireless for Space and Extreme Environments (WiSEE)
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1109/wisee68101.2026.11806453
+    pdf_url: null
+    doi: 10.1109/wisee68101.2026.11806453
+    code_url: null
+    domain: transport
+    subdomain: quic-challenged-networks
+    sharbh_components:
+      - srx-proto
+    target_artifacts:
+      - specs/proto.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: This paper shows standard QUIC congestion controllers break under extreme delays and intermittent links where contact volume bounds delivery.
+    claims:
+      - id: C1
+        claim: Standard CUBIC and BBR QUIC congestion controllers fail on intermittent paths with long feedback delays.
+        evidence: Fuste et al. (IEEE WiSEE 2026) use ns-3 simulations to show volume-aware bounds avoid node buffer overflow in challenged links.
+        sharbh_implication: Fall back to store-and-forward DTN queuing in `srx-proto` when links go intermittent or disconnected.
+        target_artifact: specs/proto.md
+    limitations: Scopes validation to single-flow scheduled-contact topologies with known path volumes.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.1609/aaai.v40i17.38445
+    pinned_id: 10.1609/aaai.v40i17.38445
+    channel: doi
+    title: LLM-Guided Quantified SMT Solving over Uninterpreted Functions
+    authors:
+      - Kunhang Lv
+      - Yuhang Dong
+      - Rui Han
+      - Fuqi Jia
+      - Feifei Ma
+      - Jian Zhang
+    published: 2026-03-14
+    venue: Proceedings of the AAAI Conference on Artificial Intelligence
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.1609/aaai.v40i17.38445
+    pdf_url: null
+    doi: 10.1609/aaai.v40i17.38445
+    code_url: null
+    domain: verification
+    subdomain: smt-quantifier-timeouts
+    sharbh_components:
+      - srx-verify
+    target_artifacts:
+      - specs/verify.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: AquaForte documents how classical SMT solvers time out on quantified uninterpreted functions and keeps soundness via validator-backed fallback.
+    claims:
+      - id: C1
+        claim: Classical SMT solvers time out on quantified uninterpreted functions when search spaces lack semantic instantiation guidance.
+        evidence: "AquaForte (AAAI 2026, vol. 40, no. 17, pp. 14304-14312) resolves Z3 and cvc5 SMT-COMP timeouts while keeping classical fallback."
+        sharbh_implication: Enforce explicit solver timeouts and Unknown verdicts inside `srx-verify` with validated candidate hints.
+        target_artifact: specs/verify.md
+    limitations: Shows strongest gains on satisfiable instances rather than proving unsatisfiability without fallback.
+    cache_pdf_sha256: null
+    cache_text_sha256: null
+    admitted_on: 2027-01-02
+  - canonical_id: doi:10.18653/v1/2026.acl-long.1797
+    pinned_id: 10.18653/v1/2026.acl-long.1797
+    channel: doi
+    title: "HalluAudio: A Comprehensive Benchmark for Hallucination Detection in Large Audio-Language Models"
+    authors:
+      - Feiyu Zhao
+      - Yiming Chen
+      - Wenhuan Lu
+      - Daipeng Zhang
+      - Xianghu Yue
+      - Jianguo Wei
+    published: 2026-01-01
+    venue: "Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)"
+    peer_reviewed: true
+    primary_category: crossref
+    abs_url: https://doi.org/10.18653/v1/2026.acl-long.1797
+    pdf_url: null
+    doi: 10.18653/v1/2026.acl-long.1797
+    code_url: null
+    domain: voice
+    subdomain: audio-llm-hallucination
+    sharbh_components:
+      - srx-voice
+    target_artifacts:
+      - specs/surfaces.md
+    relation: counterpoint
+    trust_tier: T1
+    adjudication: peer-reviewed
+    liveness: active
+    grade_confidence: high
+    confidence_domains:
+      - tier-default
+    summary: "HalluAudio evaluates audio-language models on over 5,000 human-verified QA pairs and exposes widespread acoustic grounding and temporal hallucinations."
+    claims:
+      - id: C1
+        claim: Large audio-language models hallucinate acoustically unsupported details under mixed audio and adversarial prompts.
+        evidence: "HalluAudio (ACL 2026) tests open-source and proprietary LALMs across over 5,000 human-verified QA pairs and flags weak temporal grounding."
+        sharbh_implication: Show transcript confirmation before `srx-voice` executes destructive or state-changing actions.
+        target_artifact: specs/surfaces.md
+    limitations: Evaluates general audio QA formats rather than noisy developer workstation command dictation.
     cache_pdf_sha256: null
     cache_text_sha256: null
     admitted_on: 2027-01-02
