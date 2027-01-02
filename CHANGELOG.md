@@ -43,10 +43,6 @@ This project follows SemVer (`MAJOR.MINOR.BUGFIX`). It starts at `0.0.1` in `VER
 * Added standalone zero-dependency documentation tool `crates/srx-docgen`, `scripts/docs.sh`, `.githooks/pre-commit`, and `.github/workflows/docs.yml`. Auto-syncs guarded `<!-- srx:sync:* -->` blocks and checks headers, links, anchors, Mermaid, arXiv links, verdicts, and ASD-STE100 style.
 * Added `features/freeze.md` locking the pre-code feature freeze (`FF-001`–`FF-120` plus `26` refused anti-features) across `ORCA`, `RSCode`, and `OpenCode v2.6.4`. Expanded `specs/{surfaces,agent,kernel,collab,compute,pty}.md` with `srx-webview`, `srx-design`, `srx-computer`, `srx-bots`, `srx-relay`, `srx-remote`, `ForgeProvider`, and RSCode perf gates. Added `4` `STRICT` `srx-kernel.db` tables (`54` tables across `user_version = 1..4`, plus `7` frozen `srx-audit.db` tables). `VERSION` remains `0.0.1`.
 * Added `features/plan.md` defining Git-native Markdown + Mermaid project management (`plan/tasks/<key>.md`, `plan/epics/<key>.md`, `<!-- srx:plan:meta -->` fenced `toml` block, disjoint `<!-- srx:plan:start:* -->` markers, `Refinery` merge-boundary `plan/README.md` sync, `srx plan` CLI, `v0.1.0` lean wedge, `v0.2.0` interactive Kanban + off-thread Sugiyama DAG + one-way tracker import, and `v0.3.0` sharded `loro` CRDT subsuming `refs/sharbh/{issues,boards}/*`). Folded `FF-126`–`FF-131`, `plan_exec_links` (`54` `srx-kernel.db` tables: `46 + 3 + 1 + 4`), `PlanEngine`, `CAP_PLAN_V1`, `0x0130..=0x013F`, `Cedar` Invariant 3c `plan/**`, `DispatchPlanTask`, `ICONOGRAPHY.md` task glyphs, and `srx-docgen` fence/header guards. `VERSION` remains `0.0.1`.
-* **Author:** Sarvex (`sarvex.jatasra@gmail.com`)
-* **Version:** `0.0.1`
-* **Status:** Done
-* **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * Marked `e-v02-bots-dream` as `done` after `t-crate-srx-bots` and `t-crate-srx-dream` merged onto `main`.
 * Added four epics: `e-v03-collab-web`, `e-v04-remote-cluster`, `e-v04-voice-computer`, and `e-v04-debug-wasm`.
 * Added ten tasks covering all remaining roadmap crates (`srx-collab`, `srx-web`, `srx-remote`, `srx-cluster`, `srx-telemetry`, `srx-voice`, `srx-computer`, `srx-debug`, `srx-wasm`, `srx-wit`) and all `22` `v0.3.0` and `v0.4.0` freeze IDs.
@@ -143,7 +139,6 @@ This project follows SemVer (`MAJOR.MINOR.BUGFIX`). It starts at `0.0.1` in `VER
 * Exported `V02_LOOP_MAX_GENERATIONS` (`50`) and `GoalLoopGuard::from_snapshot_with_cap` in `crates/srx-agent/src/runtime.rs`, letting `UnifiedLoopDriver` run up to `50` generations while keeping legacy `/goal` capped at `10`.
 * Added bounded, symlink-safe local usage NDJSON parsers for `claude`, `codex`, `opencode`, and `muse` with `LinearSecretMatcher` redaction in `crates/srx-agent/src/usage.rs`.
 * Added integration tests in `crates/srx-store/tests/v2_migration.rs` and `crates/srx-agent/tests/v2_loop_usage.rs`, and updated `srx-store/tests/store.rs` to assert `KERNEL_V2_TABLE_COUNT` (`52`) while keeping `srx-audit.db` frozen at `7`.
-* **Standard:** ASD-STE100 Issue 9
 * Added excluded `fuzz/` `cargo-fuzz` package with `frame_codec`, `osc_parser`, `policy_eval`, and `cas_ref` targets for the `10M`-run GA gate.
 * Added deterministic seed-corpus replay tests in `crates/srx-proto/tests/fuzz_wire.rs`.
 * Added deterministic corpus and `proptest` suites in `crates/srx-policy/tests/fuzz_policy.rs` and `crates/srx-store/tests/fuzz_cas.rs`.

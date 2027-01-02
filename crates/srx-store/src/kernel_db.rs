@@ -528,6 +528,64 @@ fn parse_backup_target_version(file_name: &str) -> Option<u32> {
     (2..=KERNEL_SCHEMA_VERSION).contains(&ver).then_some(ver)
 }
 
+/// Removes orphaned `<db>.pre-v<N>.bak-{wal,shm}` sidecars whose parent `.bak` file no longer exists.
+///
+/// Refuses symlinks and non-regular files, never removes sidecars for an existing `.bak`, and
+/// bounds directory scanning so startup stays fast and fail-closed.
+fn prune_orphaned_migration_backup_sidecars(db_path: &Path) {
+    const MAX_DIR_ENTRIES: usize = 4_096;
+    let Some(db_name) = db_path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let Some(raw_parent) = db_path.parent() else {
+        return;
+    };
+    let parent = if raw_parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        raw_parent
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    let prefix = format!("{db_name}.pre-v");
+    for entry in entries.take(MAX_DIR_ENTRIES).flatten() {
+        let entry_name = entry.file_name();
+        let Some(name_str) = entry_name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with(&prefix) {
+            continue;
+        }
+        let Some(bak_name) = name_str
+            .strip_suffix("-wal")
+            .or_else(|| name_str.strip_suffix("-shm"))
+        else {
+            continue;
+        };
+        if !bak_name.ends_with(".bak") || parse_backup_target_version(bak_name).is_none() {
+            continue;
+        }
+        let bak_path = parent.join(bak_name);
+        if !matches!(
+            std::fs::symlink_metadata(&bak_path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        ) {
+            continue;
+        }
+        let entry_path = entry.path();
+        if let Ok(meta) = std::fs::symlink_metadata(&entry_path)
+            && !meta.file_type().is_symlink()
+            && meta.file_type().is_file()
+        {
+            let _ = srx_sys::remove_regular_file_nofollow(
+                &entry_path,
+                "orphaned migration backup sidecar",
+            );
+        }
+    }
+}
+
 fn validate_migration_backup_path(
     path: &Path,
     expected_db_path: Option<&Path>,
@@ -692,7 +750,9 @@ impl KernelStore {
         let custody_lock = DbCustodyLock::acquire(path)?;
         prepare_db_and_sidecars_0600(path)?;
         let conn = open_db_nofollow(path)?;
-        Self::init(conn, false, Some(path), now_ns, Some(custody_lock))
+        let store = Self::init(conn, false, Some(path), now_ns, Some(custody_lock))?;
+        prune_orphaned_migration_backup_sidecars(path);
+        Ok(store)
     }
 
     /// Opens an in-memory `srx-kernel.db` instance for unit and integration tests.
@@ -19195,6 +19255,69 @@ mod local_automation_tests {
         assert!(parsed.is_some());
         let extracted = BootstrapExtV1::extract_from_ext_jcs(&events[0].payload_jcs)?;
         assert_eq!(extracted, Some(ext));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn open_at_prunes_orphaned_migration_backup_sidecars_only() -> Result<(), KernelError> {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-orphan-sidecars-{}-{}",
+            std::process::id(),
+            system_now_ns()
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| KernelError::Storage(e.to_string()))?;
+        let dir = std::fs::canonicalize(&dir).map_err(|e| KernelError::Storage(e.to_string()))?;
+        let db_path = dir.join("srx-kernel.db");
+
+        // Orphaned sidecars (no parent .bak file) must be removed on open_at.
+        let orphan_wal = dir.join("srx-kernel.db.pre-v21.bak-wal");
+        let orphan_shm = dir.join("srx-kernel.db.pre-v21.bak-shm");
+        std::fs::write(&orphan_wal, b"orphan-wal")
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+        std::fs::write(&orphan_shm, b"orphan-shm")
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+
+        // Live backup + its sidecars must be preserved.
+        let live_bak = dir.join("srx-kernel.db.pre-v27.bak");
+        let live_wal = dir.join("srx-kernel.db.pre-v27.bak-wal");
+        let live_shm = dir.join("srx-kernel.db.pre-v27.bak-shm");
+        std::fs::write(&live_bak, b"live-bak").map_err(|e| KernelError::Storage(e.to_string()))?;
+        std::fs::write(&live_wal, b"live-wal").map_err(|e| KernelError::Storage(e.to_string()))?;
+        std::fs::write(&live_shm, b"live-shm").map_err(|e| KernelError::Storage(e.to_string()))?;
+
+        // Symlinked sidecar must neither be deleted nor followed.
+        #[cfg(unix)]
+        let (sentinel, sym_wal) = {
+            let sentinel = dir.join("sentinel.txt");
+            let sym_wal = dir.join("srx-kernel.db.pre-v22.bak-wal");
+            std::fs::write(&sentinel, b"keep-me")
+                .map_err(|e| KernelError::Storage(e.to_string()))?;
+            std::os::unix::fs::symlink(&sentinel, &sym_wal)
+                .map_err(|e| KernelError::Storage(e.to_string()))?;
+            (sentinel, sym_wal)
+        };
+
+        let store = KernelStore::open_at(&db_path, 1_000)?;
+        drop(store);
+
+        assert!(!orphan_wal.exists(), "orphaned -wal should be pruned");
+        assert!(!orphan_shm.exists(), "orphaned -shm should be pruned");
+        assert!(live_bak.exists(), "live .bak must remain");
+        assert!(live_wal.exists(), "live .bak-wal must remain");
+        assert!(live_shm.exists(), "live .bak-shm must remain");
+        #[cfg(unix)]
+        {
+            assert!(
+                std::fs::symlink_metadata(&sym_wal).is_ok(),
+                "symlinked sidecar must not be removed"
+            );
+            assert_eq!(
+                std::fs::read(&sentinel).map_err(|e| KernelError::Storage(e.to_string()))?,
+                b"keep-me"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
