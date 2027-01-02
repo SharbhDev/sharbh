@@ -397,8 +397,9 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("srx-grounding-test-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("src")).expect("create temp src");
-        fs::write(dir.join("src/lib.rs"), "line1\nline2\nline3\n").expect("write lib.rs");
+        fs::create_dir_all(dir.join("src")).unwrap_or_else(|e| panic!("create temp src: {e}"));
+        fs::write(dir.join("src/lib.rs"), "line1\nline2\nline3\n")
+            .unwrap_or_else(|e| panic!("write lib.rs: {e}"));
         dir
     }
 
@@ -494,7 +495,7 @@ mod tests {
     fn symlink_returns_unverified_without_following() {
         let root = temp_workspace();
         std::os::unix::fs::symlink(root.join("src/lib.rs"), root.join("src/link.rs"))
-            .expect("create symlink");
+            .unwrap_or_else(|e| panic!("create symlink: {e}"));
         let cfg = GroundingIndexConfig::new(root.clone());
         let resp = check_grounding_candidates(
             &cfg,

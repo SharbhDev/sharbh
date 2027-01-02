@@ -270,16 +270,15 @@ mod tests {
     use srx_proto::{AgentWaitEdge, SessionId};
 
     #[test]
-    fn presentation_span_validates_bounds_hygiene_and_traversal() {
+    fn presentation_span_validates_bounds_hygiene_and_traversal()
+    -> Result<(), Box<dyn std::error::Error>> {
         let valid = PresentationSpan::FileSpan {
             worktree_id: "wt-main".to_owned(),
             rel_path: "crates/srx-kit/src/lib.rs".to_owned(),
             line: Some(10),
             col: Some(2),
         };
-        let uri = presentation_to_ref_uri(&valid)
-            .expect("valid span")
-            .expect("navigable");
+        let uri = presentation_to_ref_uri(&valid)?.ok_or("expected navigable URI")?;
         assert_eq!(
             uri.to_uri(),
             "srx-ref://file/wt-main/crates/srx-kit/src/lib.rs:10:2"
@@ -289,9 +288,8 @@ mod tests {
             session_id: SessionId([0xab; 16]),
         };
         assert_eq!(
-            presentation_to_ref_uri(&agent)
-                .expect("valid agent")
-                .expect("navigable")
+            presentation_to_ref_uri(&agent)?
+                .ok_or("expected navigable URI")?
                 .to_uri(),
             format!("srx-ref://thread/{}", "ab".repeat(16))
         );
@@ -299,7 +297,7 @@ mod tests {
         let cas = PresentationSpan::CasDigest {
             digest: ContentDigest([0x11; 32]),
         };
-        assert_eq!(presentation_to_ref_uri(&cas).expect("valid cas"), None);
+        assert_eq!(presentation_to_ref_uri(&cas)?, None);
 
         let traversal = PresentationSpan::FileSpan {
             worktree_id: "wt-main".to_owned(),
@@ -326,6 +324,7 @@ mod tests {
             validate_presentation_span(&huge),
             Err(PresentationError::TooLarge { .. })
         ));
+        Ok(())
     }
 
     #[test]

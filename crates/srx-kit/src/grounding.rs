@@ -288,7 +288,8 @@ srx inspect --json\n\
     #[test]
     fn sanitize_and_validate_tool_why_redacts_secrets_and_checks_bounds() {
         let secret = "update config using ghp_1234567890abcdefghij1234567890123456 token";
-        let cleaned = sanitize_and_validate_tool_why(secret).expect("valid scrubbed why");
+        let cleaned = sanitize_and_validate_tool_why(secret)
+            .unwrap_or_else(|e| panic!("valid scrubbed why: {e}"));
         assert!(!cleaned.contains("ghp_1234567890"));
         assert!(cleaned.len() <= MAX_TOOL_WHY_BYTES);
         assert!(sanitize_and_validate_tool_why("").is_err());
