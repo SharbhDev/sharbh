@@ -190,9 +190,10 @@ fn parse_app_control_flags(flags: &[String]) -> Result<AppControlCliOpts, String
                     "plan" => AgentMode::Plan,
                     "explore" => AgentMode::Explore,
                     "build" => AgentMode::Build,
+                    "orchestrator" | "orch" => AgentMode::Orchestrator,
                     other => {
                         return Err(format!(
-                            "invalid --mode '{other}'; expected plan, explore, or build"
+                            "invalid --mode '{other}'; expected plan, explore, build, or orchestrator"
                         ));
                     }
                 });

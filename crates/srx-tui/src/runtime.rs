@@ -2922,6 +2922,7 @@ fn canonical_session_agent_mode(mode: &str) -> Option<String> {
         "plan" => Some("Plan".to_owned()),
         "general" => Some("General".to_owned()),
         "explore" => Some("Explore".to_owned()),
+        "orchestrator" | "orch" => Some("Orchestrator".to_owned()),
         _ => None,
     }
 }
@@ -3041,7 +3042,7 @@ fn validate_tui_session_import(
     if has_unsafe_tui_field_char(&snap.session.agent_mode)
         || !matches!(
             snap.session.agent_mode.trim().to_ascii_lowercase().as_str(),
-            "build" | "plan" | "general" | "explore"
+            "build" | "plan" | "general" | "explore" | "orchestrator" | "orch"
         )
     {
         return Err("imported session agent_mode is invalid");

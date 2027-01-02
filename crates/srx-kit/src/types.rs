@@ -1970,12 +1970,13 @@ pub struct MediaAttachment {
     pub blake3_hex: String,
 }
 
-/// Composer interaction mode (`Plan`, `Fast`, or `Agent`).
+/// Composer interaction mode (`Agent`, `Plan`, `Orchestrator`, or `Fast`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ChatMode {
     #[default]
     Agent,
     Plan,
+    Orchestrator,
     Fast,
 }
 

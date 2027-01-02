@@ -586,6 +586,7 @@ impl DaemonBridge {
             "plan" => "Plan",
             "explore" => "Explore",
             "general" | "fast" => "General",
+            "orchestrator" | "orch" => "Orchestrator",
             _ => "Build",
         }
     }
@@ -7864,6 +7865,14 @@ mod approval_binding_tests {
         assert_eq!(DaemonBridge::normalize_tui_agent_mode("Fast"), "General");
         assert_eq!(DaemonBridge::normalize_tui_agent_mode("general"), "General");
         assert_eq!(DaemonBridge::normalize_tui_agent_mode("Build"), "Build");
+        assert_eq!(
+            DaemonBridge::normalize_tui_agent_mode("orchestrator"),
+            "Orchestrator"
+        );
+        assert_eq!(
+            DaemonBridge::normalize_tui_agent_mode("orch"),
+            "Orchestrator"
+        );
         assert_eq!(DaemonBridge::normalize_tui_agent_mode("unknown"), "Build");
 
         assert_eq!(DaemonBridge::normalize_tui_model_id(None), None);

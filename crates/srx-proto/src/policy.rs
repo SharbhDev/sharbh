@@ -407,6 +407,7 @@ pub enum AgentMode {
     Plan = 1,
     General = 2,
     Explore = 3,
+    Orchestrator = 4,
 }
 
 /// Three-tier execution badge for native versus external BYO CLI agents.

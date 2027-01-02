@@ -1332,6 +1332,7 @@ fn parse_agent_mode(mode: &str) -> AgentMode {
         "build" => AgentMode::Build,
         "general" => AgentMode::General,
         "explore" => AgentMode::Explore,
+        "orchestrator" | "orch" => AgentMode::Orchestrator,
         _ => AgentMode::Plan,
     }
 }

@@ -2069,6 +2069,8 @@ impl SharbhDesktopView {
             "escape" => {
                 self.tab_overflow_open = false;
                 self.approval_beacon_popover_open = false;
+                self.backend_picker_open = false;
+                self.mode_picker_open = false;
                 if !self.approval_capsule_open {
                     self.status_bar_peek_open = false;
                     self.canvas_hint_dismissed = true;

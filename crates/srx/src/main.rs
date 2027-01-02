@@ -10804,6 +10804,7 @@ fn headless_mode_agent(mode: &str) -> &'static str {
         "Plan" => "Plan",
         "Explore" => "Explore",
         "General" => "General",
+        "Orchestrator" => "Orchestrator",
         _ => "Build",
     }
 }

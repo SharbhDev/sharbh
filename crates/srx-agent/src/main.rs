@@ -611,7 +611,7 @@ fn run_mode_check(args: &[String], as_json: bool) -> Result<ExitCode, String> {
     let mode_raw = positional
         .first()
         .copied()
-        .ok_or_else(|| "missing mode (build|plan|general|explore)".to_owned())?;
+        .ok_or_else(|| "missing mode (build|plan|general|explore|orchestrator)".to_owned())?;
     let tool_name = positional
         .get(1)
         .copied()
@@ -621,6 +621,7 @@ fn run_mode_check(args: &[String], as_json: bool) -> Result<ExitCode, String> {
         "plan" => AgentMode::Plan,
         "general" => AgentMode::General,
         "explore" => AgentMode::Explore,
+        "orchestrator" | "orch" | "swarm" => AgentMode::Orchestrator,
         other => return Err(format!("unknown mode '{other}'")),
     };
     let path = parse_flag(args, "--path")?.unwrap_or(".");
@@ -685,8 +686,10 @@ fn run_mode_check(args: &[String], as_json: bool) -> Result<ExitCode, String> {
     let decision = engine.evaluate(&req, now_ns).map_err(|e| e.to_string())?;
     let (permitted, rule) = match decision.verdict {
         PolicyVerdict::Permit => {
-            if !matches!(mode, AgentMode::Build | AgentMode::General)
-                && !READ_ONLY_TOOLS.contains(&tool_name)
+            if !matches!(
+                mode,
+                AgentMode::Build | AgentMode::General | AgentMode::Orchestrator
+            ) && !READ_ONLY_TOOLS.contains(&tool_name)
             {
                 (false, "inv-9-plan-explore-readonly".to_owned())
             } else {
@@ -1000,8 +1003,9 @@ fn parse_agent_mode(raw: &str) -> Result<srx_policy::AgentMode, String> {
         "plan" => Ok(srx_policy::AgentMode::Plan),
         "explore" => Ok(srx_policy::AgentMode::Explore),
         "general" | "fast" => Ok(srx_policy::AgentMode::General),
+        "orchestrator" | "orch" | "swarm" => Ok(srx_policy::AgentMode::Orchestrator),
         _ => Err(format!(
-            "invalid --mode '{raw}' (expected build, plan, explore, or general)"
+            "invalid --mode '{raw}' (expected build, plan, explore, general, or orchestrator)"
         )),
     }
 }
@@ -1211,10 +1215,16 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
     let prompt = parse_flag(args, "--prompt")?
         .ok_or_else(|| "missing required --prompt".to_owned())?
         .to_owned();
-    let max_turns = parse_bounded_max_turns(parse_flag(args, "--max-turns")?.unwrap_or("8"))?;
+    let explicit_max_turns = parse_flag(args, "--max-turns")?;
     let mode_override = parse_flag(args, "--mode")?
         .map(parse_agent_mode)
         .transpose()?;
+    let default_max_turns = if mode_override == Some(srx_policy::AgentMode::Orchestrator) {
+        "16"
+    } else {
+        "8"
+    };
+    let max_turns = parse_bounded_max_turns(explicit_max_turns.unwrap_or(default_max_turns))?;
     let history_file = parse_flag(args, "--history-file")?.map(PathBuf::from);
     let steer_file = parse_flag(args, "--steer-file")?.map(PathBuf::from);
     let cancel_file = parse_flag(args, "--cancel-file")?.map(PathBuf::from);
@@ -1235,6 +1245,9 @@ async fn run_agent_cli(args: &[String], as_json: bool) -> Result<(), String> {
     cfg.max_output_tokens = 4096;
     if let Some(mode) = mode_override {
         cfg.agent_mode = mode;
+        if mode == srx_policy::AgentMode::Orchestrator {
+            cfg.system_prompt = srx_agent::ORCHESTRATOR_SYSTEM_PROMPT.to_owned();
+        }
     }
     let mut runner = AgentLoopRunner::new(transport, cfg)
         .map_err(|e| e.to_string())?
@@ -2265,6 +2278,14 @@ mod protocol_cli_tests {
         assert_eq!(parse_agent_mode("EXPLORE")?, srx_policy::AgentMode::Explore);
         assert_eq!(parse_agent_mode("general")?, srx_policy::AgentMode::General);
         assert_eq!(parse_agent_mode("fast")?, srx_policy::AgentMode::General);
+        assert_eq!(
+            parse_agent_mode("orchestrator")?,
+            srx_policy::AgentMode::Orchestrator
+        );
+        assert_eq!(
+            parse_agent_mode("orch")?,
+            srx_policy::AgentMode::Orchestrator
+        );
         assert!(parse_agent_mode("yolo").is_err());
 
         let dir = std::env::temp_dir().join(format!("srx-agent-hist-{}", std::process::id()));

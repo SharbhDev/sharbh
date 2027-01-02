@@ -512,6 +512,7 @@ fn normalize_agent_mode(raw: &str) -> Option<&'static str> {
         "plan" => Some("Plan"),
         "general" => Some("General"),
         "explore" => Some("Explore"),
+        "orchestrator" | "orch" => Some("Orchestrator"),
         _ => None,
     }
 }
@@ -3062,7 +3063,7 @@ impl DaemonRuntime {
         if let Some(ref mode) = req.default_agent_mode {
             let Some(norm) = normalize_agent_mode(mode) else {
                 return Err(DaemonError::BadRequest(format!(
-                    "Invalid default_agent_mode '{mode}'; expected Build, Plan, General, or Explore."
+                    "Invalid default_agent_mode '{mode}'; expected Build, Plan, General, Explore, or Orchestrator."
                 )));
             };
             next.default_agent_mode = norm.to_owned();

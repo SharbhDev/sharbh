@@ -1042,6 +1042,7 @@ pub fn render_thread_stage(
     let mode_label = match view.oc.chat_composer.active_mode {
         ChatMode::Agent => view.oc.agent_mode.clone(),
         ChatMode::Plan => "Plan".to_owned(),
+        ChatMode::Orchestrator => "Orchestrator".to_owned(),
         ChatMode::Fast => "Fast".to_owned(),
     };
     let composer_focused = view.active_input == InputTarget::ChatComposer;
@@ -2535,59 +2536,304 @@ pub fn render_thread_stage(
                     )
             });
             let inline_backend_strip = (!show_zero_backend && !view.chat_backends.is_empty()).then(|| {
-                let mut strip = div()
+                let active_backend_label = view
+                    .selected_backend_id
+                    .as_deref()
+                    .and_then(|sel| view.chat_backends.iter().find(|b| b.profile_id == sel))
+                    .map(|b| b.label.clone())
+                    .or_else(|| view.chat_backends.first().map(|b| b.label.clone()))
+                    .unwrap_or_else(|| "Select backend".to_owned());
+                let chevron = if view.backend_picker_open {
+                    "chevron-up"
+                } else {
+                    "chevron-down"
+                };
+                div()
                     .id("workbench-backend-strip")
                     .debug_selector(|| "workbench-backend-strip".to_owned())
                     .flex()
                     .flex_row()
-                    .flex_wrap()
                     .items_center()
                     .min_w_0()
-                    .gap_1();
-                strip = strip.child(
-                    div()
-                        .id("workbench-trust-tier-badge")
-                        .debug_selector(|| "workbench-trust-tier-badge".to_owned())
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded(px(chip_r))
-                        .bg(rgba8(chrome.bg_recessed))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgba8(chrome.fg_muted))
-                        .child(crate::gpui_app::trust_tier_label(
-                            view.selected_backend_trust_tier(),
-                        )),
-                );
-                for backend in view.chat_backends.iter().take(6) {
-                    let profile_id = backend.profile_id.clone();
-                    let selected = view.selected_backend_id.as_deref() == Some(profile_id.as_str());
-                    let label = backend.label.clone();
-                    strip = strip.child(
+                    .child(
                         div()
-                            .id(SharedString::from(format!("wb-backend-{profile_id}")))
-                            .px_2()
+                            .id("workbench-backend-dropdown-trigger")
+                            .debug_selector(|| "workbench-backend-dropdown-trigger".to_owned())
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .max_w(px(280.0))
+                            .min_w_0()
+                            .px_1p5()
                             .py_0p5()
-                            .rounded(px(chip_r))
-                            .when(selected, |el| el.bg(rgba8(chrome.bg_selection)))
+                            .rounded(px(chip_r.max(6.0)))
+                            .when(view.backend_picker_open, |el| {
+                                el.bg(rgba8(chrome.bg_selection))
+                            })
                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                            .text_xs()
-                            .when(selected, |el| el.font_weight(FontWeight::MEDIUM))
-                            .text_color(rgba8(if selected {
-                                chrome.accent_primary
-                            } else {
-                                chrome.fg_muted
-                            }))
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.selected_backend_id = Some(profile_id.clone());
-                                this.pending_secret_override = false;
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.backend_picker_open = !this.backend_picker_open;
+                                if this.backend_picker_open {
+                                    this.mode_picker_open = false;
+                                }
                                 cx.notify();
                             }))
-                            .child(label),
+                            .child(
+                                div()
+                                    .id("workbench-trust-tier-badge")
+                                    .debug_selector(|| "workbench-trust-tier-badge".to_owned())
+                                    .flex_shrink_0()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(chip_r))
+                                    .bg(rgba8(chrome.bg_recessed))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgba8(chrome.fg_muted))
+                                    .child(crate::gpui_app::trust_tier_label(
+                                        view.selected_backend_trust_tier(),
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgba8(chrome.fg_secondary))
+                                    .child(active_backend_label),
+                            )
+                            .child(icon(chevron, 11.0, chrome.fg_muted)),
+                    )
+            });
+            let backend_dropdown_menu =
+                (view.backend_picker_open && !show_zero_backend && !view.chat_backends.is_empty())
+                    .then(|| {
+                        let mut menu = div()
+                            .id("workbench-backend-dropdown-menu")
+                            .debug_selector(|| "workbench-backend-dropdown-menu".to_owned())
+                            .w_full()
+                            .max_w(px(760.0))
+                            .mx_auto()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .p_1p5()
+                            .rounded(px(card_r.max(8.0)))
+                            .bg(rgba8(chrome.bg_overlay))
+                            .border_1()
+                            .border_color(rgba8(border));
+                        for backend in &view.chat_backends {
+                            let profile_id = backend.profile_id.clone();
+                            let selected =
+                                view.selected_backend_id.as_deref() == Some(profile_id.as_str());
+                            let dot_color = if backend.available {
+                                chrome.status_pass
+                            } else {
+                                chrome.fg_muted
+                            };
+                            let tier_lbl = crate::gpui_app::trust_tier_label(backend.trust_tier);
+                            menu = menu.child(
+                                div()
+                                    .id(SharedString::from(format!("wb-backend-{profile_id}")))
+                                    .debug_selector(move || format!("wb-backend-{profile_id}"))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .px_2()
+                                    .py_1p5()
+                                    .rounded(px(chip_r.max(6.0)))
+                                    .when(selected, |el| el.bg(rgba8(chrome.bg_selection)))
+                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener({
+                                        let pid = backend.profile_id.clone();
+                                        move |this, _, _, cx| {
+                                            this.selected_backend_id = Some(pid.clone());
+                                            this.pending_secret_override = false;
+                                            this.backend_picker_open = false;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .w(px(6.0))
+                                                    .h(px(6.0))
+                                                    .rounded_full()
+                                                    .bg(rgba8(dot_color)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(if selected {
+                                                                FontWeight::SEMIBOLD
+                                                            } else {
+                                                                FontWeight::MEDIUM
+                                                            })
+                                                            .text_color(rgba8(if selected {
+                                                                chrome.accent_primary
+                                                            } else {
+                                                                chrome.fg_primary
+                                                            }))
+                                                            .child(backend.label.clone()),
+                                                    )
+                                                    .when_some(
+                                                        backend.detail.clone(),
+                                                        |col, detail| {
+                                                            col.child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(rgba8(
+                                                                        chrome.fg_muted,
+                                                                    ))
+                                                                    .truncate()
+                                                                    .child(detail),
+                                                            )
+                                                        },
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .flex_shrink_0()
+                                            .child(
+                                                div()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded(px(chip_r))
+                                                    .bg(rgba8(chrome.bg_recessed))
+                                                    .text_xs()
+                                                    .text_color(rgba8(chrome.fg_muted))
+                                                    .child(tier_lbl),
+                                            )
+                                            .when(selected, |el| {
+                                                el.child(icon("check", 12.0, chrome.accent_primary))
+                                            }),
+                                    ),
+                            );
+                        }
+                        menu.child(
+                            div()
+                                .id("wb-backend-refresh")
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py_1()
+                                .rounded(px(chip_r.max(6.0)))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_xs()
+                                .text_color(rgba8(chrome.fg_muted))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.refresh_chat_backends_live();
+                                    cx.notify();
+                                }))
+                                .child(icon("refresh", 11.0, chrome.fg_muted))
+                                .child("Refresh backends"),
+                        )
+                    });
+            let mode_dropdown_menu = (view.mode_picker_open && !view.shell.is_kiosk_tv()).then(|| {
+                let modes: &[(&str, &str)] = &[
+                    ("Build", "Edit files and run tools directly"),
+                    ("Orchestrator", "Plan, delegate subtasks, and verify"),
+                    ("Plan", "Read-only analysis and step plan"),
+                    ("Fast", "Quick single-turn edits in Build mode"),
+                    ("General", "Full tool access for broad tasks"),
+                    ("Explore", "Read-only codebase inspection"),
+                ];
+                let mut menu = div()
+                    .id("workbench-mode-dropdown-menu")
+                    .debug_selector(|| "workbench-mode-dropdown-menu".to_owned())
+                    .w_full()
+                    .max_w(px(760.0))
+                    .mx_auto()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .p_1p5()
+                    .rounded(px(card_r.max(8.0)))
+                    .bg(rgba8(chrome.bg_overlay))
+                    .border_1()
+                    .border_color(rgba8(border));
+                for &(mode_name, desc) in modes {
+                    let is_active = mode_label.eq_ignore_ascii_case(mode_name);
+                    let id_slug = mode_name.to_ascii_lowercase();
+                    menu = menu.child(
+                        div()
+                            .id(SharedString::from(format!("wb-mode-{id_slug}")))
+                            .debug_selector(move || format!("wb-mode-{id_slug}"))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_2()
+                            .py_1p5()
+                            .rounded(px(chip_r.max(6.0)))
+                            .when(is_active, |el| el.bg(rgba8(chrome.bg_selection)))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.select_composer_mode(mode_name);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(if is_active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(rgba8(if is_active {
+                                                chrome.accent_primary
+                                            } else {
+                                                chrome.fg_primary
+                                            }))
+                                            .child(mode_name),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgba8(chrome.fg_muted))
+                                            .child(desc),
+                                    ),
+                            )
+                            .when(is_active, |el| {
+                                el.child(icon("check", 12.0, chrome.accent_primary))
+                            }),
                     );
                 }
-                strip
+                menu
             });
             let mut chips_row = div()
                 .id("workbench-composer-chips")
@@ -2628,6 +2874,8 @@ pub fn render_thread_stage(
                     render_oc_composer_assist(view, pad, card_r, chip_r, border, cx),
                     |box_el, assist| box_el.child(assist),
                 )
+                .when_some(mode_dropdown_menu, |box_el, menu| box_el.child(menu))
+                .when_some(backend_dropdown_menu, |box_el, menu| box_el.child(menu))
             .child(
                 div()
                     .w_full()
@@ -2702,7 +2950,7 @@ pub fn render_thread_stage(
                                         id: "chat-composer",
                                         guard: &guard,
                                         text: &composer_display,
-                                        placeholder: "Write a prompt, /plan, /fast, or /btw ...",
+                                        placeholder: "Write a prompt, /plan, /orchestrator, /fast, or /btw ...",
                                         focused: composer_focused,
                                         fg: rgba8(chrome.fg_primary),
                                         muted: rgba8(chrome.fg_muted),
@@ -2734,6 +2982,11 @@ pub fn render_thread_stage(
                                     .child(
                                         div()
                                             .id("thread-composer-mode")
+                                            .debug_selector(|| "thread-composer-mode".to_owned())
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
                                             .flex_shrink_0()
                                             .px_2()
                                             .py_1()
@@ -2745,10 +2998,22 @@ pub fn render_thread_stage(
                                             .text_color(rgba8(chrome.accent_primary))
                                             .cursor_pointer()
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.cycle_composer_chat_mode_synced();
+                                                this.mode_picker_open = !this.mode_picker_open;
+                                                if this.mode_picker_open {
+                                                    this.backend_picker_open = false;
+                                                }
                                                 cx.notify();
                                             }))
-                                            .child(mode_label),
+                                            .child(mode_label)
+                                            .child(icon(
+                                                if view.mode_picker_open {
+                                                    "chevron-up"
+                                                } else {
+                                                    "chevron-down"
+                                                },
+                                                11.0,
+                                                chrome.accent_primary,
+                                            )),
                                     )
                                     .when_some(inline_backend_strip, |row, strip| {
                                         row.child(

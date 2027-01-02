@@ -245,11 +245,12 @@ impl AntigravityDeskState {
         }
     }
 
-    /// Cycles the composer mode (`Agent -> Plan -> Fast -> Agent`).
+    /// Cycles the composer mode (`Agent -> Plan -> Orchestrator -> Fast -> Agent`).
     pub fn cycle_chat_mode(&mut self) -> ChatMode {
         let next = match self.chat_composer.active_mode {
             ChatMode::Agent => ChatMode::Plan,
-            ChatMode::Plan => ChatMode::Fast,
+            ChatMode::Plan => ChatMode::Orchestrator,
+            ChatMode::Orchestrator => ChatMode::Fast,
             ChatMode::Fast => ChatMode::Agent,
         };
         self.chat_composer.active_mode = next;

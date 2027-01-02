@@ -1262,11 +1262,12 @@ impl OpenCodeDeskState {
         }
     }
 
-    /// Cycles the composer mode (`Agent -> Plan -> Fast -> Agent`).
+    /// Cycles the composer mode (`Agent -> Plan -> Orchestrator -> Fast -> Agent`).
     pub fn cycle_chat_mode(&mut self) -> ChatMode {
         let next = match self.chat_composer.active_mode {
             ChatMode::Agent => ChatMode::Plan,
-            ChatMode::Plan => ChatMode::Fast,
+            ChatMode::Plan => ChatMode::Orchestrator,
+            ChatMode::Orchestrator => ChatMode::Fast,
             ChatMode::Fast => ChatMode::Agent,
         };
         self.chat_composer.active_mode = next;
@@ -1457,6 +1458,39 @@ impl OpenCodeDeskState {
                 );
             }
             return "Chat mode: Plan.".to_owned();
+        }
+        if trimmed == "/orchestrator"
+            || trimmed.starts_with("/orchestrator ")
+            || trimmed == "/orchestrate"
+            || trimmed.starts_with("/orchestrate ")
+        {
+            self.chat_composer.active_mode = ChatMode::Orchestrator;
+            self.agent_mode = "Orchestrator".to_owned();
+            let rest = trimmed
+                .strip_prefix("/orchestrator")
+                .or_else(|| trimmed.strip_prefix("/orchestrate"))
+                .unwrap_or("")
+                .trim();
+            if !rest.is_empty() {
+                self.push_chat(format!("[Orchestrator] {rest}"));
+                let _ = self.push_thread_card(
+                    ThreadCardKind::Prompt,
+                    rest.chars().take(48).collect::<String>(),
+                    rest,
+                    None,
+                    Vec::new(),
+                );
+            } else {
+                self.push_chat("[mode] Switched to Orchestrator mode.");
+                let _ = self.push_thread_card(
+                    ThreadCardKind::CommandBlock,
+                    "Mode: Orchestrator",
+                    "Switched to Orchestrator mode.",
+                    None,
+                    Vec::new(),
+                );
+            }
+            return "Chat mode: Orchestrator.".to_owned();
         }
         if trimmed == "/fast" || trimmed.starts_with("/fast ") {
             self.chat_composer.active_mode = ChatMode::Fast;

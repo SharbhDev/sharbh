@@ -939,6 +939,7 @@ impl DaemonRuntime {
                     "plan" => "Plan".to_owned(),
                     "general" => "General".to_owned(),
                     "explore" => "Explore".to_owned(),
+                    "orchestrator" | "orch" => "Orchestrator".to_owned(),
                     _ => return Err(DaemonError::BadRequest("invalid agent_mode".to_owned())),
                 }
             }
@@ -1130,9 +1131,10 @@ impl DaemonRuntime {
             Some("Plan" | "plan") => Some("Plan"),
             Some("General" | "general") => Some("General"),
             Some("Explore" | "explore") => Some("Explore"),
+            Some("Orchestrator" | "orchestrator" | "orch") => Some("Orchestrator"),
             Some(other) => {
                 return Err(DaemonError::BadRequest(format!(
-                    "invalid agent_mode '{other}' (expected Build, Plan, General, or Explore)"
+                    "invalid agent_mode '{other}' (expected Build, Plan, General, Explore, or Orchestrator)"
                 )));
             }
         };
@@ -1307,6 +1309,7 @@ impl DaemonRuntime {
             "plan" => "Plan",
             "general" => "General",
             "explore" => "Explore",
+            "orchestrator" | "orch" => "Orchestrator",
             _ => {
                 return Err(DaemonError::BadRequest(
                     "invalid snapshot agent_mode".to_owned(),
@@ -1510,6 +1513,7 @@ impl DaemonRuntime {
             "plan" => "Plan",
             "general" | "fast" => "General",
             "explore" => "Explore",
+            "orchestrator" | "orch" => "Orchestrator",
             _ => {
                 return Err(DaemonError::BadRequest("invalid agent_mode".to_owned()));
             }

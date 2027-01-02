@@ -7610,3 +7610,99 @@ fn canvas_polish_icon_first_revealed_bar_and_transient_status_toast() {
         );
     }
 }
+
+#[test]
+fn composer_backend_and_mode_dropdowns_select_orchestrator_and_backend() {
+    let mut cx = TestAppContext::single();
+    let (view, vcx) = open_test_view(&mut cx, None);
+    view.update(vcx, |v, cx| {
+        v.chat_backends = vec![
+            srx_proto::ChatBackendEntry {
+                profile_id: "local-ollama-11434".to_owned(),
+                label: "Ollama (Local Loopback)".to_owned(),
+                provider_id: "ollama".to_owned(),
+                trust_tier: srx_proto::BackendTrustTier::NativeLocal,
+                available: true,
+                models: vec!["qwen".to_owned()],
+                keyring_ref: None,
+                detail: Some("loopback:11434".to_owned()),
+            },
+            srx_proto::ChatBackendEntry {
+                profile_id: "acp-claude".to_owned(),
+                label: "claude (External ACP CLI)".to_owned(),
+                provider_id: "claude".to_owned(),
+                trust_tier: srx_proto::BackendTrustTier::InteropByoAcp,
+                available: true,
+                models: Vec::new(),
+                keyring_ref: None,
+                detail: Some("/usr/local/bin/claude".to_owned()),
+            },
+        ];
+        v.selected_backend_id = Some("local-ollama-11434".to_owned());
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+
+    // Inline backend strip shows only the compact dropdown trigger + trust badge (menu closed).
+    assert!(vcx.debug_bounds("workbench-trust-tier-badge").is_some());
+    assert!(
+        vcx.debug_bounds("workbench-backend-dropdown-menu")
+            .is_none()
+    );
+    assert!(vcx.debug_bounds("wb-backend-acp-claude").is_none());
+
+    // Opening the backend dropdown lists all backends; clicking selects and closes the menu.
+    let backend_trigger = must_some(
+        vcx.debug_bounds("workbench-backend-dropdown-trigger"),
+        "workbench-backend-dropdown-trigger",
+    );
+    vcx.simulate_click(bounds_center(backend_trigger), Modifiers::none());
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    assert!(
+        vcx.debug_bounds("workbench-backend-dropdown-menu")
+            .is_some()
+    );
+    let claude_row = must_some(
+        vcx.debug_bounds("wb-backend-acp-claude"),
+        "wb-backend-acp-claude",
+    );
+    vcx.simulate_click(bounds_center(claude_row), Modifiers::none());
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    view.read_with(vcx, |v, _| {
+        assert_eq!(v.selected_backend_id.as_deref(), Some("acp-claude"));
+        assert!(!v.backend_picker_open);
+    });
+    assert!(
+        vcx.debug_bounds("workbench-backend-dropdown-menu")
+            .is_none()
+    );
+
+    // Opening the mode dropdown reveals Orchestrator; clicking selects and closes the menu.
+    let mode_trigger = must_some(
+        vcx.debug_bounds("thread-composer-mode"),
+        "thread-composer-mode",
+    );
+    vcx.simulate_click(bounds_center(mode_trigger), Modifiers::none());
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    assert!(vcx.debug_bounds("workbench-mode-dropdown-menu").is_some());
+    let orch_row = must_some(
+        vcx.debug_bounds("wb-mode-orchestrator"),
+        "wb-mode-orchestrator",
+    );
+    vcx.simulate_click(bounds_center(orch_row), Modifiers::none());
+    vcx.run_until_parked();
+    assert!(vcx.refresh().is_ok());
+    view.read_with(vcx, |v, _| {
+        assert_eq!(v.oc.agent_mode, "Orchestrator");
+        assert_eq!(
+            v.oc.chat_composer.active_mode,
+            srx_kit::ChatMode::Orchestrator
+        );
+        assert!(!v.mode_picker_open);
+    });
+    assert!(vcx.debug_bounds("workbench-mode-dropdown-menu").is_none());
+}

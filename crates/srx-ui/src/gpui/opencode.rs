@@ -54,6 +54,8 @@ impl SharbhDesktopView {
                         view.oc.chat_composer.active_mode =
                             if view.oc.agent_mode.eq_ignore_ascii_case("Plan") {
                                 srx_kit::ChatMode::Plan
+                            } else if view.oc.agent_mode.eq_ignore_ascii_case("Orchestrator") {
+                                srx_kit::ChatMode::Orchestrator
                             } else {
                                 srx_kit::ChatMode::Agent
                             };
@@ -619,13 +621,16 @@ impl SharbhDesktopView {
 
     pub(crate) fn oc_cycle_agent_mode(&mut self) {
         self.oc.agent_mode = match self.oc.agent_mode.as_str() {
-            "Build" => "Plan".to_owned(),
+            "Build" => "Orchestrator".to_owned(),
+            "Orchestrator" => "Plan".to_owned(),
             "Plan" => "General".to_owned(),
             "General" => "Explore".to_owned(),
             _ => "Build".to_owned(),
         };
         self.oc.chat_composer.active_mode = if self.oc.agent_mode.eq_ignore_ascii_case("Plan") {
             srx_kit::ChatMode::Plan
+        } else if self.oc.agent_mode.eq_ignore_ascii_case("Orchestrator") {
+            srx_kit::ChatMode::Orchestrator
         } else {
             srx_kit::ChatMode::Agent
         };
@@ -981,10 +986,16 @@ impl SharbhDesktopView {
                     self.oc.agent_mode = "Plan".to_owned();
                 }
             }
+            "/orchestrator" | "/orchestrate" => {
+                self.oc.chat_composer.active_mode = srx_kit::ChatMode::Orchestrator;
+                if !self.oc_set_agent_mode("Orchestrator") {
+                    self.oc.agent_mode = "Orchestrator".to_owned();
+                }
+            }
             "/fast" => {
                 self.oc.chat_composer.active_mode = srx_kit::ChatMode::Fast;
-                // `oc_set_agent_mode` only accepts Build/Plan/General/Explore; keep
-                // composer in Fast and fall back daemon agent_mode to Build safely.
+                // `oc_set_agent_mode` keeps Fast on the composer and falls back
+                // daemon `agent_mode` to Build safely.
                 if self.oc.agent_mode != "Build" {
                     let _ = self.oc_set_agent_mode("Build");
                 }
@@ -1103,18 +1114,21 @@ impl SharbhDesktopView {
             Some((h, r)) => (h, r.trim()),
             None => (raw_inline.as_str(), ""),
         };
-        // Route `/plan` and `/fast` to mode switching and live `srxd` prompt dispatch
-        // instead of dropping prompts into local placeholder cards.
-        if matches!(cmd_head, "/plan" | "/fast") {
+        // Route `/plan`, `/orchestrator`, `/orchestrate`, and `/fast` to mode switching
+        // and live `srxd` prompt dispatch instead of dropping prompts into local placeholder cards.
+        if matches!(
+            cmd_head,
+            "/plan" | "/orchestrator" | "/orchestrate" | "/fast"
+        ) {
             self.oc.chat_composer.input.clear();
             self.oc.chat_composer.slash_menu_open = false;
             self.oc.chat_composer.mention_menu_open = false;
             self.apply_composer_mode_for_slash(cmd_head);
             if cmd_rest.is_empty() && !has_chips {
-                self.status_message = if cmd_head == "/plan" {
-                    "Chat mode: Plan.".to_owned()
-                } else {
-                    "Chat mode: Fast.".to_owned()
+                self.status_message = match cmd_head {
+                    "/plan" => "Chat mode: Plan.".to_owned(),
+                    "/orchestrator" | "/orchestrate" => "Chat mode: Orchestrator.".to_owned(),
+                    _ => "Chat mode: Fast.".to_owned(),
                 };
                 return;
             }
@@ -1726,7 +1740,7 @@ impl SharbhDesktopView {
         res
     }
 
-    /// Sets OpenCode agent mode (`Build`, `Plan`, `General`, `Explore`) with TV Kiosk guard.
+    /// Sets OpenCode agent mode (`Build`, `Orchestrator`, `Plan`, `General`, `Explore`) with TV Kiosk guard.
     pub fn oc_set_agent_mode(&mut self, mode: &str) -> bool {
         if self.shell.is_kiosk_tv() {
             self.status_message = "TV Kiosk is read-only.".to_owned();
@@ -1734,26 +1748,60 @@ impl SharbhDesktopView {
         }
         let canonical = match mode.trim().to_ascii_lowercase().as_str() {
             "build" => "Build",
+            "orchestrator" | "orch" => "Orchestrator",
             "plan" => "Plan",
             "general" => "General",
             "explore" => "Explore",
             _ => {
                 self.status_message =
-                    "Agent mode refused: use Build, Plan, General, or Explore.".to_owned();
+                    "Agent mode refused: use Build, Orchestrator, Plan, General, or Explore."
+                        .to_owned();
                 return false;
             }
         };
         self.oc.agent_mode = canonical.to_owned();
-        self.oc.chat_composer.active_mode = if canonical == "Plan" {
-            srx_kit::ChatMode::Plan
-        } else if self.oc.chat_composer.active_mode == srx_kit::ChatMode::Plan {
-            srx_kit::ChatMode::Agent
-        } else {
-            self.oc.chat_composer.active_mode
+        self.oc.chat_composer.active_mode = match canonical {
+            "Plan" => srx_kit::ChatMode::Plan,
+            "Orchestrator" => srx_kit::ChatMode::Orchestrator,
+            _ if matches!(
+                self.oc.chat_composer.active_mode,
+                srx_kit::ChatMode::Plan | srx_kit::ChatMode::Orchestrator
+            ) =>
+            {
+                srx_kit::ChatMode::Agent
+            }
+            _ => self.oc.chat_composer.active_mode,
         };
         self.oc_persist_opencode_settings();
         self.status_message = format!("OpenCode agent mode: {canonical}.");
         true
+    }
+
+    /// Selects a composer mode from the dropdown (`Build`, `Orchestrator`, `Plan`, `Fast`, `General`, `Explore`).
+    pub fn select_composer_mode(&mut self, mode: &str) -> bool {
+        self.mode_picker_open = false;
+        if self.shell.is_kiosk_tv() {
+            self.status_message = "TV Kiosk is read-only.".to_owned();
+            return false;
+        }
+        if mode.trim().eq_ignore_ascii_case("fast") {
+            let ok = self.oc_set_agent_mode("Build");
+            if ok {
+                self.oc.chat_composer.active_mode = srx_kit::ChatMode::Fast;
+                self.status_message = "Chat mode: Fast (Build).".to_owned();
+            }
+            return ok;
+        }
+        let ok = self.oc_set_agent_mode(mode);
+        if ok
+            && !matches!(
+                mode.trim().to_ascii_lowercase().as_str(),
+                "plan" | "orchestrator" | "orch"
+            )
+        {
+            self.oc.chat_composer.active_mode = srx_kit::ChatMode::Agent;
+        }
+        ok
     }
 
     /// Toggles the composer and OpenCode agent mode between `Build` and `Plan`.
@@ -1774,7 +1822,7 @@ impl SharbhDesktopView {
         true
     }
 
-    /// Cycles composer mode (`Agent -> Plan -> Fast -> Agent`) and syncs `oc.agent_mode`.
+    /// Cycles composer mode (`Agent -> Plan -> Orchestrator -> Fast -> Agent`) and syncs `oc.agent_mode`.
     pub fn cycle_composer_chat_mode_synced(&mut self) {
         if self.shell.is_kiosk_tv() {
             self.status_message = "TV Kiosk is read-only.".to_owned();
@@ -1783,6 +1831,9 @@ impl SharbhDesktopView {
         match self.oc.cycle_chat_mode() {
             srx_kit::ChatMode::Plan => {
                 let _ = self.oc_set_agent_mode("Plan");
+            }
+            srx_kit::ChatMode::Orchestrator => {
+                let _ = self.oc_set_agent_mode("Orchestrator");
             }
             srx_kit::ChatMode::Agent => {
                 let _ = self.oc_set_agent_mode("Build");
@@ -3920,12 +3971,28 @@ mod adr0034_tests {
         assert_eq!(view.oc.agent_mode, "Plan");
 
         view.cycle_composer_chat_mode_synced();
+        assert_eq!(view.oc.chat_composer.active_mode, ChatMode::Orchestrator);
+        assert_eq!(view.oc.agent_mode, "Orchestrator");
+
+        view.cycle_composer_chat_mode_synced();
         assert_eq!(view.oc.chat_composer.active_mode, ChatMode::Fast);
         assert_eq!(view.oc.agent_mode, "Build");
 
         view.cycle_composer_chat_mode_synced();
         assert_eq!(view.oc.chat_composer.active_mode, ChatMode::Agent);
         assert_eq!(view.oc.agent_mode, "Build");
+
+        view.mode_picker_open = true;
+        assert!(view.select_composer_mode("Orchestrator"));
+        assert!(!view.mode_picker_open);
+        assert_eq!(view.oc.agent_mode, "Orchestrator");
+        assert_eq!(view.oc.chat_composer.active_mode, ChatMode::Orchestrator);
+
+        view.oc.chat_composer.input = "/orchestrator audit auth".to_owned();
+        view.submit_chat_composer_live();
+        assert_eq!(view.oc.agent_mode, "Orchestrator");
+        assert_eq!(view.oc.chat_composer.active_mode, ChatMode::Orchestrator);
+        assert_eq!(view.last_submitted_prompt.as_deref(), Some("audit auth"));
 
         let mut kiosk = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
         assert!(!kiosk.toggle_composer_build_plan_mode());

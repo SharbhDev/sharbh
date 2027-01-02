@@ -500,6 +500,9 @@ fn validate_webfetch_url(url: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// System prompt used when `AgentMode::Orchestrator` coordinates multi-step execution.
+pub const ORCHESTRATOR_SYSTEM_PROMPT: &str = "You are Sharbh Orchestrator. Plan the task first, split independent exploration and implementation into small scoped subtasks, delegate read-only inspection and targeted edits through available subagents and tools, verify each result with real checks, and synthesize a concise final summary. Never fabricate tool output or bypass policy gates.";
+
 /// Runtime configuration for [`AgentLoopRunner`].
 #[derive(Clone)]
 pub struct AgentLoopConfig {
@@ -3626,9 +3629,12 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
         self.config.agent_mode
     }
 
-    /// Returns `true` unless `mode` is `Build` or `General` (fail-closed default).
+    /// Returns `true` unless `mode` is `Build`, `General`, or `Orchestrator` (fail-closed default).
     pub fn is_read_only_mode(mode: AgentMode) -> bool {
-        !matches!(mode, AgentMode::Build | AgentMode::General)
+        !matches!(
+            mode,
+            AgentMode::Build | AgentMode::General | AgentMode::Orchestrator
+        )
     }
 
     /// Returns a thread-safe handle for live `Steer` and `Queue` injection (`V-AGT-07`).

@@ -3322,6 +3322,7 @@ fn agent_mode_name(v: AgentMode) -> &'static str {
         AgentMode::Plan => "Plan",
         AgentMode::General => "General",
         AgentMode::Explore => "Explore",
+        AgentMode::Orchestrator => "Orchestrator",
         _ => "Plan",
     }
 }

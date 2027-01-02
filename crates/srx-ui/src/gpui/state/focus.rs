@@ -1763,6 +1763,8 @@ impl SharbhDesktopView {
     pub fn close_overlays(&mut self) {
         self.tab_overflow_open = false;
         self.approval_beacon_popover_open = false;
+        self.backend_picker_open = false;
+        self.mode_picker_open = false;
         if self.palette_open
             || self.settings_open
             || self.morph_popover_open
