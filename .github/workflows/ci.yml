@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -322,7 +322,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
 
       - name: Check workspace against root deny.toml
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
@@ -517,7 +517,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -560,7 +560,7 @@ jobs:
           git show "$BASE_SHA:.srx/allowed_signers" > "$GATE_BIN/allowed_signers"
           git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$GATE_BIN/allowed_signers" verify-commit "$MERGE_BASE"
           git --git-dir="$(git rev-parse --git-dir)" --work-tree="$GATE_SRC" checkout "$MERGE_BASE" -- .
-          for sub in apps/granth apps/shankh apps/netrh apps/sutrh; do
+          for sub in apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi; do
             sub_sha="$(git ls-tree "$MERGE_BASE" "$sub" | awk '$2 == "commit" {print $3}')"
             if [ -n "$sub_sha" ] && [ -e "$sub/.git" ]; then
               if ! git -C "$sub" rev-parse --verify "${sub_sha}^{commit}" >/dev/null 2>&1; then
@@ -623,7 +623,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -690,7 +690,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Initialize shulni and prangri submodules
-        run: git -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init shulni prangri apps/granth apps/shankh apps/netrh apps/sutrh
+        run: git -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init shulni prangri apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -759,7 +759,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -809,7 +809,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -950,7 +950,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -1024,7 +1024,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
 
       - name: Install stable Rust toolchain with iOS targets
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -1168,7 +1168,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -1206,7 +1206,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -1267,4 +1267,4 @@ jobs:
     with:
       run_cargo_deny: true
       run_surface_ratchet: true
-      submodule_paths: "apps/granth apps/shankh apps/netrh apps/sutrh"
+      submodule_paths: "apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi"

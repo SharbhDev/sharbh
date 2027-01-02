@@ -7,20 +7,7 @@ use srx_proto::{ChangeId, IdempotencyKey, Oid, RepoHashAlgo};
 use std::path::Path;
 use thiserror::Error;
 
-/// Deterministic nanosecond clock injected by host runtimes (zero direct `SystemTime::now()`).
-pub trait EngineClock: Send + Sync {
-    fn now_ns(&self) -> i64;
-}
-
-/// Fixed nanosecond clock for deterministic tests and pure headless hosts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FixedClock(pub i64);
-
-impl EngineClock for FixedClock {
-    fn now_ns(&self) -> i64 {
-        self.0
-    }
-}
+pub use shakh::{EngineClock, FixedClock};
 
 /// Wall-clock [`EngineClock`] backed by `srx_sys::SystemClock`.
 #[cfg(feature = "runtime")]

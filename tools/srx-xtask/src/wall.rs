@@ -85,9 +85,16 @@ pub const LAYER0_HOOK_FILES: &[&str] = &[
     "apps/sutrh/src/hooks.rs",
 ];
 
-/// Path-linked Layer 0 app submodules required for workspace builds (`ADR-0056`).
-pub const REQUIRED_APP_SUBMODULES: &[&str] =
-    &["apps/granth", "apps/shankh", "apps/netrh", "apps/sutrh"];
+/// Path-linked Layer 0 and pure Secondary app submodules required for workspace builds (`ADR-0056`).
+pub const REQUIRED_APP_SUBMODULES: &[&str] = &[
+    "apps/granth",
+    "apps/shankh",
+    "apps/netrh",
+    "apps/sutrh",
+    "apps/shakh",
+    "apps/shodh",
+    "apps/suchi",
+];
 
 /// Tokens forbidden in non-comment code lines under `crates/srx-webview/src/`.
 pub const FORBIDDEN_WEBVIEW_TOKENS: &[&str] = &[
@@ -128,7 +135,7 @@ pub fn check_app_submodules_layout(repo_root: &Path) -> Result<(), String> {
         if !sub_dir.join(".git").exists() {
             if REQUIRED_APP_SUBMODULES.contains(&rel_dir) {
                 violations.push(format!(
-                    "{rel_dir} is not initialized; run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh"
+                    "{rel_dir} is not initialized; run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi"
                 ));
             }
             continue;

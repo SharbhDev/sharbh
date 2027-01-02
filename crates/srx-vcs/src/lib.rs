@@ -31,7 +31,7 @@ mod reftable;
 mod runner;
 #[cfg(feature = "runtime")]
 mod schema;
-mod swimlane;
+pub use shakh::swimlane;
 mod types;
 
 #[cfg(feature = "runtime")]

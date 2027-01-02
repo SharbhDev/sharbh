@@ -47,6 +47,7 @@ worker = [
 workspace = true
 
 [dependencies]
+shodh = { path = "../../apps/shodh" }
 srx-proto = { workspace = true, features = ["std"], optional = true }
 srx-policy = { workspace = true, optional = true }
 srx-kernel = { workspace = true, optional = true }

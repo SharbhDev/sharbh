@@ -9802,6 +9802,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "shakh"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "shankh"
 version = "0.0.1"
 dependencies = [
@@ -9825,6 +9834,15 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "shodh"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "signal-hook"
@@ -10299,6 +10317,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shodh",
  "srx-kernel",
  "srx-policy",
  "srx-proto",
@@ -10407,6 +10426,7 @@ dependencies = [
  "srx-sandbox",
  "srx-store",
  "srx-sys",
+ "suchi",
  "thiserror 2.0.21",
  "tokio",
  "toml",
@@ -10888,6 +10908,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shakh",
  "srx-policy",
  "srx-proto",
  "srx-sys",
@@ -11138,6 +11159,15 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "suchi"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "sutrh"

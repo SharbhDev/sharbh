@@ -7,10 +7,10 @@
 pub mod bench;
 #[cfg(feature = "store")]
 pub mod datalog;
-pub mod embed;
+pub use suchi::embed;
 #[cfg(feature = "store")]
 pub mod graph;
-pub mod language;
+pub use suchi::language;
 #[cfg(feature = "store")]
 pub mod layout;
 #[cfg(feature = "store")]
