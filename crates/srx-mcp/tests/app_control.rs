@@ -116,7 +116,7 @@ fn app_control_enforces_mode_trust_rank_skill_approval_scrubbing_and_receipts() 
             .and_then(|v| v.get("tools"))
             .and_then(|t| t.as_array())
             .map(Vec::len),
-        Some(65)
+        Some(71)
     );
     let sess_list = server.handle_jsonrpc(
         &JsonRpcRequest::new(
@@ -330,7 +330,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert!(resps[1]["result"].is_object());
     assert_eq!(
         resps[2]["result"]["tools"].as_array().map(Vec::len),
-        Some(65)
+        Some(71)
     );
     assert_eq!(resps[3]["result"]["isError"].as_bool(), Some(false));
     assert!(resps[4]["error"].is_object());
@@ -391,7 +391,7 @@ fn cli_app_control_serves_ndjson_initialize_list_and_policy_gated_calls() {
     assert_eq!(airgap_resps.len(), 2);
     assert_eq!(
         airgap_resps[0]["result"]["tools"].as_array().map(Vec::len),
-        Some(65)
+        Some(71)
     );
     assert!(
         airgap_resps[1]["error"]["message"]
@@ -1927,7 +1927,10 @@ fn orchestration_runs_tasks_workers_and_gates_enforce_policy_and_bounds() -> Res
     // Plan mode denies all mutations; gate.resolve must never be exposed.
     for (tool, args) in [
         ("srx.run.create", json!({"name": "r"})),
-        ("srx.run.update", json!({"run_id": "run-1", "status": "stopped"})),
+        (
+            "srx.run.update",
+            json!({"run_id": "run-1", "status": "stopped"}),
+        ),
         (
             "srx.task.create",
             json!({"run_id": "run-1", "title": "t", "spec": "s"}),
@@ -1951,7 +1954,10 @@ fn orchestration_runs_tasks_workers_and_gates_enforce_policy_and_bounds() -> Res
     for (tool, args) in [
         ("srx.run.create", json!({"name": "bad", "max_depth": 0})),
         ("srx.run.create", json!({"name": "bad", "max_depth": 9})),
-        ("srx.run.update", json!({"run_id": "run-1", "status": "paused"})),
+        (
+            "srx.run.update",
+            json!({"run_id": "run-1", "status": "paused"}),
+        ),
         (
             "srx.gate.create",
             json!({"run_id": "run-1", "question": "q?", "options": ["only-one"]}),
@@ -2030,6 +2036,114 @@ fn orchestration_runs_tasks_workers_and_gates_enforce_policy_and_bounds() -> Res
         &build,
     )?;
     assert_eq!(done["status"].as_str(), Some("completed"));
+
+    Ok(())
+}
+
+#[test]
+fn mailbox_worktree_card_wakeup_and_autopilot_enforce_policy_and_validation() -> Result<(), McpError>
+{
+    let server = AppControlServer::new(PermitAllPolicy, InMemoryAppControlBackend::new());
+    let plan = call_ctx(AgentMode::Plan, TrustRank::OperatorSigned, false, false);
+    let build = call_ctx(AgentMode::Build, TrustRank::OperatorSigned, false, false);
+
+    // Plan mode blocks mutations and allows read-only calls.
+    for (tool, args) in [
+        (
+            "srx.mailbox.send",
+            json!({"run_id": "run-1", "sender": "a", "recipient": "b", "body": "hi"}),
+        ),
+        (
+            "srx.worktree.update_card",
+            json!({"worktree_id": "wt-1", "card_state": "in-review"}),
+        ),
+    ] {
+        assert!(matches!(
+            server.call_tool(tool, &args, &plan),
+            Err(McpError::PolicyDenied { .. })
+        ));
+    }
+
+    // Invalid card_state and empty/unknown IDs fail closed.
+    assert!(matches!(
+        server.call_tool(
+            "srx.worktree.update_card",
+            &json!({"worktree_id": "wt-1", "card_state": "archived"}),
+            &build,
+        ),
+        Err(McpError::FrameInvalid { .. })
+    ));
+    assert!(matches!(
+        server.call_tool("srx.wakeup.list", &json!({"workspace_id": "../bad"}), &plan),
+        Err(McpError::FrameInvalid { .. })
+    ));
+    assert!(matches!(
+        server.call_tool(
+            "srx.wakeup.explain",
+            &json!({"wakeup_id": "00000000-0000-0000-0000-000000000000"}),
+            &plan,
+        ),
+        Err(McpError::FrameInvalid { .. })
+    ));
+
+    // Mailbox send (scrubbed) and read-only check leave read == false.
+    let run = server.call_tool("srx.run.create", &json!({"name": "mb-wave"}), &build)?;
+    let run_id = run["id"].as_str().unwrap_or_default().to_owned();
+    let sent = server.call_tool(
+        "srx.mailbox.send",
+        &json!({
+            "run_id": run_id,
+            "sender": "coord",
+            "recipient": "worker-1",
+            "body": "hello token=sk-proj-1234567890abcdefghijklmnop"
+        }),
+        &build,
+    )?;
+    assert!(!sent.to_string().contains("sk-proj-"));
+    assert_eq!(sent["read"].as_bool(), Some(false));
+    let checked = server.call_tool(
+        "srx.mailbox.check",
+        &json!({"run_id": run_id, "recipient": "worker-1"}),
+        &plan,
+    )?;
+    assert_eq!(checked.as_array().map(Vec::len), Some(1));
+    assert_eq!(checked[0]["read"].as_bool(), Some(false));
+
+    // Worktree card update transitions cleanly.
+    let wt = server.call_tool(
+        "srx.worktree.create",
+        &json!({"slug": "card-wt", "base_ref": "main"}),
+        &build,
+    )?;
+    let wt_id = wt["worktree_id"].as_str().unwrap_or_default().to_owned();
+    let card = server.call_tool(
+        "srx.worktree.update_card",
+        &json!({"worktree_id": wt_id, "card_state": "in-review"}),
+        &build,
+    )?;
+    assert_eq!(card["card_state"].as_str(), Some("in-review"));
+
+    // Wakeup list returns empty array for valid workspace ID; autopilot explain reads schedule.
+    let wakeups = server.call_tool(
+        "srx.wakeup.list",
+        &json!({"workspace_id": "11111111-1111-1111-1111-111111111111"}),
+        &plan,
+    )?;
+    assert_eq!(wakeups.as_array().map(Vec::len), Some(0));
+
+    let sched = server.call_tool(
+        "srx.schedule.create",
+        &json!({"name": "ap-test", "cron_expr": "0 3 * * *", "prompt": "audit"}),
+        &build,
+    )?;
+    let sched_id = sched["schedule_id"].as_str().unwrap_or_default().to_owned();
+    let exp = server.call_tool(
+        "srx.autopilot.explain",
+        &json!({"automation_id": sched_id}),
+        &plan,
+    )?;
+    assert_eq!(exp["draft_only"].as_bool(), Some(true));
+    assert_eq!(exp["automation_id"].as_str(), Some(sched_id.as_str()));
 
     Ok(())
 }

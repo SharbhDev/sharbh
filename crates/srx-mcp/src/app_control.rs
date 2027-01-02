@@ -455,6 +455,42 @@ const APP_CONTROL_TOOLS: &[ToolSpec] = &[
         schema_json: r#"{"type":"object","additionalProperties":false,"required":["run_id","question","options"],"properties":{"run_id":{"type":"string"},"task_id":{"type":"string"},"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"},"minItems":2,"maxItems":8}}}"#,
         action_risk: ActionRisk::LocalStateWrite,
     },
+    ToolSpec {
+        name: "srx.mailbox.send",
+        summary: "Send a secret-scrubbed message to a run mailbox.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["run_id","sender","recipient","body"],"properties":{"run_id":{"type":"string"},"sender":{"type":"string"},"recipient":{"type":"string"},"body":{"type":"string"}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.mailbox.check",
+        summary: "Read messages in a run mailbox without marking them read.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["run_id","recipient"],"properties":{"run_id":{"type":"string"},"recipient":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.worktree.update_card",
+        summary: "Update the board card state for a managed worktree.",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["worktree_id","card_state"],"properties":{"worktree_id":{"type":"string"},"card_state":{"type":"string","enum":["todo","in-progress","in-review","completed"]}}}"#,
+        action_risk: ActionRisk::LocalStateWrite,
+    },
+    ToolSpec {
+        name: "srx.wakeup.list",
+        summary: "List wakeup rules for a workspace UUID (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["workspace_id"],"properties":{"workspace_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.wakeup.explain",
+        summary: "Explain decision and breaker state for a wakeup rule UUID (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["wakeup_id"],"properties":{"wakeup_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
+    ToolSpec {
+        name: "srx.autopilot.explain",
+        summary: "Explain schedule budget and pause state for an automation UUID (read-only).",
+        schema_json: r#"{"type":"object","additionalProperties":false,"required":["automation_id"],"properties":{"automation_id":{"type":"string"}}}"#,
+        action_risk: ActionRisk::ReadOnly,
+    },
 ];
 
 /// Returns `true` when `key` is malformed or protected by `SafetyCapsuleLock` rules.
@@ -677,6 +713,20 @@ fn validate_run_status(value: &str) -> Result<&'static str, McpError> {
         "completed" => Ok("completed"),
         _ => Err(McpError::FrameInvalid {
             reason: "status must be one of active, stopped, or completed".to_owned(),
+        }),
+    }
+}
+
+fn parse_worktree_card_state(value: &str) -> Result<srx_proto::WorktreeCardState, McpError> {
+    validate_text("card_state", value, MAX_APP_CONTROL_LABEL_BYTES)?;
+    match value.trim() {
+        "todo" => Ok(srx_proto::WorktreeCardState::Todo),
+        "in-progress" => Ok(srx_proto::WorktreeCardState::InProgress),
+        "in-review" => Ok(srx_proto::WorktreeCardState::InReview),
+        "completed" => Ok(srx_proto::WorktreeCardState::Completed),
+        _ => Err(McpError::FrameInvalid {
+            reason: "card_state must be one of todo, in-progress, in-review, or completed"
+                .to_owned(),
         }),
     }
 }
@@ -1292,6 +1342,75 @@ pub struct AppControlGateInfo {
     pub resolved_ns: Option<i64>,
 }
 
+/// Run mailbox message returned by `srx.mailbox.send` and `srx.mailbox.check`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlMailboxMessage {
+    pub id: String,
+    pub run_id: String,
+    pub sender: String,
+    pub recipient: String,
+    pub body: String,
+    pub read: bool,
+    pub created_ns: i64,
+}
+
+/// Worktree board card summary returned by `srx.worktree.update_card`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlWorktreeCardInfo {
+    pub id: String,
+    pub slug: String,
+    pub branch: String,
+    pub card_state: String,
+    pub updated_ns: i64,
+}
+
+/// Wakeup rule summary returned by `srx.wakeup.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlWakeupRule {
+    pub wakeup_id: String,
+    pub workspace_id: String,
+    pub task_id: String,
+    pub trigger_kind: String,
+    pub predicate_jcs: String,
+    pub max_fires: u32,
+    pub cooldown_secs: u32,
+    pub deadline_ns: Option<i64>,
+    pub enabled: bool,
+    pub breaker_paused: bool,
+    pub last_eval_ns: i64,
+    pub last_decision_code: String,
+    pub consecutive_skips: u32,
+    pub pass_count: u32,
+    pub next_fire_ns: Option<i64>,
+    pub created_ns: i64,
+}
+
+/// Wakeup decision explanation returned by `srx.wakeup.explain`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlWakeupExplain {
+    pub wakeup_id: String,
+    pub last_decision_code: String,
+    pub pass_count: u32,
+    pub workspace_hour_fires: u32,
+    pub breaker_paused: bool,
+}
+
+/// Autopilot schedule explanation returned by `srx.autopilot.explain`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppControlAutopilotExplain {
+    pub automation_id: String,
+    pub timezone: Option<String>,
+    pub last_scheduled_utc_ns: Option<i64>,
+    pub max_usd_per_day_micro_usd: Option<u64>,
+    pub draft_only: bool,
+    pub paused_reason: Option<String>,
+}
+
 /// Delegated subagent summary returned by `srx.subagent.list/spawn`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1871,6 +1990,59 @@ pub trait AppControlBackend: Send + Sync {
             tool_name: "srx.gate.create".to_owned(),
         })
     }
+    fn send_mailbox(
+        &self,
+        _run_id: &str,
+        _sender: &str,
+        _recipient: &str,
+        _body: &str,
+    ) -> Result<AppControlMailboxMessage, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.mailbox.send".to_owned(),
+        })
+    }
+    fn check_mailbox(
+        &self,
+        _run_id: &str,
+        _recipient: &str,
+    ) -> Result<Vec<AppControlMailboxMessage>, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.mailbox.check".to_owned(),
+        })
+    }
+    fn update_worktree_card(
+        &self,
+        _worktree_id: &str,
+        _card_state: srx_proto::WorktreeCardState,
+    ) -> Result<AppControlWorktreeCardInfo, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.worktree.update_card".to_owned(),
+        })
+    }
+    fn list_wakeups(&self, _workspace_id: &str) -> Result<Vec<AppControlWakeupRule>, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.wakeup.list".to_owned(),
+        })
+    }
+    fn explain_wakeup(&self, _wakeup_id: &str) -> Result<AppControlWakeupExplain, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.wakeup.explain".to_owned(),
+        })
+    }
+    fn explain_autopilot(
+        &self,
+        _automation_id: &str,
+    ) -> Result<AppControlAutopilotExplain, McpError> {
+        Err(McpError::ToolNotFound {
+            server_id: APP_CONTROL_SERVER_ID.to_owned(),
+            tool_name: "srx.autopilot.explain".to_owned(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -1891,6 +2063,9 @@ struct InMemoryBackendState {
     tasks: Vec<AppControlTaskInfo>,
     workers: Vec<AppControlWorkerDispatchInfo>,
     gates: Vec<AppControlGateInfo>,
+    mailbox: Vec<AppControlMailboxMessage>,
+    worktree_cards: BTreeMap<String, String>,
+    wakeups: Vec<AppControlWakeupRule>,
     skills: Vec<AppControlSkillInstallResult>,
     settings: BTreeMap<String, String>,
     threads: Vec<AppControlThreadInfo>,
@@ -3217,6 +3392,139 @@ impl AppControlBackend for InMemoryAppControlBackend {
         };
         st.gates.push(rec.clone());
         Ok(rec)
+    }
+
+    fn send_mailbox(
+        &self,
+        run_id: &str,
+        sender: &str,
+        recipient: &str,
+        body: &str,
+    ) -> Result<AppControlMailboxMessage, McpError> {
+        let mut st = self.lock_state()?;
+        if !st.runs.iter().any(|r| r.id == run_id) {
+            return Err(McpError::FrameInvalid {
+                reason: format!("run not found: {run_id}"),
+            });
+        }
+        Self::check_cap(st.mailbox.len(), "mailbox")?;
+        let id = Self::next_id(&mut st, "msg");
+        let created_ns = i64::try_from(st.next_id).unwrap_or(1);
+        let msg = AppControlMailboxMessage {
+            id,
+            run_id: run_id.to_owned(),
+            sender: scrub_text(sender),
+            recipient: scrub_text(recipient),
+            body: scrub_text(body),
+            read: false,
+            created_ns,
+        };
+        st.mailbox.push(msg.clone());
+        Ok(msg)
+    }
+
+    fn check_mailbox(
+        &self,
+        run_id: &str,
+        recipient: &str,
+    ) -> Result<Vec<AppControlMailboxMessage>, McpError> {
+        let st = self.lock_state()?;
+        if !st.runs.iter().any(|r| r.id == run_id) {
+            return Err(McpError::FrameInvalid {
+                reason: format!("run not found: {run_id}"),
+            });
+        }
+        let target = scrub_text(recipient);
+        Ok(st
+            .mailbox
+            .iter()
+            .filter(|m| m.run_id == run_id && m.recipient == target)
+            .cloned()
+            .collect())
+    }
+
+    fn update_worktree_card(
+        &self,
+        worktree_id: &str,
+        card_state: srx_proto::WorktreeCardState,
+    ) -> Result<AppControlWorktreeCardInfo, McpError> {
+        let mut st = self.lock_state()?;
+        let Some(wt) = st
+            .worktrees
+            .iter()
+            .find(|w| w.worktree_id == worktree_id || w.slug == worktree_id)
+            .cloned()
+        else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("worktree not found: {worktree_id}"),
+            });
+        };
+        st.next_id = st.next_id.saturating_add(1);
+        let updated_ns = i64::try_from(st.next_id).unwrap_or(1);
+        let state_str = card_state.as_str().to_owned();
+        st.worktree_cards
+            .insert(wt.worktree_id.clone(), state_str.clone());
+        Ok(AppControlWorktreeCardInfo {
+            id: wt.worktree_id,
+            slug: wt.slug,
+            branch: wt.base_ref,
+            card_state: state_str,
+            updated_ns,
+        })
+    }
+
+    fn list_wakeups(&self, workspace_id: &str) -> Result<Vec<AppControlWakeupRule>, McpError> {
+        let st = self.lock_state()?;
+        Ok(st
+            .wakeups
+            .iter()
+            .filter(|w| w.workspace_id == workspace_id)
+            .cloned()
+            .collect())
+    }
+
+    fn explain_wakeup(&self, wakeup_id: &str) -> Result<AppControlWakeupExplain, McpError> {
+        let st = self.lock_state()?;
+        let Some(w) = st.wakeups.iter().find(|r| r.wakeup_id == wakeup_id) else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("wakeup not found: {wakeup_id}"),
+            });
+        };
+        Ok(AppControlWakeupExplain {
+            wakeup_id: w.wakeup_id.clone(),
+            last_decision_code: w.last_decision_code.clone(),
+            pass_count: w.pass_count,
+            workspace_hour_fires: 0,
+            breaker_paused: w.breaker_paused,
+        })
+    }
+
+    fn explain_autopilot(
+        &self,
+        automation_id: &str,
+    ) -> Result<AppControlAutopilotExplain, McpError> {
+        let st = self.lock_state()?;
+        let Some(rec) = st
+            .schedule_records
+            .iter()
+            .find(|r| r.automation_id == automation_id)
+        else {
+            return Err(McpError::FrameInvalid {
+                reason: format!("automation not found: {automation_id}"),
+            });
+        };
+        Ok(AppControlAutopilotExplain {
+            automation_id: rec.automation_id.clone(),
+            timezone: Some("UTC".to_owned()),
+            last_scheduled_utc_ns: rec.last_run_ns,
+            max_usd_per_day_micro_usd: None,
+            draft_only: true,
+            paused_reason: if rec.enabled {
+                None
+            } else {
+                Some("disabled".to_owned())
+            },
+        })
     }
 }
 
@@ -4686,6 +4994,142 @@ impl AppControlBackend for DaemonAppControlBackend {
         let row: srx_proto::GateRecord = self.rpc_call(srx_proto::CMD_GATE_CREATE, &req)?;
         Ok(map_gate(row))
     }
+
+    fn send_mailbox(
+        &self,
+        run_id: &str,
+        sender: &str,
+        recipient: &str,
+        body: &str,
+    ) -> Result<AppControlMailboxMessage, McpError> {
+        let req = srx_proto::MailboxSendReq {
+            run_id: run_id.to_owned(),
+            sender: scrub_text(sender),
+            recipient: scrub_text(recipient),
+            body: scrub_text(body),
+        };
+        let row: srx_proto::MailboxMessage = self.rpc_call(srx_proto::CMD_MAILBOX_SEND, &req)?;
+        Ok(map_mailbox(row))
+    }
+
+    fn check_mailbox(
+        &self,
+        run_id: &str,
+        recipient: &str,
+    ) -> Result<Vec<AppControlMailboxMessage>, McpError> {
+        let req = srx_proto::MailboxCheckReq {
+            run_id: run_id.to_owned(),
+            recipient: scrub_text(recipient),
+            mark_read: false,
+        };
+        let rows: Vec<srx_proto::MailboxMessage> =
+            self.rpc_call(srx_proto::CMD_MAILBOX_CHECK, &req)?;
+        Ok(rows
+            .into_iter()
+            .take(MAX_APP_CONTROL_LIST_ITEMS)
+            .map(map_mailbox)
+            .collect())
+    }
+
+    fn update_worktree_card(
+        &self,
+        worktree_id: &str,
+        card_state: srx_proto::WorktreeCardState,
+    ) -> Result<AppControlWorktreeCardInfo, McpError> {
+        let req = srx_proto::WorktreeCardUpdateReq {
+            id: worktree_id.to_owned(),
+            card_state,
+        };
+        let rec: srx_proto::WorktreeRecord =
+            self.rpc_call(srx_proto::CMD_WORKTREE_UPDATE_CARD, &req)?;
+        Ok(AppControlWorktreeCardInfo {
+            id: rec.id,
+            slug: scrub_text(&rec.slug),
+            branch: scrub_text(&rec.branch),
+            card_state: rec.card_state.as_str().to_owned(),
+            updated_ns: rec.updated_ns,
+        })
+    }
+
+    fn list_wakeups(&self, workspace_id: &str) -> Result<Vec<AppControlWakeupRule>, McpError> {
+        let req = srx_proto::WakeupListReq {
+            workspace_id: workspace_id.to_owned(),
+        };
+        let rows: Vec<srx_proto::WakeupRuleDto> =
+            self.rpc_call(srx_proto::CMD_WAKEUP_LIST, &req)?;
+        Ok(rows
+            .into_iter()
+            .take(MAX_APP_CONTROL_LIST_ITEMS)
+            .map(map_wakeup)
+            .collect())
+    }
+
+    fn explain_wakeup(&self, wakeup_id: &str) -> Result<AppControlWakeupExplain, McpError> {
+        let req = srx_proto::WakeupExplainReq {
+            wakeup_id: wakeup_id.to_owned(),
+        };
+        let dto: srx_proto::WakeupExplainDto =
+            self.rpc_call(srx_proto::CMD_WAKEUP_EXPLAIN, &req)?;
+        Ok(AppControlWakeupExplain {
+            wakeup_id: dto.wakeup_id,
+            last_decision_code: scrub_text(&dto.last_decision_code),
+            pass_count: dto.pass_count,
+            workspace_hour_fires: dto.workspace_hour_fires,
+            breaker_paused: dto.breaker_paused,
+        })
+    }
+
+    fn explain_autopilot(
+        &self,
+        automation_id: &str,
+    ) -> Result<AppControlAutopilotExplain, McpError> {
+        let req = srx_proto::AutopilotExplainReq {
+            automation_id: automation_id.to_owned(),
+        };
+        let dto: srx_proto::AutopilotExplainDto =
+            self.rpc_call(srx_proto::CMD_AUTOPILOT_EXPLAIN, &req)?;
+        Ok(AppControlAutopilotExplain {
+            automation_id: dto.automation_id,
+            timezone: dto.timezone.map(|t| scrub_text(&t)),
+            last_scheduled_utc_ns: dto.last_scheduled_utc_ns,
+            max_usd_per_day_micro_usd: dto.max_usd_per_day_micro_usd,
+            draft_only: dto.draft_only,
+            paused_reason: dto.paused_reason.map(|p| scrub_text(&p)),
+        })
+    }
+}
+
+fn map_mailbox(m: srx_proto::MailboxMessage) -> AppControlMailboxMessage {
+    AppControlMailboxMessage {
+        id: m.id,
+        run_id: m.run_id,
+        sender: scrub_text(&m.sender),
+        recipient: scrub_text(&m.recipient),
+        body: scrub_text(&m.body),
+        read: m.read,
+        created_ns: m.created_ns,
+    }
+}
+
+fn map_wakeup(w: srx_proto::WakeupRuleDto) -> AppControlWakeupRule {
+    AppControlWakeupRule {
+        wakeup_id: w.wakeup_id,
+        workspace_id: w.workspace_id,
+        task_id: w.task_id,
+        trigger_kind: scrub_text(&w.trigger_kind),
+        predicate_jcs: scrub_text(&w.predicate_jcs),
+        max_fires: w.max_fires,
+        cooldown_secs: w.cooldown_secs,
+        deadline_ns: w.deadline_ns,
+        enabled: w.enabled,
+        breaker_paused: w.breaker_paused,
+        last_eval_ns: w.last_eval_ns,
+        last_decision_code: scrub_text(&w.last_decision_code),
+        consecutive_skips: w.consecutive_skips,
+        pass_count: w.pass_count,
+        next_fire_ns: w.next_fire_ns,
+        created_ns: w.created_ns,
+    }
 }
 
 fn map_run(r: srx_proto::RunRecord) -> AppControlRunInfo {
@@ -5170,6 +5614,47 @@ struct GateCreateArgs {
     task_id: Option<String>,
     question: String,
     options: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailboxSendArgs {
+    run_id: String,
+    sender: String,
+    recipient: String,
+    body: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailboxCheckArgs {
+    run_id: String,
+    recipient: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorktreeUpdateCardArgs {
+    worktree_id: String,
+    card_state: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WakeupListArgs {
+    workspace_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WakeupExplainArgs {
+    wakeup_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutopilotExplainArgs {
+    automation_id: String,
 }
 
 #[derive(Deserialize)]
@@ -6068,6 +6553,54 @@ where
                     &parsed.question,
                     &parsed.options,
                 )?)
+            }
+            "srx.mailbox.send" => {
+                let parsed: MailboxSendArgs = parse_args(args)?;
+                validate_identifier("run_id", &parsed.run_id)?;
+                validate_text("sender", &parsed.sender, MAX_APP_CONTROL_LABEL_BYTES)?;
+                validate_text("recipient", &parsed.recipient, MAX_APP_CONTROL_LABEL_BYTES)?;
+                validate_text("body", &parsed.body, MAX_APP_CONTROL_VALUE_BYTES)?;
+                to_value(&self.backend.send_mailbox(
+                    &parsed.run_id,
+                    &parsed.sender,
+                    &parsed.recipient,
+                    &parsed.body,
+                )?)
+            }
+            "srx.mailbox.check" => {
+                let parsed: MailboxCheckArgs = parse_args(args)?;
+                validate_identifier("run_id", &parsed.run_id)?;
+                validate_text("recipient", &parsed.recipient, MAX_APP_CONTROL_LABEL_BYTES)?;
+                to_value(
+                    &self
+                        .backend
+                        .check_mailbox(&parsed.run_id, &parsed.recipient)?,
+                )
+            }
+            "srx.worktree.update_card" => {
+                let parsed: WorktreeUpdateCardArgs = parse_args(args)?;
+                validate_identifier("worktree_id", &parsed.worktree_id)?;
+                let card_state = parse_worktree_card_state(&parsed.card_state)?;
+                to_value(
+                    &self
+                        .backend
+                        .update_worktree_card(&parsed.worktree_id, card_state)?,
+                )
+            }
+            "srx.wakeup.list" => {
+                let parsed: WakeupListArgs = parse_args(args)?;
+                validate_identifier("workspace_id", &parsed.workspace_id)?;
+                to_value(&self.backend.list_wakeups(&parsed.workspace_id)?)
+            }
+            "srx.wakeup.explain" => {
+                let parsed: WakeupExplainArgs = parse_args(args)?;
+                validate_identifier("wakeup_id", &parsed.wakeup_id)?;
+                to_value(&self.backend.explain_wakeup(&parsed.wakeup_id)?)
+            }
+            "srx.autopilot.explain" => {
+                let parsed: AutopilotExplainArgs = parse_args(args)?;
+                validate_identifier("automation_id", &parsed.automation_id)?;
+                to_value(&self.backend.explain_autopilot(&parsed.automation_id)?)
             }
             other => Err(McpError::ToolNotFound {
                 server_id: APP_CONTROL_SERVER_ID.to_owned(),
