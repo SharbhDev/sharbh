@@ -190,6 +190,19 @@ pub enum AuthAction {
         #[arg(long)]
         json: bool,
     },
+    /// Show opt-in offline session usage rollups (Estimated; zero outbound traffic).
+    Usage {
+        /// Trigger a debounced incremental session-log rescan before printing.
+        #[arg(long)]
+        rescan: bool,
+        /// Include per-model token breakdown rows.
+        #[arg(long)]
+        models: bool,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Seal a shell-local API key into OS Keychain (`keychain://srx/<provider>-<fp>`) and register it with `srxd`.
     Activate {
         /// 12-hex-character account fingerprint from `srx auth list`.
@@ -1822,6 +1835,34 @@ fn local_shell_env_present(key: &str) -> bool {
 
 /// Dispatches `srx auth`.
 pub fn run_auth(action: AuthAction) -> Result<(), String> {
+    if let AuthAction::Usage {
+        rescan,
+        models,
+        state_dir,
+        json,
+    } = action
+    {
+        let dir = default_state_dir(state_dir);
+        let rollup = client::fetch_host_usage_rollup(&dir, rescan, Some("cli"))
+            .map_err(|e| e.to_string())?
+            .unwrap_or_else(srx_proto::HostUsageRollupResp::disabled);
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&rollup).map_err(|e| e.to_string())?
+            );
+        } else {
+            for line in format_host_usage_rollup_lines(&rollup) {
+                println!("{line}");
+            }
+            if models && rollup.enabled {
+                for line in format_host_usage_model_lines(&rollup) {
+                    println!("{line}");
+                }
+            }
+        }
+        return Ok(());
+    }
     if let AuthAction::Activate {
         fp,
         ring,
@@ -1924,8 +1965,8 @@ pub fn run_auth(action: AuthAction) -> Result<(), String> {
             },
             json,
         ),
-        AuthAction::Activate { .. } => {
-            return Err("internal error: unexpected Activate branch".to_owned());
+        AuthAction::Activate { .. } | AuthAction::Usage { .. } => {
+            return Err("internal error: unexpected Activate/Usage branch".to_owned());
         }
         AuthAction::Login {
             provider,
@@ -2145,7 +2186,9 @@ pub(crate) fn format_host_usage_rollup_lines(
         rollup.rollup_epoch, rollup.files_tracked
     )];
     if rollup.providers.is_empty() {
-        lines.push("  (no local Claude Code or Codex CLI JSONL usage found)".to_owned());
+        lines.push(
+            "  (no local Claude Code, Codex CLI, Gemini CLI, or OpenCode usage found)".to_owned(),
+        );
         return lines;
     }
     for p in &rollup.providers {
@@ -2164,6 +2207,29 @@ pub(crate) fn format_host_usage_rollup_lines(
             p.last_7d_output_tokens,
             p.last_30d_input_tokens,
             p.last_30d_output_tokens,
+        ));
+    }
+    lines
+}
+
+pub(crate) fn format_host_usage_model_lines(
+    rollup: &srx_proto::HostUsageRollupResp,
+) -> Vec<String> {
+    if !rollup.enabled || rollup.models.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec!["Models:".to_owned()];
+    for m in &rollup.models {
+        let prov = srx_proto::sanitize_discovery_text(&m.provider, 64);
+        let model = srx_proto::sanitize_discovery_text(&m.model, 64);
+        lines.push(format!(
+            "  {prov} / {model} | reqs={} | in={} out={} cache_r={} cache_w={} reasoning={}",
+            m.request_count,
+            m.input_tokens,
+            m.output_tokens,
+            m.cache_read_tokens,
+            m.cache_write_tokens,
+            m.reasoning_tokens,
         ));
     }
     lines
@@ -6254,6 +6320,29 @@ mod tests {
         assert!(lines[0].contains("Estimated"));
         assert!(lines[1].contains("anthropic (claude_jsonl)"));
         assert!(lines[1].contains("today=40/10"));
+
+        let mut with_models = enabled;
+        with_models.models.push(srx_proto::OfflineModelUsageDto {
+            provider: "google\u{202e}".to_owned(),
+            model: "gemini-2.5-pro\nfake".to_owned(),
+            input_tokens: 150,
+            output_tokens: 60,
+            cache_read_tokens: 20,
+            cache_write_tokens: 0,
+            reasoning_tokens: 13,
+            request_count: 2,
+            last_event_epoch_ms: None,
+        });
+        let model_lines = super::format_host_usage_model_lines(&with_models);
+        assert_eq!(model_lines.len(), 2);
+        assert_eq!(model_lines[0], "Models:");
+        assert!(model_lines[1].contains("google / gemini-2.5-profake"));
+        assert!(!model_lines[1].contains('\n'));
+        assert!(!model_lines[1].contains('\u{202e}'));
+        assert!(
+            super::format_host_usage_model_lines(&srx_proto::HostUsageRollupResp::disabled())
+                .is_empty()
+        );
     }
 
     #[test]

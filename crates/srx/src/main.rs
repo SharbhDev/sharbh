@@ -5740,6 +5740,14 @@ fn cmd_doctor(
                 "host_discovery".to_owned(),
                 serde_json::to_value(&discovery.diagnostics).map_err(|e| e.to_string())?,
             );
+            let usage_rollup = client::fetch_host_usage_rollup(state_dir, rescan, Some("cli"))
+                .ok()
+                .flatten()
+                .unwrap_or_else(srx_proto::HostUsageRollupResp::disabled);
+            obj.insert(
+                "host_usage_rollup".to_owned(),
+                serde_json::to_value(usage_rollup.diagnostics()).map_err(|e| e.to_string())?,
+            );
         }
         println!(
             "{}",
@@ -5865,6 +5873,23 @@ fn cmd_doctor(
             discovery.diagnostics.local_engines_rejected_unowned_uid,
             discovery.diagnostics.symlink_skips,
             discovery.diagnostics.mdm_suppressed_probes
+        );
+        let usage_rollup = client::fetch_host_usage_rollup(state_dir, rescan, Some("cli"))
+            .ok()
+            .flatten()
+            .unwrap_or_else(srx_proto::HostUsageRollupResp::disabled);
+        let ur_diag = usage_rollup.diagnostics();
+        println!(
+            "  host_usage_rollup:  enabled={} epoch={} files={} providers={} models={} bytes={} scan_ms={} symlink_skips={} truncated={}",
+            ur_diag.enabled,
+            ur_diag.rollup_epoch,
+            ur_diag.files_tracked,
+            ur_diag.provider_count,
+            ur_diag.model_count,
+            ur_diag.bytes_read_total,
+            ur_diag.scan_ms,
+            ur_diag.symlink_skips,
+            ur_diag.truncated_files
         );
         println!("  safety_lock:        true");
     }
