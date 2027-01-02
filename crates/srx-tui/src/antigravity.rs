@@ -1779,7 +1779,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_commands_discover_expand_precedence_and_reject_symlinks() {
+    fn workspace_commands_discover_expand_precedence_and_reject_symlinks() -> std::io::Result<()> {
         let base = std::env::temp_dir().join(format!(
             "srx-tui-cmds-{}-{}",
             std::process::id(),
@@ -1790,28 +1790,24 @@ mod tests {
         ));
         let srx_cmds = base.join(".srx").join("commands");
         let oc_cmds = base.join(".opencode").join("commands");
-        std::fs::create_dir_all(&srx_cmds).expect("create .srx/commands");
-        std::fs::create_dir_all(&oc_cmds).expect("create .opencode/commands");
+        std::fs::create_dir_all(&srx_cmds)?;
+        std::fs::create_dir_all(&oc_cmds)?;
 
         std::fs::write(
             srx_cmds.join("review-pr.md"),
             "---\ndescription: Review a PR\nagent: plan\n---\nReview $1 and $2 ($ARGUMENTS).",
-        )
-        .expect("write srx review-pr");
+        )?;
         std::fs::write(
             oc_cmds.join("review-pr.md"),
             "---\ndescription: Old PR review\n---\nOld body.",
-        )
-        .expect("write oc review-pr");
-        std::fs::write(oc_cmds.join("notes.md"), "Summarize recent notes.")
-            .expect("write oc notes");
-        std::fs::write(srx_cmds.join("compact.md"), "Must not shadow built-in.")
-            .expect("write shadowed built-in");
+        )?;
+        std::fs::write(oc_cmds.join("notes.md"), "Summarize recent notes.")?;
+        std::fs::write(srx_cmds.join("compact.md"), "Must not shadow built-in.")?;
 
         let escape_file = base.join("escape.md");
-        std::fs::write(&escape_file, "Escaped.").expect("write escape");
+        std::fs::write(&escape_file, "Escaped.")?;
         #[cfg(unix)]
-        let _ = std::os::unix::fs::symlink(&escape_file, srx_cmds.join("sym.md"));
+        std::os::unix::fs::symlink(&escape_file, srx_cmds.join("sym.md"))?;
 
         let discovered = discover_workspace_commands(&base);
         let slugs: Vec<&str> = discovered.iter().map(|c| c.slug.as_str()).collect();
@@ -1836,7 +1832,7 @@ mod tests {
         assert_eq!(hits[0].0, "/review-pr");
         assert_eq!(hits[0].1, "Review a PR");
 
-        let _ = std::fs::remove_dir_all(&base);
+        std::fs::remove_dir_all(&base)
     }
 
     #[test]
