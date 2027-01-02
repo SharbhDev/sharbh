@@ -1861,6 +1861,12 @@ fn check_workspace_hygiene(repo_root: &Path, errors: &mut Vec<String>) {
         "srx-mobile",
         "srx-web",
     ];
+    const FFI_LEAF_UNSAFE_ALLOWLIST: &[&str] = &[
+        "srx-editor-ffi",
+        "srx-pty-ffi",
+        "srx-webview-ffi",
+        "srx-kit-ffi",
+    ];
     let mut crate_dirs = Vec::new();
     for root_name in ["crates", "tools"] {
         let base_dir = repo_root.join(root_name);
@@ -1960,7 +1966,9 @@ fn check_workspace_hygiene(repo_root: &Path, errors: &mut Vec<String>) {
             || normalized.contains("unsafe_code={level='forbid'");
         let has_workspace_lints = has_workspace_lints_table(&content);
 
-        if UNSAFE_DENY_ALLOWLIST.contains(&crate_name.as_str()) {
+        if UNSAFE_DENY_ALLOWLIST.contains(&crate_name.as_str())
+            || FFI_LEAF_UNSAFE_ALLOWLIST.contains(&crate_name.as_str())
+        {
             if has_unsafe_allow
                 || has_unsafe_warn
                 || (!has_workspace_lints && !has_unsafe_deny && !has_unsafe_forbid)
@@ -1971,6 +1979,10 @@ fn check_workspace_hygiene(repo_root: &Path, errors: &mut Vec<String>) {
             }
             if crate_name == "srx-web" && dir.join("src").is_dir() {
                 check_srx_web_unsafe_boundary(&dir, errors);
+            }
+            if FFI_LEAF_UNSAFE_ALLOWLIST.contains(&crate_name.as_str()) && dir.join("src").is_dir()
+            {
+                check_ffi_leaf_unsafe_boundary(&dir, &crate_name, errors);
             }
         } else {
             if has_unsafe_allow || has_unsafe_warn || has_unsafe_deny {
@@ -2185,6 +2197,221 @@ fn check_srx_web_line(
             errors.push(format!(
                 "Forbidden `allow(unsafe_code)` in crates/srx-web/src/{rel}:{line_no} (only `cfg_attr(target_arch = \"wasm32\", allow(unsafe_code))` in wasm_abi.rs is allowed)."
             ));
+        }
+    }
+}
+
+fn contains_ident_word(line: &str, word: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while let Some(offset) = line[i..].find(word) {
+        let start = i + offset;
+        let end = start + word.len();
+        let prev_ident = start > 0 && is_rust_ident_byte(bytes[start - 1]);
+        let next_ident = end < bytes.len() && is_rust_ident_byte(bytes[end]);
+        if !prev_ident && !next_ident {
+            return true;
+        }
+        i = end;
+    }
+    false
+}
+
+/// Checks post-`M3` `*-ffi` leaves (`design/apps.md` §5):
+/// - `src/lib.rs` must declare `#![deny(unsafe_code)]` or `#![forbid(unsafe_code)]`.
+/// - `unsafe` tokens and `allow(unsafe_code)` are restricted strictly to `src/ffi.rs`.
+/// - `#[repr(C)]` struct bodies must not contain `usize` or `isize` fields.
+pub(crate) fn check_ffi_leaf_unsafe_boundary(
+    crate_dir: &Path,
+    crate_name: &str,
+    errors: &mut Vec<String>,
+) {
+    let lib_rs = crate_dir.join("src/lib.rs");
+    match fs::symlink_metadata(&lib_rs) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            errors.push(format!(
+                "crates/{crate_name}/src/lib.rs must be a regular non-symlink file."
+            ));
+            return;
+        }
+        Ok(_) => {
+            let Ok(text) =
+                crate::dispatch::read_regular_utf8_capped(&lib_rs, MAX_SOURCE_SCAN_BYTES)
+            else {
+                errors.push(format!("Cannot read crates/{crate_name}/src/lib.rs."));
+                return;
+            };
+            let compact: String = text
+                .lines()
+                .map(|l| l.split("//").next().unwrap_or(l))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
+            if compact.contains("#![allow(unsafe_code)]") {
+                errors.push(format!(
+                    "crates/{crate_name}/src/lib.rs must not declare `#![allow(unsafe_code)]`."
+                ));
+            }
+            if !compact.contains("#![deny(unsafe_code)]")
+                && !compact.contains("#![forbid(unsafe_code)]")
+            {
+                errors.push(format!(
+                    "crates/{crate_name}/src/lib.rs must declare `#![deny(unsafe_code)]` or `#![forbid(unsafe_code)]`."
+                ));
+            }
+        }
+        Err(_) => {
+            errors.push(format!("Missing crates/{crate_name}/src/lib.rs."));
+            return;
+        }
+    }
+    let src_dir = crate_dir.join("src");
+    walk_ffi_leaf_rs(&src_dir, &src_dir, crate_name, 0, errors);
+}
+
+fn walk_ffi_leaf_rs(
+    src_root: &Path,
+    dir: &Path,
+    crate_name: &str,
+    depth: usize,
+    errors: &mut Vec<String>,
+) {
+    if depth > MAX_WALK_DEPTH {
+        errors.push(format!(
+            "Directory recursion limit exceeded under crates/{crate_name}/src at {}.",
+            dir.display()
+        ));
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        errors.push(format!("Cannot read {}.", dir.display()));
+        return;
+    };
+    let mut paths = Vec::new();
+    for entry in entries.flatten() {
+        paths.push(entry.path());
+    }
+    paths.sort();
+    for path in paths {
+        let rel = path
+            .strip_prefix(src_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            errors.push(format!("Cannot inspect crates/{crate_name}/src/{rel}."));
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            errors.push(format!(
+                "Symlinked entry 'crates/{crate_name}/src/{rel}' is forbidden."
+            ));
+            continue;
+        }
+        if meta.is_dir() {
+            walk_ffi_leaf_rs(src_root, &path, crate_name, depth + 1, errors);
+            continue;
+        }
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let Ok(text) = crate::dispatch::read_regular_utf8_capped(&path, MAX_SOURCE_SCAN_BYTES)
+        else {
+            errors.push(format!("Cannot read crates/{crate_name}/src/{rel}."));
+            continue;
+        };
+        let is_ffi_rs = rel == "ffi.rs";
+        let stripped = strip_rust_comments_and_strings(&text);
+        check_ffi_leaf_source(crate_name, &rel, is_ffi_rs, &stripped, errors);
+    }
+}
+
+fn check_ffi_leaf_source(
+    crate_name: &str,
+    rel: &str,
+    is_ffi_rs: bool,
+    stripped: &str,
+    errors: &mut Vec<String>,
+) {
+    let mut pending_repr_c = false;
+    let mut in_repr_c_struct = false;
+    let mut brace_depth: usize = 0;
+
+    for (idx, code_line) in stripped.lines().enumerate() {
+        let line_no = idx + 1;
+        let compact: String = code_line
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+
+        if !is_ffi_rs {
+            let bytes = code_line.as_bytes();
+            let mut i = 0usize;
+            while let Some(offset) = code_line[i..].find("unsafe") {
+                let start = i + offset;
+                let end = start + "unsafe".len();
+                let prev_ident = start > 0 && is_rust_ident_byte(bytes[start - 1]);
+                let next_ident = end < bytes.len() && is_rust_ident_byte(bytes[end]);
+                i = end;
+                if prev_ident || next_ident {
+                    continue;
+                }
+                if end < bytes.len() && code_line[end..].starts_with("_code") {
+                    continue;
+                }
+                errors.push(format!(
+                    "Forbidden `unsafe` token in crates/{crate_name}/src/{rel}:{line_no} (only src/ffi.rs may use `unsafe`)."
+                ));
+            }
+            if compact.contains("allow(unsafe_code)") {
+                errors.push(format!(
+                    "Forbidden `allow(unsafe_code)` in crates/{crate_name}/src/{rel}:{line_no} (only src/ffi.rs may allow `unsafe`)."
+                ));
+            }
+        }
+
+        if compact.contains("repr(C)") || compact.contains("repr(C,") {
+            pending_repr_c = true;
+        }
+        if pending_repr_c && contains_ident_word(code_line, "struct") {
+            pending_repr_c = false;
+            in_repr_c_struct = true;
+            brace_depth = 0;
+        } else if pending_repr_c
+            && !compact.is_empty()
+            && !compact.starts_with("#[")
+            && (contains_ident_word(code_line, "fn")
+                || contains_ident_word(code_line, "impl")
+                || contains_ident_word(code_line, "mod"))
+        {
+            pending_repr_c = false;
+        }
+
+        if in_repr_c_struct {
+            let opens = code_line.chars().filter(|&c| c == '{').count();
+            let closes = code_line.chars().filter(|&c| c == '}').count();
+            let active_body = brace_depth > 0 || opens > 0;
+            if active_body {
+                if contains_ident_word(code_line, "usize") {
+                    errors.push(format!(
+                        "Forbidden `usize` field in `#[repr(C)]` struct at crates/{crate_name}/src/{rel}:{line_no} (use fixed-width u32/u64)."
+                    ));
+                }
+                if contains_ident_word(code_line, "isize") {
+                    errors.push(format!(
+                        "Forbidden `isize` field in `#[repr(C)]` struct at crates/{crate_name}/src/{rel}:{line_no} (use fixed-width i32/i64)."
+                    ));
+                }
+            }
+            brace_depth = brace_depth.saturating_add(opens).saturating_sub(closes);
+            if (opens > 0 || active_body)
+                && brace_depth == 0
+                && (closes > 0 || code_line.contains(';'))
+            {
+                in_repr_c_struct = false;
+            }
         }
     }
 }
@@ -7318,6 +7545,88 @@ mod nested {
             "expected Room A root-hygiene violation, got: {dirty_errs:?}"
         );
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ffi_leaf_unsafe_boundary_tests {
+    use super::check_ffi_leaf_unsafe_boundary;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_ffi_dir(label: &str) -> Result<PathBuf, std::io::Error> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "srx-xtask-ffi-leaf-{label}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src"))?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn clean_ffi_leaf_passes_and_violations_fail() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = temp_ffi_dir("clean")?;
+        fs::write(
+            dir.join("src/lib.rs"),
+            "#![deny(unsafe_code)]\npub mod ffi;\n#[repr(C)]\npub struct ViewportV1 { pub rows: u32, pub cols: u32 }\n",
+        )?;
+        fs::write(
+            dir.join("src/ffi.rs"),
+            "#[unsafe(no_mangle)]\npub extern \"C\" fn srx_editor_abi_version() -> u32 { 1 }\n",
+        )?;
+        let mut errs = Vec::new();
+        check_ffi_leaf_unsafe_boundary(&dir, "srx-editor-ffi", &mut errs);
+        assert!(errs.is_empty(), "expected clean ffi leaf, got: {errs:?}");
+        let _ = fs::remove_dir_all(&dir);
+
+        let bad_unsafe = temp_ffi_dir("bad-unsafe")?;
+        fs::write(
+            bad_unsafe.join("src/lib.rs"),
+            "#![deny(unsafe_code)]\npub mod bridge;\n",
+        )?;
+        fs::write(
+            bad_unsafe.join("src/bridge.rs"),
+            "pub fn f() { unsafe { } }\n",
+        )?;
+        let mut uerrs = Vec::new();
+        check_ffi_leaf_unsafe_boundary(&bad_unsafe, "srx-editor-ffi", &mut uerrs);
+        assert!(
+            uerrs.iter().any(|e| e.contains("bridge.rs")),
+            "expected unsafe outside ffi.rs error, got: {uerrs:?}"
+        );
+        let _ = fs::remove_dir_all(&bad_unsafe);
+
+        let bad_attr = temp_ffi_dir("bad-attr")?;
+        fs::write(bad_attr.join("src/lib.rs"), "pub fn ok() {}\n")?;
+        let mut aerrs = Vec::new();
+        check_ffi_leaf_unsafe_boundary(&bad_attr, "srx-editor-ffi", &mut aerrs);
+        assert!(
+            aerrs.iter().any(|e| e.contains("#![deny(unsafe_code)]")),
+            "expected missing deny attr error, got: {aerrs:?}"
+        );
+        let _ = fs::remove_dir_all(&bad_attr);
+
+        let bad_repr = temp_ffi_dir("bad-repr")?;
+        fs::write(
+            bad_repr.join("src/lib.rs"),
+            "#![deny(unsafe_code)]\n#[repr(C)]\npub struct BadDto { pub len: usize, pub off: isize }\n",
+        )?;
+        let mut rerrs = Vec::new();
+        check_ffi_leaf_unsafe_boundary(&bad_repr, "srx-editor-ffi", &mut rerrs);
+        assert!(
+            rerrs.iter().any(|e| e.contains("usize")),
+            "expected usize error, got: {rerrs:?}"
+        );
+        assert!(
+            rerrs.iter().any(|e| e.contains("isize")),
+            "expected isize error, got: {rerrs:?}"
+        );
+        let _ = fs::remove_dir_all(&bad_repr);
         Ok(())
     }
 }

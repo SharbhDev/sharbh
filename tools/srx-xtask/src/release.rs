@@ -473,18 +473,150 @@ fn requires_ga_scope(target: &SemVer) -> bool {
     target.major > 0 || target.minor > 1 || (target.minor == 1 && target.pre.is_none())
 }
 
+/// Relative path of the optional post-`M3` graduation manifest (`design/apps.md` §7, item 17).
+pub const GRADUATED_MANIFEST_REL: &str = ".srx/graduated.toml";
+
+/// One graduated crate entry in `.srx/graduated.toml` allowed to carry independent SemVer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraduatedCrate {
+    pub crate_name: String,
+    pub workspace_path: Option<String>,
+    pub ring: Option<String>,
+}
+
+fn strip_toml_val_quotes(raw: &str) -> String {
+    let no_comment = raw.split('#').next().unwrap_or(raw).trim();
+    no_comment
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim()
+        .to_owned()
+}
+
+/// Parses `.srx/graduated.toml` (`[[graduated]]` entries) without external crates.
+pub fn parse_graduated_manifest(raw: &str) -> Result<Vec<GraduatedCrate>, String> {
+    let mut out = Vec::new();
+    let mut current: Option<GraduatedCrate> = None;
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or(line).trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "[[graduated]]" {
+            if let Some(entry) = current.take() {
+                if entry.crate_name.is_empty() {
+                    return Err(".srx/graduated.toml entry missing 'crate_name'.".to_owned());
+                }
+                out.push(entry);
+            }
+            current = Some(GraduatedCrate {
+                crate_name: String::new(),
+                workspace_path: None,
+                ring: None,
+            });
+            continue;
+        }
+        if let Some(ref mut entry) = current
+            && let Some((k, v)) = trimmed.split_once('=')
+        {
+            let key = k.trim();
+            let val = strip_toml_val_quotes(v);
+            match key {
+                "crate_name" | "name" => entry.crate_name = val,
+                "workspace_path" | "path" if !val.is_empty() => entry.workspace_path = Some(val),
+                "ring" if !val.is_empty() => entry.ring = Some(val),
+                _ => {}
+            }
+        }
+    }
+    if let Some(entry) = current.take() {
+        if entry.crate_name.is_empty() {
+            return Err(".srx/graduated.toml entry missing 'crate_name'.".to_owned());
+        }
+        out.push(entry);
+    }
+    Ok(out)
+}
+
+/// Loads independent-SemVer crate identifiers (`crate_name` and optional `workspace_path`)
+/// from `.srx/graduated.toml`. Returns an empty list when the file is absent.
+pub fn load_independent_semver_allowlist(repo_root: &Path) -> Result<Vec<String>, String> {
+    let path = repo_root.join(GRADUATED_MANIFEST_REL);
+    match fs::symlink_metadata(&path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(format!(
+                "Refusing symlinked graduation manifest {GRADUATED_MANIFEST_REL}."
+            ));
+        }
+        Ok(m) if !m.file_type().is_file() => {
+            return Err(format!("{GRADUATED_MANIFEST_REL} must be a regular file."));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Cannot inspect {GRADUATED_MANIFEST_REL}: {e}")),
+        Ok(_) => {}
+    }
+    let raw = read_regular_utf8_nofollow_capped(&path, MAX_RELEASE_TEXT_BYTES)
+        .map_err(|e| format!("Cannot read {GRADUATED_MANIFEST_REL}: {e}"))?;
+    let entries = parse_graduated_manifest(&raw)?;
+    let mut allowlist = Vec::new();
+    for entry in entries {
+        allowlist.push(entry.crate_name);
+        if let Some(wp) = entry.workspace_path {
+            allowlist.push(wp.replace('\\', "/"));
+        }
+    }
+    Ok(allowlist)
+}
+
+fn workspace_dep_has_semver(root_toml: &str, crate_name: &str) -> bool {
+    let mut in_ws_deps = false;
+    for line in root_toml.lines() {
+        let trimmed = line.split('#').next().unwrap_or(line).trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_ws_deps = trimmed == "[workspace.dependencies]";
+            continue;
+        }
+        if !in_ws_deps {
+            continue;
+        }
+        let Some((key, val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if key.trim() != crate_name {
+            continue;
+        }
+        let rhs = val.trim();
+        if let Some(ver_str) = rhs.strip_prefix('"').and_then(|s| s.split('"').next()) {
+            return parse_semver(ver_str.trim_start_matches(['^', '~', '='])).is_ok();
+        }
+        if let Some(pos) = rhs.find("version")
+            && let Some(eq_rest) = rhs[pos + "version".len()..].trim_start().strip_prefix('=')
+        {
+            let v = eq_rest
+                .trim()
+                .trim_start_matches('"')
+                .split('"')
+                .next()
+                .unwrap_or("")
+                .trim_start_matches(['^', '~', '=']);
+            return parse_semver(v).is_ok();
+        }
+    }
+    false
+}
+
 fn missing_usable_ade_crates(repo_root: &Path, target: &SemVer) -> Vec<String> {
     if is_pre_ade_version(target) {
         return Vec::new();
     }
     let root_manifest = repo_root.join("Cargo.toml");
-    let ws_members = if root_manifest.is_file() {
-        read_regular_utf8_nofollow_capped(&root_manifest, MAX_RELEASE_TEXT_BYTES)
-            .ok()
-            .map(|text| parse_workspace_members_from_toml(&text))
+    let root_text = if root_manifest.is_file() {
+        read_regular_utf8_nofollow_capped(&root_manifest, MAX_RELEASE_TEXT_BYTES).ok()
     } else {
         None
     };
+    let ws_members = root_text.as_deref().map(parse_workspace_members_from_toml);
+    let graduated = load_independent_semver_allowlist(repo_root).unwrap_or_default();
     let ga_extra: &[&str] = if requires_ga_scope(target) {
         USABLE_ADE_GA_EXTRA_CRATES
     } else {
@@ -493,6 +625,18 @@ fn missing_usable_ade_crates(repo_root: &Path, target: &SemVer) -> Vec<String> {
 
     let mut missing_crates = Vec::new();
     for rel in USABLE_ADE_CORE_CRATES.iter().chain(ga_extra) {
+        let crate_name = Path::new(rel)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(*rel);
+        let is_graduated = graduated.iter().any(|g| g == crate_name || g == *rel);
+        if is_graduated
+            && root_text
+                .as_deref()
+                .is_some_and(|t| workspace_dep_has_semver(t, crate_name))
+        {
+            continue;
+        }
         let manifest = repo_root.join(rel).join("Cargo.toml");
         if !manifest.is_file() {
             missing_crates.push((*rel).to_owned());
@@ -852,6 +996,16 @@ fn cmd_version_sync(repo_root: &Path, args: &[String]) -> Result<(), String> {
 }
 
 pub fn check_version_consistency(repo_root: &Path) -> Result<Vec<String>, String> {
+    let allowlist = load_independent_semver_allowlist(repo_root)?;
+    check_version_consistency_with_allowlist(repo_root, &allowlist)
+}
+
+/// Validates repository versions against `VERSION`, permitting crates listed in `allowlist`
+/// (post-`M3` graduated crates) to carry any valid independent SemVer string.
+pub fn check_version_consistency_with_allowlist(
+    repo_root: &Path,
+    allowlist: &[String],
+) -> Result<Vec<String>, String> {
     let mut errors = Vec::new();
     let version_path = repo_root.join("VERSION");
     if !version_path.is_file() {
@@ -895,11 +1049,20 @@ pub fn check_version_consistency(repo_root: &Path) -> Result<Vec<String>, String
                             .unwrap_or(member)
                             .to_owned()
                     });
+                let is_independent = allowlist.iter().any(|a| a == &pkg_name || a == member);
                 for (name, ver) in &lock_versions {
-                    if name == &pkg_name && ver != &expected {
-                        errors.push(format!(
-                            "Cargo.lock package '{name}' version '{ver}' does not match VERSION '{expected}'."
-                        ));
+                    if name == &pkg_name {
+                        if is_independent {
+                            if let Err(e) = parse_semver(ver) {
+                                errors.push(format!(
+                                    "Cargo.lock graduated package '{name}' has invalid SemVer '{ver}': {e}."
+                                ));
+                            }
+                        } else if ver != &expected {
+                            errors.push(format!(
+                                "Cargo.lock package '{name}' version '{ver}' does not match VERSION '{expected}'."
+                            ));
+                        }
                     }
                 }
             }
@@ -912,19 +1075,34 @@ pub fn check_version_consistency(repo_root: &Path) -> Result<Vec<String>, String
             .unwrap_or(&manifest)
             .to_string_lossy()
             .replace('\\', "/");
+        let dir_rel = manifest
+            .parent()
+            .and_then(|p| p.strip_prefix(repo_root).ok())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
         let text = read_regular_utf8_nofollow_capped(&manifest, MAX_RELEASE_TEXT_BYTES)
             .map_err(|e| format!("Cannot read {rel}: {e}"))?;
-        if let Some(found) = parse_package_field(&text, "version")
-            && found != expected
-        {
-            errors.push(format!(
-                "{rel} version '{found}' does not match VERSION '{expected}'."
-            ));
+        let pkg_name_opt = parse_package_field(&text, "name");
+        let is_independent = allowlist
+            .iter()
+            .any(|a| a == &dir_rel || a == &rel || pkg_name_opt.as_deref().is_some_and(|n| a == n));
+        if let Some(found) = parse_package_field(&text, "version") {
+            if is_independent {
+                if let Err(e) = parse_semver(&found) {
+                    errors.push(format!(
+                        "{rel} graduated crate version '{found}' is invalid SemVer: {e}."
+                    ));
+                }
+            } else if found != expected {
+                errors.push(format!(
+                    "{rel} version '{found}' does not match VERSION '{expected}'."
+                ));
+            }
         }
         if let Some(crate_dir) = manifest.parent() {
             let lock_path = crate_dir.join("Cargo.lock");
             if lock_path.is_file()
-                && let Some(pkg_name) = parse_package_field(&text, "name")
+                && let Some(pkg_name) = pkg_name_opt
             {
                 let lock_rel = lock_path
                     .strip_prefix(repo_root)
@@ -935,10 +1113,18 @@ pub fn check_version_consistency(repo_root: &Path) -> Result<Vec<String>, String
                     read_regular_utf8_nofollow_capped(&lock_path, MAX_RELEASE_TEXT_BYTES)
                         .map_err(|e| format!("Cannot read {lock_rel}: {e}"))?;
                 for (name, ver) in parse_lockfile_package_versions(&lock_text) {
-                    if name == pkg_name && ver != expected {
-                        errors.push(format!(
-                            "{lock_rel} package '{name}' version '{ver}' does not match VERSION '{expected}'."
-                        ));
+                    if name == pkg_name {
+                        if is_independent {
+                            if let Err(e) = parse_semver(&ver) {
+                                errors.push(format!(
+                                    "{lock_rel} graduated package '{name}' has invalid SemVer '{ver}': {e}."
+                                ));
+                            }
+                        } else if ver != expected {
+                            errors.push(format!(
+                                "{lock_rel} package '{name}' version '{ver}' does not match VERSION '{expected}'."
+                            ));
+                        }
                     }
                 }
             }
@@ -4204,6 +4390,51 @@ mod attack_proof_tests {
         file.set_len(MAX_RELEASE_TEXT_BYTES + 1)?;
         let err = super::verify_release_dir(&dir, false, None);
         assert!(err.is_err(), "expected oversized SHA256SUMS to be rejected");
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn graduated_independent_semver_allowlist_and_usable_ade_gate()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = temp_test_dir("graduated-semver");
+        fs::create_dir_all(dir.join(".srx"))?;
+        fs::write(dir.join("VERSION"), "0.0.1\n")?;
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/srx-editor\"]\n\n[workspace.package]\nversion = \"0.0.1\"\n\n[workspace.dependencies]\nsrx-editor = \"0.2.0\"\n",
+        )?;
+        fs::write(
+            dir.join("Cargo.lock"),
+            "version = 4\n\n[[package]]\nname = \"srx-editor\"\nversion = \"0.2.0\"\n",
+        )?;
+
+        // Without .srx/graduated.toml, mismatched Cargo.lock version must fail.
+        let strict_errs = super::check_version_consistency(&dir)?;
+        assert!(
+            strict_errs.iter().any(|e| e.contains("srx-editor")),
+            "expected strict version mismatch, got: {strict_errs:?}"
+        );
+
+        // With .srx/graduated.toml, valid independent SemVer passes.
+        fs::write(
+            dir.join(".srx/graduated.toml"),
+            "[[graduated]]\ncrate_name = \"srx-editor\"\nworkspace_path = \"crates/srx-editor\"\nring = \"L0\"\n",
+        )?;
+        let grad_errs = super::check_version_consistency(&dir)?;
+        assert!(
+            grad_errs.is_empty(),
+            "expected graduated independent SemVer pass, got: {grad_errs:?}"
+        );
+
+        // Even after crates/srx-editor moves out of crates/, SemVer workspace dep satisfies GA gate.
+        let target = super::parse_semver("0.1.0-alpha.1")?;
+        let missing = super::missing_usable_ade_crates(&dir, &target);
+        assert!(
+            !missing.iter().any(|m| m.contains("srx-editor")),
+            "expected graduated srx-editor to satisfy gate, got: {missing:?}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
