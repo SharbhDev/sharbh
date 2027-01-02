@@ -3468,9 +3468,12 @@ public struct RoamSheetView: View {
     @State private var searchQuery: String = ""
     @State private var searchCurrentPlaceOnly: Bool = false
     @State private var inboxTitle: String = ""
-    @State private var redeemPrincipal: String = "mobile-user"
+    @State private var redeemPrincipal: String = ""
     @State private var handoffSummary: String = ""
     @State private var newPlaceTitle: String = ""
+    @State private var newThingTitle: String = ""
+    @State private var newThingKind: String = "document"
+    @State private var newWidgetTitle: String = ""
 
     public init(store: SharbhStore) {
         self.store = store
@@ -3549,9 +3552,16 @@ public struct RoamSheetView: View {
                         Text("\(w.title) (\(w.placeId))").font(.caption)
                     }
                     if !store.client.tvKiosk {
-                        Button("+ Widget") {
-                            let wid = "widget-ios-\(UUID().uuidString.prefix(8).lowercased())"
-                            Task { await store.upsertRoamThing(thingId: wid, placeId: store.selectedRoamPlaceId, title: "Mobile widget", kind: "widget") }
+                        HStack {
+                            TextField("Widget title", text: $newWidgetTitle)
+                            Button("+ Widget") {
+                                let title = newWidgetTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !title.isEmpty else { return }
+                                newWidgetTitle = ""
+                                let wid = "widget-ios-\(UUID().uuidString.prefix(8).lowercased())"
+                                Task { await store.upsertRoamThing(thingId: wid, placeId: store.selectedRoamPlaceId, title: title, kind: "widget") }
+                            }
+                            .disabled(newWidgetTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
@@ -3617,10 +3627,26 @@ public struct RoamSheetView: View {
                         }
                     }
                     HStack(spacing: 8) {
-                        Button("+ Thing") {
-                            let tid = "thing-ios-\(UUID().uuidString.prefix(8).lowercased())"
-                            Task { await store.upsertRoamThing(thingId: tid, placeId: store.selectedRoamPlaceId, title: "Mobile note") }
+                        TextField("Thing title", text: $newThingTitle)
+                        Button(newThingKind == "document" ? "Note *" : "Note") {
+                            newThingKind = "document"
                         }
+                        .buttonStyle(.bordered)
+                        Button(newThingKind == "instructions" ? "Rule *" : "Rule") {
+                            newThingKind = "instructions"
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    HStack(spacing: 8) {
+                        Button("+ Thing") {
+                            let title = newThingTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !title.isEmpty else { return }
+                            let kind = newThingKind
+                            newThingTitle = ""
+                            let tid = "thing-ios-\(UUID().uuidString.prefix(8).lowercased())"
+                            Task { await store.upsertRoamThing(thingId: tid, placeId: store.selectedRoamPlaceId, title: title, kind: kind) }
+                        }
+                        .disabled(newThingTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         Button("Check Out") {
                             Task { await store.leaveRoamPresence() }
                         }
@@ -3634,6 +3660,9 @@ public struct RoamSheetView: View {
                     .foregroundStyle(.secondary)
             }
             Section("Invites & Inbox (\(store.roamInbox.count))") {
+                if !store.client.tvKiosk {
+                    TextField("Principal ID", text: $redeemPrincipal)
+                }
                 ForEach(store.roamInvites) { inv in
                     let nowNs = Int64(Date().timeIntervalSince1970 * 1_000_000_000)
                     let badge = inv.statusBadge(nowNs: nowNs).map { " \($0)" } ?? ""
@@ -3643,8 +3672,11 @@ public struct RoamSheetView: View {
                         if !store.client.tvKiosk {
                             if inv.isRedeemable(nowNs: nowNs) {
                                 Button("Redeem") {
-                                    Task { await store.redeemRoamInvite(slug: inv.slug, principalId: redeemPrincipal) }
+                                    let principal = redeemPrincipal.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard !principal.isEmpty else { return }
+                                    Task { await store.redeemRoamInvite(slug: inv.slug, principalId: principal) }
                                 }
+                                .disabled(redeemPrincipal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
                             if !inv.isRevoked {
                                 Button("Revoke") {
@@ -3689,8 +3721,11 @@ public struct RoamSheetView: View {
                         Task { await store.createRoamInvite() }
                     }
                     Button("Set Editor") {
-                        Task { await store.setRoamRole(placeId: store.selectedRoamPlaceId, principalId: redeemPrincipal, role: 3) }
+                        let principal = redeemPrincipal.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !principal.isEmpty else { return }
+                        Task { await store.setRoamRole(placeId: store.selectedRoamPlaceId, principalId: principal, role: 3) }
                     }
+                    .disabled(redeemPrincipal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("Check In") {
                         Task { await store.joinRoamPresence() }
                     }

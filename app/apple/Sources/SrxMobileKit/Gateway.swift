@@ -2465,10 +2465,19 @@ public final class GatewayClient: @unchecked Sendable {
     /// Creates or updates a Roam thing (`POST /api/v1/roam/things`, blocked in TV kiosk mode).
     public func upsertRoamThing(thingId: String, placeId: String, title: String, kind: String = "document") async throws -> Data {
         try ensureWritable()
-        let kindCode: Int = kind == "widget" ? 2 : (kind == "canvas" ? 1 : 0)
+        let kindCode: Int = kind == "instructions" ? 3 : (kind == "widget" ? 2 : (kind == "canvas" ? 1 : 0))
+        let payloadJson: String
+        if kind == "instructions",
+           let data = try? JSONSerialization.data(withJSONObject: ["body": title]),
+           let encoded = String(data: data, encoding: .utf8)
+        {
+            payloadJson = encoded
+        } else {
+            payloadJson = "{}"
+        }
         return try await postData("/api/v1/roam/things", body: [
             "thing_id": thingId, "place_id": placeId, "kind": kindCode, "inherit_mode": 1,
-            "title": title, "payload_json": "{}", "updated_ns": 0,
+            "title": title, "payload_json": payloadJson, "updated_ns": 0,
         ])
     }
 

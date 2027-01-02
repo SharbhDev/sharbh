@@ -1994,9 +1994,10 @@ class GatewayClient(
 
     fun upsertRoamThing(thingId: String, placeId: String, title: String, kind: String = "document"): String {
         ensureWritable()
-        val k = if (kind == "widget") 2 else if (kind == "canvas") 1 else 0
+        val k = when (kind) { "instructions" -> 3; "widget" -> 2; "canvas" -> 1; else -> 0 }
+        val payload = if (kind == "instructions") JSONObject().put("body", title).toString() else "{}"
         val body = JSONObject().put("thing_id", thingId).put("place_id", placeId).put("kind", k)
-            .put("inherit_mode", 1).put("title", title).put("payload_json", "{}").put("updated_ns", 0L)
+            .put("inherit_mode", 1).put("title", title).put("payload_json", payload).put("updated_ns", 0L)
         return postRaw("/api/v1/roam/things", body)
     }
 

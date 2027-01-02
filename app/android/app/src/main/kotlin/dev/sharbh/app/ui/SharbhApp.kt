@@ -5944,6 +5944,10 @@ fun RoamParitySheetScreen(client: GatewayClient) {
     var docTitle by remember { mutableStateOf<String?>(null) }
     var docOutline by remember { mutableStateOf(false) }
     var newPlaceTitle by remember { mutableStateOf("") }
+    var newThingTitle by remember { mutableStateOf("") }
+    var newThingKind by remember { mutableStateOf("document") }
+    var newWidgetTitle by remember { mutableStateOf("") }
+    var principalId by remember { mutableStateOf("") }
     var inboxTitle by remember { mutableStateOf("") }
     var handoffSummary by remember { mutableStateOf("") }
     var refreshTick by remember { mutableStateOf(0) }
@@ -6159,18 +6163,39 @@ fun RoamParitySheetScreen(client: GatewayClient) {
                             .onFailure { notice = it.message }
                     }
                 }) { Text("Mark Read") }
-                OutlinedButton(onClick = {
-                    scope.launch(Dispatchers.IO) {
-                        val tid = "thing-and-${java.util.UUID.randomUUID().toString().take(8)}"
-                        runCatching { client.upsertRoamThing(tid, selectedPlaceId, "Mobile note") }
-                            .onSuccess {
-                                notice = "Created thing"
-                                refreshTick++
-                            }
-                            .onFailure { notice = it.message }
-                    }
-                }) { Text("+ Thing") }
                 OutlinedButton(onClick = { refreshTick++ }) { Text("Refresh") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = newThingTitle,
+                    onValueChange = { newThingTitle = it },
+                    label = { Text("Thing title") },
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(onClick = { newThingKind = "document" }) {
+                    Text(if (newThingKind == "document") "Note *" else "Note")
+                }
+                OutlinedButton(onClick = { newThingKind = "instructions" }) {
+                    Text(if (newThingKind == "instructions") "Rule *" else "Rule")
+                }
+                OutlinedButton(
+                    enabled = newThingTitle.trim().isNotEmpty(),
+                    onClick = {
+                        val title = newThingTitle.trim()
+                        if (title.isEmpty()) return@OutlinedButton
+                        val kind = newThingKind
+                        newThingTitle = ""
+                        scope.launch(Dispatchers.IO) {
+                            val tid = "thing-and-${java.util.UUID.randomUUID().toString().take(8)}"
+                            runCatching { client.upsertRoamThing(tid, selectedPlaceId, title, kind) }
+                                .onSuccess {
+                                    notice = "Created thing $title"
+                                    refreshTick++
+                                }
+                                .onFailure { notice = it.message }
+                        }
+                    },
+                ) { Text("+ Thing") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
@@ -6204,17 +6229,31 @@ fun RoamParitySheetScreen(client: GatewayClient) {
                 Text("${w.title} (${w.placeId})", style = MaterialTheme.typography.bodySmall)
             }
             if (!client.tvKiosk) {
-                OutlinedButton(onClick = {
-                    scope.launch(Dispatchers.IO) {
-                        val wid = "widget-and-${java.util.UUID.randomUUID().toString().take(8)}"
-                        runCatching { client.upsertRoamThing(wid, selectedPlaceId, "Mobile widget", "widget") }
-                            .onSuccess {
-                                notice = "Created widget"
-                                refreshTick++
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = newWidgetTitle,
+                        onValueChange = { newWidgetTitle = it },
+                        label = { Text("Widget title") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        enabled = newWidgetTitle.trim().isNotEmpty(),
+                        onClick = {
+                            val title = newWidgetTitle.trim()
+                            if (title.isEmpty()) return@OutlinedButton
+                            newWidgetTitle = ""
+                            scope.launch(Dispatchers.IO) {
+                                val wid = "widget-and-${java.util.UUID.randomUUID().toString().take(8)}"
+                                runCatching { client.upsertRoamThing(wid, selectedPlaceId, title, "widget") }
+                                    .onSuccess {
+                                        notice = "Created widget $title"
+                                        refreshTick++
+                                    }
+                                    .onFailure { notice = it.message }
                             }
-                            .onFailure { notice = it.message }
-                    }
-                }) { Text("+ Widget") }
+                        },
+                    ) { Text("+ Widget") }
+                }
             }
         }
         if (places.isNotEmpty()) {
@@ -6265,16 +6304,29 @@ fun RoamParitySheetScreen(client: GatewayClient) {
             }
         }
         if (!client.tvKiosk) {
-            OutlinedButton(onClick = {
-                scope.launch(Dispatchers.IO) {
-                    runCatching { client.setRoamRole(selectedPlaceId, "mobile-user", 3) }
-                        .onSuccess {
-                            notice = "Set editor role"
-                            refreshTick++
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = principalId,
+                    onValueChange = { principalId = it },
+                    label = { Text("Principal ID") },
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    enabled = principalId.trim().isNotEmpty(),
+                    onClick = {
+                        val principal = principalId.trim()
+                        if (principal.isEmpty()) return@OutlinedButton
+                        scope.launch(Dispatchers.IO) {
+                            runCatching { client.setRoamRole(selectedPlaceId, principal, 3) }
+                                .onSuccess {
+                                    notice = "Set editor role for $principal"
+                                    refreshTick++
+                                }
+                                .onFailure { notice = it.message }
                         }
-                        .onFailure { notice = it.message }
-                }
-            }) { Text("Set Editor") }
+                    },
+                ) { Text("Set Editor") }
+            }
         }
         if (invites.isNotEmpty()) {
             Text("Invites (${invites.size})", style = MaterialTheme.typography.titleMedium)
@@ -6289,16 +6341,21 @@ fun RoamParitySheetScreen(client: GatewayClient) {
                     if (!client.tvKiosk) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (inv.isRedeemable(nowNs)) {
-                                OutlinedButton(onClick = {
-                                    scope.launch(Dispatchers.IO) {
-                                        runCatching { client.redeemRoamInvite(inv.slug, "mobile-user") }
-                                            .onSuccess {
-                                                notice = "Redeemed /r/${inv.slug}"
-                                                refreshTick++
-                                            }
-                                            .onFailure { notice = it.message }
-                                    }
-                                }) { Text("Redeem") }
+                                OutlinedButton(
+                                    enabled = principalId.trim().isNotEmpty(),
+                                    onClick = {
+                                        val principal = principalId.trim()
+                                        if (principal.isEmpty()) return@OutlinedButton
+                                        scope.launch(Dispatchers.IO) {
+                                            runCatching { client.redeemRoamInvite(inv.slug, principal) }
+                                                .onSuccess {
+                                                    notice = "Redeemed /r/${inv.slug} for $principal"
+                                                    refreshTick++
+                                                }
+                                                .onFailure { notice = it.message }
+                                        }
+                                    },
+                                ) { Text("Redeem") }
                             }
                             if (inv.revokedNs == null) {
                                 OutlinedButton(onClick = {
