@@ -1,7 +1,7 @@
 //! Build-time pure-Rust `boot.js` emitter (`<= 12,288 B` gz, zero `el.style.*`).
 
 use crate::core::protocol::{
-    FLAGSHIP_ABI_VERSION, FLAGSHIP_MAGIC, FlagshipHeader, GAME_ID_PUSH, GAME_ID_SERVE,
+    FLAGSHIP_ABI_VERSION, FLAGSHIP_MAGIC, FlagshipHeader, GAME_ID_FLIP, GAME_ID_SERVE,
     GAME_ID_SWEEP, HDR_FLAG_BOARD_ACTIVE, HDR_FLAG_GAME_OVER, HDR_FLAG_MAGNET_ACTIVE,
     HDR_FLAG_VICTORY, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP,
     OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
@@ -286,7 +286,7 @@ function stepFrame(ts){{
   const ip=ex.flagship_input_ptr()>>>0;
   if(!ip||ip+64>mem.buffer.byteLength)return;
   const dv=new DataView(mem.buffer,ip,64);
-  const aOut=act|stageReq|(gid===3||(gid>=5&&gid<=11)||gid===13||gid===15||gid===17||(gid>=19&&gid<=50)?keysHeld:gid===12?(keysHeld&{IN_ROLL}):0);
+  const aOut=act|stageReq|(gid===3||(gid>=5&&gid<=11)||gid===13||gid===15||gid===17||(gid>=19&&gid<=51)?keysHeld:gid===12?(keysHeld&{IN_ROLL}):0);
   dv.setUint32(0,aOut,true);dv.setUint32(4,opt,true);
   dv.setFloat32(8,lastPtr[0],true);dv.setFloat32(12,lastPtr[1],true);
   dv.setUint8(16,cellSwap[0]);dv.setUint8(17,cellSwap[1]);dv.setUint8(18,cellSwap[2]);dv.setUint8(19,cellSwap[3]);
@@ -315,7 +315,7 @@ function towerCell(ev){{
 function queueSwap(a,b){{if(Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])===1){{cellSwap=[a[0],a[1],b[0],b[1]];act|={IN_SWAP};}}}}
 function bindInput(){{
   const actionKey=(k,sp)=>{{
-    if(k==="e"&&gid>={GAME_ID_SERVE}&&gid<={GAME_ID_PUSH})return {IN_SWAP};
+    if(k==="e"&&gid>={GAME_ID_SERVE}&&gid<={GAME_ID_FLIP})return {IN_SWAP};
     if(sp&&gid==={GAME_ID_SWEEP})return {IN_JUMP};
     return (sp||k==="enter")?(gSw?{IN_SWAP}:{IN_JUMP}):0;
   }};
@@ -413,12 +413,12 @@ mod tests {
 
     #[test]
     fn action_keys_match_game_controls_on_press_and_release() {
-        use crate::core::protocol::{GAME_ID_PUSH, GAME_ID_SERVE, GAME_ID_SWEEP, IN_JUMP, IN_SWAP};
+        use crate::core::protocol::{GAME_ID_FLIP, GAME_ID_SERVE, GAME_ID_SWEEP, IN_JUMP, IN_SWAP};
 
         let js = emit_boot_js();
         // Games 46 through 50 add E. Sweep alone changes Space to reveal.
         assert!(js.contains(&format!(
-            r#"if(k==="e"&&gid>={GAME_ID_SERVE}&&gid<={GAME_ID_PUSH})return {IN_SWAP};"#
+            r#"if(k==="e"&&gid>={GAME_ID_SERVE}&&gid<={GAME_ID_FLIP})return {IN_SWAP};"#
         )));
         assert!(js.contains(&format!(
             r#"if(sp&&gid==={GAME_ID_SWEEP})return {IN_JUMP};"#
@@ -447,6 +447,6 @@ mod tests {
         assert!(js.contains("if(!ip||ip+64>mem.buffer.byteLength)return;"));
         assert!(js.contains("if(!need(384))return;"));
         assert!(js.contains("if(ex.flagship_init(gid,day,fullW,fullH,opt)!==0)"));
-        assert!(js.contains("gid===13||gid===15||gid===17||(gid>=19&&gid<=50)?keysHeld:gid===12?"));
+        assert!(js.contains("gid===13||gid===15||gid===17||(gid>=19&&gid<=51)?keysHeld:gid===12?"));
     }
 }

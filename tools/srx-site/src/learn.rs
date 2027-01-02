@@ -848,6 +848,8 @@ pub fn render_play_hub(
 <p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Sweep (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagsweep/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Sweep (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismsweep/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Sweep (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/sweep/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Sweep (Mandrh) {}</a></p>\n\
 <div class=\"eyebrow\">TANTRH 3D NEON PUSH QUARTET</div>\n\
 <p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Push (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagpush/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Push (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismpush/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Push (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/push/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Push (Mandrh) {}</a></p>\n\
+<div class=\"eyebrow\">TANTRH 3D NEON FLIP QUARTET</div>\n\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Cyber Flip (Sharbh) {}</a> <a class=\"btn\" href=\"https://shulni.dev/learn/slagflip/\" rel=\"noopener noreferrer\" target=\"_blank\">Forge Flip (Shulni) {}</a> <a class=\"btn\" href=\"https://prangri.dev/play/prismflip/\" rel=\"noopener noreferrer\" target=\"_blank\">Prism Flip (Prangri) {}</a> <a class=\"btn\" href=\"https://mandrh.dev/play/flip/\" rel=\"noopener noreferrer\" target=\"_blank\">Summit Flip (Mandrh) {}</a></p>\n\
 </section>\n",
         href("/learn/play/metro/"),
         icon("arrow-right"),
@@ -1090,6 +1092,11 @@ pub fn render_play_hub(
         icon("arrow-right"),
         icon("arrow-right"),
         href("/learn/play/push/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        href("/learn/play/flip/"),
         icon("arrow-right"),
         icon("arrow-right"),
         icon("arrow-right"),
@@ -2230,6 +2237,29 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
                 ("sweep", "Cyber Sweep"),
             ],
         ),
+        "flip" => (
+            "Cyber Flip",
+            "3D 5x5 Lights-Out relay matrix toggle puzzle with GF(2) involution and Cedar Lock.",
+            "Neon Flip (3D)",
+            "Darken Relays",
+            "WASD/Arrows move cursor, Space/E flip cross, B triggers Cedar Lock.",
+            "Lit",
+            "Par",
+            [
+                ("metro", "Metro Rail"),
+                ("vault", "Obsidian Vault"),
+                ("breaker", "Vault Breaker"),
+                ("bastion", "Cyber Bastion"),
+                ("pinball", "Cyber Pinball"),
+                ("drift", "Cyber Drift"),
+                ("vanguard", "Cyber Vanguard"),
+                ("green", "Cyber Green"),
+                ("billiards", "Cyber Cue"),
+                ("bowling", "Cyber Bowl"),
+                ("hockey", "Cyber Rink"),
+                ("push", "Cyber Push"),
+            ],
+        ),
         _ => (
             "Metro Rail",
             "Rain-soaked 3-lane Endless Runner with 12-bone exo-courier rig, Verlet scarf, hoverboard, and magnet.",
@@ -2343,6 +2373,7 @@ pub fn render_flagship_page(slug: &str, href: &dyn Fn(&str) -> String, enabled: 
         "pipe" => ("48-pipe-exit-port", "Route Pipe Exit Port Fail-Closed"),
         "sweep" => ("49-mine-neighbor-count", "Count Adjacent Hazard Mines"),
         "push" => ("50-crate-push-step", "Validate Sokoban Crate Push Step"),
+        "flip" => ("51-relay-cross-flip", "Toggle Relay Cross Bitmask"),
         _ => ("01-policy-tighten", "Enforce Tighten-Only Policy Merge"),
     };
     let uth_links = format!(

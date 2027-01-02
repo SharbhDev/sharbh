@@ -3,12 +3,12 @@
 use crate::core::sim::{
     BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ChefMutator,
     ClimbMutator, CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiscMutator,
-    DiveMutator, DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator,
-    HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator,
-    Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PipeMutator,
-    PoolMutator, PushMutator, RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator,
-    ServeMutator, SliceMutator, SlideMutator, StackMutator, StarMutator, SweepMutator, TankMutator,
-    TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
+    DiveMutator, DomeMutator, DriftMutator, FlipMutator, FortMutator, GolfMutator, HeliMutator,
+    HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator,
+    LodeMutator, Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator,
+    PipeMutator, PoolMutator, PushMutator, RaidMutator, RallyMutator, RollMutator, RoverMutator,
+    RunnerMutator, ServeMutator, SliceMutator, SlideMutator, StackMutator, StarMutator,
+    SweepMutator, TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
 };
 
 /// Clean-room Sharbh biome definitions for `metro` and `vault`.
@@ -216,6 +216,10 @@ impl WorldPack for SharbhWorld {
         "CYBER PUSH"
     }
 
+    fn flip_title(self) -> &'static str {
+        "CYBER FLIP"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::SwitchTracks
     }
@@ -414,6 +418,10 @@ impl WorldPack for SharbhWorld {
 
     fn push_mutator(self) -> PushMutator {
         PushMutator::CedarMagnet
+    }
+
+    fn flip_mutator(self) -> FlipMutator {
+        FlipMutator::CedarLock
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -685,6 +693,10 @@ impl WorldPack for SharbhWorld {
 
     fn push_caption_start(self) -> &'static str {
         "WASD/Arrows push crates, E undo, B triggers Cedar Magnet."
+    }
+
+    fn flip_caption_start(self) -> &'static str {
+        "WASD/Arrows move cursor, Space/E flip cross, B triggers Cedar Lock."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

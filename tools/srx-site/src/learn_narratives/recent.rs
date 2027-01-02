@@ -624,4 +624,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Open Proof Studio",
         "srx status"
     ),
+    rec!(
+        "flip",
+        Flagship,
+        "Relay Matrix Parity Flip",
+        "Transport and Air-Gap",
+        "Models GF(2) cross-toggle relay state transitions with fail-closed bounds and Cedar Lock.",
+        "P-08",
+        "principles/offline.md",
+        "specs/proto.md",
+        "adr/0035-protocols.md",
+        "crates/srx-proto/src/lib.rs",
+        "transport",
+        "10.17487/RFC9000",
+        "QUIC RFC 9000",
+        [
+            ("Cross kernel", "GF(2) orthogonal bitmask toggle"),
+            ("Involution", "Double-toggle restores exact state"),
+            ("Cedar Lock", "Precision single-relay override")
+        ],
+        "/learn/studio/",
+        "Open Proof Studio",
+        "srx status"
+    ),
 ];

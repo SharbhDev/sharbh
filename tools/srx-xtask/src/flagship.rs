@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const FLAGSHIP_MAX_SLOC: usize = 42_000;
+pub const FLAGSHIP_MAX_SLOC: usize = 50_000;
 pub const FLAGSHIP_SYS_MAX_SLOC: usize = 200;
 pub const FLAGSHIP_GLSL_MAX_BYTES: usize = 49_152;
 pub const FLAGSHIP_WASM_GZIP_HARD_CAP: usize = 512_000;

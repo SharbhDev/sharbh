@@ -100,3 +100,5 @@ kata: 49-mine-neighbor-count|developer|beginner|rustc_test|main.rs|counts_adjace
 hint: 49-mine-neighbor-count|Use checked_mul and checked_add_signed to guard every neighbor offset before indexing grid.
 kata: 50-crate-push-step|developer|beginner|rustc_test|main.rs|validates_sokoban_crate_push_step_fail_closed|Validate Sokoban Crate Push Step|Return Some((nx, ny)) when moving onto open floor or pushing a crate into open floor, else None fail-closed.
 hint: 50-crate-push-step|Check bounds, unit step, and match grid[ny * w + nx] for floor (0) or pushable crate (2).
+kata: 51-relay-cross-flip|developer|beginner|rustc_test|main.rs|toggles_relay_cross_and_preserves_involution|Toggle Relay Cross Bitmask|Flip (col, row) and its 4 orthogonal neighbors inside a 5x5 u32 bitmask, leaving out-of-bounds unchanged.
+hint: 51-relay-cross-flip|Guard col >= 5 or row >= 5 first, then XOR bits at (nr * 5 + nc) for each in-bounds neighbor.

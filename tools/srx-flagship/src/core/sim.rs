@@ -553,6 +553,17 @@ pub enum PushMutator {
     PrismSlide,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Flip relay matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlipMutator {
+    /// Sharbh `flip`: `B` toggles the single focused relay cell.
+    CedarLock,
+    /// Shulni `slagflip`: `B` toggles the diagonal X-cross at the cursor.
+    SlagDiag,
+    /// Prangri `prismflip`: `B` inverts the full horizontal relay row.
+    PrismRow,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -605,6 +616,7 @@ pub trait WorldPack: Copy {
     fn pipe_title(self) -> &'static str;
     fn sweep_title(self) -> &'static str;
     fn push_title(self) -> &'static str;
+    fn flip_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -655,6 +667,7 @@ pub trait WorldPack: Copy {
     fn pipe_mutator(self) -> PipeMutator;
     fn sweep_mutator(self) -> SweepMutator;
     fn push_mutator(self) -> PushMutator;
+    fn flip_mutator(self) -> FlipMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -718,6 +731,7 @@ pub trait WorldPack: Copy {
     fn pipe_caption_start(self) -> &'static str;
     fn sweep_caption_start(self) -> &'static str;
     fn push_caption_start(self) -> &'static str;
+    fn flip_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

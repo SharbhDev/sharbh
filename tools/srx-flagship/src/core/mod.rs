@@ -16,6 +16,7 @@ pub mod disc;
 pub mod dive;
 pub mod dome;
 pub mod drift;
+pub mod flip;
 pub mod fort;
 pub mod golf;
 pub mod heli;

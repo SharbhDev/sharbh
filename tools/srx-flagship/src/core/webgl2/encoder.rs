@@ -14,15 +14,15 @@ use crate::core::protocol::{
     CMD_FRAME_CAP, CMD_INIT_CAP, CmdOp, FLAGSHIP_ABI_VERSION, FLAGSHIP_MAGIC, FlagshipHeader,
     GAME_ID_BLITZ, GAME_ID_BOMBER, GAME_ID_BOWL, GAME_ID_BREAKER, GAME_ID_BURST, GAME_ID_CHEF,
     GAME_ID_CLIMB, GAME_ID_CROSS, GAME_ID_CYCLE, GAME_ID_DASH, GAME_ID_DEFEND, GAME_ID_DIG,
-    GAME_ID_DISC, GAME_ID_DIVE, GAME_ID_DOME, GAME_ID_DRIFT, GAME_ID_FORT, GAME_ID_GOLF,
-    GAME_ID_HELI, GAME_ID_HOCKEY, GAME_ID_HOP, GAME_ID_INVADE, GAME_ID_JOUST, GAME_ID_LANDER,
-    GAME_ID_LIFT, GAME_ID_LODE, GAME_ID_MAZE, GAME_ID_METEOR, GAME_ID_METRO, GAME_ID_MISSILE,
-    GAME_ID_PINBALL, GAME_ID_PIPE, GAME_ID_POOL, GAME_ID_PUSH, GAME_ID_RAID, GAME_ID_RALLY,
-    GAME_ID_ROLL, GAME_ID_ROVER, GAME_ID_SERVE, GAME_ID_SLICE, GAME_ID_SLIDE, GAME_ID_STACK,
-    GAME_ID_STAR, GAME_ID_SWEEP, GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT, GAME_ID_VIAL,
-    GAME_ID_VIPER, GAME_ID_VORTEX, HEADER_SIZE, InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId,
-    OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK,
-    RC_OVERFLOW, push_f32, push_mat4, push_u32,
+    GAME_ID_DISC, GAME_ID_DIVE, GAME_ID_DOME, GAME_ID_DRIFT, GAME_ID_FLIP, GAME_ID_FORT,
+    GAME_ID_GOLF, GAME_ID_HELI, GAME_ID_HOCKEY, GAME_ID_HOP, GAME_ID_INVADE, GAME_ID_JOUST,
+    GAME_ID_LANDER, GAME_ID_LIFT, GAME_ID_LODE, GAME_ID_MAZE, GAME_ID_METEOR, GAME_ID_METRO,
+    GAME_ID_MISSILE, GAME_ID_PINBALL, GAME_ID_PIPE, GAME_ID_POOL, GAME_ID_PUSH, GAME_ID_RAID,
+    GAME_ID_RALLY, GAME_ID_ROLL, GAME_ID_ROVER, GAME_ID_SERVE, GAME_ID_SLICE, GAME_ID_SLIDE,
+    GAME_ID_STACK, GAME_ID_STAR, GAME_ID_SWEEP, GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT,
+    GAME_ID_VIAL, GAME_ID_VIPER, GAME_ID_VORTEX, HEADER_SIZE, InputState, MAX_AUDIO_EVENTS,
+    MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION, OPT_RESTART,
+    RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4, push_u32,
 };
 
 const ALL_INIT_OPT_FLAGS: u32 = OPT_CVD_SAFE | OPT_HIGH_CONTRAST | OPT_REDUCED_MOTION;
@@ -35,6 +35,7 @@ use crate::core::disc::DiscGame;
 use crate::core::dive::DiveGame;
 use crate::core::dome::DomeGame;
 use crate::core::drift::DriftGame;
+use crate::core::flip::FlipGame;
 use crate::core::fort::FortGame;
 use crate::core::golf::GolfGame;
 use crate::core::heli::HeliGame;
@@ -126,6 +127,7 @@ enum ActiveGame<W: WorldPack> {
     Pipe(Box<PipeGame<W>>),
     Sweep(Box<SweepGame<W>>),
     Push(Box<PushGame<W>>),
+    Flip(Box<FlipGame<W>>),
 }
 
 macro_rules! dispatch_game {
@@ -181,6 +183,7 @@ macro_rules! dispatch_game {
             Self::Pipe($g) => $body,
             Self::Sweep($g) => $body,
             Self::Push($g) => $body,
+            Self::Flip($g) => $body,
         }
     };
 }
@@ -363,6 +366,9 @@ impl<W: WorldPack> FlagshipEngine<W> {
             }
             GAME_ID_PUSH => {
                 ActiveGame::Push(Box::new(PushGame::new(world, utc_day, 0, safe_flags)))
+            }
+            GAME_ID_FLIP => {
+                ActiveGame::Flip(Box::new(FlipGame::new(world, utc_day, 0, safe_flags)))
             }
             _ => return Err(RC_INVALID_GAME),
         };
@@ -762,13 +768,13 @@ mod tests {
     use crate::core::sim::{
         BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ChefMutator,
         ClimbMutator, CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator,
-        DiscMutator, DiveMutator, DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator,
-        HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator,
-        LodeMutator, Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator,
-        PipeMutator, PoolMutator, PushMutator, RaidMutator, RallyMutator, RollMutator,
-        RoverMutator, RunnerMutator, ServeMutator, SliceMutator, SlideMutator, StackMutator,
-        StarMutator, SweepMutator, TankMutator, TowerMutator, VialMutator, ViperMutator,
-        VortexMutator, WorldPack,
+        DiscMutator, DiveMutator, DomeMutator, DriftMutator, FlipMutator, FortMutator, GolfMutator,
+        HeliMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator,
+        LiftMutator, LodeMutator, Match3Mutator, MazeMutator, MeteorMutator, MissileMutator,
+        PinballMutator, PipeMutator, PoolMutator, PushMutator, RaidMutator, RallyMutator,
+        RollMutator, RoverMutator, RunnerMutator, ServeMutator, SliceMutator, SlideMutator,
+        StackMutator, StarMutator, SweepMutator, TankMutator, TowerMutator, VialMutator,
+        ViperMutator, VortexMutator, WorldPack,
     };
 
     #[derive(Clone, Copy)]
@@ -925,6 +931,9 @@ mod tests {
         fn push_title(self) -> &'static str {
             "TEST"
         }
+        fn flip_title(self) -> &'static str {
+            "TEST"
+        }
         fn runner_mutator(self) -> RunnerMutator {
             RunnerMutator::SwitchTracks
         }
@@ -1074,6 +1083,9 @@ mod tests {
         }
         fn push_mutator(self) -> PushMutator {
             PushMutator::CedarMagnet
+        }
+        fn flip_mutator(self) -> FlipMutator {
+            FlipMutator::CedarLock
         }
         fn runner_bg_fog(self) -> [f32; 3] {
             [0.1; 3]
@@ -1262,6 +1274,9 @@ mod tests {
             "start"
         }
         fn push_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn flip_caption_start(self) -> &'static str {
             "start"
         }
         fn runner_easter_egg_label(self) -> &'static str {
