@@ -231,6 +231,7 @@ impl SharbhDesktopView {
             InputTarget::OrcaGateQuestion => Some(self.orca_gate_draft.clone()),
             InputTarget::OutlinerBlock => self.outliner.focused_block_content().map(str::to_owned),
             InputTarget::OutlinerDatalog => Some(self.outliner.datalog_query_input.clone()),
+            InputTarget::ExplorerInline => Some(self.explorer_inline_buf.clone()),
             InputTarget::EditorCanvas => {
                 let doc = self.workspace.active_doc.as_ref()?;
                 let end = doc.buffer.len_bytes();
@@ -327,6 +328,9 @@ impl SharbhDesktopView {
             InputTarget::OutlinerDatalog => Some(ActiveInputAdapter::StringBuf(
                 &mut self.outliner.datalog_query_input,
             )),
+            InputTarget::ExplorerInline => {
+                Some(ActiveInputAdapter::StringBuf(&mut self.explorer_inline_buf))
+            }
             InputTarget::EditorCanvas => Some(ActiveInputAdapter::EditorCanvas),
             InputTarget::TerminalLive => Some(ActiveInputAdapter::TerminalLive),
         }

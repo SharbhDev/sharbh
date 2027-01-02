@@ -1998,6 +1998,7 @@ impl SharbhDesktopView {
                     | InputTarget::InlineCommand
                     | InputTarget::SchedulePrompt
                     | InputTarget::ScheduleCron
+                    | InputTarget::ExplorerInline
             )
         {
             self.active_input = InputTarget::None;
@@ -2018,6 +2019,8 @@ impl SharbhDesktopView {
                     InputTarget::OrcaTaskTitle => self.orca_close_task_composer(),
                     InputTarget::OrcaGateQuestion => self.orca_close_gate_composer(),
                     InputTarget::OrcaMailboxBody => self.orca_close_mailbox_composer(),
+                    InputTarget::ExplorerInline => self.cancel_explorer_inline(),
+                    _ if self.explorer_inline_op.is_some() => self.cancel_explorer_inline(),
                     _ => self.active_input = InputTarget::None,
                 }
                 if self.active_stage_overlay.is_some() {
@@ -2166,6 +2169,7 @@ impl SharbhDesktopView {
                         self.mark_region_dirty(srx_kit::PartRegion::MainStage);
                         return true;
                     }
+                    InputTarget::ExplorerInline => self.commit_explorer_inline(),
                     InputTarget::None
                     | InputTarget::TerminalLive
                     | InputTarget::EditorCanvas

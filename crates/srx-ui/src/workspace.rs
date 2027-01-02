@@ -429,6 +429,143 @@ pub fn resolve_confined_path(root: &Path, rel_path: &str) -> Result<PathBuf, Sur
     Ok(canon_target)
 }
 
+/// Validates and resolves a not-yet-existing workspace-relative path for create/rename.
+///
+/// Rejects traversal, control chars, sensitive segments, symlinks in existing prefixes, and
+/// human-protected write paths.
+pub fn resolve_confined_new_path(root: &Path, rel_path: &str) -> Result<PathBuf, SurfaceError> {
+    if rel_path.is_empty()
+        || rel_path.len() > MAX_WORKSPACE_PATH_BYTES
+        || rel_path.chars().any(srx_proto::is_invisible_or_control)
+        || rel_path.starts_with('/')
+        || rel_path.contains('\\')
+    {
+        return Err(SurfaceError::Platform(format!(
+            "invalid workspace path: {rel_path}"
+        )));
+    }
+    if is_protected_write_path_for_human(rel_path) {
+        return Err(SurfaceError::Platform(format!(
+            "protected path write denied: {rel_path}"
+        )));
+    }
+
+    let canon_root = fs::canonicalize(root).map_err(|e| {
+        SurfaceError::Platform(format!(
+            "workspace root unavailable '{}': {e}",
+            root.display()
+        ))
+    })?;
+
+    let mut current = canon_root.clone();
+    let mut saw_normal = false;
+    for comp in Path::new(rel_path).components() {
+        match comp {
+            Component::CurDir => continue,
+            Component::Normal(os_name) => {
+                let Some(name) = os_name.to_str() else {
+                    return Err(SurfaceError::Platform(format!(
+                        "non-UTF8 workspace path component: {rel_path}"
+                    )));
+                };
+                if is_forbidden_component(name) {
+                    return Err(SurfaceError::Platform(format!(
+                        "sensitive or traversal path denied: {rel_path}"
+                    )));
+                }
+                current.push(name);
+                if let Ok(meta) = fs::symlink_metadata(&current)
+                    && meta.file_type().is_symlink()
+                {
+                    return Err(SurfaceError::Platform(format!(
+                        "symlink path rejected: {rel_path}"
+                    )));
+                }
+                saw_normal = true;
+            }
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(SurfaceError::Platform(format!(
+                    "path escape rejected: {rel_path}"
+                )));
+            }
+        }
+    }
+
+    if !saw_normal || !current.starts_with(&canon_root) {
+        return Err(SurfaceError::Platform(format!(
+            "path escapes workspace root: {rel_path}"
+        )));
+    }
+    Ok(current)
+}
+
+fn normalize_rel_for_ops(raw: &str) -> String {
+    raw.trim()
+        .trim_end_matches('/')
+        .trim_start_matches("./")
+        .to_owned()
+}
+
+fn matches_rel_or_descendant(path: &str, target_rel: &str) -> bool {
+    path == target_rel
+        || path
+            .strip_prefix(target_rel)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn remap_rel_prefix(path: &str, old_rel: &str, new_rel: &str) -> Option<String> {
+    if path == old_rel {
+        Some(new_rel.to_owned())
+    } else {
+        path.strip_prefix(old_rel)
+            .filter(|rest| rest.starts_with('/'))
+            .map(|rest| format!("{new_rel}{rest}"))
+    }
+}
+
+fn remap_split_node_paths(node: &mut srx_kit::SplitNode, old_rel: &str, new_rel: &str) {
+    match node {
+        srx_kit::SplitNode::Leaf(pane) => {
+            for tab in &mut pane.tabs {
+                if let Some(updated) = remap_rel_prefix(&tab.rel_path, old_rel, new_rel) {
+                    tab.title = updated
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(updated.as_str())
+                        .to_owned();
+                    tab.rel_path = updated;
+                }
+            }
+        }
+        srx_kit::SplitNode::Split { children, .. } => {
+            for child in children {
+                remap_split_node_paths(child, old_rel, new_rel);
+            }
+        }
+    }
+}
+
+fn remove_split_node_paths(node: &mut srx_kit::SplitNode, target_rel: &str) {
+    match node {
+        srx_kit::SplitNode::Leaf(pane) => {
+            let remove_ids: Vec<u64> = pane
+                .tabs
+                .iter()
+                .filter(|t| matches_rel_or_descendant(&t.rel_path, target_rel))
+                .map(|t| t.id)
+                .collect();
+            for id in remove_ids {
+                let _ = pane.close_tab(id);
+            }
+        }
+        srx_kit::SplitNode::Split { children, .. } => {
+            for child in children {
+                remove_split_node_paths(child, target_rel);
+            }
+        }
+    }
+}
+
 pub(crate) fn read_capped_regular_file(
     path: &Path,
     max_bytes: u64,
@@ -5470,6 +5607,175 @@ impl WorkspaceWorkbenchState {
             restored = restored.saturating_add(1);
         }
         Ok(restored)
+    }
+
+    /// Creates a new empty confined file inside `self.root` and rescans `self.files`.
+    pub fn create_file(&mut self, rel_path: &str) -> Result<(), SurfaceError> {
+        let rel = normalize_rel_for_ops(rel_path);
+        let Some(root) = self.root.clone() else {
+            return Err(SurfaceError::Platform(
+                "no workspace directory configured".to_owned(),
+            ));
+        };
+        let dest = resolve_confined_new_path(&root, &rel)?;
+        if dest.exists() {
+            return Err(SurfaceError::Platform(format!(
+                "path already exists: {rel}"
+            )));
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                SurfaceError::Platform(format!("cannot create parent directory for '{rel}': {e}"))
+            })?;
+        }
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+            .map_err(|e| SurfaceError::Platform(format!("cannot create file '{rel}': {e}")))?;
+        self.files = WorkspaceExplorer::scan_dir(&root)?;
+        Ok(())
+    }
+
+    /// Creates a new confined directory inside `self.root` and rescans `self.files`.
+    pub fn create_folder(&mut self, rel_path: &str) -> Result<(), SurfaceError> {
+        let rel = normalize_rel_for_ops(rel_path);
+        let Some(root) = self.root.clone() else {
+            return Err(SurfaceError::Platform(
+                "no workspace directory configured".to_owned(),
+            ));
+        };
+        let dest = resolve_confined_new_path(&root, &rel)?;
+        if dest.exists() {
+            return Err(SurfaceError::Platform(format!(
+                "path already exists: {rel}"
+            )));
+        }
+        fs::create_dir_all(&dest)
+            .map_err(|e| SurfaceError::Platform(format!("cannot create folder '{rel}': {e}")))?;
+        self.files = WorkspaceExplorer::scan_dir(&root)?;
+        Ok(())
+    }
+
+    /// Renames a confined file or directory and remaps open documents and split tabs.
+    pub fn rename_path(&mut self, old_rel: &str, new_rel: &str) -> Result<(), SurfaceError> {
+        let old_norm = normalize_rel_for_ops(old_rel);
+        let new_norm = normalize_rel_for_ops(new_rel);
+        if old_norm == new_norm {
+            return Err(SurfaceError::Platform(
+                "source and destination paths are identical".to_owned(),
+            ));
+        }
+        if new_norm
+            .strip_prefix(&old_norm)
+            .is_some_and(|rest| rest.starts_with('/'))
+        {
+            return Err(SurfaceError::Platform(
+                "cannot move directory into itself".to_owned(),
+            ));
+        }
+        let Some(root) = self.root.clone() else {
+            return Err(SurfaceError::Platform(
+                "no workspace directory configured".to_owned(),
+            ));
+        };
+        if is_protected_write_path_for_human(&old_norm) {
+            return Err(SurfaceError::Platform(format!(
+                "protected path write denied: {old_norm}"
+            )));
+        }
+        let old_abs = resolve_confined_path(&root, &old_norm)?;
+        let new_abs = resolve_confined_new_path(&root, &new_norm)?;
+        if new_abs.exists() {
+            return Err(SurfaceError::Platform(format!(
+                "destination already exists: {new_norm}"
+            )));
+        }
+        if let Some(parent) = new_abs.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                SurfaceError::Platform(format!(
+                    "cannot create parent directory for '{new_norm}': {e}"
+                ))
+            })?;
+        }
+        fs::rename(&old_abs, &new_abs).map_err(|e| {
+            SurfaceError::Platform(format!("cannot rename '{old_norm}' to '{new_norm}': {e}"))
+        })?;
+
+        self.sync_active_doc_into_map();
+        let old_docs = std::mem::take(&mut self.open_docs);
+        for (path, mut doc) in old_docs {
+            if let Some(mapped) = remap_rel_prefix(&path, &old_norm, &new_norm) {
+                doc.rel_path = mapped.clone();
+                self.open_docs.insert(mapped, doc);
+            } else {
+                self.open_docs.insert(path, doc);
+            }
+        }
+        if let Some(doc) = self.active_doc.as_mut()
+            && let Some(mapped) = remap_rel_prefix(&doc.rel_path, &old_norm, &new_norm)
+        {
+            doc.rel_path = mapped;
+        }
+        if let Some(prev) = self.active_preview.as_mut()
+            && let Some(mapped) = remap_rel_prefix(&prev.rel_path, &old_norm, &new_norm)
+        {
+            prev.rel_path = mapped;
+        }
+        remap_split_node_paths(&mut self.splits.root, &old_norm, &new_norm);
+        self.files = WorkspaceExplorer::scan_dir(&root)?;
+        Ok(())
+    }
+
+    /// Deletes a confined file or directory and removes matching open documents and split tabs.
+    pub fn delete_path(&mut self, rel_path: &str) -> Result<(), SurfaceError> {
+        let rel = normalize_rel_for_ops(rel_path);
+        let Some(root) = self.root.clone() else {
+            return Err(SurfaceError::Platform(
+                "no workspace directory configured".to_owned(),
+            ));
+        };
+        if is_protected_write_path_for_human(&rel) {
+            return Err(SurfaceError::Platform(format!(
+                "protected path write denied: {rel}"
+            )));
+        }
+        let target_abs = resolve_confined_path(&root, &rel)?;
+        let meta = fs::symlink_metadata(&target_abs)
+            .map_err(|e| SurfaceError::Platform(format!("cannot inspect '{rel}': {e}")))?;
+        if meta.file_type().is_symlink() {
+            return Err(SurfaceError::Platform(format!(
+                "symlink path rejected: {rel}"
+            )));
+        }
+        if meta.file_type().is_dir() {
+            fs::remove_dir_all(&target_abs).map_err(|e| {
+                SurfaceError::Platform(format!("cannot delete folder '{rel}': {e}"))
+            })?;
+        } else {
+            fs::remove_file(&target_abs)
+                .map_err(|e| SurfaceError::Platform(format!("cannot delete file '{rel}': {e}")))?;
+        }
+
+        self.open_docs
+            .retain(|path, _| !matches_rel_or_descendant(path, &rel));
+        if self
+            .active_doc
+            .as_ref()
+            .is_some_and(|d| matches_rel_or_descendant(&d.rel_path, &rel))
+        {
+            self.active_doc = None;
+        }
+        if self
+            .active_preview
+            .as_ref()
+            .is_some_and(|p| matches_rel_or_descendant(&p.rel_path, &rel))
+        {
+            self.active_preview = None;
+        }
+        remove_split_node_paths(&mut self.splits.root, &rel);
+        self.files = WorkspaceExplorer::scan_dir(&root)?;
+        Ok(())
     }
 }
 

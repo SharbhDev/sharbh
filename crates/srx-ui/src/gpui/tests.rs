@@ -19591,3 +19591,141 @@ diff --git a/src/lib.rs b/src/lib.rs
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn rscode_phase3_activity_bar_virtualized_explorer_and_file_crud()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!(
+        "srx-ui-rscode-p3-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir)?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+
+    // 1. Activity Bar switching uncollapses rail and focuses Search input outside kiosk.
+    view.sidebar_collapsed = true;
+    for item in ActivityBarView::ALL {
+        view.set_activity_bar_view(item);
+        assert_eq!(view.activity_bar_view, item);
+        assert!(!view.sidebar_collapsed);
+        if item == ActivityBarView::Search {
+            assert_eq!(view.active_input, InputTarget::WorkspaceSearch);
+        }
+    }
+
+    // 2. Uncapped Explorer tree handles >128 files and renders empty dirs in sorted order.
+    let many_paths: Vec<String> = (0..300).map(|i| format!("pkg/f{i:03}.rs")).collect();
+    let rows = crate::gpui::rail::build_explorer_tree_rows(&many_paths, &BTreeSet::new(), false);
+    assert_eq!(rows.len(), 301);
+    let mut extra_dirs = BTreeSet::new();
+    extra_dirs.insert("aaa_empty".to_owned());
+    let with_empty = crate::gpui::rail::build_explorer_tree_rows_with_dirs(
+        &many_paths[..2],
+        &extra_dirs,
+        &BTreeSet::new(),
+        false,
+    );
+    assert_eq!(with_empty[0].path, "aaa_empty");
+    assert!(with_empty[0].is_dir);
+
+    // 3. Inline CRUD flow: create folder -> create file -> rename -> delete.
+    view.begin_explorer_new_folder(None)?;
+    assert_eq!(view.active_input, InputTarget::ExplorerInline);
+    view.explorer_inline_buf = "nested/sub".to_owned();
+    view.commit_explorer_inline()?;
+    assert!(dir.join("nested/sub").is_dir());
+    assert!(view.explorer_empty_dirs.contains("nested/sub"));
+    assert_eq!(view.active_input, InputTarget::None);
+
+    view.begin_explorer_new_file(Some("nested/sub"))?;
+    view.explorer_inline_buf = "hello.rs".to_owned();
+    view.commit_explorer_inline()?;
+    assert!(dir.join("nested/sub/hello.rs").is_file());
+    assert!(!view.explorer_empty_dirs.contains("nested/sub"));
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("nested/sub/hello.rs")
+    );
+    assert!(view.open_tabs.iter().any(|p| p == "nested/sub/hello.rs"));
+
+    view.begin_explorer_rename("nested/sub/hello.rs", false)?;
+    view.explorer_inline_buf = "world.rs".to_owned();
+    view.commit_explorer_inline()?;
+    assert!(!dir.join("nested/sub/hello.rs").exists());
+    assert!(dir.join("nested/sub/world.rs").is_file());
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("nested/sub/world.rs")
+    );
+    assert!(view.open_tabs.iter().any(|p| p == "nested/sub/world.rs"));
+
+    view.request_explorer_delete("nested/sub/world.rs", false)?;
+    view.commit_explorer_inline()?;
+    assert!(!dir.join("nested/sub/world.rs").exists());
+    assert!(!view.open_tabs.iter().any(|p| p == "nested/sub/world.rs"));
+    assert!(view.workspace.active_doc.is_none());
+
+    // 4. Security guards reject traversal, absolute paths, and sensitive segments.
+    assert!(view.explorer_create_file("../escape.rs").is_err());
+    assert!(view.explorer_create_file("/etc/passwd").is_err());
+    assert!(view.explorer_create_file(".git/config").is_err());
+    assert!(view.explorer_create_folder("../bad_dir").is_err());
+
+    // 5. TV kiosk denies all mutating CRUD operations while permitting read-only Activity Bar switch.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.active_input = InputTarget::None;
+    kiosk.set_activity_bar_view(ActivityBarView::Search);
+    assert_eq!(kiosk.activity_bar_view, ActivityBarView::Search);
+    assert_eq!(kiosk.active_input, InputTarget::None);
+    assert_eq!(
+        kiosk.begin_explorer_new_file(None),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.begin_explorer_new_folder(None),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.begin_explorer_rename("nested", true),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.request_explorer_delete("nested", true),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.explorer_create_file("k.rs"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.explorer_create_folder("kdir"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.explorer_rename_path("nested", "nested2"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.explorer_delete_path("nested"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

@@ -65,6 +65,78 @@ pub enum InputTarget {
     OrcaGateQuestion,
     OutlinerBlock,
     OutlinerDatalog,
+    ExplorerInline,
+}
+
+/// Active left-sidebar view selected in the RSCode Activity Bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActivityBarView {
+    #[default]
+    Explorer,
+    Search,
+    SourceControl,
+    RunDebug,
+    Testing,
+    Extensions,
+}
+
+impl ActivityBarView {
+    pub const ALL: [Self; 6] = [
+        Self::Explorer,
+        Self::Search,
+        Self::SourceControl,
+        Self::RunDebug,
+        Self::Testing,
+        Self::Extensions,
+    ];
+
+    /// Short accessible label for tooltips and headers.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Explorer => "Explorer",
+            Self::Search => "Search",
+            Self::SourceControl => "Source Control",
+            Self::RunDebug => "Run & Debug",
+            Self::Testing => "Testing",
+            Self::Extensions => "Extensions",
+        }
+    }
+
+    /// Icon slug registered in `gpui::assets::resolve_ui_icon`.
+    #[must_use]
+    pub const fn icon_name(self) -> &'static str {
+        match self {
+            Self::Explorer => "folder",
+            Self::Search => "search",
+            Self::SourceControl => "git-branch",
+            Self::RunDebug => "play",
+            Self::Testing => "check",
+            Self::Extensions => "package",
+        }
+    }
+
+    /// Stable element ID slug for Activity Bar buttons.
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Explorer => "explorer",
+            Self::Search => "search",
+            Self::SourceControl => "scm",
+            Self::RunDebug => "debug",
+            Self::Testing => "testing",
+            Self::Extensions => "extensions",
+        }
+    }
+}
+
+/// Active inline file/folder operation inside the Explorer rail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExplorerInlineOp {
+    NewFile { parent_dir: String },
+    NewFolder { parent_dir: String },
+    Rename { target_rel: String, is_dir: bool },
+    ConfirmDelete { target_rel: String, is_dir: bool },
 }
 
 /// Overlay views hosted temporarily on `MainStage` (replacing legacy flat `DesktopTab`s).
