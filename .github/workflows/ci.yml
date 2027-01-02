@@ -4,6 +4,8 @@ on:
   push:
     branches: [main, refinery/verified]
   pull_request:
+  schedule:
+    - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
       full_matrix:
@@ -11,6 +13,15 @@ on:
         type: boolean
         required: false
         default: true
+      tier:
+        description: Test tier to run (smoke, sanity, or regression)
+        type: choice
+        required: false
+        default: sanity
+        options:
+          - smoke
+          - sanity
+          - regression
 
 concurrency:
   group: ${{ github.ref == 'refs/heads/refinery/verified' && format('{0}-{1}-{2}', github.workflow, github.ref, github.sha) || format('{0}-{1}', github.workflow, github.ref) }}
@@ -22,8 +33,97 @@ permissions:
   contents: read
 
 jobs:
+  test-smoke:
+    name: test-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Validate test tier manifest
+        run: cargo xtask test check
+
+      - name: Validate workspace layout and policy
+        run: cargo xtask validate
+
+      - name: Run smoke test tier
+        run: cargo xtask test smoke
+
+  test-sanity:
+    name: test-sanity
+    needs: [test-smoke]
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.tier == 'sanity' || inputs.tier == 'regression'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Run sanity test tier
+        env:
+          CDP_GATE_MODE: ${{ vars.CDP_GATE_MODE || 'enforce' }}
+        run: cargo xtask test sanity
+
+  test-regression:
+    name: test-regression
+    needs: [test-smoke, test-sanity]
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier == 'regression')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Run full regression test tier
+        run: cargo xtask test regression
+
   workspace-check:
     name: ${{ matrix.os }}
+    needs: [test-smoke]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/refinery/verified'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -639,6 +739,8 @@ jobs:
 
   pqc-archive:
     name: pqc-archive (${{ matrix.os }})
+    needs: [test-smoke]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/refinery/verified'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -779,6 +881,8 @@ jobs:
 
   android-native-check:
     name: android-native-check
+    needs: [test-smoke]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/refinery/verified'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -829,6 +933,8 @@ jobs:
 
   native-live-gateway-e2e:
     name: native-live-gateway-e2e
+    needs: [test-smoke]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/refinery/verified'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -970,6 +1076,8 @@ jobs:
 
   live-daemon-e2e:
     name: live-daemon-e2e
+    needs: [test-smoke]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/refinery/verified'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -1045,6 +1153,8 @@ jobs:
 
   apple-xcframework-and-ios:
     name: apple-xcframework-and-ios
+    needs: [test-smoke]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/refinery/verified'
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -1222,6 +1332,8 @@ jobs:
 
   cold-start:
     name: cold-start (${{ matrix.os }})
+    needs: [test-smoke]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/refinery/verified'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -1257,6 +1369,8 @@ jobs:
 
   ver-surf-gates:
     name: ver-surf-gates (${{ matrix.os }})
+    needs: [test-smoke]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/refinery/verified'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -1293,6 +1407,8 @@ jobs:
 
   runtime-budgets:
     name: runtime-budgets (${{ matrix.os }})
+    needs: [test-smoke]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/refinery/verified'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -1329,6 +1445,8 @@ jobs:
 
   confinement-3os:
     name: confinement-3os (${{ matrix.os }})
+    needs: [test-smoke]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/refinery/verified'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:

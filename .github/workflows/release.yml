@@ -101,6 +101,16 @@ jobs:
       - name: Enforce usable-ADE release gate
         run: cargo xtask release readiness --version "${{ steps.meta.outputs.version }}"
 
+      - name: Verify test tier manifest and run smoke tier
+        run: |
+          cargo xtask test check
+          cargo xtask test smoke
+
+      - name: Run sanity test tier (release gate)
+        env:
+          CDP_GATE_MODE: ${{ vars.CDP_GATE_MODE || 'enforce' }}
+        run: cargo xtask test sanity
+
   build-macos:
     needs: plan
     environment: release
