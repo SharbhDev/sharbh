@@ -21,7 +21,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const WRAP_SCHEMA: &str = "sharbh.wrap-receipt/v1";
 const MAX_RO_MOUNTS: usize = 64;
@@ -719,6 +720,11 @@ fn run_wrap(args: WrapArgs) -> Result<ExitCode, String> {
         );
     }
 
+    let private_tmp = PrivateWrapTempDir::create()?;
+    let tmp_str = private_tmp.path.to_string_lossy().into_owned();
+    let mut run_env = confined.clean_env.clone();
+    let writable_dirs = apply_private_tmpdir_env(&mut run_env, &canon_workdir_str, &tmp_str);
+
     #[cfg(target_os = "linux")]
     let (exit_code, via_jail_helper, run_note) = {
         let jail_bin = resolve_jail_bin(args.bin_dir.as_deref())?;
@@ -731,8 +737,11 @@ fn run_wrap(args: WrapArgs) -> Result<ExitCode, String> {
             for mount in &read_only_mounts {
                 cmd.arg("--read-only-mount").arg(mount);
             }
+            for wdir in &writable_dirs {
+                cmd.arg("--writable-dir").arg(wdir);
+            }
             cmd.arg("--").args(&args.command);
-            cmd.env_clear().envs(&confined.clean_env);
+            cmd.env_clear().envs(&run_env);
             let status = cmd
                 .status()
                 .map_err(|e| format!("failed to launch srx-jail '{}': {e}", jail_path.display()))?;
@@ -749,14 +758,14 @@ fn run_wrap(args: WrapArgs) -> Result<ExitCode, String> {
                 worktree_root: canon_workdir_str.clone(),
                 read_only_mounts: read_only_mounts.clone(),
                 command: args.command.clone(),
-                clean_env: confined.clean_env.clone(),
+                clean_env: run_env,
                 wall_timeout: DEFAULT_WALL_TIMEOUT,
                 memory_limit_bytes: 0,
                 cpu_quota_percent: 100,
                 max_pids: 256,
                 local_ca_bundle_path: None,
                 proxy_listen_addr: None,
-                writable_dirs: Vec::new(),
+                writable_dirs,
                 allow_unix_socket_dir: None,
                 inherit_handles: Vec::new(),
                 allow_debugger: false,
@@ -785,14 +794,14 @@ fn run_wrap(args: WrapArgs) -> Result<ExitCode, String> {
             worktree_root: canon_workdir_str.clone(),
             read_only_mounts: read_only_mounts.clone(),
             command: args.command.clone(),
-            clean_env: confined.clean_env.clone(),
+            clean_env: run_env,
             wall_timeout: DEFAULT_WALL_TIMEOUT,
             memory_limit_bytes: 0,
             cpu_quota_percent: 100,
             max_pids: 256,
             local_ca_bundle_path: None,
             proxy_listen_addr: None,
-            writable_dirs: Vec::new(),
+            writable_dirs,
             allow_unix_socket_dir: None,
             inherit_handles: Vec::new(),
             allow_debugger: false,
@@ -809,6 +818,7 @@ fn run_wrap(args: WrapArgs) -> Result<ExitCode, String> {
             handle.residual_risk_note.or(residual_risk_note),
         )
     };
+    drop(private_tmp);
 
     let receipt = WrapReceipt {
         schema: WRAP_SCHEMA,
@@ -950,4 +960,132 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn private_wrap_tmpdir_creates_canonical_0700_dir_sets_env_and_cleans_up_on_drop()
+    -> Result<(), String> {
+        let tmp = PrivateWrapTempDir::create()?;
+        let path = tmp.path.clone();
+        assert!(path.is_dir());
+        assert_eq!(fs::canonicalize(&path).map_err(|e| e.to_string())?, path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&path)
+                .map_err(|e| e.to_string())?
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        let mut env = BTreeMap::new();
+        let tmp_str = path.to_string_lossy().into_owned();
+        let writable = apply_private_tmpdir_env(&mut env, "/work/repo", &tmp_str);
+        assert_eq!(writable, vec!["/work/repo".to_owned(), tmp_str.clone()]);
+        assert_eq!(
+            env.get("TMPDIR").map(String::as_str),
+            Some(tmp_str.as_str())
+        );
+        assert_eq!(env.get("TMP").map(String::as_str), Some(tmp_str.as_str()));
+        assert_eq!(env.get("TEMP").map(String::as_str), Some(tmp_str.as_str()));
+        drop(tmp);
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_wrap_sandbox_allows_mktemp_inside_private_tmpdir() -> Result<(), String> {
+        let work = PrivateWrapTempDir::create()?;
+        let tmp = PrivateWrapTempDir::create()?;
+        let work_str = work.path.to_string_lossy().into_owned();
+        let tmp_str = tmp.path.to_string_lossy().into_owned();
+        let mut clean_env = BTreeMap::new();
+        clean_env.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
+        let writable_dirs = apply_private_tmpdir_env(&mut clean_env, &work_str, &tmp_str);
+        let provider = LocalSandboxProvider::new(false);
+        let spec = SandboxSpec {
+            session_id: SessionId([0u8; 16]),
+            requested_tier: SandboxTier::Tier2OsSandbox,
+            egress_tier: EgressTier::AirgapLocal,
+            worktree_root: work_str,
+            read_only_mounts: Vec::new(),
+            command: vec!["/usr/bin/mktemp".to_owned()],
+            clean_env,
+            wall_timeout: Duration::from_secs(10),
+            memory_limit_bytes: 0,
+            cpu_quota_percent: 100,
+            max_pids: 64,
+            local_ca_bundle_path: None,
+            proxy_listen_addr: None,
+            writable_dirs,
+            allow_unix_socket_dir: None,
+            inherit_handles: Vec::new(),
+            allow_debugger: false,
+        };
+        let handle = provider
+            .spawn(&spec)
+            .map_err(|e| format!("sandbox spawn failed: {e}"))?;
+        let code = provider
+            .wait_child(&handle)
+            .map_err(|e| format!("sandbox wait failed: {e}"))?;
+        assert_eq!(code, 0, "mktemp must succeed inside private TMPDIR");
+        Ok(())
+    }
+}
+
+struct PrivateWrapTempDir {
+    path: PathBuf,
+}
+
+impl PrivateWrapTempDir {
+    fn create() -> Result<Self, String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        for _ in 0..16 {
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate = base.join(format!("srx-wrap-{pid}-{nanos}-{seq}"));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                builder.mode(0o700);
+            }
+            match builder.create(&candidate) {
+                Ok(()) => {
+                    let canonical = fs::canonicalize(&candidate).unwrap_or(candidate);
+                    return Ok(Self { path: canonical });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(format!("failed to create private wrap temp dir: {e}"));
+                }
+            }
+        }
+        Err("failed to allocate unique private wrap temp dir after 16 attempts".to_owned())
+    }
+}
+
+impl Drop for PrivateWrapTempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn apply_private_tmpdir_env(
+    clean_env: &mut BTreeMap<String, String>,
+    workdir: &str,
+    tmpdir: &str,
+) -> Vec<String> {
+    clean_env.insert("TMPDIR".to_owned(), tmpdir.to_owned());
+    clean_env.insert("TMP".to_owned(), tmpdir.to_owned());
+    clean_env.insert("TEMP".to_owned(), tmpdir.to_owned());
+    // Include both workdir and tmpdir: Seatbelt and Landlock keep worktree_root
+    // read-only whenever `writable_dirs` is non-empty.
+    vec![workdir.to_owned(), tmpdir.to_owned()]
 }

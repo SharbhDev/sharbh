@@ -389,6 +389,125 @@ pub fn run_models_clear(state_dir: Option<PathBuf>, json: bool) -> Result<(), St
     Ok(())
 }
 
+const MAX_DISCOVERED_MODELS_PER_ENGINE: usize = 64;
+const MAX_DISCOVERED_MODEL_CHARS: usize = 128;
+
+/// Models discovered from a live loopback inference engine.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct LocalEngineModels {
+    pub endpoint: String,
+    pub engine: &'static str,
+    pub models: Vec<String>,
+}
+
+fn sanitize_model_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_DISCOVERED_MODEL_CHARS
+        || trimmed.chars().any(srx_proto::is_invisible_or_control)
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn saved_endpoint_port(state_dir: &Path) -> Option<u16> {
+    let path = state_dir.join(ENDPOINT_FILE);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > 16 * 1024 {
+        return None;
+    }
+    let body = fs::read_to_string(&path).ok()?;
+    let mut is_loopback = true;
+    let mut port = None;
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("host") {
+            let host = rest.trim().trim_start_matches('=').trim().trim_matches('"');
+            is_loopback = matches!(host, "127.0.0.1" | "::1" | "localhost");
+        } else if let Some(rest) = trimmed.strip_prefix("port") {
+            port = rest
+                .trim()
+                .trim_start_matches('=')
+                .trim()
+                .parse::<u16>()
+                .ok();
+        }
+    }
+    if is_loopback { port } else { None }
+}
+
+fn discover_local_models_on_ports(ports: &[u16]) -> Vec<LocalEngineModels> {
+    let mut found = Vec::new();
+    for &port in ports {
+        let deadline = Instant::now() + Duration::from_millis(PROBE_PORT_BUDGET_MS);
+        let endpoint = format!("http://127.0.0.1:{port}");
+        if let Some((200, body)) = probe_http_get(port, "/api/tags", deadline)
+            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body)
+            && let Some(rows) = val.get("models").and_then(|m| m.as_array())
+        {
+            let models: Vec<String> = rows
+                .iter()
+                .filter(|m| m.get("remote_host").is_none_or(serde_json::Value::is_null))
+                .filter_map(|m| m.get("name").and_then(|v| v.as_str()))
+                .filter(|n| !n.ends_with(":cloud") && !n.ends_with(":latest-cloud"))
+                .filter_map(sanitize_model_id)
+                .take(MAX_DISCOVERED_MODELS_PER_ENGINE)
+                .collect();
+            if !models.is_empty() {
+                found.push(LocalEngineModels {
+                    endpoint,
+                    engine: "ollama",
+                    models,
+                });
+                continue;
+            }
+        }
+        if let Some((200, body)) = probe_http_get(port, "/v1/models", deadline)
+            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body)
+            && let Some(rows) = val.get("data").and_then(|d| d.as_array())
+        {
+            let models: Vec<String> = rows
+                .iter()
+                .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
+                .filter_map(sanitize_model_id)
+                .take(MAX_DISCOVERED_MODELS_PER_ENGINE)
+                .collect();
+            if !models.is_empty() {
+                found.push(LocalEngineModels {
+                    endpoint,
+                    engine: "openai-compatible",
+                    models,
+                });
+            }
+        }
+    }
+    found
+}
+
+/// Probes saved and default loopback ports for installed local models.
+pub(crate) fn discover_local_models(state_dir: Option<&Path>) -> Vec<LocalEngineModels> {
+    if std::env::var("SRX_DISABLE_LOOPBACK_PROBE")
+        .ok()
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
+    {
+        return Vec::new();
+    }
+    let mut ports = Vec::new();
+    if let Some(dir) = state_dir
+        && let Some(p) = saved_endpoint_port(dir)
+        && p > 0
+    {
+        ports.push(p);
+    }
+    for &p in PROBE_PORTS {
+        if !ports.contains(&p) {
+            ports.push(p);
+        }
+    }
+    discover_local_models_on_ports(&ports)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{LoopbackProbe, PortOutcome, fingerprint_loopback, probe_loopback, write_endpoint};
@@ -611,5 +730,25 @@ mod tests {
         let second = super::clear_endpoint(&dir).unwrap_or_else(|e| panic!("second clear: {e}"));
         assert!(!second);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discover_local_models_reads_ollama_tags_and_v1_models() {
+        let ollama = fake_http(&[(
+            "/api/tags",
+            200,
+            r#"{"models":[{"name":"qwen2.5-coder:14b"},{"name":"gpt-oss:cloud"},{"name":"remote:7b","remote_host":"https://example.com"}]}"#,
+        )]);
+        let openai = fake_http(&[(
+            "/v1/models",
+            200,
+            r#"{"data":[{"id":"llama-3.3-70b"},{"id":"bad\u0007name"}]}"#,
+        )]);
+        let found = super::discover_local_models_on_ports(&[ollama, openai]);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].engine, "ollama");
+        assert_eq!(found[0].models, vec!["qwen2.5-coder:14b".to_owned()]);
+        assert_eq!(found[1].engine, "openai-compatible");
+        assert_eq!(found[1].models, vec!["llama-3.3-70b".to_owned()]);
     }
 }

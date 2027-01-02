@@ -3600,7 +3600,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                             clear_json || use_json,
                         )?;
                     }
-                    None => opencode_cli::run_models(provider, use_json)?,
+                    None => opencode_cli::run_models(provider, cli.state_dir, use_json)?,
                 }
                 Ok(ExitCode::SUCCESS)
             }

@@ -5,7 +5,10 @@
 
 use serde::Serialize;
 use srx_kernel::ConfigLayer;
-use srx_proto::is_invisible_format;
+use srx_proto::{
+    CMD_CONFINEMENT_ACK_RECORD, ConfinementAckRecordReq, ConfinementAckRecordResp, SocketPlane,
+    is_invisible_format,
+};
 use srx_sandbox::{DoctorReport, EgressEnforcement};
 use srx_store::{BestEffortAcknowledgment, KernelStore};
 use std::fs;
@@ -155,19 +158,48 @@ fn record_row(
 ) -> Result<BestEffortAcknowledgment, String> {
     ensure_state_dir(state_dir)?;
     let db_path = state_dir.join(KERNEL_DB_FILENAME);
-    let store = KernelStore::open(&db_path).map_err(|e| {
-        let raw = e.to_string();
-        if raw.contains("custody lock") && raw.contains("another writer") {
-            // A running srxd owns the kernel store, so the one-time
-            // acknowledgment cannot be written while it runs.
-            let dir = format!("'{}'", state_dir.display().to_string().replace('\'', "'\\''"));
-            format!(
-                "cannot record the one-time acknowledgment while srxd runs. Run these commands, then try again:\n  srx daemon stop --state-dir {dir}\n  srx --acknowledge-best-effort --state-dir {dir}\n  srx daemon start --state-dir {dir}"
-            )
-        } else {
-            format!("failed to open kernel store '{}': {e}", db_path.display())
+    let store = match KernelStore::open(&db_path) {
+        Ok(store) => store,
+        Err(e) => {
+            let raw = e.to_string();
+            if raw.contains("custody lock") && raw.contains("another writer") {
+                // Record via the running daemon when `srxd` owns the kernel store lock.
+                let rpc_req = ConfinementAckRecordReq {
+                    host_id: host_id.to_owned(),
+                    os: os.to_owned(),
+                    backend_id: backend_id.to_owned(),
+                };
+                if let Ok(resp) =
+                    crate::client::rpc_call::<ConfinementAckRecordReq, ConfinementAckRecordResp>(
+                        state_dir,
+                        SocketPlane::Client,
+                        CMD_CONFINEMENT_ACK_RECORD,
+                        &rpc_req,
+                    )
+                {
+                    return Ok(BestEffortAcknowledgment {
+                        host_id: resp.host_id,
+                        os: resp.os,
+                        egress_tier: "BestEffort".to_owned(),
+                        backend_id: resp.backend_id,
+                        acknowledged_ns: resp.acknowledged_ns,
+                        scope: resp.layer,
+                    });
+                }
+                let dir = format!(
+                    "'{}'",
+                    state_dir.display().to_string().replace('\'', "'\\''")
+                );
+                return Err(format!(
+                    "cannot record the one-time acknowledgment while srxd runs. Run these commands, then try again:\n  srx daemon stop --state-dir {dir}\n  srx --acknowledge-best-effort --state-dir {dir}\n  srx daemon start --state-dir {dir}"
+                ));
+            }
+            return Err(format!(
+                "failed to open kernel store '{}': {e}",
+                db_path.display()
+            ));
         }
-    })?;
+    };
     store
         .record_best_effort_acknowledgment(
             host_id,

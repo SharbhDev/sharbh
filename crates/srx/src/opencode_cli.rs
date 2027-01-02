@@ -1715,67 +1715,250 @@ pub fn run_stats(state_dir: Option<PathBuf>, json: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Dispatches `srx models` (reads offline curated 42-provider catalog).
-pub fn run_models(provider: Option<String>, json: bool) -> Result<(), String> {
-    let provider = validate_cli_models_provider(provider.as_deref())?;
-    let providers = [
-        "anthropic",
-        "openai",
-        "google",
-        "google-vertex",
-        "xai",
-        "deepseek",
-        "mistral",
-        "qwen",
-        "meta-llama",
-        "amazon-bedrock",
-        "azure-openai",
-        "azure-ai-foundry",
-        "cohere",
-        "groq",
-        "cerebras",
-        "verda",
-        "fireworks",
-        "together",
-        "openrouter",
-        "perplexity",
-        "nvidia-nim",
-        "huggingface",
-        "replicate",
-        "deepinfra",
-        "sambanova",
-        "hyperbolic",
-        "nebius",
-        "chutes",
-        "baseten",
-        "novita",
-        "moonshot",
-        "zhipu",
-        "minimax",
-        "yi",
-        "ollama",
-        "llama-cpp",
-        "mlx-lm",
-        "lm-studio",
-        "vllm",
-        "opencode-zen",
-        "opencode-go",
-        "gateway",
-    ];
-    let filtered: Vec<&str> = providers
-        .into_iter()
-        .filter(|p| provider.as_deref().is_none_or(|f| *p == f))
-        .collect();
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+struct CuratedProviderModels {
+    provider: &'static str,
+    models: &'static [&'static str],
+}
+
+const CURATED_PROVIDER_MODELS: &[CuratedProviderModels] = &[
+    CuratedProviderModels {
+        provider: "anthropic",
+        models: &["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"],
+    },
+    CuratedProviderModels {
+        provider: "openai",
+        models: &["gpt-4.1", "gpt-4.1-mini", "o3", "o4-mini"],
+    },
+    CuratedProviderModels {
+        provider: "google",
+        models: &["gemini-2.5-pro", "gemini-2.5-flash"],
+    },
+    CuratedProviderModels {
+        provider: "google-vertex",
+        models: &["gemini-2.5-pro", "gemini-2.5-flash"],
+    },
+    CuratedProviderModels {
+        provider: "xai",
+        models: &["grok-3", "grok-3-mini"],
+    },
+    CuratedProviderModels {
+        provider: "deepseek",
+        models: &["deepseek-chat", "deepseek-reasoner"],
+    },
+    CuratedProviderModels {
+        provider: "mistral",
+        models: &["mistral-large-latest", "codestral-latest"],
+    },
+    CuratedProviderModels {
+        provider: "qwen",
+        models: &["qwen-2.5-coder-32b-instruct", "qwen3-coder-plus"],
+    },
+    CuratedProviderModels {
+        provider: "meta-llama",
+        models: &["llama-3.3-70b-instruct", "llama-4-scout-17b-16e-instruct"],
+    },
+    CuratedProviderModels {
+        provider: "amazon-bedrock",
+        models: &["anthropic.claude-sonnet-4-20250514-v1:0"],
+    },
+    CuratedProviderModels {
+        provider: "azure-openai",
+        models: &["gpt-4.1", "gpt-4.1-mini"],
+    },
+    CuratedProviderModels {
+        provider: "azure-ai-foundry",
+        models: &["gpt-4.1", "DeepSeek-R1"],
+    },
+    CuratedProviderModels {
+        provider: "cohere",
+        models: &["command-a-03-2025", "command-r-plus"],
+    },
+    CuratedProviderModels {
+        provider: "groq",
+        models: &["llama-3.3-70b-versatile", "qwen-qwq-32b"],
+    },
+    CuratedProviderModels {
+        provider: "cerebras",
+        models: &["llama-3.3-70b", "qwen-3-32b"],
+    },
+    CuratedProviderModels {
+        provider: "verda",
+        models: &["<provider-deployed-model>"],
+    },
+    CuratedProviderModels {
+        provider: "fireworks",
+        models: &["accounts/fireworks/models/deepseek-v3"],
+    },
+    CuratedProviderModels {
+        provider: "together",
+        models: &["Qwen/Qwen2.5-Coder-32B-Instruct"],
+    },
+    CuratedProviderModels {
+        provider: "openrouter",
+        models: &["anthropic/claude-sonnet-4.5", "openai/gpt-4.1"],
+    },
+    CuratedProviderModels {
+        provider: "perplexity",
+        models: &["sonar-pro", "sonar-reasoning-pro"],
+    },
+    CuratedProviderModels {
+        provider: "nvidia-nim",
+        models: &["nvidia/llama-3.3-nemotron-super-49b-v1"],
+    },
+    CuratedProviderModels {
+        provider: "huggingface",
+        models: &["Qwen/Qwen2.5-Coder-32B-Instruct:together"],
+    },
+    CuratedProviderModels {
+        provider: "replicate",
+        models: &["meta/meta-llama-3-70b-instruct"],
+    },
+    CuratedProviderModels {
+        provider: "deepinfra",
+        models: &["Qwen/Qwen2.5-Coder-32B-Instruct"],
+    },
+    CuratedProviderModels {
+        provider: "sambanova",
+        models: &["Meta-Llama-3.3-70B-Instruct"],
+    },
+    CuratedProviderModels {
+        provider: "hyperbolic",
+        models: &["Qwen/Qwen2.5-Coder-32B-Instruct"],
+    },
+    CuratedProviderModels {
+        provider: "nebius",
+        models: &["Qwen/Qwen2.5-Coder-32B-Instruct"],
+    },
+    CuratedProviderModels {
+        provider: "chutes",
+        models: &["deepseek-ai/DeepSeek-V3"],
+    },
+    CuratedProviderModels {
+        provider: "baseten",
+        models: &["<provider-deployed-model>"],
+    },
+    CuratedProviderModels {
+        provider: "novita",
+        models: &["deepseek/deepseek-r1"],
+    },
+    CuratedProviderModels {
+        provider: "moonshot",
+        models: &["kimi-k2-0711-preview"],
+    },
+    CuratedProviderModels {
+        provider: "zhipu",
+        models: &["glm-4.5", "glm-4-plus"],
+    },
+    CuratedProviderModels {
+        provider: "minimax",
+        models: &["MiniMax-Text-01"],
+    },
+    CuratedProviderModels {
+        provider: "yi",
+        models: &["yi-lightning"],
+    },
+    CuratedProviderModels {
+        provider: "ollama",
+        models: &["qwen2.5-coder:14b", "llama3.2:latest"],
+    },
+    CuratedProviderModels {
+        provider: "llama-cpp",
+        models: &["<local-installed>"],
+    },
+    CuratedProviderModels {
+        provider: "mlx-lm",
+        models: &["<local-installed>"],
+    },
+    CuratedProviderModels {
+        provider: "lm-studio",
+        models: &["<local-installed>"],
+    },
+    CuratedProviderModels {
+        provider: "vllm",
+        models: &["<local-installed>"],
+    },
+    CuratedProviderModels {
+        provider: "opencode-zen",
+        models: &["claude-sonnet-4-5", "gpt-4.1"],
+    },
+    CuratedProviderModels {
+        provider: "opencode-go",
+        models: &["claude-sonnet-4-5", "gpt-4.1"],
+    },
+    CuratedProviderModels {
+        provider: "gateway",
+        models: &["<gateway-model-id>"],
+    },
+];
+
+fn is_local_model_provider(provider: &str) -> bool {
+    matches!(
+        provider,
+        "ollama" | "llama-cpp" | "mlx-lm" | "lm-studio" | "vllm"
+    )
+}
+
+fn resolve_models_catalog(provider: Option<&str>) -> Result<Vec<CuratedProviderModels>, String> {
+    let provider = validate_cli_models_provider(provider)?;
+    if let Some(p) = provider.as_deref() {
+        let matched: Vec<CuratedProviderModels> = CURATED_PROVIDER_MODELS
+            .iter()
+            .copied()
+            .filter(|entry| entry.provider == p)
+            .collect();
+        if matched.is_empty() {
+            return Err(format!(
+                "Unknown provider '{p}'. Run `srx models` to list supported providers and models."
+            ));
+        }
+        return Ok(matched);
+    }
+    Ok(CURATED_PROVIDER_MODELS.to_vec())
+}
+
+/// Dispatches `srx models` (lists curated model IDs and live loopback engine models).
+pub fn run_models(
+    provider: Option<String>,
+    state_dir: Option<PathBuf>,
+    json: bool,
+) -> Result<(), String> {
+    let filtered = resolve_models_catalog(provider.as_deref())?;
+    let probe_local = filtered
+        .iter()
+        .any(|entry| is_local_model_provider(entry.provider));
+    let local_models = if probe_local {
+        crate::models_cli::discover_local_models(state_dir.as_deref())
+    } else {
+        Vec::new()
+    };
     if json {
+        let payload = serde_json::json!({
+            "local_models": local_models,
+            "providers": filtered,
+        });
         println!(
             "{}",
-            serde_json::to_string_pretty(&filtered).map_err(|e| e.to_string())?
+            serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
         );
     } else {
-        println!("Offline providers ({}):", filtered.len());
-        for p in filtered {
-            println!("  - {p}");
+        if !local_models.is_empty() {
+            let total: usize = local_models.iter().map(|e| e.models.len()).sum();
+            println!("Local installed models ({total}):");
+            for eng in &local_models {
+                println!(
+                    "  {} ({}): {}",
+                    eng.engine,
+                    eng.endpoint,
+                    eng.models.join(", ")
+                );
+            }
         }
+        println!("Curated models ({} providers):", filtered.len());
+        for entry in &filtered {
+            println!("  {}: {}", entry.provider, entry.models.join(", "));
+        }
+        println!("Pass any model ID to `srx -m <model>`.");
     }
     Ok(())
 }
@@ -6640,6 +6823,26 @@ mod chat_daemon_tests {
         assert!(
             !missing.exists(),
             "must not create the state directory when it is absent"
+        );
+    }
+
+    #[test]
+    fn resolve_models_catalog_lists_model_ids_and_rejects_unknown_provider() {
+        let all = super::resolve_models_catalog(None)
+            .unwrap_or_else(|e| panic!("all providers failed: {e}"));
+        assert_eq!(all.len(), 42);
+        assert!(all.iter().all(|p| !p.models.is_empty()));
+
+        let anthropic = super::resolve_models_catalog(Some("anthropic"))
+            .unwrap_or_else(|e| panic!("anthropic failed: {e}"));
+        assert_eq!(anthropic.len(), 1);
+        assert!(anthropic[0].models.contains(&"claude-sonnet-4-5"));
+
+        let err = super::resolve_models_catalog(Some("bogus"));
+        assert!(err.is_err());
+        assert!(
+            err.err()
+                .is_some_and(|msg| msg.contains("Unknown provider 'bogus'"))
         );
     }
 }
