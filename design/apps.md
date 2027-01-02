@@ -526,10 +526,12 @@ All changes keep root `Cargo.toml` at `44` workspace members (`38` GA core crate
 
 ### Verification Plan
 
+> **Verification Sign-Off (`v0.1.0` Waves 0–2B):** `wasm32-unknown-unknown --no-default-features --lib` checks pass for `srx-editor`, `srx-pty`, `srx-webview`, and `srx-kit`, and `--lib` passes for `srx-web`. All `32` `--no-default-features` test binaries pass across `Core 4` and Wave 2B (`srx-vcs`, `srx-debug`, `srx-index`). `cargo xtask wall check` passes with `Layer0Pure` and `SecondarySeams=[srx-vcs, srx-debug, srx-index]`, alongside `docs check`, `validate`, `flow agents check`, `gui linked-libs` (`srx-ui`), and `journeys verify` (`102` receipts). Live daemon suite `srxd --test live_ipc` (`live_daemon_e2e` renamed) passes `24/24` tests once `srx-agent`, `srx-index`, and `srx-mcp` build. `cargo deny check licenses bans sources` reports `licenses ok, sources ok` and `4` pre-existing `error[wildcard]` findings for `Core 4` `path` links into `apps/{granth,shankh,netrh,sutrh}`.
+
 * **Setup and `wasm32` compilation:** `rustup target add wasm32-unknown-unknown`, `cargo check --target wasm32-unknown-unknown --no-default-features --lib -p srx-editor -p srx-pty -p srx-webview -p srx-kit`.
 * **Unit, property, and hygiene tests:** `cargo test -p srx-editor -p srx-pty -p srx-webview -p srx-kit -p srx-ui -p srx`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`.
 * **License, docs, agent, and purity walls:** `cargo deny check licenses bans sources`, `cargo xtask validate`, `cargo xtask docs check`, `cargo xtask wall check`, `cargo xtask gui tier0`, `cargo xtask flow agents check`.
-* **Rollback and E2E continuity:** `cargo xtask journeys verify`, `cargo test -p srxd --test live_daemon_e2e`. Verify zero opcode or DDL drift and clean `git revert` per wave.
+* **Rollback and E2E continuity:** `cargo xtask journeys verify`, `cargo test -p srxd --test live_ipc`. Verify zero opcode or DDL drift and clean `git revert` per wave.
 * **Post-`M3` FFI and graduation gates:** `cargo-semver-checks`, `cargo publish --dry-run` (on extracted `Tantrh/<repo>` manifest), C11 (`-std=c11 -Wall -Wextra -Werror`), MSVC (`cl /W4 /WX`), `ASan`/`UBSan`/`Miri`, Wasm round-trip tests, and `10M`-run `cargo-fuzz` targets.
 
 ---
