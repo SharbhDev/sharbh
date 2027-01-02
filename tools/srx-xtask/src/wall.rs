@@ -126,14 +126,36 @@ pub const APP_SUBMODULE_DIRS: &[(&str, &str)] = &[
     ("apps/sabha", "srx-collab"),
 ];
 
-/// Verifies initialized `apps/<name>` submodules carry Apache-2.0 `LICENSE` and zero Track B deps,
-/// and requires path-linked Core 4 app submodules to be initialized.
+/// Verifies initialized `apps/<name>` submodules carry Apache-2.0 `LICENSE`, sovereignty/CI files,
+/// `deny.toml` with `allow-git = []`, and zero Track B deps. Set `SRX_WALL_REQUIRE_ALL_APPS=1`
+/// to require all 14 `APP_SUBMODULE_DIRS` to be initialized.
 pub fn check_app_submodules_layout(repo_root: &Path) -> Result<(), String> {
+    let require_all = std::env::var("SRX_WALL_REQUIRE_ALL_APPS").ok().as_deref() == Some("1");
+    check_app_submodules_layout_with_mode(repo_root, require_all)
+}
+
+/// Validates app submodules with explicit `require_all` control (testable without env mutation).
+pub fn check_app_submodules_layout_with_mode(
+    repo_root: &Path,
+    require_all: bool,
+) -> Result<(), String> {
+    const REQUIRED_APP_FILES: &[&str] = &[
+        "NOTICE",
+        "DCO",
+        "REUSE.toml",
+        "deny.toml",
+        ".github/CODEOWNERS",
+        ".github/workflows/ci.yml",
+    ];
     let mut violations = Vec::new();
     for &(rel_dir, _primary_crate) in APP_SUBMODULE_DIRS {
         let sub_dir = repo_root.join(rel_dir);
         if !sub_dir.join(".git").exists() {
-            if REQUIRED_APP_SUBMODULES.contains(&rel_dir) {
+            if require_all {
+                violations.push(format!(
+                    "{rel_dir} is not initialized; run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha"
+                ));
+            } else if REQUIRED_APP_SUBMODULES.contains(&rel_dir) {
                 violations.push(format!(
                     "{rel_dir} is not initialized; run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi"
                 ));
@@ -145,6 +167,18 @@ pub fn check_app_submodules_layout(repo_root: &Path) -> Result<(), String> {
             Ok(text) if text.contains("Apache License") && text.contains("Version 2.0") => {}
             Ok(_) => violations.push(format!("{rel_dir}/LICENSE is not Apache-2.0")),
             Err(e) => violations.push(format!("{rel_dir}/LICENSE unreadable: {e}")),
+        }
+        for &req_file in REQUIRED_APP_FILES {
+            let path = sub_dir.join(req_file);
+            if !path.is_file() {
+                violations.push(format!("{rel_dir}/{req_file} is missing"));
+            }
+        }
+        let deny_path = sub_dir.join("deny.toml");
+        if let Ok(deny_text) = fs::read_to_string(&deny_path)
+            && !deny_text.contains("allow-git = []")
+        {
+            violations.push(format!("{rel_dir}/deny.toml must enforce allow-git = []"));
         }
         let cargo_path = sub_dir.join("Cargo.toml");
         if let Ok(cargo_text) = fs::read_to_string(&cargo_path) {
@@ -566,5 +600,88 @@ srx-kit v0.0.1 (/repo/crates/srx-kit)
         assert!(LAYER0_GRADUATED_CRATES.contains(&"srx-kit"));
         assert_eq!(check_k_inv_12_parity(repo_root), Ok(()));
         assert_eq!(check_layer1_webview_walls(repo_root), Ok(()));
+    }
+
+    #[test]
+    fn app_submodules_layout_checks_ci_deny_and_require_all()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("srx-wall-apps-{}-{stamp}", std::process::id()));
+        let write_valid_app = |rel: &str| -> Result<(), Box<dyn std::error::Error>> {
+            let dir = root.join(rel);
+            fs::create_dir_all(dir.join(".github/workflows"))?;
+            fs::write(dir.join(".git"), "gitdir: ../.git/modules/app\n")?;
+            fs::write(dir.join("LICENSE"), "Apache License\nVersion 2.0\n")?;
+            fs::write(dir.join("NOTICE"), "NOTICE\n")?;
+            fs::write(dir.join("DCO"), "DCO\n")?;
+            fs::write(dir.join("REUSE.toml"), "version = 1\n")?;
+            fs::write(dir.join("deny.toml"), "[sources]\nallow-git = []\n")?;
+            fs::write(dir.join(".github/CODEOWNERS"), "* @sarvex\n")?;
+            fs::write(dir.join(".github/workflows/ci.yml"), "name: CI\n")?;
+            fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n")?;
+            Ok(())
+        };
+
+        for &(rel, _) in APP_SUBMODULE_DIRS {
+            write_valid_app(rel)?;
+        }
+        assert!(check_app_submodules_layout_with_mode(&root, true).is_ok());
+
+        // Missing deny.toml fails.
+        fs::remove_file(root.join("apps/shankh/deny.toml"))?;
+        let err = check_app_submodules_layout_with_mode(&root, false)
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("apps/shankh/deny.toml is missing"), "{err}");
+
+        // Non-empty allow-git fails.
+        fs::write(
+            root.join("apps/shankh/deny.toml"),
+            "[sources]\nallow-git = [\"https://evil.example/x\"]\n",
+        )?;
+        let err = check_app_submodules_layout_with_mode(&root, false)
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("allow-git = []"), "{err}");
+        fs::write(
+            root.join("apps/shankh/deny.toml"),
+            "[sources]\nallow-git = []\n",
+        )?;
+
+        // Missing ci.yml fails.
+        fs::remove_file(root.join("apps/bhedh/.github/workflows/ci.yml"))?;
+        let err = check_app_submodules_layout_with_mode(&root, false)
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("ci.yml is missing"), "{err}");
+        fs::write(
+            root.join("apps/bhedh/.github/workflows/ci.yml"),
+            "name: CI\n",
+        )?;
+
+        // Track B dep fails.
+        fs::write(
+            root.join("apps/sabha/Cargo.toml"),
+            "[package]\nname = \"sabha\"\n[dependencies]\npn-sbc = \"0.1\"\n",
+        )?;
+        let err = check_app_submodules_layout_with_mode(&root, false)
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("forbidden Track B dep 'pn-sbc'"), "{err}");
+        fs::write(
+            root.join("apps/sabha/Cargo.toml"),
+            "[package]\nname = \"x\"\n",
+        )?;
+
+        // Uninitialized scaffold fails only when require_all = true.
+        fs::remove_file(root.join("apps/sabha/.git"))?;
+        assert!(check_app_submodules_layout_with_mode(&root, false).is_ok());
+        assert!(check_app_submodules_layout_with_mode(&root, true).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 }

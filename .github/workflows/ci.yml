@@ -35,8 +35,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -286,7 +286,7 @@ jobs:
       - name: Run unified purity wall and GUI Tier-0 hygiene gate
         if: matrix.os == 'ubuntu-latest'
         run: |
-          cargo xtask wall check
+          SRX_WALL_REQUIRE_ALL_APPS=1 cargo xtask wall check
           cargo xtask gui tier0
 
       - name: Check documentation sync and standards
@@ -321,8 +321,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
 
       - name: Check workspace against root deny.toml
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
@@ -516,8 +516,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -622,8 +622,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -758,8 +758,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -808,8 +808,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -949,8 +949,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -1023,8 +1023,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
 
       - name: Install stable Rust toolchain with iOS targets
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -1167,8 +1167,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -1205,8 +1205,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -1240,8 +1240,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -1276,8 +1276,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -1312,8 +1312,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Initialize core app submodules
-        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi
+      - name: Initialize all 14 app submodules
+        run: git submodule update --init apps/granth apps/shankh apps/netrh apps/sutrh apps/shakh apps/shodh apps/suchi apps/bhedh apps/kramh apps/chitr apps/vyuhh apps/sarni apps/swarh apps/sabha
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
