@@ -30,6 +30,7 @@ pub mod pty;
 pub mod rail;
 pub mod review;
 pub mod rpc;
+pub mod scm;
 pub mod session;
 pub mod splits;
 pub mod stage;

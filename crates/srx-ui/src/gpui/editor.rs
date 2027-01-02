@@ -21,6 +21,7 @@ pub enum GotoAnythingAction {
     OpenFile(String),
     JumpLine { line_idx: usize, col: usize },
     Compound(String),
+    Command { label: String, hint: String },
 }
 
 /// Ranked entry displayed inside the floating Goto Anything overlay.
@@ -3331,9 +3332,12 @@ impl SharbhDesktopView {
         }
     }
 
-    /// Opens the top fuzzy-matched file for the current Jump Anywhere query.
+    /// Opens the top fuzzy-matched file or command for the current Jump Anywhere query.
     pub fn submit_quick_open(&mut self) -> Result<(), SurfaceError> {
         let query = self.workspace.quick_open_query.clone();
+        if query.trim_start().starts_with('>') {
+            return self.execute_goto_anything_index(0, false);
+        }
         if query.contains(':') || query.contains('@') || query.contains('#') {
             self.run_compound_goto(&query)?;
             self.active_input = InputTarget::None;
@@ -3575,6 +3579,7 @@ impl SharbhDesktopView {
             InputTarget::RoamThingDraft => Some(&mut self.roam.thing_draft),
             InputTarget::RoamSearchQuery => Some(&mut self.roam.search_query),
             InputTarget::RoamHandoffDraft => Some(&mut self.roam.handoff_draft),
+            InputTarget::ScmCommitMessage => Some(&mut self.scm.commit_message),
         }
     }
 
@@ -4526,6 +4531,19 @@ impl SharbhDesktopView {
             return Vec::new();
         }
         let raw = self.workspace.quick_open_query.trim();
+        if raw.starts_with('>') {
+            return self
+                .filter_palette_entries_for_query(raw)
+                .into_iter()
+                .take(limit)
+                .map(|(label, hint, icon)| GotoAnythingItem {
+                    label: label.clone(),
+                    hint: hint.clone(),
+                    icon,
+                    action: GotoAnythingAction::Command { label, hint },
+                })
+                .collect();
+        }
         if let Some(rest) = raw.strip_prefix(':') {
             let mut parts = rest.split(':');
             let line_1based = parts
@@ -4689,6 +4707,12 @@ impl SharbhDesktopView {
             }
             GotoAnythingAction::Compound(raw) => {
                 self.run_compound_goto(&raw)?;
+            }
+            GotoAnythingAction::Command { label, hint } => {
+                self.quick_open_selected = 0;
+                self.active_input = InputTarget::None;
+                self.execute_palette_entry(label, hint);
+                return Ok(());
             }
         }
         self.quick_open_selected = 0;

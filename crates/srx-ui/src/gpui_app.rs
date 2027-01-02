@@ -60,8 +60,9 @@ pub use crate::gpui::state::{
     ActivityBarView, DesktopBrowserToolState, DesktopIdeAssistState, DesktopSettingsDeskState,
     DesktopTasksToolState, ExplorerInlineOp, InputTarget, MAX_INPUT_BUF_BYTES, MAX_PARSED_HUNKS,
     MAX_TERMINAL_SCROLLBACK_BYTES, MAX_WORKTREE_DIFF_BYTES, MainStageOverlay, PendingThreadJoin,
-    QuotaOverrideScope, ReviewSubTab, RotationNotice, SettingsSection, VsCodeImportUiSummary,
-    append_bounded_utf8, compute_repo_root_hash, parse_unified_diff_hunks, rgba8_to_gpui,
+    QuotaOverrideScope, ReviewSubTab, RotationNotice, ScmFileStatus, ScmPanelState,
+    SettingsSection, VsCodeImportUiSummary, append_bounded_utf8, compute_repo_root_hash,
+    parse_unified_diff_hunks, rgba8_to_gpui,
 };
 #[cfg(feature = "gpui-native")]
 pub use crate::gpui::window::{
@@ -193,6 +194,7 @@ pub struct SharbhDesktopView {
     pub explorer_inline_buf: String,
     pub explorer_empty_dirs: BTreeSet<String>,
     pub explorer_scroll: UniformListScrollHandle,
+    pub scm: ScmPanelState,
     pub last_part_flush: PartFlushReport,
     pub window_dormant: bool,
     pub live_stream_loop_running: bool,
@@ -1058,6 +1060,7 @@ impl SharbhDesktopView {
             explorer_inline_buf: String::new(),
             explorer_empty_dirs: BTreeSet::new(),
             explorer_scroll: UniformListScrollHandle::new(),
+            scm: ScmPanelState::default(),
             last_part_flush: PartFlushReport::default(),
             window_dormant: false,
             live_stream_loop_running: false,

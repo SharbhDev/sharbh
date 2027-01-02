@@ -60,6 +60,9 @@ impl SharbhDesktopView {
         } else if view == ActivityBarView::Roam {
             self.refresh_roam_from_daemon();
         }
+        if view == ActivityBarView::SourceControl {
+            let _ = self.scm_refresh();
+        }
         self.mark_region_dirty(PartRegion::WorkspaceRail);
         self.status_message = format!("Sidebar: {}.", view.label());
     }

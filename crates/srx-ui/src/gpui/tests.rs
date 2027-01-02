@@ -20350,3 +20350,162 @@ fn wave42_desktop_roam_activity_bar_inputs_and_chat_mode_guards()
     );
     Ok(())
 }
+
+#[test]
+fn rscode_phase4_quick_access_commands_lsp_hover_and_live_git_scm()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::process::Command;
+
+    let dir = std::env::temp_dir().join(format!(
+        "srx-ui-rscode-p4-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(dir.join("src"))?;
+    let init_git = |args: &[&str]| -> Result<(), Box<dyn std::error::Error>> {
+        let out = Command::new("git").arg("-C").arg(&dir).args(args).output()?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            )
+            .into());
+        }
+        Ok(())
+    };
+    init_git(&["init", "-b", "main"])?;
+    init_git(&["config", "user.name", "Sharbh Test"])?;
+    init_git(&["config", "user.email", "test@example.com"])?;
+    init_git(&["config", "commit.gpgsign", "false"])?;
+    init_git(&["config", "core.hooksPath", "/dev/null"])?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+
+    // 1. Quick Access `>` command mode executes palette commands.
+    let before_wrap = view.word_wrap;
+    view.workspace.quick_open_query = ">Toggle Word Wrap".to_owned();
+    view.active_input = InputTarget::QuickOpen;
+    let items = view.goto_anything_items(16);
+    assert!(!items.is_empty());
+    assert!(matches!(
+        items[0].action,
+        crate::gpui::editor::GotoAnythingAction::Command { .. }
+    ));
+    view.submit_quick_open()?;
+    assert_ne!(view.word_wrap, before_wrap);
+    assert_eq!(view.active_input, InputTarget::None);
+
+    // 2. Escape dismisses standalone LSP hover_card / signature_help.
+    view.shell.ide_mut().lsp_overlay.completions.clear();
+    view.shell.ide_mut().lsp_overlay.hover_card = Some("fn demo()".to_owned());
+    assert!(view.handle_key_input_full("escape", None, false, false, false, false));
+    assert!(view.shell.ide().lsp_overlay.hover_card.is_none());
+
+    view.shell.ide_mut().lsp_overlay.signature_help = Some("demo(x: u32)".to_owned());
+    assert!(view.handle_key_input_full("escape", None, false, false, false, false));
+    assert!(view.shell.ide().lsp_overlay.signature_help.is_none());
+
+    // 3. Pure porcelain-v1 -z parser covers branch, staged, unstaged, dual MM, and untracked.
+    let sample = b"## main...origin/main\0M  a.rs\0 M b.rs\0MM c.rs\0?? my file.rs\0";
+    let (branch, staged, unstaged) = crate::gpui::scm::parse_git_porcelain_v1_z(sample);
+    assert_eq!(branch, "main");
+    assert_eq!(staged.len(), 2);
+    assert_eq!(unstaged.len(), 3);
+    assert!(unstaged.iter().any(|f| f.path == "my file.rs" && f.untracked));
+    assert!(staged.iter().any(|f| f.path == "c.rs" && f.staged));
+    assert!(unstaged.iter().any(|f| f.path == "c.rs" && !f.staged));
+
+    // 4. Live Git SCM end-to-end: untracked -> stage -> unstage -> stage all -> commit -> diff -> discard.
+    std::fs::write(dir.join("src/lib.rs"), "pub fn init() {}\n")?;
+    view.open_workspace_file("src/lib.rs")?;
+    view.active_input = InputTarget::EditorCanvas;
+    assert!(view.handle_key_input_full("k", None, true, false, false, false));
+    assert!(view.handle_key_input_full("i", None, false, false, false, false));
+    view.scm_refresh()?;
+    assert_eq!(view.scm.branch, "main");
+    assert!(
+        view.scm
+            .unstaged
+            .iter()
+            .any(|f| f.path == "src/lib.rs" && f.untracked)
+    );
+
+    view.scm_stage_file("src/lib.rs")?;
+    assert!(view.scm.staged.iter().any(|f| f.path == "src/lib.rs"));
+    view.scm_unstage_file("src/lib.rs")?;
+    assert!(view.scm.unstaged.iter().any(|f| f.path == "src/lib.rs"));
+
+    view.scm_stage_all()?;
+    assert!(view.scm_commit_staged().is_err());
+    view.scm.commit_message = "feat: init".to_owned();
+    let _ = view.scm_commit_staged()?;
+    assert!(view.scm.commit_message.is_empty());
+    assert!(view.scm.staged.is_empty());
+    assert!(
+        view.shell
+            .ide()
+            .scm_graph
+            .visible_commits()
+            .iter()
+            .any(|c| c.short_message == "feat: init")
+    );
+
+    std::fs::write(dir.join("src/lib.rs"), "pub fn init() { let _ = 1; }\n")?;
+    view.scm_refresh()?;
+    view.scm_open_file_diff("src/lib.rs", false, false)?;
+    assert!(view.inspector_open);
+    assert_eq!(view.active_drawer_tool, srx_kit::ToolId::Review);
+    assert_eq!(view.review_sub_tab, ReviewSubTab::Diff);
+    assert!(!view.shell.diff_review.hunks.is_empty());
+
+    view.scm_discard_file("src/lib.rs", false)?;
+    assert!(view.scm.unstaged.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("src/lib.rs"))?,
+        "pub fn init() {}\n"
+    );
+
+    // 5. Security and TV kiosk guards.
+    assert!(view.scm_stage_file("../escape.rs").is_err());
+    assert!(view.scm_discard_file(".git/config", false).is_err());
+
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    assert!(kiosk.scm_refresh().is_ok());
+    assert_eq!(
+        kiosk.scm_stage_file("src/lib.rs"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.scm_unstage_file("src/lib.rs"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(kiosk.scm_stage_all(), Err(SurfaceError::TvKioskReadOnly));
+    assert_eq!(kiosk.scm_unstage_all(), Err(SurfaceError::TvKioskReadOnly));
+    assert_eq!(
+        kiosk.scm_discard_file("src/lib.rs", false),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    kiosk.scm.commit_message = "blocked".to_owned();
+    assert_eq!(
+        kiosk.scm_commit_staged(),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

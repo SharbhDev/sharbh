@@ -70,6 +70,27 @@ pub enum InputTarget {
     RoamThingDraft,
     RoamSearchQuery,
     RoamHandoffDraft,
+    ScmCommitMessage,
+}
+
+/// One file status row parsed from `git status --porcelain=v1 -z -b`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScmFileStatus {
+    pub path: String,
+    pub index_status: char,
+    pub worktree_status: char,
+    pub staged: bool,
+    pub untracked: bool,
+}
+
+/// Live Git Source Control sidebar state backed by `gpui/scm.rs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScmPanelState {
+    pub branch: String,
+    pub staged: Vec<ScmFileStatus>,
+    pub unstaged: Vec<ScmFileStatus>,
+    pub commit_message: String,
+    pub last_error: Option<String>,
 }
 
 /// Active left-sidebar view selected in the RSCode Activity Bar.

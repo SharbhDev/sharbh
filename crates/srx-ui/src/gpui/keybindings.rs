@@ -487,6 +487,10 @@ impl SharbhDesktopView {
                     "escape" => {
                         self.status_message = "Cancelled Primary+K chord.".to_owned();
                     }
+                    "i" => {
+                        let res = self.execute_palette_action("lsp: hover");
+                        self.apply_action_status(res);
+                    }
                     "right" | "down" => {
                         let res = self.execute_palette_action("workspace: focus next pane");
                         self.apply_action_status(res);
@@ -1075,19 +1079,27 @@ impl SharbhDesktopView {
         }
         if self.active_stage_overlay.is_none()
             && self.active_input != InputTarget::TerminalLive
-            && !self.shell.ide().lsp_overlay.completions.is_empty()
+            && (!self.shell.ide().lsp_overlay.completions.is_empty()
+                || self.shell.ide().lsp_overlay.hover_card.is_some()
+                || self.shell.ide().lsp_overlay.signature_help.is_some())
         {
-            if !mod_primary && !alt && lower_key == "down" {
+            let has_completions = !self.shell.ide().lsp_overlay.completions.is_empty();
+            if has_completions && !mod_primary && !alt && lower_key == "down" {
                 self.shell.ide_mut().lsp_overlay.next_completion();
                 return true;
             }
-            if !mod_primary && !alt && lower_key == "up" {
+            if has_completions && !mod_primary && !alt && lower_key == "up" {
                 let overlay = &mut self.shell.ide_mut().lsp_overlay;
                 let len = overlay.completions.len();
                 overlay.completion_cursor = (overlay.completion_cursor + len - 1) % len;
                 return true;
             }
-            if !mod_primary && !shift && !alt && (lower_key == "enter" || lower_key == "tab") {
+            if has_completions
+                && !mod_primary
+                && !shift
+                && !alt
+                && (lower_key == "enter" || lower_key == "tab")
+            {
                 let res = self.execute_palette_action("lsp: accept completion");
                 self.apply_action_status(res);
                 return true;
@@ -2058,6 +2070,7 @@ impl SharbhDesktopView {
                     | InputTarget::RoamPlaceDraft
                     | InputTarget::RoamThingDraft
                     | InputTarget::RoamHandoffDraft
+                    | InputTarget::ScmCommitMessage
             )
         {
             self.active_input = InputTarget::None;
@@ -2250,6 +2263,13 @@ impl SharbhDesktopView {
                         .map(|_| ()),
                     InputTarget::RoamSearchQuery => self.roam_submit_search_query().map(|_| ()),
                     InputTarget::RoamHandoffDraft => self.roam_submit_handoff_draft(),
+                    InputTarget::ScmCommitMessage => {
+                        let res = self.scm_commit_staged().map(|_| ());
+                        if res.is_ok() {
+                            self.active_input = InputTarget::None;
+                        }
+                        res
+                    }
                     InputTarget::None
                     | InputTarget::TerminalLive
                     | InputTarget::EditorCanvas

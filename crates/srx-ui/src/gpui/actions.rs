@@ -54,7 +54,15 @@ fn frontier_now_ns() -> i64 {
 impl SharbhDesktopView {
     /// Returns filtered `(label, shortcut_or_hint, icon_name)` rows for the `Cmd+K` palette.
     pub fn filtered_palette_entries(&self) -> Vec<(String, String, &'static str)> {
-        let raw = self.palette_query.trim();
+        self.filter_palette_entries_for_query(&self.palette_query)
+    }
+
+    /// Returns filtered `(label, shortcut_or_hint, icon_name)` rows for an explicit Quick Access query.
+    pub fn filter_palette_entries_for_query(
+        &self,
+        query: &str,
+    ) -> Vec<(String, String, &'static str)> {
+        let raw = query.trim();
         if raw.starts_with("srx-ref://") {
             return if srx_kit::SrxRefUri::parse(raw).is_ok() {
                 vec![(raw.to_owned(), "Jump Ref".to_owned(), "code")]
@@ -62,7 +70,7 @@ impl SharbhDesktopView {
                 vec![(raw.to_owned(), "Invalid Ref".to_owned(), "shield")]
             };
         }
-        let (prefix, rest) = srx_kit::parse_quick_access_query(&self.palette_query);
+        let (prefix, rest) = srx_kit::parse_quick_access_query(query);
         if prefix == srx_kit::QuickAccessPrefix::GotoLine {
             let trimmed = rest.trim();
             if let Ok(line_no) = trimmed.parse::<usize>()
@@ -882,6 +890,11 @@ impl SharbhDesktopView {
         let Some((label, hint, _)) = entries.get(index).cloned() else {
             return;
         };
+        self.execute_palette_entry(label, hint);
+    }
+
+    /// Dispatches one `(label, hint)` command palette entry.
+    pub fn execute_palette_entry(&mut self, label: String, hint: String) {
         self.close_overlays();
         if hint == "Jump Ref" {
             let res = self.open_ref_uri(&label).map(|_| ());

@@ -254,6 +254,7 @@ impl SharbhDesktopView {
             InputTarget::RoamThingDraft => Some(self.roam.thing_draft.clone()),
             InputTarget::RoamSearchQuery => Some(self.roam.search_query.clone()),
             InputTarget::RoamHandoffDraft => Some(self.roam.handoff_draft.clone()),
+            InputTarget::ScmCommitMessage => Some(self.scm.commit_message.clone()),
             InputTarget::EditorCanvas => {
                 let doc = self.workspace.active_doc.as_ref()?;
                 let end = doc.buffer.len_bytes();
@@ -364,6 +365,9 @@ impl SharbhDesktopView {
             }
             InputTarget::RoamHandoffDraft => {
                 Some(ActiveInputAdapter::StringBuf(&mut self.roam.handoff_draft))
+            }
+            InputTarget::ScmCommitMessage => {
+                Some(ActiveInputAdapter::StringBuf(&mut self.scm.commit_message))
             }
             InputTarget::EditorCanvas => Some(ActiveInputAdapter::EditorCanvas),
             InputTarget::TerminalLive => Some(ActiveInputAdapter::TerminalLive),

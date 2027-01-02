@@ -2367,14 +2367,18 @@ pub fn render_rail(
                 .into_any_element()
         }
         ActivityBarView::SourceControl => {
-            let dirty_files: Vec<String> = view
-                .workspace
-                .open_docs
-                .iter()
-                .filter(|(_, d)| d.dirty)
-                .map(|(p, _)| p.clone())
-                .collect();
+            let staged_files = view.scm.staged.clone();
+            let unstaged_files = view.scm.unstaged.clone();
+            let branch = view.scm.branch.clone();
+            let scm_err = view.scm.last_error.clone();
             let commits = view.shell.ide().scm_graph.visible_commits();
+            let commit_focused = view.active_input == InputTarget::ScmCommitMessage;
+            let commit_display = if commit_focused {
+                view.ime_state
+                    .display_with_preedit(&view.scm.commit_message)
+            } else {
+                view.scm.commit_message.clone()
+            };
             let mut list = div()
                 .id("activity-panel-scm")
                 .flex()
@@ -2390,52 +2394,362 @@ pub fn render_rail(
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgba8(chrome.fg_muted))
+                                        .child("SOURCE CONTROL"),
+                                )
+                                .when(!branch.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .px_1()
+                                            .rounded(px(chip_r))
+                                            .bg(rgba8(chrome.bg_recessed))
+                                            .text_xs()
+                                            .text_color(rgba8(chrome.accent_primary))
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .child(branch),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .flex_shrink_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id("ab-scm-refresh")
+                                        .p_1()
+                                        .rounded(px(chip_r))
+                                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let res = this.scm_refresh();
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child(icon("refresh", 12.0, chrome.fg_muted)),
+                                )
+                                .child(
+                                    div()
+                                        .id("ab-scm-open-review")
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(chip_r))
+                                        .bg(rgba8(chrome.bg_recessed))
+                                        .text_xs()
+                                        .text_color(rgba8(chrome.accent_primary))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_drawer_view(
+                                                srx_kit::ToolId::Review,
+                                                Some(crate::gpui_app::ReviewSubTab::Diff),
+                                            );
+                                            this.inspector_open = true;
+                                            cx.notify();
+                                        }))
+                                        .child("Diff"),
+                                ),
+                        ),
+                );
+            if let Some(ref err) = scm_err {
+                list = list.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_recessed))
+                        .text_xs()
+                        .text_color(rgba8(chrome.status_fail))
+                        .child(err.clone()),
+                );
+            }
+            if !kiosk {
+                let guard = DropPasteGuard::new();
+                let bounds_slot = if commit_focused {
+                    view.ime_state.bounds_cell()
+                } else {
+                    Rc::new(Cell::new(None))
+                };
+                list = list
+                    .child(
+                        div()
+                            .id("ab-scm-commit-box")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.bg_canvas))
+                            .border_1()
+                            .border_color(rgba8(surface_pane_border_ref(
+                                commit_focused,
+                                theme_id,
+                                chrome,
+                            )))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let _ = this.focus_input(InputTarget::ScmCommitMessage);
+                                cx.notify();
+                            }))
+                            .child(
+                                SrxTextInput {
+                                    id: "scm-commit-input",
+                                    guard: &guard,
+                                    text: &commit_display,
+                                    placeholder: "Commit message (Enter to commit)",
+                                    focused: commit_focused,
+                                    fg: rgba8(chrome.fg_primary),
+                                    muted: rgba8(chrome.fg_muted),
+                                    caret_bg: rgba8(chrome.accent_primary),
+                                    bounds_slot,
+                                }
+                                .render(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("ab-scm-commit")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(if staged_files.is_empty() {
+                                chrome.bg_recessed
+                            } else {
+                                chrome.accent_primary
+                            }))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgba8(if staged_files.is_empty() {
+                                chrome.fg_muted
+                            } else {
+                                chrome.bg_canvas
+                            }))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let res = this.scm_commit_staged().map(|_| ());
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                            .child(format!("Commit ({})", staged_files.len())),
+                    );
+            }
+            if !staged_files.is_empty() {
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .pt_1()
                         .child(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgba8(chrome.fg_muted))
-                                .child(format!("SOURCE CONTROL ({})", dirty_files.len())),
+                                .child(format!("STAGED ({})", staged_files.len())),
                         )
-                        .child(
-                            div()
-                                .id("ab-scm-open-review")
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded(px(chip_r))
-                                .bg(rgba8(chrome.bg_recessed))
-                                .text_xs()
-                                .text_color(rgba8(chrome.accent_primary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.set_drawer_view(
-                                        srx_kit::ToolId::Review,
-                                        Some(crate::gpui_app::ReviewSubTab::Diff),
-                                    );
-                                    this.inspector_open = true;
-                                    cx.notify();
-                                }))
-                                .child("Diff"),
-                        ),
+                        .when(!kiosk, |el| {
+                            el.child(
+                                div()
+                                    .id("ab-scm-unstage-all")
+                                    .px_1()
+                                    .rounded(px(chip_r))
+                                    .text_xs()
+                                    .text_color(rgba8(chrome.fg_secondary))
+                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let res = this.scm_unstage_all();
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                    .child("Unstage All"),
+                            )
+                        }),
                 );
-            for (idx, rel) in dirty_files.iter().enumerate() {
-                let open_rel = rel.clone();
+                for (idx, item) in staged_files.iter().enumerate() {
+                    let diff_rel = item.path.clone();
+                    let unstage_rel = item.path.clone();
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(format!("ab-scm-staged-{idx}")))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(row_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let res = this.scm_open_file_diff(&diff_rel, true, false);
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_color(rgba8(chrome.status_pass))
+                                    .child(format!("{} {}", item.index_status, item.path)),
+                            )
+                            .when(!kiosk, |el| {
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!("ab-scm-unstage-{idx}")))
+                                        .px_1()
+                                        .rounded(px(chip_r))
+                                        .text_color(rgba8(chrome.fg_muted))
+                                        .hover(|s| s.bg(rgba8(chrome.bg_recessed)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let res = this.scm_unstage_file(&unstage_rel);
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child("-"),
+                                )
+                            }),
+                    );
+                }
+            }
+            if !unstaged_files.is_empty() {
                 list = list.child(
                     div()
-                        .id(SharedString::from(format!("ab-scm-dirty-{idx}")))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .pt_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgba8(chrome.fg_muted))
+                                .child(format!("CHANGES ({})", unstaged_files.len())),
+                        )
+                        .when(!kiosk, |el| {
+                            el.child(
+                                div()
+                                    .id("ab-scm-stage-all")
+                                    .px_1()
+                                    .rounded(px(chip_r))
+                                    .text_xs()
+                                    .text_color(rgba8(chrome.fg_secondary))
+                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let res = this.scm_stage_all();
+                                        this.apply_action_status(res);
+                                        cx.notify();
+                                    }))
+                                    .child("Stage All"),
+                            )
+                        }),
+                );
+                for (idx, item) in unstaged_files.iter().enumerate() {
+                    let diff_rel = item.path.clone();
+                    let stage_rel = item.path.clone();
+                    let discard_rel = item.path.clone();
+                    let is_untracked = item.untracked;
+                    let badge = if is_untracked {
+                        'U'
+                    } else {
+                        item.worktree_status
+                    };
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(format!("ab-scm-dirty-{idx}")))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(row_r))
+                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let res = this.scm_open_file_diff(&diff_rel, false, is_untracked);
+                                this.apply_action_status(res);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_color(rgba8(chrome.fg_secondary))
+                                    .child(format!("{badge} {}", item.path)),
+                            )
+                            .when(!kiosk, |el| {
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!("ab-scm-discard-{idx}")))
+                                        .px_1()
+                                        .rounded(px(chip_r))
+                                        .text_color(rgba8(chrome.status_warn))
+                                        .hover(|s| s.bg(rgba8(chrome.bg_recessed)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let res =
+                                                this.scm_discard_file(&discard_rel, is_untracked);
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child("↺"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("ab-scm-stage-{idx}")))
+                                        .px_1()
+                                        .rounded(px(chip_r))
+                                        .text_color(rgba8(chrome.accent_primary))
+                                        .hover(|s| s.bg(rgba8(chrome.bg_recessed)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let res = this.scm_stage_file(&stage_rel);
+                                            this.apply_action_status(res);
+                                            cx.notify();
+                                        }))
+                                        .child("+"),
+                                )
+                            }),
+                    );
+                }
+            }
+            if staged_files.is_empty() && unstaged_files.is_empty() && scm_err.is_none() {
+                list = list.child(
+                    div()
                         .px_2()
-                        .py_0p5()
-                        .rounded(px(row_r))
-                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                         .text_xs()
-                        .text_color(rgba8(chrome.fg_secondary))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let res = this.open_workspace_file(&open_rel);
-                            this.apply_action_status(res);
-                            cx.notify();
-                        }))
-                        .child(format!("M {rel}")),
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child("Working tree clean"),
                 );
             }
             if !commits.is_empty() {
