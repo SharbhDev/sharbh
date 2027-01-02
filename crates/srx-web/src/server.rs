@@ -29801,15 +29801,17 @@ fn handle_workspace_post(
                 "OK",
             );
             if parsed.btw || resp.btw {
-                let answer = format!(
-                    "/btw answer: {}",
-                    sanitize_terminal_output(&resp.assistant_text)
-                );
+                let clean = sanitize_terminal_output(&resp.assistant_text);
+                let (alert_cls, msg) = if clean.starts_with("Live agent turn failed:") {
+                    ("alert-bad", format!("/btw failed: {clean}"))
+                } else {
+                    ("alert-ok", format!("/btw answer: {clean}"))
+                };
                 render_workspace_ssr_response(
                     cfg,
                     &session,
                     Some(&resp.session_id),
-                    Some(("alert-ok", &answer)),
+                    Some((alert_cls, &msg)),
                 )
             } else {
                 let encoded_sid = percent_encode_workspace_query(&resp.session_id);
@@ -36378,11 +36380,14 @@ mod antigravity_workbench_tests {
                                 serde_json::from_slice(&env.body_bytes)
                                     .unwrap_or_else(|e| panic!("bad prompt json: {e}"));
                             let btw = req.btw;
+                            let fail_turn = req.prompt.contains("FAIL_TURN");
                             let sid = req.session_id.clone();
                             if let Ok(mut list) = captured_prompts_c.lock() {
                                 list.push(req);
                             }
-                            let text = if btw {
+                            let text = if btw && fail_turn {
+                                "Live agent turn failed: mock failure".to_owned()
+                            } else if btw {
                                 "Side answer <script>alert(1)</script>".to_owned()
                             } else {
                                 "Accepted".to_owned()
@@ -36434,7 +36439,7 @@ mod antigravity_workbench_tests {
         let addr = server.local_addr();
         let srv = Arc::clone(&server);
         let http_handle = std::thread::spawn(move || {
-            for _ in 0..5 {
+            for _ in 0..6 {
                 let _ = srv.serve_once();
             }
         });
@@ -36516,6 +36521,20 @@ mod antigravity_workbench_tests {
         assert!(!prompts[1].btw);
         assert!(prompts[2].btw);
         assert_eq!(prompts[2].prompt, "why this");
+        drop(prompts);
+
+        // 5. /btw failure text renders alert-bad instead of alert-ok.
+        let (btw_fail_status, _, btw_fail_body) = http_post_form(
+            addr,
+            "/workspace",
+            "session_id=auto-sid-1&prompt=%2Fbtw+FAIL_TURN",
+            Some(&tok),
+            &[],
+        );
+        assert_eq!(btw_fail_status, 200);
+        assert!(btw_fail_body.contains("alert-bad"));
+        assert!(btw_fail_body.contains("/btw failed: Live agent turn failed: mock failure"));
+        assert!(!btw_fail_body.contains("/btw answer: Live agent turn failed:"));
 
         stop.store(true, Ordering::Release);
         let _ = http_handle.join();

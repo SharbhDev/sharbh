@@ -46,6 +46,8 @@ pub use probe::{has_active_non_loopback_iface, has_default_ipv4_route, has_defau
 pub use process::apply_linux_jail_in_current_process;
 #[cfg(target_os = "linux")]
 pub use process::fexecve_pinned_fd;
+#[cfg(unix)]
+pub use process::{CdpPipeChild, spawn_with_cdp_pipes};
 pub use process::{
     ChildProcessHandle, JailPlan, open_pinned_executable_nofollow, spawn_confined_process,
     spawn_pinned_executable, terminate_process_group, validate_windows_batch_args,

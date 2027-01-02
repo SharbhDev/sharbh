@@ -1264,3 +1264,114 @@ pub fn spawn_pinned_executable(
         ))
     }
 }
+
+/// Child process spawned with dedicated Chromium `--remote-debugging-pipe` descriptors (FD 3 read, FD 4 write).
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct CdpPipeChild {
+    pub child: std::process::Child,
+    pub to_child: std::fs::File,
+    pub from_child: std::fs::File,
+}
+
+/// Spawns `cmd` with stdin/stdout/stderr redirected to `/dev/null` and two `FD_CLOEXEC` pipes mapped to child FDs 3 and 4.
+///
+/// Chromium's `--remote-debugging-pipe` reads NUL-delimited JSON-RPC commands from FD 3 and writes responses to FD 4.
+#[cfg(unix)]
+pub fn spawn_with_cdp_pipes(cmd: &mut std::process::Command) -> Result<CdpPipeChild, SandboxSysError> {
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+
+    let (to_child_rx, to_child_tx) = std::io::pipe()
+        .map_err(|e| SandboxSysError::SpawnFailed(format!("create CDP command pipe failed: {e}")))?;
+    let (from_child_rx, from_child_tx) = std::io::pipe()
+        .map_err(|e| SandboxSysError::SpawnFailed(format!("create CDP response pipe failed: {e}")))?;
+
+    let child_read_fd: OwnedFd = to_child_rx.into();
+    let child_write_fd: OwnedFd = from_child_tx.into();
+    let to_child: std::fs::File = OwnedFd::from(to_child_tx).into();
+    let from_child: std::fs::File = OwnedFd::from(from_child_rx).into();
+
+    let in_raw = child_read_fd.as_raw_fd();
+    let out_raw = child_write_fd.as_raw_fd();
+
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+
+    #[allow(unsafe_code)]
+    // SAFETY: `pre_exec` invokes only async-signal-safe `libc::fcntl` and `libc::dup2` on
+    // valid pipe descriptors kept alive in the parent until `cmd.spawn()` completes.
+    unsafe {
+        cmd.pre_exec(move || {
+            let mut out_fd = out_raw;
+            if out_fd == 3 {
+                let moved = libc::fcntl(out_fd, libc::F_DUPFD_CLOEXEC, 5);
+                if moved < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                out_fd = moved;
+            }
+            if in_raw == 3 {
+                if libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            } else if libc::dup2(in_raw, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if out_fd == 4 {
+                if libc::fcntl(4, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            } else if libc::dup2(out_fd, 4) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| SandboxSysError::SpawnFailed(format!("spawn CDP pipe child failed: {e}")))?;
+    drop(child_read_fd);
+    drop(child_write_fd);
+
+    Ok(CdpPipeChild {
+        child,
+        to_child,
+        from_child,
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::spawn_with_cdp_pipes;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Command;
+
+    #[test]
+    fn spawn_with_cdp_pipes_maps_fd_3_and_fd_4() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "read line <&3; printf 'echo:%s\\n' \"$line\" >&4"]);
+        let mut spawned = match spawn_with_cdp_pipes(&mut cmd) {
+            Ok(s) => s,
+            Err(e) => panic!("spawn_with_cdp_pipes failed: {e}"),
+        };
+        if let Err(e) = spawned.to_child.write_all(b"hello\n").and_then(|()| spawned.to_child.flush()) {
+            panic!("write to FD 3 failed: {e}");
+        }
+        drop(spawned.to_child);
+
+        let mut reader = BufReader::new(spawned.from_child);
+        let mut line = String::new();
+        if let Err(e) = reader.read_line(&mut line) {
+            panic!("read from FD 4 failed: {e}");
+        }
+        let status = match spawned.child.wait() {
+            Ok(s) => s,
+            Err(e) => panic!("wait failed: {e}"),
+        };
+        assert!(status.success(), "child exit status: {status}");
+        assert_eq!(line, "echo:hello\n");
+    }
+}

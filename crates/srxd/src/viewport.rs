@@ -47,6 +47,17 @@ const MAX_TIER_A_NAME_BYTES: usize = 256;
 /// Maximum raw JSON items scanned per `TierAViewportFramePull`.
 const MAX_TIER_A_SCAN_ITEMS: usize = MAX_TIER_A_ELEMENT_REFS * 4;
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+const CLIENT_INLINE_VIEWPORT_BODY_CAP: usize = srx_proto::INLINE_PAYLOAD_CAP - 1024;
+
+/// Drops inline `png_bytes` when JSON-encoding the reply would exceed the Client plane inline cap.
+fn cap_inline_viewport_reply(mut resp: ViewportFramePullResp) -> ViewportFramePullResp {
+    if resp.png_bytes.is_some()
+        && !serde_json::to_vec(&resp).is_ok_and(|b| b.len() <= CLIENT_INLINE_VIEWPORT_BODY_CAP)
+    {
+        resp.png_bytes = None;
+    }
+    resp
+}
 
 fn decode_html_viewport_png(payload: &serde_json::Value) -> Result<Option<Vec<u8>>, DaemonError> {
     let bytes = if let Some(raw) = payload
@@ -671,7 +682,7 @@ impl DaemonRuntime {
         // Fail closed for Tier B when Mandrh/KVM or attestation is absent (zero silent Tier A downgrade).
         if tier == ViewportTierDto::TierB && !mandrh_ok {
             return Err(DaemonError::Policy(
-                "Tier B refused: Mandrh/KVM or attestation unavailable (no silent Tier A downgrade)"
+                "Tier B refused: Mandrh/KVM or attestation unavailable (no silent Tier A downgrade); set SRX_TIER_A_ALLOWLIST to allow an operator-trusted origin in Tier A Chromium"
                     .to_owned(),
             ));
         }
@@ -972,13 +983,13 @@ impl DaemonRuntime {
         } else {
             Vec::new()
         };
-        Ok(ViewportFramePullResp {
+        Ok(cap_inline_viewport_reply(ViewportFramePullResp {
             session: entry.dto.clone(),
             dirty_rect_count,
             byte_len,
             tiles,
             png_bytes: tier_a_png,
-        })
+        }))
     }
 
     pub fn handle_viewport_input_send(
@@ -1695,5 +1706,40 @@ mod tests {
         let _ = std::fs::remove_file(&sock_path);
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn cap_inline_viewport_reply_keeps_small_and_drops_oversize_png() {
+        let dto = ViewportSessionDto {
+            session_id: "vp-cap".to_owned(),
+            tier: ViewportTierDto::TierA,
+            origin: "http://127.0.0.1:8080".to_owned(),
+            width: 800,
+            height: 600,
+            frame_seq: 1,
+            state: ViewportTakeoverStateDto::AgentActive,
+        };
+        let small = cap_inline_viewport_reply(ViewportFramePullResp {
+            session: dto.clone(),
+            dirty_rect_count: 1,
+            byte_len: 64,
+            tiles: Vec::new(),
+            png_bytes: Some(vec![1u8; 64]),
+        });
+        assert_eq!(small.byte_len, 64);
+        assert_eq!(small.png_bytes.as_deref().map(<[u8]>::len), Some(64));
+
+        let large = cap_inline_viewport_reply(ViewportFramePullResp {
+            session: dto,
+            dirty_rect_count: 1,
+            byte_len: 25_600,
+            tiles: Vec::new(),
+            png_bytes: Some(vec![200u8; 25_600]),
+        });
+        assert_eq!(large.byte_len, 25_600);
+        assert_eq!(large.dirty_rect_count, 1);
+        assert!(large.png_bytes.is_none());
+        let encoded = serde_json::to_vec(&large).unwrap_or_default();
+        assert!(encoded.len() <= srx_proto::INLINE_PAYLOAD_CAP - 1024);
     }
 }

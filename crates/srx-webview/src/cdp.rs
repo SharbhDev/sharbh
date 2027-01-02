@@ -12,7 +12,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 /// TTL for an unanswered `HumanTakeoverRequested` transition (`300 s`).
 pub const TAKEOVER_REQUEST_TTL_NS: i64 = 300 * 1_000_000_000;
@@ -1295,6 +1295,7 @@ pub struct CdpPipeTransport<R: Read, W: Write> {
     reader: BufReader<R>,
     writer: W,
     next_id: u64,
+    session_id: Option<String>,
 }
 
 impl<R: Read, W: Write> CdpPipeTransport<R, W> {
@@ -1304,16 +1305,17 @@ impl<R: Read, W: Write> CdpPipeTransport<R, W> {
             reader: BufReader::new(reader),
             writer,
             next_id: 1,
+            session_id: None,
         }
     }
 
-    /// Validates `method` against the default-deny allowlist and exchanges one NUL-delimited frame.
-    pub fn send_command(
+    /// Exchanges one NUL-delimited CDP JSON-RPC frame, optionally scoped to the attached page session.
+    fn exchange_frame(
         &mut self,
         method: &str,
         params: serde_json::Value,
+        attach_session: bool,
     ) -> Result<serde_json::Value, WebviewError> {
-        CdpAllowlistMediator::validate_method(method)?;
         if self.next_id == u64::MAX {
             return Err(WebviewError::Ipc(
                 "CDP command id space exhausted".to_owned(),
@@ -1321,11 +1323,17 @@ impl<R: Read, W: Write> CdpPipeTransport<R, W> {
         }
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
-        let req = serde_json::json!({
+        let mut req = serde_json::json!({
             "id": id,
             "method": method,
             "params": params,
         });
+        if attach_session
+            && let Some(sid) = self.session_id.as_deref()
+            && let Some(obj) = req.as_object_mut()
+        {
+            obj.insert("sessionId".to_owned(), serde_json::json!(sid));
+        }
         let mut encoded = serde_json::to_vec(&req)
             .map_err(|e| WebviewError::Ipc(format!("encode CDP request failed: {e}")))?;
         crate::precheck_json_depth(&encoded, crate::MAX_JSON_NESTING_DEPTH)?;
@@ -1365,6 +1373,85 @@ impl<R: Read, W: Write> CdpPipeTransport<R, W> {
         Err(WebviewError::Ipc(format!(
             "CDP response id {id} not received within {MAX_CDP_READ_FRAMES} frames"
         )))
+    }
+
+    fn has_session(&self) -> bool {
+        self.session_id.is_some()
+    }
+
+    /// Attaches this transport to the initial Chromium page target (creating one if absent).
+    ///
+    /// Prefers an active `http://` or `https://` page target when re-attaching after a
+    /// cross-origin / COOP navigation swap. `Target.*` remains excluded from
+    /// [`ALLOWED_CDP_METHODS`] so callers cannot switch targets.
+    fn bootstrap_initial_page_session(&mut self) -> Result<String, WebviewError> {
+        let targets = self.exchange_frame("Target.getTargets", serde_json::json!({}), false)?;
+        let existing_target = targets
+            .get("targetInfos")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|infos| {
+                let mut fallback = None;
+                for info in infos {
+                    if info.get("type").and_then(serde_json::Value::as_str) != Some("page") {
+                        continue;
+                    }
+                    let Some(id) = info.get("targetId").and_then(serde_json::Value::as_str) else {
+                        continue;
+                    };
+                    let url = info
+                        .get("url")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    if url.starts_with("http://") || url.starts_with("https://") {
+                        return Some(id.to_owned());
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(id.to_owned());
+                    }
+                }
+                fallback
+            });
+        let target_id = match existing_target {
+            Some(id) => id,
+            None => {
+                let created = self.exchange_frame(
+                    "Target.createTarget",
+                    serde_json::json!({ "url": "about:blank" }),
+                    false,
+                )?;
+                created
+                    .get("targetId")
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .ok_or_else(|| {
+                        WebviewError::Ipc("CDP Target.createTarget missing targetId".to_owned())
+                    })?
+            }
+        };
+        let attached = self.exchange_frame(
+            "Target.attachToTarget",
+            serde_json::json!({ "targetId": target_id, "flatten": true }),
+            false,
+        )?;
+        let session_id = attached
+            .get("sessionId")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| {
+                WebviewError::Ipc("CDP Target.attachToTarget missing sessionId".to_owned())
+            })?;
+        self.session_id = Some(session_id.clone());
+        Ok(session_id)
+    }
+
+    /// Validates `method` against the default-deny allowlist and exchanges one NUL-delimited frame.
+    pub fn send_command(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, WebviewError> {
+        CdpAllowlistMediator::validate_method(method)?;
+        self.exchange_frame(method, params, true)
     }
 
     /// Validates origin and vault policy, then sends allowlisted `Page.navigate`.
@@ -1582,10 +1669,10 @@ impl TierACdpLaunchSpec {
     }
 }
 
-/// Live out-of-process Tier A Chromium (or `srx-webview cdp-mock`) session owned over stdin/stdout pipe.
+/// Live out-of-process Tier A Chromium (FD 3/4 pipe) or `srx-webview cdp-mock` (stdin/stdout) session.
 pub struct TierACdpChildSession {
     child: Child,
-    transport: CdpPipeTransport<ChildStdout, ChildStdin>,
+    transport: CdpPipeTransport<Box<dyn Read + Send>, Box<dyn Write + Send>>,
     profile_dir: EphemeralTierAProfileDir,
     pub width: u32,
     pub height: u32,
@@ -1623,33 +1710,86 @@ impl TierACdpChildSession {
                 cmd.env(key, val);
             }
         }
-        if use_cdp_mock && bin_path.file_name() == Some(OsStr::new("srx-webview")) {
+        let is_mock = use_cdp_mock && bin_path.file_name() == Some(OsStr::new("srx-webview"));
+        if is_mock {
             cmd.arg("cdp-mock");
         }
-        cmd.args(&launch_args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        cmd.args(&launch_args);
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| WebviewError::Ipc(format!("spawn Tier A CDP child failed: {e}")))?;
-        let Some(stdin) = child.stdin.take() else {
+        let (mut child, mut transport) = if is_mock {
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| WebviewError::Ipc(format!("spawn Tier A CDP child failed: {e}")))?;
+            let Some(stdin) = child.stdin.take() else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(WebviewError::Ipc(
+                    "Tier A CDP child missing piped stdin".to_owned(),
+                ));
+            };
+            let Some(stdout) = child.stdout.take() else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(WebviewError::Ipc(
+                    "Tier A CDP child missing piped stdout".to_owned(),
+                ));
+            };
+            let transport = CdpPipeTransport::new(
+                Box::new(stdout) as Box<dyn Read + Send>,
+                Box::new(stdin) as Box<dyn Write + Send>,
+            );
+            (child, transport)
+        } else {
+            #[cfg(unix)]
+            {
+                let spawned = srx_sandbox::spawn_with_cdp_pipes(&mut cmd).map_err(|e| {
+                    WebviewError::Ipc(format!("spawn Tier A Chromium FD 3/4 pipe failed: {e}"))
+                })?;
+                let child = spawned.child;
+                let transport = CdpPipeTransport::new(
+                    Box::new(spawned.from_child) as Box<dyn Read + Send>,
+                    Box::new(spawned.to_child) as Box<dyn Write + Send>,
+                );
+                (child, transport)
+            }
+            #[cfg(not(unix))]
+            {
+                cmd.stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                let mut child = cmd.spawn().map_err(|e| {
+                    WebviewError::Ipc(format!("spawn Tier A CDP child failed: {e}"))
+                })?;
+                let Some(stdin) = child.stdin.take() else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(WebviewError::Ipc(
+                        "Tier A CDP child missing piped stdin".to_owned(),
+                    ));
+                };
+                let Some(stdout) = child.stdout.take() else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(WebviewError::Ipc(
+                        "Tier A CDP child missing piped stdout".to_owned(),
+                    ));
+                };
+                let transport = CdpPipeTransport::new(
+                    Box::new(stdout) as Box<dyn Read + Send>,
+                    Box::new(stdin) as Box<dyn Write + Send>,
+                );
+                (child, transport)
+            }
+        };
+
+        if !is_mock && let Err(err) = transport.bootstrap_initial_page_session() {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(WebviewError::Ipc(
-                "Tier A CDP child missing piped stdin".to_owned(),
-            ));
-        };
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(WebviewError::Ipc(
-                "Tier A CDP child missing piped stdout".to_owned(),
-            ));
-        };
-
-        let mut transport = CdpPipeTransport::new(stdout, stdin);
+            return Err(err);
+        }
         if let Err(err) = transport.set_viewport(width, height) {
             let _ = child.kill();
             let _ = child.wait();
@@ -1678,11 +1818,34 @@ impl TierACdpChildSession {
         Ok(res)
     }
 
-    /// Captures a PNG screenshot over the live CDP pipe.
+    fn reattach_after_page_swap(&mut self, err: &WebviewError) -> Result<bool, WebviewError> {
+        if self.transport.has_session()
+            && err.to_string().contains("Not attached to an active page")
+        {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let _ = self.transport.bootstrap_initial_page_session()?;
+            self.transport.set_viewport(self.width, self.height)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Captures a PNG screenshot over the live CDP pipe, re-attaching once per swap on COOP navigation.
     pub fn capture_screenshot(&mut self, now_ns: i64) -> Result<Vec<u8>, WebviewError> {
-        let bytes = self.transport.capture_screenshot()?;
-        self.last_activity_ns = now_ns;
-        Ok(bytes)
+        let mut last_err = None;
+        for attempt in 0..3 {
+            match self.transport.capture_screenshot() {
+                Ok(bytes) => {
+                    self.last_activity_ns = now_ns;
+                    return Ok(bytes);
+                }
+                Err(err) if attempt < 2 && self.reattach_after_page_swap(&err)? => {
+                    last_err = Some(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| WebviewError::Ipc("CDP captureScreenshot failed".to_owned())))
     }
 
     /// Fetches the accessibility tree over the live CDP pipe.
@@ -1706,11 +1869,20 @@ impl TierACdpChildSession {
         max_refs: usize,
         now_ns: i64,
     ) -> Result<Vec<ElementRef>, WebviewError> {
-        let refs = self
-            .transport
-            .snapshot_element_refs(frame_epoch, max_refs)?;
-        self.last_activity_ns = now_ns;
-        Ok(refs)
+        let mut last_err = None;
+        for attempt in 0..2 {
+            match self.transport.snapshot_element_refs(frame_epoch, max_refs) {
+                Ok(refs) => {
+                    self.last_activity_ns = now_ns;
+                    return Ok(refs);
+                }
+                Err(err) if attempt == 0 && self.reattach_after_page_swap(&err)? => {
+                    last_err = Some(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| WebviewError::Ipc("CDP snapshot failed".to_owned())))
     }
 
     /// Dispatches validated input over the live CDP pipe with shortcut lockdown.

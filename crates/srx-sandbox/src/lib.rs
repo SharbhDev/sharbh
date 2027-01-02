@@ -84,6 +84,8 @@ pub use provider::{
     LocalSandboxProvider, MAX_SANDBOX_HANDLES, MIN_KDF_MEMORY_KIB, run_doctor_probes,
 };
 pub use scrub::StreamingSecretScrubber;
+#[cfg(unix)]
+pub use srx_sandbox_sys::{CdpPipeChild, spawn_with_cdp_pipes};
 pub use srx_sandbox_sys::{
     ChildProcessHandle, HostRadioProbe, HostSandboxProbe, JailPlan, MappedWeightFile,
     available_memory_bytes, current_euid, guard_process_group, has_active_network_route_or_iface,
