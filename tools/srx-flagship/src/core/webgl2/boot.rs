@@ -1,9 +1,10 @@
 //! Build-time pure-Rust `boot.js` emitter (`<= 12,288 B` gz, zero `el.style.*`).
 
 use crate::core::protocol::{
-    FLAGSHIP_ABI_VERSION, FLAGSHIP_MAGIC, FlagshipHeader, HDR_FLAG_BOARD_ACTIVE,
-    HDR_FLAG_GAME_OVER, HDR_FLAG_MAGNET_ACTIVE, HDR_FLAG_VICTORY, IN_BOARD, IN_JUMP, IN_LEFT,
-    IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
+    FLAGSHIP_ABI_VERSION, FLAGSHIP_MAGIC, FlagshipHeader, GAME_ID_PUSH, GAME_ID_SERVE,
+    GAME_ID_SWEEP, HDR_FLAG_BOARD_ACTIVE, HDR_FLAG_GAME_OVER, HDR_FLAG_MAGNET_ACTIVE,
+    HDR_FLAG_VICTORY, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP,
+    OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use core::mem::offset_of;
 
@@ -313,13 +314,18 @@ function towerCell(ev){{
 }}
 function queueSwap(a,b){{if(Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])===1){{cellSwap=[a[0],a[1],b[0],b[1]];act|={IN_SWAP};}}}}
 function bindInput(){{
+  const actionKey=(k,sp)=>{{
+    if(k==="e"&&gid>={GAME_ID_SERVE}&&gid<={GAME_ID_PUSH})return {IN_SWAP};
+    if(sp&&gid==={GAME_ID_SWEEP})return {IN_JUMP};
+    return (sp||k==="enter")?(gSw?{IN_SWAP}:{IN_JUMP}):0;
+  }};
   const kb=e=>{{
     if(D.activeElement&&/INPUT|TEXTAREA|SELECT/.test(D.activeElement.tagName))return;
-    const k=e.key.toLowerCase(),sp=k===" "||e.code==="Space";
+    const k=e.key.toLowerCase(),sp=k===" "||e.code==="Space",f=actionKey(k,sp);
     if(k==="arrowleft"||k==="a"||(gid===5&&k==="z")){{act|={IN_LEFT};keysHeld|={IN_LEFT};}}
     else if(k==="arrowright"||k==="d"||(gid===5&&k==="/")){{act|={IN_RIGHT};keysHeld|={IN_RIGHT};}}
     else if(k==="arrowup"||k==="w"){{act|={IN_JUMP};if(gUp)keysHeld|={IN_JUMP};}}
-    else if(sp||k==="enter"){{const f=gSw?{IN_SWAP}:{IN_JUMP};act|=f;if(gSpH)keysHeld|=f;}}
+    else if(f){{act|=f;if(gSpH)keysHeld|=f;}}
     else if(k==="arrowdown"||k==="s"){{act|={IN_ROLL};if(gDn)keysHeld|={IN_ROLL};}}
     else if(k==="b")act|={IN_BOARD};
     else if(gid===4&&(k==="1"||k==="2"||k==="3"||k==="4"))cellSwap[1]=+k;
@@ -329,14 +335,13 @@ function bindInput(){{
     e.preventDefault();
   }};
   const ku=e=>{{
-    const k=e.key.toLowerCase(),sp=k===" "||e.code==="Space";
+    const k=e.key.toLowerCase(),sp=k===" "||e.code==="Space",f=actionKey(k,sp);
     if(running&&sp)e.preventDefault();
     if(k==="arrowleft"||k==="a"||(gid===5&&k==="z"))keysHeld&=~{IN_LEFT};
     else if(k==="arrowright"||k==="d"||(gid===5&&k==="/"))keysHeld&=~{IN_RIGHT};
-    else if(gid===5&&(sp||k==="enter"))keysHeld&=~{IN_JUMP};
+    else if(f&&gSpH)keysHeld&=~f;
     else if(gid===5&&(k==="arrowdown"||k==="s"))keysHeld&=~{IN_ROLL};
     else if(gUp&&(k==="arrowup"||k==="w"))keysHeld&=~{IN_JUMP};
-    else if(gSpH&&(sp||k==="enter"))keysHeld&=~{IN_SWAP};
     else if(gDn&&(k==="arrowdown"||k==="s"))keysHeld&=~{IN_ROLL};
   }};
   addEventListener("keydown",kb,{{capture:true,passive:false}});
@@ -405,6 +410,28 @@ const btn=$("fs-start");if(btn)btn.addEventListener("click",()=>{{btn.classList.
 #[cfg(test)]
 mod tests {
     use super::emit_boot_js;
+
+    #[test]
+    fn action_keys_match_game_controls_on_press_and_release() {
+        use crate::core::protocol::{GAME_ID_PUSH, GAME_ID_SERVE, GAME_ID_SWEEP, IN_JUMP, IN_SWAP};
+
+        let js = emit_boot_js();
+        // Games 46 through 50 add E. Sweep alone changes Space to reveal.
+        assert!(js.contains(&format!(
+            r#"if(k==="e"&&gid>={GAME_ID_SERVE}&&gid<={GAME_ID_PUSH})return {IN_SWAP};"#
+        )));
+        assert!(js.contains(&format!(
+            r#"if(sp&&gid==={GAME_ID_SWEEP})return {IN_JUMP};"#
+        )));
+        // Enter and other games retain their previous swap or jump action.
+        assert!(js.contains("gSw=gid===4||(gid>=6&&gid!==13)"));
+        assert!(js.contains(&format!(
+            r#"return (sp||k==="enter")?(gSw?{IN_SWAP}:{IN_JUMP}):0;"#
+        )));
+        assert_eq!(js.matches("f=actionKey(k,sp)").count(), 2);
+        assert!(js.contains("else if(f){act|=f;if(gSpH)keysHeld|=f;}"));
+        assert!(js.contains("else if(f&&gSpH)keysHeld&=~f;"));
+    }
 
     #[test]
     fn boot_js_enforces_sri_and_command_buffer_bounds() {
