@@ -288,24 +288,42 @@ fn parse_serve_args(args: &[&str]) -> Result<ServeCliArgs, String> {
     })
 }
 
-fn run_serve_once(args: &ServeCliArgs) -> Result<(), String> {
+const STANDALONE_SERVE_UNCONNECTED_MSG: &str = "standalone srx-dream --serve has no connected srxd speculate work queue; dispatch speculative runs via srxd";
+
+fn eval_serve_tick<P: srx_sys::PowerSourceProbe>(
+    args: &ServeCliArgs,
+    probe: &P,
+) -> srx_dream::SpeculateServeTick {
     let cfg = SpeculateIdleConfig {
         opt_in: args.opt_in,
         allow_headless_mains: args.allow_headless_mains,
         ..SpeculateIdleConfig::default()
     };
-    let probe = srx_sys::NativePowerSourceProbe;
-    let tick = run_speculate_serve_tick(
+    let mut tick = run_speculate_serve_tick(
         &cfg,
-        &probe,
+        probe,
         || false,
         0,
         0,
         cfg.min_input_idle_ms,
         args.safe_mode,
         0,
-        || Ok(()),
+        || {
+            Err(DreamError::Proposer(
+                STANDALONE_SERVE_UNCONNECTED_MSG.to_owned(),
+            ))
+        },
     );
+    if tick.aborted_mid_tick {
+        // Admission passed, then the unconnected standalone closure refused execution.
+        tick.work_executed = false;
+    }
+    tick
+}
+
+fn run_serve_once(args: &ServeCliArgs) -> Result<(), String> {
+    let probe = srx_sys::NativePowerSourceProbe;
+    let tick = eval_serve_tick(args, &probe);
     if args.json_output {
         let rendered = serde_json::to_string_pretty(&tick).map_err(|e| e.to_string())?;
         println!("{rendered}");
@@ -324,6 +342,9 @@ fn run_serve_once(args: &ServeCliArgs) -> Result<(), String> {
             tick.ac_power_skips_delta,
             tick.speculative_evictions_delta
         );
+    }
+    if tick.aborted_mid_tick {
+        return Err(STANDALONE_SERVE_UNCONNECTED_MSG.to_owned());
     }
     Ok(())
 }
@@ -872,5 +893,49 @@ mod tests {
         assert!(!is_safe_mode_env_value(""));
         assert!(!is_safe_mode_env_value("0"));
         assert!(!is_safe_mode_env_value("false"));
+    }
+
+    struct MockAcLiveProbe;
+
+    impl srx_sys::PowerSourceProbe for MockAcLiveProbe {
+        fn probe_power(&self) -> (srx_sys::RawPowerState, srx_sys::RawProbeStatus) {
+            (srx_sys::RawPowerState::Ac, srx_sys::RawProbeStatus::Live)
+        }
+    }
+
+    #[test]
+    fn serve_tick_fails_closed_without_connected_work_queue() {
+        let default_args = ServeCliArgs {
+            opt_in: false,
+            allow_headless_mains: false,
+            safe_mode: false,
+            json_output: false,
+        };
+        let blocked = eval_serve_tick(&default_args, &MockAcLiveProbe);
+        assert!(matches!(
+            blocked.verdict,
+            SpeculateAdmissionVerdict::Blocked(_)
+        ));
+        assert!(!blocked.work_executed);
+        assert!(!blocked.aborted_mid_tick);
+
+        let opted_in_args = ServeCliArgs {
+            opt_in: true,
+            allow_headless_mains: true,
+            safe_mode: false,
+            json_output: true,
+        };
+        let unconnected = eval_serve_tick(&opted_in_args, &MockAcLiveProbe);
+        match &unconnected.verdict {
+            SpeculateAdmissionVerdict::Blocked(msg) => {
+                assert!(
+                    msg.contains("no connected srxd speculate work queue"),
+                    "unexpected verdict message: {msg}"
+                );
+            }
+            other => panic!("expected Blocked verdict, got {other:?}"),
+        }
+        assert!(!unconnected.work_executed);
+        assert!(unconnected.aborted_mid_tick);
     }
 }
