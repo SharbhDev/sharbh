@@ -754,6 +754,13 @@ fn main() -> ExitCode {
         }
     };
 
+    if cli.iroh_p2p && !cli.stdio_ipc {
+        eprintln!(
+            "srx-collab-worker: --iroh-p2p requires --stdio-ipc (standalone room mode does not host an iroh transport)"
+        );
+        return ExitCode::from(2);
+    }
+
     if cli.stdio_ipc {
         if cli.iroh_p2p {
             if cli.local_node_id == DEFAULT_LOCAL_NODE_ID || cli.local_node_id == [0u8; 32] {

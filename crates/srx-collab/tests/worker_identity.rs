@@ -44,3 +44,18 @@ fn iroh_p2p_rejects_all_zero_local_node_id() -> std::io::Result<()> {
     assert_eq!(out.status.code(), Some(2));
     Ok(())
 }
+
+#[test]
+fn iroh_p2p_requires_stdio_ipc() -> std::io::Result<()> {
+    let key_hex = "02".repeat(32);
+    let out = Command::new(env!("CARGO_BIN_EXE_srx-collab-worker"))
+        .args(["--iroh-p2p", "--local-node-id", &key_hex])
+        .output()?;
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--stdio-ipc"),
+        "expected --stdio-ipc error, got: {stderr}"
+    );
+    Ok(())
+}
