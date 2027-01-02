@@ -28,6 +28,7 @@ fn print_help() {
     println!();
     println!("USAGE:");
     println!("  srx-pty [--group-id <hex>]");
+    println!("  srx-pty --resume <id> [--group-id <hex>]");
     println!("  srx-pty --shell-init <bash|zsh|fish|nushell|sh>");
     println!("  srx-pty --soak-cycles <1..=10000>");
     println!("  srx-pty --soak-serve");
@@ -395,6 +396,123 @@ fn run_soak_cycles(cycles: u32) -> Result<u64, String> {
     Ok(total_ops)
 }
 
+const MAX_RESUME_LINE_BYTES: usize = 16 * 1024;
+
+fn is_valid_resume_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+fn is_valid_group_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn run_resume(resume_id: &str, group_id: &str) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{BufRead, Write};
+
+    let seed_digest = Sha256::digest(format!("srx-pty-resume-v1:{resume_id}").as_bytes());
+    let mut seed_bytes = [0u8; 32];
+    seed_bytes.copy_from_slice(&seed_digest);
+    let mut group_bytes = [0u8; 16];
+    group_bytes.copy_from_slice(&seed_bytes[..16]);
+    let mut session_bytes = [0u8; 16];
+    session_bytes.copy_from_slice(&seed_bytes[16..32]);
+    let secret = ReconnectSecret::from_bytes(seed_bytes);
+    let group_handle = WorkspaceGroupId(group_bytes);
+    let session_id = SessionId(session_bytes);
+    let mut state = PtyGroupState::new(group_handle, "resume.sock", secret);
+    let v10 = ProtoVersion { major: 1, minor: 0 };
+
+    let attach_env = RpcEnvelope {
+        proto_version: v10,
+        kind: CMD_ATTACH,
+        body_bytes: postcard::to_allocvec(&AttachSessionRequest {
+            session_id,
+            cols: 100,
+            rows: 30,
+        })
+        .map_err(|e| e.to_string())?,
+        ext_bytes: Vec::new(),
+    };
+    let snap_bytes = state
+        .dispatch_envelope(&attach_env)
+        .map_err(|e| format!("resume CMD_ATTACH failed: {e}"))?;
+    let mut snap: VtSnapshot = postcard::from_bytes(&snap_bytes).map_err(|e| e.to_string())?;
+
+    let banner = serde_json::json!({
+        "status": "resumed",
+        "resume_id": resume_id,
+        "group_id": group_id,
+    });
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{banner}").map_err(|e| e.to_string())?;
+    stdout.flush().map_err(|e| e.to_string())?;
+
+    let stdin = std::io::stdin();
+    let mut reader = stdin.lock();
+    let mut line = String::new();
+    let mut counter: u8 = 1;
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        if line.len() > MAX_RESUME_LINE_BYTES {
+            line.truncate(MAX_RESUME_LINE_BYTES);
+            while !line.is_char_boundary(line.len()) {
+                line.pop();
+            }
+        }
+        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+        if matches!(trimmed, "/detach" | "/quit") {
+            let done = serde_json::json!({
+                "status": "detached",
+                "resume_id": resume_id,
+            });
+            writeln!(stdout, "{done}").map_err(|e| e.to_string())?;
+            stdout.flush().map_err(|e| e.to_string())?;
+            break;
+        }
+        let mut idem_bytes = [0u8; 16];
+        idem_bytes[0] = counter;
+        counter = counter.wrapping_add(1).max(1);
+        let write_env = RpcEnvelope {
+            proto_version: v10,
+            kind: CMD_FENCED_WRITE,
+            body_bytes: postcard::to_allocvec(&FencedWriteRequest {
+                session_id,
+                expected_fg_pgid: 0,
+                expected_seq_id: snap.seq_id,
+                idempotency_key: IdempotencyKey(idem_bytes),
+                payload: format!("{trimmed}\n").into_bytes(),
+            })
+            .map_err(|e| e.to_string())?,
+            ext_bytes: Vec::new(),
+        };
+        let write_bytes = state
+            .dispatch_envelope(&write_env)
+            .map_err(|e| format!("resume CMD_FENCED_WRITE failed: {e}"))?;
+        let outcome: FencedWriteOutcome =
+            serde_json::from_slice(&write_bytes).map_err(|e| e.to_string())?;
+        if matches!(outcome, FencedWriteOutcome::Written { .. }) {
+            let re_snap_bytes = state
+                .dispatch_envelope(&attach_env)
+                .map_err(|e| format!("resume snapshot refresh failed: {e}"))?;
+            snap = postcard::from_bytes(&re_snap_bytes).map_err(|e| e.to_string())?;
+        }
+        let clean = sanitize_err_token(trimmed);
+        writeln!(stdout, "srx-pty[resume:{resume_id}]: {clean}").map_err(|e| e.to_string())?;
+        stdout.flush().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CliAction<'a> {
     Help,
@@ -403,7 +521,13 @@ enum CliAction<'a> {
     ShellInit(ShellKind),
     SoakCycles(u32),
     SoakServe,
-    Serve { group_id: &'a str },
+    Resume {
+        session_id: &'a str,
+        group_id: &'a str,
+    },
+    Serve {
+        group_id: &'a str,
+    },
 }
 
 fn parse_cli_args<'a>(arg_refs: &[&'a str]) -> Result<CliAction<'a>, String> {
@@ -430,11 +554,38 @@ fn parse_cli_args<'a>(arg_refs: &[&'a str]) -> Result<CliAction<'a>, String> {
             }
             Ok(CliAction::SoakCycles(cycles))
         }
+        ["--resume", id] => {
+            if !is_valid_resume_id(id) {
+                return Err(
+                    "--resume id must be 1..=128 ASCII [A-Za-z0-9._:-] without a leading '-'."
+                        .to_owned(),
+                );
+            }
+            Ok(CliAction::Resume {
+                session_id: id,
+                group_id: "0000000000000000",
+            })
+        }
+        ["--resume", id, "--group-id", group_id] => {
+            if !is_valid_resume_id(id) {
+                return Err(
+                    "--resume id must be 1..=128 ASCII [A-Za-z0-9._:-] without a leading '-'."
+                        .to_owned(),
+                );
+            }
+            if !is_valid_group_id(group_id) {
+                return Err("--group-id must be 1..=64 ASCII hex digits.".to_owned());
+            }
+            Ok(CliAction::Resume {
+                session_id: id,
+                group_id,
+            })
+        }
         [] => Ok(CliAction::Serve {
             group_id: "0000000000000000",
         }),
         ["--group-id", id] => {
-            if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if !is_valid_group_id(id) {
                 return Err("--group-id must be 1..=64 ASCII hex digits.".to_owned());
             }
             Ok(CliAction::Serve { group_id: id })
@@ -481,6 +632,18 @@ fn main() -> ExitCode {
                     println!("{payload}");
                     ExitCode::SUCCESS
                 }
+                Err(err) => {
+                    eprintln!("ERROR: {err}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Ok(CliAction::Resume {
+            session_id,
+            group_id,
+        }) => {
+            return match run_resume(session_id, group_id) {
+                Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
                     eprintln!("ERROR: {err}");
                     ExitCode::FAILURE
@@ -560,6 +723,23 @@ mod tests {
                 group_id: "deadBEEF01"
             })
         );
+        assert_eq!(
+            parse_cli_args(&["--resume", "prov-sess-42"]),
+            Ok(CliAction::Resume {
+                session_id: "prov-sess-42",
+                group_id: "0000000000000000"
+            })
+        );
+        assert_eq!(
+            parse_cli_args(&["--resume", "prov_1:a.b", "--group-id", "cafe01"]),
+            Ok(CliAction::Resume {
+                session_id: "prov_1:a.b",
+                group_id: "cafe01"
+            })
+        );
+        assert!(parse_cli_args(&["--resume", ""]).is_err());
+        assert!(parse_cli_args(&["--resume", "-bad"]).is_err());
+        assert!(parse_cli_args(&["--resume", "bad/slash"]).is_err());
     }
 
     #[test]

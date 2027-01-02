@@ -10,15 +10,17 @@ use srx_proto::{
     CMD_CHAT_SESSION_DELETE, CMD_CHAT_SESSION_EXPORT, CMD_CHAT_SESSION_GET,
     CMD_CHAT_SESSION_IMPORT, CMD_CHAT_SESSION_LIST, CMD_CHAT_SESSION_MOVE, CMD_CHAT_SESSION_UPDATE,
     CMD_DIFF_COMMENT_ADD, CMD_DIFF_COMMENT_LIST, CMD_DIFF_COMMENT_RESOLVE, CMD_MACHINE_LIST,
-    CMD_MACHINE_MANAGE, CMD_PAIR_CREATE, CMD_PIN_SYNC, CMD_USAGE_SUMMARY, CMD_VOICE_SESSION,
-    ChatCompactReq, ChatCompactResp, ChatInboxCancelReq, ChatPromptReq, ChatPromptResp,
-    ChatRevertReq, ChatRevertResp, ChatSessionCreateReq, ChatSessionDetailResp,
-    ChatSessionExportResp, ChatSessionIdReq, ChatSessionListPageReq, ChatSessionListPageResp,
-    ChatSessionListReq, ChatSessionMoveReq, ChatSessionRecord, ChatSessionUpdateReq,
-    DEFAULT_CHAT_SESSION_LIST_PAGE_LIMIT, DiffCommentAddReq, DiffCommentListReq, DiffCommentRecord,
-    DiffCommentResolveReq, DiffCommentResolveResp, InboxDeliveryMode, MachineManageReq,
-    MachineRecord, PairCreateReq, PairedDeviceRecord, PinSyncAction, PinSyncReq, PinSyncResp,
-    RevertPhaseDto, SocketPlane, UsageSummaryResp, VoiceSessionReq, VoiceSessionResp,
+    CMD_MACHINE_MANAGE, CMD_PAIR_CREATE, CMD_PIN_SYNC, CMD_SESSION_PIVOT, CMD_SESSION_PIVOT_STATUS,
+    CMD_USAGE_SUMMARY, CMD_VOICE_SESSION, ChatCompactReq, ChatCompactResp, ChatInboxCancelReq,
+    ChatPromptReq, ChatPromptResp, ChatRevertReq, ChatRevertResp, ChatSessionCreateReq,
+    ChatSessionDetailResp, ChatSessionExportResp, ChatSessionIdReq, ChatSessionListPageReq,
+    ChatSessionListPageResp, ChatSessionListReq, ChatSessionMoveReq, ChatSessionRecord,
+    ChatSessionUpdateReq, DEFAULT_CHAT_SESSION_LIST_PAGE_LIMIT, DiffCommentAddReq,
+    DiffCommentListReq, DiffCommentRecord, DiffCommentResolveReq, DiffCommentResolveResp,
+    InboxDeliveryMode, MachineManageReq, MachineRecord, PairCreateReq, PairedDeviceRecord,
+    PinSyncAction, PinSyncReq, PinSyncResp, RevertPhaseDto, SessionPivotMode, SessionPivotReq,
+    SessionPivotResp, SessionPivotStatusResp, SocketPlane, UsageSummaryResp, VoiceSessionReq,
+    VoiceSessionResp,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -149,6 +151,34 @@ pub enum SessionsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Pivot a chat session between Chat-UI and interactive `srx-pty --resume` (`#1488`).
+    Pivot {
+        session_id: String,
+        /// Target mode (`pty` or `chat`).
+        #[arg(long)]
+        to: String,
+        /// External provider session ID passed to `srx-pty --resume`.
+        #[arg(long)]
+        provider_session: String,
+        /// Expected monotonic fencing token.
+        #[arg(long, default_value_t = 0)]
+        fence: u64,
+        /// Optional interactive transcript appended when returning to Chat-UI.
+        #[arg(long)]
+        transcript: Option<String>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the fencing token and dual-channel idle status for a chat session.
+    PivotStatus {
+        session_id: String,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 impl SessionsAction {
@@ -168,7 +198,9 @@ impl SessionsAction {
             | Self::CancelInbox { state_dir, .. }
             | Self::Rename { state_dir, .. }
             | Self::Unarchive { state_dir, .. }
-            | Self::Mode { state_dir, .. } => state_dir,
+            | Self::Mode { state_dir, .. }
+            | Self::Pivot { state_dir, .. }
+            | Self::PivotStatus { state_dir, .. } => state_dir,
         };
         if target.is_none() {
             *target = fallback;
@@ -192,7 +224,9 @@ impl SessionsAction {
             | Self::CancelInbox { state_dir, .. }
             | Self::Rename { state_dir, .. }
             | Self::Unarchive { state_dir, .. }
-            | Self::Mode { state_dir, .. } => state_dir.clone(),
+            | Self::Mode { state_dir, .. }
+            | Self::Pivot { state_dir, .. }
+            | Self::PivotStatus { state_dir, .. } => state_dir.clone(),
         };
         default_state_dir(sd)
     }
@@ -1573,6 +1607,86 @@ pub fn run_sessions(action: SessionsAction) -> Result<(), String> {
                 println!(
                     "Updated {} mode -> {}.",
                     updated.session_id, updated.agent_mode
+                );
+            }
+        }
+        SessionsAction::Pivot {
+            session_id,
+            to,
+            provider_session,
+            fence,
+            transcript,
+            state_dir,
+            json,
+        } => {
+            let session_id = validate_cli_session_id(&session_id)?;
+            let target_mode = match to.trim().to_ascii_lowercase().as_str() {
+                "pty" | "pty_resume" | "pty-resume" => SessionPivotMode::PtyResume,
+                "chat" | "chat_ui" | "chat-ui" => SessionPivotMode::ChatUi,
+                other => {
+                    return Err(format!("invalid --to value '{other}' (expected pty|chat)"));
+                }
+            };
+            let dir = default_state_dir(state_dir);
+            let resp: SessionPivotResp = client::rpc_call(
+                &dir,
+                SocketPlane::Client,
+                CMD_SESSION_PIVOT,
+                &SessionPivotReq {
+                    session_id,
+                    target_mode,
+                    provider_session_id: provider_session,
+                    expected_fence_token: fence,
+                    pty_program: None,
+                    pty_args: Vec::new(),
+                    pty_transcript: transcript,
+                    cols: None,
+                    rows: None,
+                },
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "Pivoted {} -> {:?} (fence={} by={:?} turns={})",
+                    resp.session_id,
+                    resp.mode,
+                    resp.fence_token,
+                    resp.authorized_by,
+                    resp.persisted_turn_count
+                );
+            }
+        }
+        SessionsAction::PivotStatus {
+            session_id,
+            state_dir,
+            json,
+        } => {
+            let session_id = validate_cli_session_id(&session_id)?;
+            let dir = default_state_dir(state_dir);
+            let resp: SessionPivotStatusResp = client::rpc_call(
+                &dir,
+                SocketPlane::Client,
+                CMD_SESSION_PIVOT_STATUS,
+                &ChatSessionIdReq { session_id },
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "Session {} mode={:?} fence={} state={} source={:?} turns={}",
+                    resp.session_id,
+                    resp.mode,
+                    resp.fence_token,
+                    resp.effective_state,
+                    resp.effective_source,
+                    resp.persisted_turn_count
                 );
             }
         }

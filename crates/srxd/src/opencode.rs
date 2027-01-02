@@ -847,7 +847,7 @@ impl DaemonRuntime {
         }
     }
 
-    fn append_oc_audit(&self, actor: &str, event: &str, detail_jcs: &str) {
+    pub(crate) fn append_oc_audit(&self, actor: &str, event: &str, detail_jcs: &str) {
         let now_ns = SystemClock.now_ns();
         let seq = self.next_audit_seq.fetch_add(1, Ordering::AcqRel);
         let entry = AuditOutboxEntry {
@@ -1496,6 +1496,12 @@ impl DaemonRuntime {
             ));
         }
         let sid = parse_uuid16(&req.session_id, "session_id")?;
+        if self.is_session_pivoted_to_pty(sid)? {
+            return Err(DaemonError::BadRequest(
+                "session is pivoted to interactive srx-pty --resume; pivot back to chat_ui first"
+                    .to_owned(),
+            ));
+        }
         if has_unsafe_opencode_field_char(&req.agent_mode) {
             return Err(DaemonError::BadRequest("invalid agent_mode".to_owned()));
         }

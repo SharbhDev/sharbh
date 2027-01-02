@@ -547,6 +547,10 @@ pub mod rpc_kind {
     pub const CMD_CLI_CATALOG_STATUS: u16 = 0x014F;
     pub const CMD_GRANT_RESERVE: u16 = 0x0150;
     pub const CMD_GRANT_SETTLE: u16 = 0x0151;
+    // Fenced session pivot RPCs (`#1488`).
+    pub const CMD_SESSION_PIVOT: u16 = 0x0152;
+    pub const CMD_SESSION_PIVOT_STATUS: u16 = 0x0153;
+    pub const CMD_SESSION_OSC7501: u16 = 0x0154;
 
     pub const POLICY_RANGE_START: u16 = 0x0200;
     pub const PREVIEW_PROXY_START: u16 = 0x0210;

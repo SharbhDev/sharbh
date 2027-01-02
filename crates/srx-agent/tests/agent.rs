@@ -259,6 +259,25 @@ async fn v_agt_07_09_12_15_16_20_22_23_25_27_runtime_guards() {
         ..pivot
     };
     assert!(pivot_ready.can_pivot());
+    assert_eq!(
+        pivot_ready.authorize_transition(0, 0, false, srx_agent::FencedPivotDirection::ToPtyResume),
+        Ok(1)
+    );
+    assert_eq!(
+        pivot_ready.authorize_transition(0, 1, true, srx_agent::FencedPivotDirection::ToChatUi),
+        Err(srx_agent::FencedPivotError::FenceTokenMismatch {
+            expected: 0,
+            actual: 1
+        })
+    );
+    assert_eq!(
+        pivot_ready.authorize_transition(1, 1, true, srx_agent::FencedPivotDirection::ToPtyResume),
+        Err(srx_agent::FencedPivotError::AlreadyInTargetMode)
+    );
+    assert_eq!(
+        pivot_ready.authorize_transition(1, 1, true, srx_agent::FencedPivotDirection::ToChatUi),
+        Ok(2)
+    );
 
     let forge = ForgeOriginPolicy {
         kind: ForgeKind::Gitea,

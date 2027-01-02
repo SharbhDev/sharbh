@@ -2285,6 +2285,28 @@ pub enum PivotSource {
 /// Fallback window (`120 s`) before `OSC 7501` idle detection authorizes a pivot.
 pub const OSC7501_FALLBACK_WINDOW_MS: u64 = 120_000;
 
+/// Direction of a fenced session pivot transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FencedPivotDirection {
+    ToPtyResume,
+    ToChatUi,
+}
+
+/// Fail-closed rejection returned by [`FencedSessionPivot::authorize_transition`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FencedPivotError {
+    #[error("session idle fence is not confirmed")]
+    IdleFenceNotConfirmed,
+    #[error("provider_session_id cannot be empty")]
+    EmptyProviderSessionId,
+    #[error("OSC 7501 fallback window not elapsed ({elapsed_ms} ms < {required_ms} ms)")]
+    Osc7501WindowNotElapsed { elapsed_ms: u64, required_ms: u64 },
+    #[error("fence token mismatch: expected {expected}, actual {actual}")]
+    FenceTokenMismatch { expected: u64, actual: u64 },
+    #[error("session is already in the requested mode")]
+    AlreadyInTargetMode,
+}
+
 /// Fenced pivot record that moves between Chat-UI and interactive `srx-pty --resume`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FencedSessionPivot {
@@ -2307,6 +2329,44 @@ impl FencedSessionPivot {
                 self.elapsed_since_output_ms >= OSC7501_FALLBACK_WINDOW_MS
             }
         }
+    }
+
+    /// Validates fencing token, mode direction, and idle authorization, returning the next token.
+    pub fn authorize_transition(
+        &self,
+        expected_token: u64,
+        current_token: u64,
+        in_pty: bool,
+        direction: FencedPivotDirection,
+    ) -> Result<u64, FencedPivotError> {
+        if !self.idle_fence_confirmed {
+            return Err(FencedPivotError::IdleFenceNotConfirmed);
+        }
+        if self.provider_session_id.trim().is_empty() {
+            return Err(FencedPivotError::EmptyProviderSessionId);
+        }
+        if self.source == PivotSource::Osc7501Fallback
+            && self.elapsed_since_output_ms < OSC7501_FALLBACK_WINDOW_MS
+        {
+            return Err(FencedPivotError::Osc7501WindowNotElapsed {
+                elapsed_ms: self.elapsed_since_output_ms,
+                required_ms: OSC7501_FALLBACK_WINDOW_MS,
+            });
+        }
+        if expected_token != current_token {
+            return Err(FencedPivotError::FenceTokenMismatch {
+                expected: expected_token,
+                actual: current_token,
+            });
+        }
+        let already_in_target = match direction {
+            FencedPivotDirection::ToPtyResume => in_pty,
+            FencedPivotDirection::ToChatUi => !in_pty,
+        };
+        if already_in_target {
+            return Err(FencedPivotError::AlreadyInTargetMode);
+        }
+        Ok(current_token.saturating_add(1))
     }
 }
 

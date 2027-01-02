@@ -2365,6 +2365,16 @@ pub const CMD_MACHINE_MANAGE: u16 = 0x0096;
 pub const CMD_DIFF_COMMENT_RESOLVE: u16 = 0x0097;
 /// Re-anchors a diff review comment and delivers it to an agent's `session_inbox` (`CMD_DIFF_COMMENT_SEND`).
 pub const CMD_DIFF_COMMENT_SEND: u16 = 0x0147;
+/// Transitions a chat session between Chat-UI and interactive `srx-pty --resume` (`CMD_SESSION_PIVOT`).
+pub const CMD_SESSION_PIVOT: u16 = 0x0152;
+/// Returns the fencing token and dual-channel idle status for a session (`CMD_SESSION_PIVOT_STATUS`).
+pub const CMD_SESSION_PIVOT_STATUS: u16 = 0x0153;
+/// Records a cookie-verified `OSC 7501` status update for dual-channel pivot gating (`CMD_SESSION_OSC7501`).
+pub const CMD_SESSION_OSC7501: u16 = 0x0154;
+/// Hook silence window (`120 s`) before `OSC 7501` fallback may authorize a session pivot.
+pub const PIVOT_OSC7501_FALLBACK_NS: i64 = 120 * 1_000_000_000;
+/// Maximum persisted transcript bytes carried back when returning from `srx-pty --resume`.
+pub const MAX_PIVOT_TRANSCRIPT_BYTES: usize = 32 * 1024;
 /// Updates chat session metadata (`title`, `archived`, and/or `agent_mode`) (`CMD_CHAT_SESSION_UPDATE`).
 pub const CMD_CHAT_SESSION_UPDATE: u16 = 0x0098;
 
@@ -7994,4 +8004,138 @@ pub struct StepFenceStatusDto {
     pub step_seq: u64,
     pub expected_step: Option<String>,
     pub state_blake3_hex: Option<String>,
+}
+
+/// Active execution plane for a fenced session pivot (`#1488`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionPivotMode {
+    #[default]
+    ChatUi,
+    PtyResume,
+}
+
+/// Dual-channel status source authorizing a session pivot (`hooks > OSC 7501` after `120 s`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionPivotSignal {
+    Hook,
+    Osc7501Fallback,
+}
+
+/// Request payload for `CMD_SESSION_OSC7501` (`0x0154`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionOsc7501UpdateReq {
+    pub session_id: String,
+    pub state: String,
+    #[serde(default)]
+    pub recorded_ns: Option<i64>,
+}
+
+/// Response payload for `CMD_SESSION_OSC7501` (`0x0154`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionOsc7501UpdateResp {
+    pub session_id: String,
+    pub state: String,
+    pub recorded_ns: i64,
+}
+
+/// Request payload for `CMD_SESSION_PIVOT` (`0x0152`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPivotReq {
+    pub session_id: String,
+    pub target_mode: SessionPivotMode,
+    pub provider_session_id: String,
+    #[serde(default)]
+    pub expected_fence_token: u64,
+    #[serde(default)]
+    pub pty_program: Option<String>,
+    #[serde(default)]
+    pub pty_args: Vec<String>,
+    #[serde(default)]
+    pub pty_transcript: Option<String>,
+    #[serde(default)]
+    pub cols: Option<u16>,
+    #[serde(default)]
+    pub rows: Option<u16>,
+}
+
+/// Response payload for `CMD_SESSION_PIVOT` (`0x0152`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPivotResp {
+    pub session_id: String,
+    pub mode: SessionPivotMode,
+    pub provider_session_id: String,
+    pub fence_token: u64,
+    pub authorized_by: SessionPivotSignal,
+    pub pty_session_id: Option<String>,
+    pub persisted_turn_count: usize,
+    pub pivot_node_turn_index: i64,
+}
+
+/// Response payload for `CMD_SESSION_PIVOT_STATUS` (`0x0153`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPivotStatusResp {
+    pub session_id: String,
+    pub mode: SessionPivotMode,
+    pub provider_session_id: Option<String>,
+    pub fence_token: u64,
+    pub pty_session_id: Option<String>,
+    pub hook_state: Option<String>,
+    pub hook_recorded_ns: Option<i64>,
+    pub osc7501_state: Option<String>,
+    pub osc7501_recorded_ns: Option<i64>,
+    pub effective_state: String,
+    pub effective_source: SessionPivotSignal,
+    pub persisted_turn_count: usize,
+}
+
+#[cfg(test)]
+mod session_pivot_tests {
+    use super::*;
+
+    #[test]
+    fn session_pivot_opcodes_and_json_roundtrip() {
+        assert_eq!(CMD_SESSION_PIVOT, 0x0152);
+        assert_eq!(CMD_SESSION_PIVOT_STATUS, 0x0153);
+        assert_eq!(CMD_SESSION_OSC7501, 0x0154);
+        assert_eq!(PIVOT_OSC7501_FALLBACK_NS, 120 * 1_000_000_000);
+        assert_eq!(MAX_PIVOT_TRANSCRIPT_BYTES, 32 * 1024);
+
+        let req = SessionPivotReq {
+            session_id: "01950000-0000-7000-8000-000000000001".to_owned(),
+            target_mode: SessionPivotMode::PtyResume,
+            provider_session_id: "prov-sess-42".to_owned(),
+            expected_fence_token: 0,
+            pty_program: None,
+            pty_args: Vec::new(),
+            pty_transcript: None,
+            cols: Some(100),
+            rows: Some(30),
+        };
+        let encoded = serde_json::to_vec(&req).unwrap_or_else(|e| panic!("encode req: {e}"));
+        let decoded: SessionPivotReq =
+            serde_json::from_slice(&encoded).unwrap_or_else(|e| panic!("decode req: {e}"));
+        assert_eq!(decoded, req);
+
+        let resp = SessionPivotResp {
+            session_id: req.session_id.clone(),
+            mode: SessionPivotMode::PtyResume,
+            provider_session_id: req.provider_session_id.clone(),
+            fence_token: 1,
+            authorized_by: SessionPivotSignal::Osc7501Fallback,
+            pty_session_id: Some("pty-1".to_owned()),
+            persisted_turn_count: 3,
+            pivot_node_turn_index: 2,
+        };
+        let resp_bytes = serde_json::to_vec(&resp).unwrap_or_else(|e| panic!("encode resp: {e}"));
+        let resp_dec: SessionPivotResp =
+            serde_json::from_slice(&resp_bytes).unwrap_or_else(|e| panic!("decode resp: {e}"));
+        assert_eq!(resp_dec, resp);
+    }
 }

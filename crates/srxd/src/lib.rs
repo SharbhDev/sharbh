@@ -35,6 +35,7 @@ mod modellist;
 pub mod opencode;
 pub mod orchestration;
 mod pair_worker;
+pub mod pivot;
 pub mod proximity;
 pub mod ptc;
 pub mod ptc_crypto;
@@ -167,20 +168,21 @@ pub use srx_proto::{
     CMD_PROTOCOL_SURFACE_INGEST, CMD_PUSH_CLEAR, CMD_PUSH_REGISTER, CMD_RELAY_PROBE,
     CMD_RELAY_STATUS, CMD_RUN_CREATE, CMD_RUN_LIST, CMD_RUN_UPDATE, CMD_SCHEDULE_CREATE,
     CMD_SCHEDULE_DELETE, CMD_SCHEDULE_LIST, CMD_SCHEDULE_RUN_NOW, CMD_SCHEDULE_TOGGLE,
-    CMD_SESSION_FORK, CMD_SESSION_KILL, CMD_SESSION_LIST, CMD_SESSION_READ, CMD_SESSION_RESIZE,
-    CMD_SESSION_SPAWN, CMD_SESSION_WRITE, CMD_SETTINGS_GET, CMD_SETTINGS_UPDATE, CMD_SHUTDOWN,
-    CMD_SRS_DUE_LIST, CMD_SRS_RECORD_REVIEW, CMD_SUBAGENT_KILL, CMD_SUBAGENT_LIST,
-    CMD_SUBAGENT_MESSAGE, CMD_SUBAGENT_SPAWN, CMD_TASK_CREATE, CMD_TASK_LIST, CMD_TASK_UPDATE,
-    CMD_THREAD_ARCHIVE, CMD_THREAD_CHECKPOINT_CREATE, CMD_THREAD_CHECKPOINT_LIST,
-    CMD_THREAD_CHECKPOINT_REVERT, CMD_THREAD_CREATE, CMD_THREAD_HANDOFF, CMD_THREAD_LIST,
-    CMD_THREAD_QUEUE_LIST, CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SWITCH_MODEL, CMD_USAGE_SUMMARY,
-    CMD_VERIFY_SELF_TEST, CMD_VERIFY_STATUS, CMD_VOICE_SESSION, CMD_WEBVIEW_HEALTH,
-    CMD_WEBVIEW_RESTART, CMD_WHITEBOARD_LOAD, CMD_WHITEBOARD_PATCH, CMD_WORKER_DONE,
-    CMD_WORKER_LIST, CMD_WORKER_START, CMD_WORKSPACE_FILE_LIST, CMD_WORKSPACE_FILE_READ,
-    CMD_WORKTREE_APPLY_PATCH, CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE, CMD_WORKTREE_DIFF,
-    CMD_WORKTREE_DIFF_FILE, CMD_WORKTREE_DIFF_SUMMARY, CMD_WORKTREE_LIST, CMD_WORKTREE_PR_DRAFT,
-    CMD_WORKTREE_PUSH, CMD_WORKTREE_REMOVE, CMD_WORKTREE_STATUS, CMD_WORKTREE_UPDATE_CARD,
-    ChatSessionListReq, ChatSessionUpdateReq, DiagBundleDto, EDITOR_ACTOR_AGENT_OR_SCAN,
+    CMD_SESSION_FORK, CMD_SESSION_KILL, CMD_SESSION_LIST, CMD_SESSION_OSC7501, CMD_SESSION_PIVOT,
+    CMD_SESSION_PIVOT_STATUS, CMD_SESSION_READ, CMD_SESSION_RESIZE, CMD_SESSION_SPAWN,
+    CMD_SESSION_WRITE, CMD_SETTINGS_GET, CMD_SETTINGS_UPDATE, CMD_SHUTDOWN, CMD_SRS_DUE_LIST,
+    CMD_SRS_RECORD_REVIEW, CMD_SUBAGENT_KILL, CMD_SUBAGENT_LIST, CMD_SUBAGENT_MESSAGE,
+    CMD_SUBAGENT_SPAWN, CMD_TASK_CREATE, CMD_TASK_LIST, CMD_TASK_UPDATE, CMD_THREAD_ARCHIVE,
+    CMD_THREAD_CHECKPOINT_CREATE, CMD_THREAD_CHECKPOINT_LIST, CMD_THREAD_CHECKPOINT_REVERT,
+    CMD_THREAD_CREATE, CMD_THREAD_HANDOFF, CMD_THREAD_LIST, CMD_THREAD_QUEUE_LIST,
+    CMD_THREAD_QUEUE_PUSH, CMD_THREAD_SWITCH_MODEL, CMD_USAGE_SUMMARY, CMD_VERIFY_SELF_TEST,
+    CMD_VERIFY_STATUS, CMD_VOICE_SESSION, CMD_WEBVIEW_HEALTH, CMD_WEBVIEW_RESTART,
+    CMD_WHITEBOARD_LOAD, CMD_WHITEBOARD_PATCH, CMD_WORKER_DONE, CMD_WORKER_LIST, CMD_WORKER_START,
+    CMD_WORKSPACE_FILE_LIST, CMD_WORKSPACE_FILE_READ, CMD_WORKTREE_APPLY_PATCH,
+    CMD_WORKTREE_COMMIT, CMD_WORKTREE_CREATE, CMD_WORKTREE_DIFF, CMD_WORKTREE_DIFF_FILE,
+    CMD_WORKTREE_DIFF_SUMMARY, CMD_WORKTREE_LIST, CMD_WORKTREE_PR_DRAFT, CMD_WORKTREE_PUSH,
+    CMD_WORKTREE_REMOVE, CMD_WORKTREE_STATUS, CMD_WORKTREE_UPDATE_CARD, ChatSessionListReq,
+    ChatSessionUpdateReq, DiagBundleDto, EDITOR_ACTOR_AGENT_OR_SCAN,
     EDITOR_ACTOR_HUMAN_EXPLICIT_CLI, EDITOR_ACTOR_HUMAN_INTERACTIVE_UI, EDITOR_EXIT_CLEAN_CLOSE,
     EDITOR_EXIT_CRASHED, EDITOR_EXIT_DISCARDED, EDITOR_EXIT_SIGNALED, EditorOpenRequest,
     EditorOpenResponse, EditorWaitEventRequest, EditorWaitEventResponse, EmergencyFreezeFrameV1,
@@ -1350,6 +1352,7 @@ pub struct DaemonRuntime {
     bundles: bundle::RuntimeBundles,
     _sandbox: LocalSandboxProvider,
     hook_states: Mutex<BTreeMap<[u8; 16], HookStatusUpdate>>,
+    pivot_states: Mutex<BTreeMap<[u8; 16], pivot::SessionPivotState>>,
     host_total_bytes: Option<u64>,
     llm_config: Arc<Mutex<LlmConfig>>,
     last_pressure: Arc<Mutex<Option<PressureLevel>>>,
@@ -2055,6 +2058,7 @@ impl DaemonRuntime {
             bundles,
             _sandbox: LocalSandboxProvider::default(),
             hook_states: Mutex::new(BTreeMap::new()),
+            pivot_states: Mutex::new(BTreeMap::new()),
             host_total_bytes,
             llm_config: llm_config_arc,
             last_pressure: last_pressure_arc,
@@ -5465,6 +5469,18 @@ impl DaemonRuntime {
             CMD_DIFF_COMMENT_SEND => {
                 let req: srx_proto::DiffCommentSendReq = decode_json(&env.body_bytes)?;
                 encode_json(&self.handle_diff_comment_send(&req)?)
+            }
+            CMD_SESSION_PIVOT => {
+                let req: srx_proto::SessionPivotReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_session_pivot(&req)?)
+            }
+            CMD_SESSION_PIVOT_STATUS => {
+                let req: srx_proto::ChatSessionIdReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_session_pivot_status(&req)?)
+            }
+            CMD_SESSION_OSC7501 => {
+                let req: srx_proto::SessionOsc7501UpdateReq = decode_json(&env.body_bytes)?;
+                encode_json(&self.handle_session_osc7501(&req)?)
             }
             CMD_PAIR_EXCHANGE => {
                 let req: srx_proto::PairExchangeReq = decode_json(&env.body_bytes)?;

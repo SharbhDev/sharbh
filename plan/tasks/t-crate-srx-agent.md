@@ -23,9 +23,9 @@ spec = "specs/agent.md"
 
 ## Status Evidence
 
-The [agent loop tests](../../crates/srx-agent/tests/live_loop.rs) do not establish a self-hosted turn against a live provider. The [agent tests](../../crates/srx-agent/tests/agent.rs) and `cargo xtask validate` verify all `V-AGT-01..12` gate IDs.
+The [agent loop tests](../../crates/srx-agent/tests/live_loop.rs) do not establish a self-hosted turn against a live provider. The [agent tests](../../crates/srx-agent/tests/agent.rs) and `cargo xtask validate` verify all `V-AGT-01..12` gate IDs. The [live pivot test](../../crates/srxd/tests/live_ipc.rs) verifies `FencedSessionPivot` handoff to `srx-pty --resume` and back with zero lost turns. Closed gap: [#1488](https://github.com/Tantrh/sharbh/issues/1488).
 
-Open gaps: [#1482](https://github.com/Tantrh/sharbh/issues/1482), [#1484](https://github.com/Tantrh/sharbh/issues/1484), [#1488](https://github.com/Tantrh/sharbh/issues/1488).
+Open gaps: [#1482](https://github.com/Tantrh/sharbh/issues/1482), [#1484](https://github.com/Tantrh/sharbh/issues/1484).
 
 ## Scope
 

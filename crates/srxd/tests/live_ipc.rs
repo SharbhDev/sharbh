@@ -5252,4 +5252,407 @@ done\n",
         let _ = std::fs::remove_dir_all(&state_dir);
         let _ = std::fs::remove_dir_all(&work_dir);
     }
+
+    #[tokio::test]
+    async fn live_fenced_session_pivot_chat_to_pty_resume_and_back_preserves_all_turns() {
+        let exe = std::env::current_exe().unwrap_or_else(|e| panic!("current_exe: {e}"));
+        let pty_name = if cfg!(windows) {
+            "srx-pty.exe"
+        } else {
+            "srx-pty"
+        };
+        let pty_bin = exe
+            .ancestors()
+            .skip(1)
+            .take(6)
+            .map(|dir| dir.join(pty_name))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| {
+                panic!(
+                    "srx-pty binary not found near test executable: {}",
+                    exe.display()
+                )
+            });
+
+        let state_dir = temp_dir("pivot-state");
+        let work_dir = temp_dir("pivot-work");
+        let rt = Arc::new(
+            DaemonRuntime::open(DaemonConfig::zero_config(
+                state_dir.clone(),
+                work_dir.clone(),
+            ))
+            .unwrap_or_else(|e| panic!("open runtime: {e}")),
+        );
+        let client_sock = rt.client_sock.clone();
+        let admin_sock = rt.admin_sock.clone();
+        let shutdown = Arc::new(Notify::new());
+        let server_task = tokio::spawn(serve_daemon(Arc::clone(&rt), Arc::clone(&shutdown)));
+
+        let mut ready = false;
+        for _ in 0..80 {
+            if client_sock.exists() && admin_sock.exists() {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ready, "srxd sockets did not bind");
+
+        let client_sock_t = client_sock.clone();
+        let admin_sock_t = admin_sock.clone();
+        let pty_bin_str = pty_bin.display().to_string();
+        tokio::task::spawn_blocking(move || {
+            let mut client = LocalRpcClient::connect(&client_sock_t, SocketPlane::Client)
+                .unwrap_or_else(|e| panic!("connect client: {e}"));
+
+            // 1. Create session and persist Turn 1 in Chat-UI.
+            let sess_raw = client
+                .call_raw(
+                    srx_proto::CMD_CHAT_SESSION_CREATE,
+                    serde_json::to_vec(&srx_proto::ChatSessionCreateReq {
+                        repo_id: None,
+                        title: Some("pivot-roundtrip".to_owned()),
+                        agent_mode: Some("Build".to_owned()),
+                        parent_session_id: None,
+                        worktree_id: None,
+                    })
+                    .unwrap_or_default(),
+                )
+                .unwrap_or_else(|e| panic!("create session: {e}"));
+            let sess: srx_proto::ChatSessionRecord =
+                serde_json::from_slice(&sess_raw).unwrap_or_else(|e| panic!("decode session: {e}"));
+            let sid_bytes = *uuid::Uuid::parse_str(&sess.session_id)
+                .unwrap_or_else(|e| panic!("parse session uuid: {e}"))
+                .as_bytes();
+
+            let _ = client
+                .call_raw(
+                    srx_proto::CMD_CHAT_PROMPT,
+                    serde_json::to_vec(&srx_proto::ChatPromptReq {
+                        session_id: sess.session_id.clone(),
+                        prompt: "turn-1-before-pivot".to_owned(),
+                        delivery: srx_proto::InboxDeliveryMode::Steer,
+                        agent_mode: "Build".to_owned(),
+                        model_id: None,
+                        attachments: Vec::new(),
+                        btw: false,
+                    })
+                    .unwrap_or_default(),
+                )
+                .unwrap_or_else(|e| panic!("turn 1 prompt: {e}"));
+
+            let detail1: srx_proto::ChatSessionDetailResp = serde_json::from_slice(
+                &client
+                    .call_raw(
+                        srx_proto::CMD_CHAT_SESSION_GET,
+                        serde_json::to_vec(&srx_proto::ChatSessionIdReq {
+                            session_id: sess.session_id.clone(),
+                        })
+                        .unwrap_or_default(),
+                    )
+                    .unwrap_or_else(|e| panic!("get detail1: {e}")),
+            )
+            .unwrap_or_else(|e| panic!("decode detail1: {e}"));
+            assert!(
+                detail1.nodes.len() >= 2,
+                "expected user+assistant nodes for turn 1, got {}",
+                detail1.nodes.len()
+            );
+
+            // 2. Fresh hook "running" overrides OSC 7501 "idle" -> pivot refused.
+            let now_ns = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+                .unwrap_or(0);
+            let _ = client
+                .call_raw(
+                    srx_proto::CMD_HOOK_STATUS,
+                    serde_json::to_vec(&srxd::HookStatusUpdate {
+                        session_id: srx_proto::SessionId(sid_bytes),
+                        state: "running".to_owned(),
+                        recorded_ns: now_ns,
+                    })
+                    .unwrap_or_default(),
+                )
+                .unwrap_or_else(|e| panic!("hook running: {e}"));
+            let _ = client
+                .call_raw(
+                    srx_proto::CMD_SESSION_OSC7501,
+                    serde_json::to_vec(&srx_proto::SessionOsc7501UpdateReq {
+                        session_id: sess.session_id.clone(),
+                        state: "idle".to_owned(),
+                        recorded_ns: Some(now_ns),
+                    })
+                    .unwrap_or_default(),
+                )
+                .unwrap_or_else(|e| panic!("osc7501 idle: {e}"));
+            assert!(
+                client
+                    .call_raw(
+                        srx_proto::CMD_SESSION_PIVOT,
+                        serde_json::to_vec(&srx_proto::SessionPivotReq {
+                            session_id: sess.session_id.clone(),
+                            target_mode: srx_proto::SessionPivotMode::PtyResume,
+                            provider_session_id: "prov-sess-42".to_owned(),
+                            expected_fence_token: 0,
+                            pty_program: Some(pty_bin_str.clone()),
+                            pty_args: vec!["--resume".to_owned(), "prov-sess-42".to_owned()],
+                            pty_transcript: None,
+                            cols: Some(100),
+                            rows: Some(30),
+                        })
+                        .unwrap_or_default(),
+                    )
+                    .is_err(),
+                "fresh hook 'running' must block pivot even when OSC 7501 says idle"
+            );
+
+            // 3. Hook switches to "idle"; stale fence token 9 must be rejected.
+            let _ = client
+                .call_raw(
+                    srx_proto::CMD_HOOK_STATUS,
+                    serde_json::to_vec(&srxd::HookStatusUpdate {
+                        session_id: srx_proto::SessionId(sid_bytes),
+                        state: "idle".to_owned(),
+                        recorded_ns: now_ns + 1,
+                    })
+                    .unwrap_or_default(),
+                )
+                .unwrap_or_else(|e| panic!("hook idle: {e}"));
+            assert!(
+                client
+                    .call_raw(
+                        srx_proto::CMD_SESSION_PIVOT,
+                        serde_json::to_vec(&srx_proto::SessionPivotReq {
+                            session_id: sess.session_id.clone(),
+                            target_mode: srx_proto::SessionPivotMode::PtyResume,
+                            provider_session_id: "prov-sess-42".to_owned(),
+                            expected_fence_token: 9,
+                            pty_program: Some(pty_bin_str.clone()),
+                            pty_args: vec!["--resume".to_owned(), "prov-sess-42".to_owned()],
+                            pty_transcript: None,
+                            cols: Some(100),
+                            rows: Some(30),
+                        })
+                        .unwrap_or_default(),
+                    )
+                    .is_err(),
+                "stale fence token must be rejected"
+            );
+
+            // 4. Pivot Chat-UI -> live `srx-pty --resume prov-sess-42`.
+            let to_pty: srx_proto::SessionPivotResp = serde_json::from_slice(
+                &client
+                    .call_raw(
+                        srx_proto::CMD_SESSION_PIVOT,
+                        serde_json::to_vec(&srx_proto::SessionPivotReq {
+                            session_id: sess.session_id.clone(),
+                            target_mode: srx_proto::SessionPivotMode::PtyResume,
+                            provider_session_id: "prov-sess-42".to_owned(),
+                            expected_fence_token: 0,
+                            pty_program: Some(pty_bin_str),
+                            pty_args: vec!["--resume".to_owned(), "prov-sess-42".to_owned()],
+                            pty_transcript: None,
+                            cols: Some(100),
+                            rows: Some(30),
+                        })
+                        .unwrap_or_default(),
+                    )
+                    .unwrap_or_else(|e| panic!("pivot to pty: {e}")),
+            )
+            .unwrap_or_else(|e| panic!("decode to_pty: {e}"));
+            assert_eq!(to_pty.mode, srx_proto::SessionPivotMode::PtyResume);
+            assert_eq!(to_pty.fence_token, 1);
+            assert_eq!(to_pty.authorized_by, srx_proto::SessionPivotSignal::Hook);
+            let pty_sid = to_pty
+                .pty_session_id
+                .clone()
+                .unwrap_or_else(|| panic!("expected live pty_session_id"));
+
+            // Chat prompts fail closed while pivoted to interactive PTY.
+            assert!(
+                client
+                    .call_raw(
+                        srx_proto::CMD_CHAT_PROMPT,
+                        serde_json::to_vec(&srx_proto::ChatPromptReq {
+                            session_id: sess.session_id.clone(),
+                            prompt: "must-fail-while-pivoted".to_owned(),
+                            delivery: srx_proto::InboxDeliveryMode::Steer,
+                            agent_mode: "Build".to_owned(),
+                            model_id: None,
+                            attachments: Vec::new(),
+                            btw: false,
+                        })
+                        .unwrap_or_default(),
+                    )
+                    .is_err(),
+                "CMD_CHAT_PROMPT must fail while pivoted to PTY"
+            );
+
+            // Interact with the live `srx-pty --resume prov-sess-42` session.
+            let _ = client
+                .call_raw(
+                    CMD_SESSION_WRITE,
+                    serde_json::to_vec(&SessionWriteReq {
+                        session_id: pty_sid.clone(),
+                        data_utf8: "interactive-turn-2\n".to_owned(),
+                    })
+                    .unwrap_or_default(),
+                )
+                .unwrap_or_else(|e| panic!("write pty: {e}"));
+
+            let mut pty_out = String::new();
+            for _ in 0..40 {
+                let read: SessionReadResp = serde_json::from_slice(
+                    &client
+                        .call_raw(
+                            CMD_SESSION_READ,
+                            serde_json::to_vec(&SessionReadReq {
+                                session_id: pty_sid.clone(),
+                                after_seq: 0,
+                                max_bytes: Some(8192),
+                            })
+                            .unwrap_or_default(),
+                        )
+                        .unwrap_or_else(|e| panic!("read pty: {e}")),
+                )
+                .unwrap_or_else(|e| panic!("decode read pty: {e}"));
+                pty_out = read.data_utf8;
+                if pty_out.contains("srx-pty[resume:prov-sess-42]: interactive-turn-2") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(
+                pty_out.contains("\"status\":\"resumed\"")
+                    && pty_out.contains("srx-pty[resume:prov-sess-42]: interactive-turn-2"),
+                "unexpected live srx-pty --resume output: {pty_out:?}"
+            );
+
+            // 5. Simulate >120 s hook silence so OSC 7501 fallback authorizes pivot back.
+            let _ = client
+                .call_raw(
+                    srx_proto::CMD_HOOK_STATUS,
+                    serde_json::to_vec(&srxd::HookStatusUpdate {
+                        session_id: srx_proto::SessionId(sid_bytes),
+                        state: "running".to_owned(),
+                        recorded_ns: now_ns - 121_000_000_000,
+                    })
+                    .unwrap_or_default(),
+                )
+                .unwrap_or_else(|e| panic!("stale hook: {e}"));
+            let status: srx_proto::SessionPivotStatusResp = serde_json::from_slice(
+                &client
+                    .call_raw(
+                        srx_proto::CMD_SESSION_PIVOT_STATUS,
+                        serde_json::to_vec(&srx_proto::ChatSessionIdReq {
+                            session_id: sess.session_id.clone(),
+                        })
+                        .unwrap_or_default(),
+                    )
+                    .unwrap_or_else(|e| panic!("pivot status: {e}")),
+            )
+            .unwrap_or_else(|e| panic!("decode pivot status: {e}"));
+            assert_eq!(
+                status.effective_source,
+                srx_proto::SessionPivotSignal::Osc7501Fallback
+            );
+            assert_eq!(status.effective_state, "idle");
+
+            // 6. Pivot back `srx-pty --resume` -> Chat-UI preserving interactive transcript.
+            let to_chat: srx_proto::SessionPivotResp = serde_json::from_slice(
+                &client
+                    .call_raw(
+                        srx_proto::CMD_SESSION_PIVOT,
+                        serde_json::to_vec(&srx_proto::SessionPivotReq {
+                            session_id: sess.session_id.clone(),
+                            target_mode: srx_proto::SessionPivotMode::ChatUi,
+                            provider_session_id: "prov-sess-42".to_owned(),
+                            expected_fence_token: 1,
+                            pty_program: None,
+                            pty_args: Vec::new(),
+                            pty_transcript: Some("interactive-turn-2 completed".to_owned()),
+                            cols: None,
+                            rows: None,
+                        })
+                        .unwrap_or_default(),
+                    )
+                    .unwrap_or_else(|e| panic!("pivot to chat: {e}")),
+            )
+            .unwrap_or_else(|e| panic!("decode to_chat: {e}"));
+            assert_eq!(to_chat.mode, srx_proto::SessionPivotMode::ChatUi);
+            assert_eq!(to_chat.fence_token, 2);
+            assert_eq!(
+                to_chat.authorized_by,
+                srx_proto::SessionPivotSignal::Osc7501Fallback
+            );
+            assert!(to_chat.pty_session_id.is_none());
+
+            // 7. Turn 3 succeeds back in Chat-UI; zero turns lost with monotonic turn indices.
+            let _ = client
+                .call_raw(
+                    srx_proto::CMD_CHAT_PROMPT,
+                    serde_json::to_vec(&srx_proto::ChatPromptReq {
+                        session_id: sess.session_id.clone(),
+                        prompt: "turn-3-after-return".to_owned(),
+                        delivery: srx_proto::InboxDeliveryMode::Steer,
+                        agent_mode: "Build".to_owned(),
+                        model_id: None,
+                        attachments: Vec::new(),
+                        btw: false,
+                    })
+                    .unwrap_or_default(),
+                )
+                .unwrap_or_else(|e| panic!("turn 3 prompt: {e}"));
+
+            let final_detail: srx_proto::ChatSessionDetailResp = serde_json::from_slice(
+                &client
+                    .call_raw(
+                        srx_proto::CMD_CHAT_SESSION_GET,
+                        serde_json::to_vec(&srx_proto::ChatSessionIdReq {
+                            session_id: sess.session_id.clone(),
+                        })
+                        .unwrap_or_default(),
+                    )
+                    .unwrap_or_else(|e| panic!("get final detail: {e}")),
+            )
+            .unwrap_or_else(|e| panic!("decode final detail: {e}"));
+            assert!(
+                final_detail.nodes.len() >= detail1.nodes.len() + 4,
+                "expected pre-pivot + 2 pivot nodes + turn 3, got {} (before={})",
+                final_detail.nodes.len(),
+                detail1.nodes.len()
+            );
+            for win in final_detail.nodes.windows(2) {
+                assert!(
+                    win[1].turn_index > win[0].turn_index,
+                    "turn indices must be strictly monotonic: {} -> {}",
+                    win[0].turn_index,
+                    win[1].turn_index
+                );
+            }
+            let joined = final_detail
+                .nodes
+                .iter()
+                .map(|n| n.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(joined.contains("turn-1-before-pivot"));
+            assert!(joined.contains("pivot:chat_ui->pty_resume fence=1 source=hook"));
+            assert!(joined.contains("pivot:pty_resume->chat_ui fence=2 source=osc7501_fallback"));
+            assert!(joined.contains("interactive-turn-2"));
+            assert!(joined.contains("turn-3-after-return"));
+
+            let mut admin = LocalRpcClient::connect(&admin_sock_t, SocketPlane::Admin)
+                .unwrap_or_else(|e| panic!("connect admin: {e}"));
+            let _ = admin.call_raw(CMD_SHUTDOWN, Vec::new());
+        })
+        .await
+        .unwrap_or_else(|e| panic!("join: {e}"));
+
+        shutdown.notify_waiters();
+        let _ = server_task.await;
+        let _ = std::fs::remove_dir_all(&state_dir);
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
 }
