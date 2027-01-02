@@ -3190,6 +3190,32 @@ impl SharbhDesktopView {
         self.click_editor_canvas(last_line, usize::MAX, 1, shift, false)
     }
 
+    /// Handles clicking a breadcrumb segment: directories filter Quick Open; leaf opens Goto Symbol.
+    pub fn click_editor_breadcrumb(&mut self, segment_index: usize) -> Result<(), SurfaceError> {
+        let Some(doc) = self.workspace.active_doc.as_ref() else {
+            return Err(SurfaceError::Platform(
+                "no active editor document".to_owned(),
+            ));
+        };
+        let crumbs = doc.breadcrumbs();
+        if segment_index >= crumbs.len() {
+            return Err(SurfaceError::Platform(
+                "breadcrumb segment out of range".to_owned(),
+            ));
+        }
+        if segment_index + 1 < crumbs.len() {
+            let prefix = format!("{}/", crumbs[..=segment_index].join("/"));
+            self.active_stage_overlay = None;
+            self.workspace.quick_open_query = prefix.clone();
+            self.quick_open_selected = 0;
+            self.active_input = InputTarget::QuickOpen;
+            self.status_message = format!("Quick Open filtered to {prefix}.");
+        } else {
+            self.open_goto_symbol();
+        }
+        Ok(())
+    }
+
     /// Adjusts the Zed buffer font size by `delta` points, clamped to `8..=36`.
     pub fn adjust_zed_font_size(&mut self, delta: i16) -> Result<u16, SurfaceError> {
         let next = (i32::from(self.zed_delta.settings.buffer_font_size) + i32::from(delta))
@@ -4243,7 +4269,7 @@ impl SharbhDesktopView {
         }
     }
 
-    fn push_clipboard_history(&mut self, payload: srx_editor::CopyCutPayload) {
+    pub(crate) fn push_clipboard_history(&mut self, payload: srx_editor::CopyCutPayload) {
         if payload.text.is_empty() {
             return;
         }

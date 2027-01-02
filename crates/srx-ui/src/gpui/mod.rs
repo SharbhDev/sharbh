@@ -8,6 +8,7 @@ pub mod chat_stream;
 pub mod chrome;
 pub mod code;
 pub mod composer;
+pub mod context_menu;
 pub mod daemon_bridge;
 pub mod diff;
 pub mod direct_surface;

@@ -1078,6 +1078,7 @@ pub fn render_code_pane(
         let rel_open = rel.clone();
         let rel_close = rel.clone();
         let rel_mid = rel.clone();
+        let rel_ctx = rel.clone();
         let rel_dbg = rel.clone();
         let is_dirty = view.workspace.has_unsaved_edits(rel);
         tabs_row = tabs_row.child(
@@ -1118,6 +1119,21 @@ pub fn render_code_pane(
                             }
                             cx.notify();
                         }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_context_menu(
+                            crate::gpui::context_menu::ContextMenuTarget::EditorTab {
+                                rel_path: rel_ctx.clone(),
+                                pane_id: multi_pane_active.then_some(focused_pane_id),
+                            },
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                        );
+                        cx.notify();
                     }),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1192,24 +1208,6 @@ pub fn render_code_pane(
             let line_edit_focused = view.active_input == InputTarget::EditorLine;
             let canvas_focused = view.active_input == InputTarget::EditorCanvas;
             let raw_crumbs = doc.breadcrumbs();
-            let crumb_trail = srx_kit::CrumbTrailModel::new(
-                1,
-                "Editor Breadcrumbs",
-                raw_crumbs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, seg)| srx_kit::CrumbSegment::new((i + 1) as u64, seg.as_str()))
-                    .collect(),
-            );
-            let mut crumb_style = crate::gpui::widgets::ControlStyle::from_chrome(
-                chrome,
-                chip_r,
-                theme_id.is_high_contrast(),
-                kiosk,
-            )
-            .with_focus_modality(view.shell.focus_modality);
-            crumb_style.bg = rgba8(chrome.bg_canvas);
-            crumb_style.fg = rgba8(chrome.fg_muted);
             let rel_lower = doc.rel_path.to_ascii_lowercase();
             let show_preview_strip = rel_lower.ends_with(".md")
                 || rel_lower.ends_with(".markdown")
@@ -2090,6 +2088,8 @@ pub fn render_code_pane(
                         let origin_cell_down = this.editor_text_origin_x_px.clone();
                         let origin_cell_move = this.editor_text_origin_x_px.clone();
                         let origin_cell_paint = this.editor_text_origin_x_px.clone();
+                        let origin_cell_right = this.editor_text_origin_x_px.clone();
+                        let rel_ctx_row = rel_path.clone();
                         let line_byte_range = doc.buffer.line_byte_range(line_idx as u64);
                         let line_start_char = line_byte_range
                             .as_ref()
@@ -2180,6 +2180,29 @@ pub fn render_code_pane(
                                             )
                                         };
                                         this.apply_action_status(res);
+                                        cx.notify();
+                                    }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        let origin_x =
+                                            origin_cell_right.get().unwrap_or(fallback_origin_x);
+                                        let col = estimate_clicked_editor_col(
+                                            f32::from(ev.position.x),
+                                            origin_x,
+                                            char_w,
+                                        );
+                                        this.open_context_menu(
+                                            crate::gpui::context_menu::ContextMenuTarget::EditorCanvas {
+                                                rel_path: rel_ctx_row.clone(),
+                                                line_idx,
+                                                col,
+                                            },
+                                            f32::from(ev.position.x),
+                                            f32::from(ev.position.y),
+                                        );
                                         cx.notify();
                                     }),
                                 )
@@ -3129,15 +3152,49 @@ pub fn render_code_pane(
                     el.child(bar)
                 })
                 .when(view.breadcrumbs_visible, |el| {
-                    el.child(
-                        crate::gpui::widgets::render_crumb_trail_div(
-                            "editor-breadcrumbs",
-                            &crumb_trail,
-                            64,
-                            &crumb_style,
-                        )
-                        .text_xs(),
-                    )
+                    let mut bar = div()
+                        .id("editor-breadcrumbs")
+                        .debug_selector(|| "editor-breadcrumbs".to_owned())
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .px_3()
+                        .py_1()
+                        .bg(rgba8(chrome.bg_canvas))
+                        .overflow_hidden()
+                        .text_xs();
+                    let last_idx = raw_crumbs.len().min(64).saturating_sub(1);
+                    for (seg_idx, seg) in raw_crumbs.iter().take(64).enumerate() {
+                        if seg_idx > 0 {
+                            bar = bar.child(
+                                div()
+                                    .text_color(rgba8(chrome.fg_muted))
+                                    .child("›"),
+                            );
+                        }
+                        let is_leaf = seg_idx == last_idx;
+                        bar = bar.child(
+                            div()
+                                .id(SharedString::from(format!("editor-crumb-{seg_idx}")))
+                                .px_1()
+                                .rounded(px(chip_r))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_color(rgba8(if is_leaf {
+                                    chrome.fg_primary
+                                } else {
+                                    chrome.fg_muted
+                                }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let res = this.click_editor_breadcrumb(seg_idx);
+                                    this.apply_action_status(res);
+                                    cx.notify();
+                                }))
+                                .child(seg.clone()),
+                        );
+                    }
+                    el.child(bar)
                 })
                 .when(!sticky_items.is_empty(), |el| {
                     el.child(

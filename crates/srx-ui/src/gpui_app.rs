@@ -153,6 +153,7 @@ pub struct SharbhDesktopView {
     pub term_selection: Option<((usize, usize), (usize, usize))>,
     pub term_dragging: bool,
     pub editor_dragging: bool,
+    pub context_menu: Option<crate::gpui::context_menu::ContextMenuState>,
     pub(crate) editor_drag_granularity: u8,
     pub(crate) editor_drag_anchor_span: Option<(srx_editor::CharOffset, srx_editor::CharOffset)>,
     pub(crate) editor_text_origin_x_px: Rc<Cell<Option<f32>>>,
@@ -1008,6 +1009,7 @@ impl SharbhDesktopView {
             term_selection: None,
             term_dragging: false,
             editor_dragging: false,
+            context_menu: None,
             editor_drag_granularity: 1,
             editor_drag_anchor_span: None,
             editor_text_origin_x_px: Rc::new(Cell::new(None)),
@@ -1275,8 +1277,11 @@ impl Render for SharbhDesktopView {
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _ev: &MouseDownEvent, _, _cx| {
+                cx.listener(|this, _ev: &MouseDownEvent, _, cx| {
                     this.shell.focus_modality = srx_kit::FocusModality::Pointer;
+                    if this.close_context_menu() {
+                        cx.notify();
+                    }
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
@@ -1648,6 +1653,14 @@ impl Render for SharbhDesktopView {
 
         for el in self.ime_and_overlay_elements(viewport_w_u32, viewport_h_u32, cx) {
             root = root.child(el);
+        }
+        if let Some(menu_el) = crate::gpui::context_menu::render_context_menu(
+            self,
+            viewport_w_u32,
+            viewport_h_u32,
+            cx,
+        ) {
+            root = root.child(menu_el);
         }
         if !self.window_dormant {
             let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;

@@ -716,6 +716,25 @@ impl SharbhDesktopView {
         Ok(Some(rel_path))
     }
 
+    /// Closes every open editor tab except `keep_rel` (read-only TV kiosk returns `TvKioskReadOnly`).
+    pub fn close_other_tabs_for(&mut self, keep_rel: &str) -> Result<usize, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let to_close: Vec<String> = self
+            .open_tabs
+            .iter()
+            .filter(|p| p.as_str() != keep_rel)
+            .cloned()
+            .collect();
+        let count = to_close.len();
+        for rel in to_close {
+            self.close_editor_tab(&rel);
+        }
+        self.status_message = format!("Closed {count} other tab(s).");
+        Ok(count)
+    }
+
     /// Closes every open editor or preview tab except the currently active file.
     pub fn close_other_tabs(&mut self) -> usize {
         let Some(active) = self
@@ -991,6 +1010,23 @@ impl SharbhDesktopView {
         }
         self.status_message = format!("Closed {count} tab(s) to the right.");
         count
+    }
+
+    /// Closes every open tab strictly to the right of `anchor_rel` (refused in TV kiosk mode).
+    pub fn close_tabs_to_right_for(&mut self, anchor_rel: &str) -> Result<usize, SurfaceError> {
+        if self.shell.is_kiosk_tv() {
+            return Err(SurfaceError::TvKioskReadOnly);
+        }
+        let Some(pos) = self.open_tabs.iter().position(|p| p == anchor_rel) else {
+            return Ok(0);
+        };
+        let to_close: Vec<String> = self.open_tabs.iter().skip(pos + 1).cloned().collect();
+        let count = to_close.len();
+        for rel in to_close {
+            self.close_editor_tab(&rel);
+        }
+        self.status_message = format!("Closed {count} tab(s) to the right.");
+        Ok(count)
     }
 
     /// Closes every open tab strictly to the left of the active tab.

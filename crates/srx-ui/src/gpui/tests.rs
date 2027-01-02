@@ -19840,3 +19840,285 @@ fn gpui_sublime_wave7b_live_find_search_as_you_type_find_all_and_close() -> Resu
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+
+#[test]
+fn zed_phase50_context_menu_tab_editor_and_file_tree_workflows()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::gpui::context_menu::{
+        ContextMenuTarget, build_context_menu_items, clamp_context_menu_origin,
+    };
+
+    // Viewport clamping keeps popup inside bounds.
+    let (cx_pos, cy_pos) = clamp_context_menu_origin(990.0, 790.0, 1000, 800, 9);
+    assert!(cx_pos <= 1000.0 - 232.0 - 8.0);
+    assert!(cy_pos < 790.0);
+
+    let dir = std::env::temp_dir().join(format!("srx-zed-p50-ctx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::write(dir.join("src/a.rs"), "fn helper() {}\nfn run() { helper(); }\n")?;
+    std::fs::write(dir.join("src/b.rs"), "pub fn b() {}\n")?;
+    std::fs::write(dir.join("src/c.rs"), "pub fn c() {}\n")?;
+    std::fs::write(dir.join("src/d.rs"), "pub fn d() {}\n")?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("src/a.rs")?;
+    view.open_workspace_file("src/b.rs")?;
+    view.open_workspace_file("src/c.rs")?;
+    view.open_workspace_file("src/d.rs")?;
+
+    // EditorTab right-click: keyboard navigation and Escape dismiss.
+    assert!(view.open_context_menu(
+        ContextMenuTarget::EditorTab {
+            rel_path: "src/b.rs".to_owned(),
+            pane_id: None,
+        },
+        120.0,
+        40.0,
+    ));
+    assert!(view.handle_key_input_full("down", None, false, false, false, false));
+    assert_eq!(view.context_menu.as_ref().map(|m| m.selected), Some(1));
+    assert!(view.handle_key_input_full("up", None, false, false, false, false));
+    assert_eq!(view.context_menu.as_ref().map(|m| m.selected), Some(0));
+    assert!(view.handle_key_input_full("escape", None, false, false, false, false));
+    assert!(view.context_menu.is_none());
+
+    // Close Tabs to the Right relative to src/b.rs closes c.rs and d.rs.
+    assert!(view.open_context_menu(
+        ContextMenuTarget::EditorTab {
+            rel_path: "src/b.rs".to_owned(),
+            pane_id: None,
+        },
+        120.0,
+        40.0,
+    ));
+    let right_idx = view
+        .context_menu
+        .as_ref()
+        .and_then(|m| {
+            m.items
+                .iter()
+                .position(|it| it.action_id == "ctx: close right tabs")
+        })
+        .ok_or("missing close right tabs item")?;
+    view.execute_context_menu_item(right_idx)?;
+    assert_eq!(view.open_tabs, vec!["src/a.rs", "src/b.rs"]);
+
+    // Close Saved Tabs keeps dirty src/b.rs open while closing clean src/a.rs.
+    view.open_workspace_file("src/b.rs")?;
+    if let Some(doc) = view.workspace.active_doc.as_mut() {
+        doc.dirty = true;
+    }
+    assert!(view.open_context_menu(
+        ContextMenuTarget::EditorTab {
+            rel_path: "src/b.rs".to_owned(),
+            pane_id: None,
+        },
+        120.0,
+        40.0,
+    ));
+    let saved_idx = view
+        .context_menu
+        .as_ref()
+        .and_then(|m| {
+            m.items
+                .iter()
+                .position(|it| it.action_id == "editor: close unmodified tabs")
+        })
+        .ok_or("missing close saved tabs item")?;
+    view.execute_context_menu_item(saved_idx)?;
+    assert_eq!(view.open_tabs, vec!["src/b.rs"]);
+
+    // Copy relative path via EditorTab context menu pushes clipboard history.
+    assert!(view.open_context_menu(
+        ContextMenuTarget::EditorTab {
+            rel_path: "src/b.rs".to_owned(),
+            pane_id: None,
+        },
+        120.0,
+        40.0,
+    ));
+    let copy_idx = view
+        .context_menu
+        .as_ref()
+        .and_then(|m| {
+            m.items
+                .iter()
+                .position(|it| it.action_id == "ctx: copy relative path")
+        })
+        .ok_or("missing copy relative path item")?;
+    view.execute_context_menu_item(copy_idx)?;
+    assert!(view.status_message.contains("Copied path src/b.rs"));
+
+    // Close Other Tabs keeps target tab.
+    view.open_workspace_file("src/a.rs")?;
+    assert!(view.open_context_menu(
+        ContextMenuTarget::EditorTab {
+            rel_path: "src/a.rs".to_owned(),
+            pane_id: None,
+        },
+        120.0,
+        40.0,
+    ));
+    let other_idx = view
+        .context_menu
+        .as_ref()
+        .and_then(|m| {
+            m.items
+                .iter()
+                .position(|it| it.action_id == "ctx: close other tabs")
+        })
+        .ok_or("missing close other tabs item")?;
+    view.execute_context_menu_item(other_idx)?;
+    assert_eq!(view.open_tabs, vec!["src/a.rs"]);
+
+    // EditorCanvas right-click Go to Definition jumps to `fn helper` on line 0.
+    assert!(view.open_context_menu(
+        ContextMenuTarget::EditorCanvas {
+            rel_path: "src/a.rs".to_owned(),
+            line_idx: 1,
+            col: 12,
+        },
+        240.0,
+        160.0,
+    ));
+    let goto_idx = view
+        .context_menu
+        .as_ref()
+        .and_then(|m| {
+            m.items
+                .iter()
+                .position(|it| it.action_id == "lsp: goto definition")
+        })
+        .ok_or("missing goto definition item")?;
+    view.execute_context_menu_item(goto_idx)?;
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.cursor_line),
+        Some(0)
+    );
+
+    // FileTreeRow right-click Open File and Open in Split Right.
+    assert!(view.open_context_menu(
+        ContextMenuTarget::FileTreeRow {
+            rel_path: "src/c.rs".to_owned(),
+            is_dir: false,
+        },
+        60.0,
+        140.0,
+    ));
+    let open_idx = view
+        .context_menu
+        .as_ref()
+        .and_then(|m| m.items.iter().position(|it| it.action_id == "ctx: open file"))
+        .ok_or("missing open file item")?;
+    view.execute_context_menu_item(open_idx)?;
+    assert_eq!(
+        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        Some("src/c.rs")
+    );
+    assert!(view.open_context_menu(
+        ContextMenuTarget::FileTreeRow {
+            rel_path: "src/d.rs".to_owned(),
+            is_dir: false,
+        },
+        60.0,
+        160.0,
+    ));
+    let split_idx = view
+        .context_menu
+        .as_ref()
+        .and_then(|m| {
+            m.items
+                .iter()
+                .position(|it| it.action_id == "ctx: open split right")
+        })
+        .ok_or("missing open split right item")?;
+    view.execute_context_menu_item(split_idx)?;
+    assert_eq!(view.workspace.splits.root.pane_count(), 2);
+
+    // TV kiosk filters mutating items and rejects mutating helpers.
+    let kiosk_items = build_context_menu_items(
+        &ContextMenuTarget::EditorTab {
+            rel_path: "src/a.rs".to_owned(),
+            pane_id: None,
+        },
+        true,
+    );
+    assert!(!kiosk_items.is_empty());
+    assert!(kiosk_items.iter().all(|it| !it.mutating));
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    assert_eq!(
+        kiosk.close_tabs_to_right_for("src/a.rs"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+    assert_eq!(
+        kiosk.close_other_tabs_for("src/a.rs"),
+        Err(SurfaceError::TvKioskReadOnly)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn zed_phase50_interactive_breadcrumb_segment_navigation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("srx-zed-p50-crumb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("crates/demo/src"))?;
+    std::fs::write(dir.join("crates/demo/src/lib.rs"), "pub fn demo() {}\n")?;
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    view.open_workspace_file("crates/demo/src/lib.rs")?;
+
+    // Directory segments pre-filter Quick Open.
+    view.click_editor_breadcrumb(0)?;
+    assert_eq!(view.active_input, InputTarget::QuickOpen);
+    assert_eq!(view.workspace.quick_open_query, "crates/");
+
+    view.click_editor_breadcrumb(2)?;
+    assert_eq!(view.active_input, InputTarget::QuickOpen);
+    assert_eq!(view.workspace.quick_open_query, "crates/demo/src/");
+
+    // Leaf segment opens Goto Symbol (`@` query in Quick Open).
+    view.click_editor_breadcrumb(3)?;
+    assert_eq!(view.active_input, InputTarget::QuickOpen);
+    assert_eq!(view.workspace.quick_open_query, "@");
+
+    // Out-of-bounds segment returns Err.
+    assert!(view.click_editor_breadcrumb(9).is_err());
+
+    // TV kiosk allows read-only breadcrumb navigation.
+    let mut kiosk = SharbhDesktopView::with_workspace(
+        None,
+        Some(dir.clone()),
+        true,
+        ThemeId::SharbhDark,
+        false,
+    );
+    kiosk.open_workspace_file("crates/demo/src/lib.rs")?;
+    kiosk.click_editor_breadcrumb(1)?;
+    assert_eq!(kiosk.workspace.quick_open_query, "crates/demo/");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

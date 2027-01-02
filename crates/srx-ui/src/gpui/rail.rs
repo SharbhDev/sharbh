@@ -9,8 +9,9 @@ use crate::gpui::widgets::SrxTextInput;
 use crate::gpui_app::{ActivityBarView, ExplorerInlineOp, InputTarget, SharbhDesktopView};
 use crate::security::DropPasteGuard;
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, uniform_list,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder, px, uniform_list,
 };
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -569,6 +570,7 @@ pub fn render_rail(
                             let sel_dir = row.path.clone();
                             let ren_dir = row.path.clone();
                             let del_dir = row.path.clone();
+                            let ctx_dir = row.path.clone();
                             let pad_left =
                                 crate::gpui::widgets::clamped_tree_indent_px(8.0, 12.0, row.depth);
                             let chevron = if row.is_collapsed {
@@ -591,6 +593,21 @@ pub fn render_rail(
                                     .when(is_selected, |el| el.bg(rgba8(p_chrome.bg_selection)))
                                     .hover(|s| s.bg(rgba8(p_chrome.bg_hover)))
                                     .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.open_context_menu(
+                                                crate::gpui::context_menu::ContextMenuTarget::FileTreeRow {
+                                                    rel_path: ctx_dir.clone(),
+                                                    is_dir: true,
+                                                },
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.explorer_selected_path = Some(sel_dir.clone());
                                         this.toggle_dir_collapsed(&dir_path);
@@ -661,6 +678,7 @@ pub fn render_rail(
                             let sel_file = row.path.clone();
                             let ren_file = row.path.clone();
                             let del_file = row.path.clone();
+                            let ctx_file = row.path.clone();
                             let is_active =
                                 active_rel_for_list.as_deref() == Some(row.path.as_str());
                             let pad_left =
@@ -685,6 +703,21 @@ pub fn render_rail(
                                     })
                                     .hover(|s| s.bg(rgba8(p_chrome.bg_hover)))
                                     .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.open_context_menu(
+                                                crate::gpui::context_menu::ContextMenuTarget::FileTreeRow {
+                                                    rel_path: ctx_file.clone(),
+                                                    is_dir: false,
+                                                },
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.explorer_selected_path = Some(sel_file.clone());
                                         let res = this.open_workspace_file(&rel);

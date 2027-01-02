@@ -287,6 +287,32 @@ impl SharbhDesktopView {
             }
         }
 
+        // Context menu owns keyboard navigation until dismissed or activated.
+        if self.context_menu.is_some() && !ctrl && !platform && !alt {
+            match lower_key.as_str() {
+                "escape" => {
+                    self.close_context_menu();
+                    return true;
+                }
+                "down" | "j" => {
+                    self.move_context_menu_selection(1);
+                    return true;
+                }
+                "up" | "k" => {
+                    self.move_context_menu_selection(-1);
+                    return true;
+                }
+                "enter" | "return" => {
+                    if let Some(sel) = self.context_menu.as_ref().map(|m| m.selected) {
+                        let res = self.execute_context_menu_item(sel);
+                        self.apply_action_status(res);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
         // Modal overlays own keyboard input until dismissed with Escape.
         if self.palette_open {
             match lower_key.as_str() {
