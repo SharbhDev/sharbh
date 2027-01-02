@@ -1165,8 +1165,8 @@ impl BlobRuntime {
             return Err("state_dir must be a regular non-symlink directory".to_owned());
         }
         let collab_path = state_dir.join("srx-collab.db");
-        let collab_db =
-            CollabDb::open(&collab_path).map_err(|e| format!("open srx-collab.db: {e}"))?;
+        let collab_db = CollabDb::open(&collab_path)
+            .map_err(|e| crate::boot_db_open_message(&collab_path, e))?;
         let runtime = Self {
             state_dir,
             config,

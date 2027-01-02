@@ -410,8 +410,8 @@ impl OrchestrationStore {
             .map_err(|e| DaemonError::Store(e.to_string()))?;
         srx_store::prepare_db_and_sidecars_0600(&db_path)
             .map_err(|e| DaemonError::Store(e.to_string()))?;
-        let conn =
-            srx_store::open_db_nofollow(&db_path).map_err(|e| DaemonError::Store(e.to_string()))?;
+        let conn = srx_store::open_db_nofollow(&db_path)
+            .map_err(|e| crate::boot_db_open_error(&db_path, e))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = FULL;
@@ -421,8 +421,9 @@ impl OrchestrationStore {
              PRAGMA mmap_size = 0;
              PRAGMA trusted_schema = OFF;",
         )
-        .map_err(store_err)?;
-        conn.execute_batch(ORCH_SCHEMA_SQL).map_err(store_err)?;
+        .map_err(|e| crate::boot_db_open_error(&db_path, e))?;
+        conn.execute_batch(ORCH_SCHEMA_SQL)
+            .map_err(|e| crate::boot_db_open_error(&db_path, e))?;
         ensure_paired_devices_approved_col(&conn)?;
         ensure_approvals_binding_cols(&conn)?;
         srx_store::verify_sidecars_0600_lstat(&db_path)

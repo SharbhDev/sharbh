@@ -115,6 +115,53 @@ mod unix_cli_tests {
     }
 
     #[test]
+    fn daemon_start_names_the_corrupt_database_and_a_recovery_step() {
+        if find_srxd().is_none() {
+            eprintln!("skipping corrupt-db naming test: sibling srxd binary not yet built");
+            return;
+        }
+        let state_dir = temp_dir("db-s");
+        let work_dir = temp_dir("db-w");
+        let state_str = state_dir.to_string_lossy().into_owned();
+        let work_str = work_dir.to_string_lossy().into_owned();
+        // Corrupt the kernel database so srxd fails to open it during start.
+        std::fs::write(
+            state_dir.join("srx-kernel.db"),
+            b"this is not a sqlite database",
+        )
+        .unwrap_or_else(|e| panic!("seed corrupt db: {e}"));
+        let out = Command::new(srx_bin())
+            .args([
+                "daemon",
+                "start",
+                "--state-dir",
+                &state_str,
+                "--workspace",
+                &work_str,
+            ])
+            .env("HOME", &state_str)
+            .output()
+            .unwrap_or_else(|e| panic!("run srx daemon start: {e}"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "daemon start must fail on a corrupt kernel db; stderr={stderr}"
+        );
+        assert!(
+            stderr.contains("srx-kernel.db"),
+            "the error must name the database file; got: {stderr}"
+        );
+        assert!(
+            stderr.contains("The file is damaged")
+                && stderr.contains("Restore a backup")
+                && stderr.contains("move it to another place"),
+            "a damaged database must give the recovery step; got: {stderr}"
+        );
+        let _ = std::fs::remove_dir_all(&state_dir);
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
     fn live_srx_cli_roundtrip_against_srxd() {
         let Some(srxd_bin) = find_srxd() else {
             eprintln!("skipping live_cli test: sibling srxd binary not yet built");

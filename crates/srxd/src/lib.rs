@@ -1112,6 +1112,171 @@ pub enum DaemonError {
     },
 }
 
+/// One recovery step for a database file that SQLite reports as damaged.
+///
+/// It names a backup first, because a good but newer, locked, or otherwise unreadable file must
+/// not be moved aside. It says a new file starts empty, so the user knows the cost. It gives no
+/// delete command.
+pub(crate) const DB_DAMAGED_HINT: &str = "The file is damaged. Restore a backup of it. If you have none, move it to another place; srxd then starts with an empty database.";
+
+/// Reports whether a database-open error text says the file itself is damaged.
+///
+/// SQLite reports a damaged file as "file is not a database" (SQLITE_NOTADB) or "database disk
+/// image is malformed" (SQLITE_CORRUPT). The error reaches this point as text, not a code, so
+/// match the two messages. A newer version, a held custody lock, a failed upgrade, a symlink,
+/// wrong permissions, or a full disk produce other text and are not a damaged file.
+pub(crate) fn is_db_file_damaged(err_text: &str) -> bool {
+    err_text.contains("file is not a database")
+        || err_text.contains("database disk image is malformed")
+}
+
+/// Builds the message for a database that fails to open at boot.
+///
+/// It always names the file, because the daemon opens several databases at boot. It adds one
+/// recovery step only when SQLite reports the file as damaged. A good file that fails to open
+/// for another reason keeps its own error and no "move it aside" advice.
+pub(crate) fn boot_db_open_message(path: &std::path::Path, err: impl std::fmt::Display) -> String {
+    let err_text = err.to_string();
+    let mut msg = format!("{}: {err_text}", path.display());
+    if is_db_file_damaged(&err_text) {
+        msg.push_str(". ");
+        msg.push_str(DB_DAMAGED_HINT);
+    }
+    msg
+}
+
+/// Builds a boot database-open error that names the file and, for a damaged file, one recovery step.
+pub(crate) fn boot_db_open_error(
+    path: &std::path::Path,
+    err: impl std::fmt::Display,
+) -> DaemonError {
+    DaemonError::Store(boot_db_open_message(path, err))
+}
+
+#[cfg(test)]
+mod boot_db_open_tests {
+    use super::{DB_DAMAGED_HINT, boot_db_open_message, is_db_file_damaged};
+    use std::path::Path;
+
+    #[test]
+    fn damaged_file_texts_are_detected() {
+        // SQLITE_NOTADB and SQLITE_CORRUPT reach this point as these two messages.
+        assert!(is_db_file_damaged("open db failed: file is not a database"));
+        assert!(is_db_file_damaged(
+            "apply pragmas failed: database disk image is malformed"
+        ));
+    }
+
+    #[test]
+    fn good_file_failures_are_not_treated_as_damage() {
+        // A newer version, a held custody lock, a failed upgrade, a symlink, wrong
+        // permissions, and a full disk are good files. None must count as damage.
+        for text in [
+            "unsupported future user_version 99 (max 15)",
+            "custody lock is held by another writer",
+            "chat database update failed (busy) and the restore step failed",
+            "database kernel path is a symlink",
+            "permission denied (os error 13)",
+            "disk I/O error: no space left on device (os error 28)",
+        ] {
+            assert!(
+                !is_db_file_damaged(text),
+                "must not flag as damaged: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn message_names_the_file_always_and_adds_the_step_only_for_damage() {
+        let path = Path::new("/state/srx-kernel.db");
+
+        let damaged = boot_db_open_message(path, "file is not a database");
+        assert!(
+            damaged.contains("srx-kernel.db"),
+            "must name the file: {damaged}"
+        );
+        assert!(
+            damaged.contains(DB_DAMAGED_HINT),
+            "damage must add the step: {damaged}"
+        );
+
+        let newer = boot_db_open_message(path, "unsupported future user_version 99 (max 15)");
+        assert!(
+            newer.contains("srx-kernel.db"),
+            "must name the file: {newer}"
+        );
+        assert!(
+            !newer.contains(DB_DAMAGED_HINT),
+            "a newer version must not add the step: {newer}"
+        );
+    }
+
+    fn unique_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("{tag}-{}-{nanos}", std::process::id()));
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            panic!("create temp dir {}: {e}", dir.display());
+        }
+        dir
+    }
+
+    // A real corrupt kernel database must add the recovery step.
+    #[test]
+    fn real_corrupt_kernel_database_gets_the_damage_sentence() {
+        let dir = unique_dir("rb-2254-corrupt");
+        let p = dir.join("srx-kernel.db");
+        // Create a valid kernel database, then drop it to release the custody lock.
+        match srx_store::KernelStore::open(&p) {
+            Ok(_store) => {}
+            Err(e) => panic!("create valid kernel db: {e}"),
+        }
+        // Overwrite the file with garbage and drop the WAL sidecars so the header is damaged.
+        if let Err(e) = std::fs::write(&p, b"this is not a sqlite database, only garbage") {
+            panic!("corrupt kernel db: {e}");
+        }
+        let _ = std::fs::remove_file(dir.join("srx-kernel.db-wal"));
+        let _ = std::fs::remove_file(dir.join("srx-kernel.db-shm"));
+        let err = match srx_store::KernelStore::open(&p) {
+            Err(e) => e,
+            Ok(_store) => panic!("open of a corrupt database must fail"),
+        };
+        let msg = boot_db_open_message(&p, err);
+        assert!(msg.contains("srx-kernel.db"), "must name the file: {msg}");
+        assert!(
+            msg.contains(DB_DAMAGED_HINT),
+            "real corruption must add the recovery step: {msg}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A real held custody lock is a good file, so it must not add the recovery step.
+    #[test]
+    fn real_held_custody_lock_gets_no_damage_sentence() {
+        let dir = unique_dir("rb-2254-lock");
+        let p = dir.join("srx-kernel.db");
+        // The first open holds the custody lock for the rest of the test.
+        let holder = match srx_store::KernelStore::open(&p) {
+            Ok(store) => store,
+            Err(e) => panic!("open lock holder: {e}"),
+        };
+        let err = match srx_store::KernelStore::open(&p) {
+            Err(e) => e,
+            Ok(_store) => panic!("a second open must fail while the lock is held"),
+        };
+        let msg = boot_db_open_message(&p, err);
+        assert!(msg.contains("srx-kernel.db"), "must name the file: {msg}");
+        assert!(
+            !msg.contains(DB_DAMAGED_HINT),
+            "a held lock must not add the recovery step: {msg}"
+        );
+        drop(holder);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// Maximum number of resident liveness cache entries in `srxd` (`SRX-ASSURE-08`).
 pub const MAX_LIVENESS_CACHE_ENTRIES: usize = 64;
 
@@ -1713,9 +1878,9 @@ impl DaemonRuntime {
         let kernel_path = config.state_dir.join("srx-kernel.db");
         let audit_path = config.state_dir.join("srx-audit.db");
         let kernel_db =
-            KernelStore::open(&kernel_path).map_err(|e| DaemonError::Store(e.to_string()))?;
+            KernelStore::open(&kernel_path).map_err(|e| boot_db_open_error(&kernel_path, e))?;
         let audit_db = AuditStore::open(&audit_path, BreakerConfig::default())
-            .map_err(|e| DaemonError::Store(e.to_string()))?;
+            .map_err(|e| boot_db_open_error(&audit_path, e))?;
         let (head_seq, _) = audit_db
             .head_hash()
             .map_err(|e| DaemonError::Store(e.to_string()))?;
