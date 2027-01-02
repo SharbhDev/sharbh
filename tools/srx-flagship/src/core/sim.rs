@@ -564,6 +564,17 @@ pub enum FlipMutator {
     PrismRow,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Lock tumbler dial.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockMutator {
+    /// Sharbh `lock`: `B` snaps the active tumbler ring to slot `0`.
+    CedarPin,
+    /// Shulni `slaglock`: `B` snaps the first unaligned ring to slot `0`.
+    SlagShim,
+    /// Prangri `prismlock`: `B` snaps active ring to `0` and nudges others toward `0`.
+    PrismPhase,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -617,6 +628,7 @@ pub trait WorldPack: Copy {
     fn sweep_title(self) -> &'static str;
     fn push_title(self) -> &'static str;
     fn flip_title(self) -> &'static str;
+    fn lock_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -668,6 +680,7 @@ pub trait WorldPack: Copy {
     fn sweep_mutator(self) -> SweepMutator;
     fn push_mutator(self) -> PushMutator;
     fn flip_mutator(self) -> FlipMutator;
+    fn lock_mutator(self) -> LockMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -732,6 +745,7 @@ pub trait WorldPack: Copy {
     fn sweep_caption_start(self) -> &'static str;
     fn push_caption_start(self) -> &'static str;
     fn flip_caption_start(self) -> &'static str;
+    fn lock_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

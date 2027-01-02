@@ -55,6 +55,7 @@ pub const GAME_ID_PIPE: u32 = 48;
 pub const GAME_ID_SWEEP: u32 = 49;
 pub const GAME_ID_PUSH: u32 = 50;
 pub const GAME_ID_FLIP: u32 = 51;
+pub const GAME_ID_LOCK: u32 = 52;
 
 pub const CMD_INIT_CAP: usize = 1_048_576; // 1 MiB init buffer
 pub const CMD_FRAME_CAP: usize = 262_144; // 256 KiB per-frame buffer

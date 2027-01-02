@@ -647,4 +647,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Open Proof Studio",
         "srx status"
     ),
+    rec!(
+        "lock",
+        Flagship,
+        "Coupled Tumbler Ring Lock",
+        "Transport and Air-Gap",
+        "Models modular 8-slot coupled tumbler alignment with fail-closed ring bounds and Cedar Pin.",
+        "P-08",
+        "principles/offline.md",
+        "specs/proto.md",
+        "adr/0035-protocols.md",
+        "crates/srx-proto/src/lib.rs",
+        "transport",
+        "10.17487/RFC9000",
+        "QUIC RFC 9000",
+        [
+            ("Mod-8 step", "Euclidean wraparound tumbler math"),
+            ("Ring coupling", "Adjacent dial phase propagation"),
+            ("Cedar Pin", "Snaps active ring to datum")
+        ],
+        "/learn/studio/",
+        "Open Proof Studio",
+        "srx status"
+    ),
 ];

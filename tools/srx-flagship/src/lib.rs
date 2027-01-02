@@ -1141,7 +1141,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1174,7 +1174,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1203,7 +1203,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1232,7 +1232,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1261,7 +1261,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1291,7 +1291,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1320,7 +1320,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1350,7 +1350,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1380,7 +1380,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1410,7 +1410,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1440,7 +1440,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1470,7 +1470,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1501,7 +1501,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1531,7 +1531,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1561,7 +1561,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1592,7 +1592,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1633,7 +1633,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1672,7 +1672,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1711,7 +1711,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1758,7 +1758,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1798,7 +1798,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1837,7 +1837,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1878,7 +1878,7 @@ mod tests {
         let mut frame = SceneFrame::default();
         g.build_scene(&mut frame);
         assert!(!frame.instances.is_empty());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1914,7 +1914,7 @@ mod tests {
             &mut aud,
         );
         assert!(g.mutator_active());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1951,7 +1951,7 @@ mod tests {
             &mut aud,
         );
         assert!(g.mutator_active());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -1995,7 +1995,7 @@ mod tests {
             &mut aud,
         );
         assert!(g.mutator_active());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -2033,7 +2033,7 @@ mod tests {
             &mut aud,
         );
         assert!(g.mutator_active());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -2069,7 +2069,7 @@ mod tests {
             &mut aud,
         );
         assert!(g.mutator_active());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -2107,7 +2107,7 @@ mod tests {
             &mut aud,
         );
         assert!(g.mutator_active());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -2144,7 +2144,7 @@ mod tests {
             &mut aud,
         );
         assert!(g.mutator_active());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -2189,7 +2189,7 @@ mod tests {
             &mut aud,
         );
         assert!(g.mutator_active());
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -2218,7 +2218,7 @@ mod tests {
         assert_eq!(g.moves(), 0);
         g.tick(1.0 / 60.0, act(IN_BOARD), &mut aud);
         assert!(g.mutator_active() && g.docked_count() >= 1);
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 
     #[test]
@@ -2273,6 +2273,46 @@ mod tests {
         }
         step(&mut s, IN_SWAP, &mut aud);
         assert_eq!(s.stage(), 1);
-        assert!(emit_boot_js().contains("gid>=19&&gid<=51"));
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
+    }
+
+    #[test]
+    fn cyber_lock_initializes_rotates_mutates_and_renders() {
+        use crate::core::lock::LockGame;
+        use crate::core::protocol::{GAME_ID_LOCK, IN_BOARD, IN_LEFT, IN_RIGHT, IN_ROLL, IN_SWAP};
+        let mut eng = match FlagshipEngine::new(SharbhWorld, GAME_ID_LOCK, 20_818, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("lock init failed"),
+        };
+        assert_eq!(eng.tick(16_667), RC_OK);
+        assert!(eng.render().is_ok_and(|n| n > 1_000));
+        let mut g = LockGame::new(SharbhWorld, 20_818, 0, 0);
+        let mut aud = Vec::new();
+        assert_eq!((g.ring_count(), g.slot_count(), g.par_moves()), (4, 8, 4));
+        assert_eq!(g.aligned_count(), 0);
+        let act = |a| InputState {
+            actions: a,
+            ..InputState::default()
+        };
+        let step = |g: &mut LockGame<SharbhWorld>, a, aud: &mut Vec<u8>| {
+            g.tick(1.0 / 60.0, act(a), aud);
+            g.tick(1.0 / 60.0, act(0), aud);
+        };
+        step(&mut g, IN_RIGHT, &mut aud);
+        assert_eq!((g.ring_pos(0), g.moves()), (2, 1));
+        step(&mut g, IN_SWAP, &mut aud);
+        assert_eq!(g.ring_pos(0), 6);
+        step(&mut g, IN_BOARD, &mut aud);
+        assert!(g.mutator_active() && g.ring_pos(0) == 0);
+        // Solve stage 0 with 4 IN_LEFT turns across rings 0..4.
+        let mut s = LockGame::new(SharbhWorld, 20_818, 0, 0);
+        for r in 0..4 {
+            step(&mut s, IN_LEFT, &mut aud);
+            if r < 3 {
+                step(&mut s, IN_ROLL, &mut aud);
+            }
+        }
+        assert_eq!(s.stage(), 1);
+        assert!(emit_boot_js().contains("gid>=19&&gid<=52"));
     }
 }

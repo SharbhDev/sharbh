@@ -102,3 +102,5 @@ kata: 50-crate-push-step|developer|beginner|rustc_test|main.rs|validates_sokoban
 hint: 50-crate-push-step|Check bounds, unit step, and match grid[ny * w + nx] for floor (0) or pushable crate (2).
 kata: 51-relay-cross-flip|developer|beginner|rustc_test|main.rs|toggles_relay_cross_and_preserves_involution|Toggle Relay Cross Bitmask|Flip (col, row) and its 4 orthogonal neighbors inside a 5x5 u32 bitmask, leaving out-of-bounds unchanged.
 hint: 51-relay-cross-flip|Guard col >= 5 or row >= 5 first, then XOR bits at (nr * 5 + nc) for each in-bounds neighbor.
+kata: 52-tumbler-ring-step|developer|beginner|rustc_test|main.rs|rotates_coupled_tumbler_rings_modulo_eight|Rotate Coupled Tumbler Rings|Rotate ring by delta mod 8 and also rotate (ring + 1) % 4 when coupled is true, guarding ring >= 4.
+hint: 52-tumbler-ring-step|Guard ring >= 4 first and use (i32::from(v) + i32::from(d)).rem_euclid(8) for wraparound.

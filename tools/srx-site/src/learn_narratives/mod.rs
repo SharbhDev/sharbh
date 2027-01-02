@@ -65,7 +65,7 @@ macro_rules! rec {
 mod early;
 mod recent;
 
-pub const EXPECTED_FLAGSHIP_COUNT: usize = 51;
+pub const EXPECTED_FLAGSHIP_COUNT: usize = 52;
 pub const EXPECTED_ARCADE_COUNT: usize = 6;
 
 /// 6 Arcade scenario drills (live pure-CSS + scoped WebGL2).
