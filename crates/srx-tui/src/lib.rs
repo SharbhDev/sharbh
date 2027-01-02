@@ -26,6 +26,8 @@ pub mod widgets_batch6;
 pub mod widgets_batch7;
 pub mod widgets_batch8;
 pub mod widgets_batch9;
+pub mod widgets_shadcn_composites;
+pub mod widgets_shadcn_controls;
 pub mod workspace;
 pub mod zed;
 

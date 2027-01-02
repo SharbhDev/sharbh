@@ -10,6 +10,8 @@ pub use crate::widgets_batch9::*;
 pub use crate::widgets_batch10::*;
 pub use crate::widgets_batch11::*;
 pub use crate::widgets_batch12::*;
+pub use crate::widgets_shadcn_composites::*;
+pub use crate::widgets_shadcn_controls::*;
 
 use crate::render::tui_border_type_for_morph;
 use crate::theme::{fg_style, idx256_for_palette_role};
