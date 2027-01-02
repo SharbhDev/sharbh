@@ -2692,14 +2692,48 @@ fn validate_roam_invite_redeem_body(body: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn is_valid_worktree_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 128
+        && !raw.contains("..")
+        && !raw.chars().any(|c| {
+            c.is_whitespace() || has_unsafe_gateway_char(c) || matches!(c, '/' | '\\')
+        })
+}
+
+fn validate_opt_worktree_id(val: Option<&str>) -> Result<(), &'static str> {
+    if let Some(raw) = val.map(str::trim).filter(|s| !s.is_empty())
+        && !is_valid_worktree_id(raw)
+    {
+        return Err("worktree_id is invalid");
+    }
+    Ok(())
+}
+
 fn validate_orca_post_body(path: &str, body: &[u8]) -> Result<(), &'static str> {
     match path {
+        "/api/v1/chat/sessions" => {
+            let parsed: srx_proto::ChatSessionCreateReq =
+                serde_json::from_slice(body).map_err(|_| "invalid chat session payload")?;
+            validate_opt_worktree_id(parsed.worktree_id.as_deref())
+        }
+        "/api/v1/sessions" => {
+            let parsed: srx_proto::SessionSpawnReq =
+                serde_json::from_slice(body).map_err(|_| "invalid session spawn payload")?;
+            validate_opt_worktree_id(parsed.worktree_id.as_deref())
+        }
+        "/api/v1/diffs/comments" => {
+            let parsed: srx_proto::DiffCommentAddReq =
+                serde_json::from_slice(body).map_err(|_| "invalid diff comment payload")?;
+            validate_opt_worktree_id(parsed.worktree_id.as_deref())
+        }
         "/api/v1/runs" => {
             let parsed: srx_proto::RunCreateReq =
                 serde_json::from_slice(body).map_err(|_| "invalid run create payload")?;
             if parsed.name.trim().is_empty() {
                 return Err("run name must be non-empty");
             }
+            validate_opt_worktree_id(parsed.worktree_id.as_deref())?;
             Ok(())
         }
         "/api/v1/runs/update" => {
@@ -2747,6 +2781,7 @@ fn validate_orca_post_body(path: &str, body: &[u8]) -> Result<(), &'static str> 
             if parsed.agent.trim().is_empty() {
                 return Err("agent must be non-empty");
             }
+            validate_opt_worktree_id(parsed.worktree_id.as_deref())?;
             Ok(())
         }
         "/api/v1/workers/done" => {
@@ -2832,40 +2867,40 @@ fn validate_orca_post_body(path: &str, body: &[u8]) -> Result<(), &'static str> 
         "/api/v1/worktrees/status" => {
             let parsed: srx_proto::WorktreeStatusReq =
                 serde_json::from_slice(body).map_err(|_| "invalid worktree status payload")?;
-            if parsed.id.trim().is_empty() {
-                return Err("worktree id must be non-empty");
+            if !is_valid_worktree_id(parsed.id.trim()) {
+                return Err("worktree id is invalid");
             }
             Ok(())
         }
         "/api/v1/worktrees/card" => {
             let parsed: srx_proto::WorktreeCardUpdateReq =
                 serde_json::from_slice(body).map_err(|_| "invalid worktree card payload")?;
-            if parsed.id.trim().is_empty() {
-                return Err("worktree id must be non-empty");
+            if !is_valid_worktree_id(parsed.id.trim()) {
+                return Err("worktree id is invalid");
             }
             Ok(())
         }
         "/api/v1/worktrees/remove" => {
             let parsed: srx_proto::WorktreeRemoveReq =
                 serde_json::from_slice(body).map_err(|_| "invalid worktree remove payload")?;
-            if parsed.id.trim().is_empty() {
-                return Err("worktree id must be non-empty");
+            if !is_valid_worktree_id(parsed.id.trim()) {
+                return Err("worktree id is invalid");
             }
             Ok(())
         }
         "/api/v1/worktrees/diff" => {
             let parsed: srx_proto::WorktreeDiffReq =
                 serde_json::from_slice(body).map_err(|_| "invalid worktree diff payload")?;
-            if parsed.id.trim().is_empty() {
-                return Err("worktree id must be non-empty");
+            if !is_valid_worktree_id(parsed.id.trim()) {
+                return Err("worktree id is invalid");
             }
             Ok(())
         }
         "/api/v1/worktrees/commit" => {
             let parsed: srx_proto::WorktreeCommitReq =
                 serde_json::from_slice(body).map_err(|_| "invalid worktree commit payload")?;
-            if parsed.worktree_id.trim().is_empty() {
-                return Err("worktree_id must be non-empty");
+            if !is_valid_worktree_id(parsed.worktree_id.trim()) {
+                return Err("worktree_id is invalid");
             }
             if parsed.message.trim().is_empty() {
                 return Err("commit message must be non-empty");
@@ -2875,16 +2910,16 @@ fn validate_orca_post_body(path: &str, body: &[u8]) -> Result<(), &'static str> 
         "/api/v1/worktrees/push" => {
             let parsed: srx_proto::WorktreePushReq =
                 serde_json::from_slice(body).map_err(|_| "invalid worktree push payload")?;
-            if parsed.worktree_id.trim().is_empty() {
-                return Err("worktree_id must be non-empty");
+            if !is_valid_worktree_id(parsed.worktree_id.trim()) {
+                return Err("worktree_id is invalid");
             }
             Ok(())
         }
         "/api/v1/worktrees/pr-draft" => {
             let parsed: srx_proto::WorktreePrDraftReq =
                 serde_json::from_slice(body).map_err(|_| "invalid worktree pr-draft payload")?;
-            if parsed.worktree_id.trim().is_empty() {
-                return Err("worktree_id must be non-empty");
+            if !is_valid_worktree_id(parsed.worktree_id.trim()) {
+                return Err("worktree_id is invalid");
             }
             Ok(())
         }
@@ -3203,10 +3238,14 @@ fn route_rest(req: &HttpRequest) -> Option<(u16, Vec<u8>)> {
         }
         ("POST", "/api/v1/pins") => Some((CMD_PIN_SYNC, req.body.clone())),
         ("GET", "/api/v1/diffs/comments") => {
+            let worktree_id = req.query.get("worktree_id").cloned();
+            if validate_opt_worktree_id(worktree_id.as_deref()).is_err() {
+                return None;
+            }
             let bytes = serde_json::to_vec(&DiffCommentListReq {
                 file_path: req.query.get("file_path").cloned(),
                 session_id: req.query.get("session_id").cloned(),
-                worktree_id: req.query.get("worktree_id").cloned(),
+                worktree_id,
             })
             .ok()?;
             Some((CMD_DIFF_COMMENT_LIST, bytes))
@@ -3529,7 +3568,7 @@ fn route_rest(req: &HttpRequest) -> Option<(u16, Vec<u8>)> {
         ("GET", "/api/v1/files/list") => {
             let worktree_id = req.query.get("worktree_id").cloned().unwrap_or_default();
             let rel_dir = req.query.get("rel_dir").cloned().unwrap_or_default();
-            if !is_clean_gateway_param(&worktree_id, 128, true)
+            if (!worktree_id.is_empty() && !is_valid_worktree_id(&worktree_id))
                 || !is_clean_gateway_rel_path(&rel_dir, true)
             {
                 return None;
@@ -3560,7 +3599,7 @@ fn route_rest(req: &HttpRequest) -> Option<(u16, Vec<u8>)> {
             let rel_path = req.query.get("rel_path")?.clone();
             let worktree_id = req.query.get("worktree_id").cloned().unwrap_or_default();
             if !is_clean_gateway_rel_path(&rel_path, false)
-                || !is_clean_gateway_param(&worktree_id, 128, true)
+                || (!worktree_id.is_empty() && !is_valid_worktree_id(&worktree_id))
             {
                 return None;
             }
@@ -3587,7 +3626,7 @@ fn route_rest(req: &HttpRequest) -> Option<(u16, Vec<u8>)> {
         ("GET", "/api/v1/diff/summary") => {
             let worktree_id = req.query.get("worktree_id").cloned().unwrap_or_default();
             let base_ref = req.query.get("base_ref").cloned();
-            if !is_clean_gateway_param(&worktree_id, 128, true)
+            if (!worktree_id.is_empty() && !is_valid_worktree_id(&worktree_id))
                 || base_ref
                     .as_deref()
                     .is_some_and(|r| !is_clean_git_ref_param(r))
@@ -3606,7 +3645,7 @@ fn route_rest(req: &HttpRequest) -> Option<(u16, Vec<u8>)> {
             let worktree_id = req.query.get("worktree_id").cloned().unwrap_or_default();
             let base_ref = req.query.get("base_ref").cloned();
             if !is_clean_gateway_rel_path(&rel_path, false)
-                || !is_clean_gateway_param(&worktree_id, 128, true)
+                || (!worktree_id.is_empty() && !is_valid_worktree_id(&worktree_id))
                 || base_ref
                     .as_deref()
                     .is_some_and(|r| !is_clean_git_ref_param(r))
@@ -3625,7 +3664,7 @@ fn route_rest(req: &HttpRequest) -> Option<(u16, Vec<u8>)> {
             let rel_path = req.query.get("rel_path")?.clone();
             let worktree_id = req.query.get("worktree_id").cloned().unwrap_or_default();
             if !is_clean_gateway_rel_path(&rel_path, false)
-                || !is_clean_gateway_param(&worktree_id, 128, true)
+                || (!worktree_id.is_empty() && !is_valid_worktree_id(&worktree_id))
             {
                 return None;
             }
@@ -11396,6 +11435,33 @@ mod opencode_tests {
             ),
         ] {
             assert!(validate_gateway_media_body(path, bad).is_err());
+        }
+    }
+
+    #[test]
+    fn worktree_id_validation_rejects_traversal_and_accepts_valid_ids() {
+        for bad in [
+            "",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "wt with space",
+            "wt\u{202E}bidi",
+            "wt\nnewline",
+        ] {
+            assert!(
+                !is_valid_worktree_id(bad),
+                "expected invalid worktree_id: {bad:?}"
+            );
+            let body = serde_json::json!({ "worktree_id": bad }).to_string();
+            if !bad.is_empty() {
+                assert!(validate_orca_post_body("/api/v1/chat/sessions", body.as_bytes()).is_err());
+            }
+        }
+        for good in ["wt-alpha", "wt_123", "01950f40-1234-7000-8000-000000000001"] {
+            assert!(is_valid_worktree_id(good), "expected valid: {good:?}");
+            let body = serde_json::json!({ "worktree_id": good }).to_string();
+            assert!(validate_orca_post_body("/api/v1/chat/sessions", body.as_bytes()).is_ok());
         }
     }
 }

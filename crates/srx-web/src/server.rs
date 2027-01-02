@@ -10589,19 +10589,31 @@ fn dispatch(
                         .map(|s| s.trim())
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
+                    let worktree_id = form
+                        .get("worktree_id")
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let wt_check = match worktree_id.as_deref() {
+                        Some(wt) => crate::daemon::validate_worktree_identifier(wt, "worktree_id"),
+                        None => Ok(()),
+                    };
                     let parent_place_id = form
                         .get("parent_place_id")
                         .map(|s| s.trim())
                         .filter(|s| !s.is_empty())
                         .unwrap_or("global")
                         .to_owned();
-                    crate::daemon::create_daemon_chat_session(
-                        sd,
-                        &srx_proto::ChatSessionCreateReq {
-                            title: title.clone(),
-                            ..srx_proto::ChatSessionCreateReq::default()
-                        },
-                    )
+                    wt_check.and_then(|()| {
+                        crate::daemon::create_daemon_chat_session(
+                            sd,
+                            &srx_proto::ChatSessionCreateReq {
+                                title: title.clone(),
+                                worktree_id,
+                                ..srx_proto::ChatSessionCreateReq::default()
+                            },
+                        )
+                    })
                     .map(|created| {
                         let short: String = created.session_id.chars().take(8).collect();
                         let place_title = title.unwrap_or_else(|| format!("Session {short}"));
@@ -10653,11 +10665,26 @@ fn dispatch(
                             .map(|s| s.trim())
                             .filter(|s| !s.is_empty())
                             .map(str::to_owned);
-                        let sid_res = match existing_sid {
-                            Some(sid) => Ok((sid, parent_place_id)),
-                            None => crate::daemon::create_daemon_chat_session(
+                        let worktree_id = form
+                            .get("worktree_id")
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        let wt_check = match worktree_id.as_deref() {
+                            Some(wt) => {
+                                crate::daemon::validate_worktree_identifier(wt, "worktree_id")
+                            }
+                            None => Ok(()),
+                        };
+                        let sid_res = match (wt_check, existing_sid) {
+                            (Err(e), _) => Err(e),
+                            (Ok(()), Some(sid)) => Ok((sid, parent_place_id)),
+                            (Ok(()), None) => crate::daemon::create_daemon_chat_session(
                                 sd,
-                                &srx_proto::ChatSessionCreateReq::default(),
+                                &srx_proto::ChatSessionCreateReq {
+                                    worktree_id,
+                                    ..srx_proto::ChatSessionCreateReq::default()
+                                },
                             )
                             .map(|created| {
                                 let short: String = created.session_id.chars().take(8).collect();
@@ -12676,7 +12703,9 @@ fn dispatch(
                 .map(|s| s.trim().to_owned())
                 .unwrap_or_default();
             let state_raw = form.get("card_state").map(String::as_str).unwrap_or("");
-            let notice_res = if id.is_empty() {
+            let notice_res = if let Err(e) =
+                crate::daemon::validate_worktree_identifier(&id, "worktree_id")
+            {
                 record_audit(
                     auth,
                     now_ns,
@@ -12685,7 +12714,7 @@ fn dispatch(
                     "form",
                     "DENY",
                 );
-                ("alert-bad", "Worktree ID cannot be empty.".to_owned())
+                ("alert-bad", e.to_string())
             } else {
                 match (parse_worktree_card_state(state_raw), &cfg.state_dir) {
                     (Err(e), _) => {
@@ -12800,7 +12829,9 @@ fn dispatch(
                 .get("force")
                 .map(|v| matches!(v.as_str(), "1" | "true" | "on" | "yes"))
                 .unwrap_or(false);
-            let notice_res = if id.is_empty() {
+            let notice_res = if let Err(e) =
+                crate::daemon::validate_worktree_identifier(&id, "worktree_id")
+            {
                 record_audit(
                     auth,
                     now_ns,
@@ -12809,7 +12840,7 @@ fn dispatch(
                     "form",
                     "DENY",
                 );
-                ("alert-bad", "Worktree ID cannot be empty.".to_owned())
+                ("alert-bad", e.to_string())
             } else {
                 match &cfg.state_dir {
                     Some(sd) => match remove_daemon_worktree(
@@ -12922,6 +12953,18 @@ fn dispatch(
                     "DENY",
                 );
                 ("alert-bad", "Run name cannot be empty.".to_owned())
+            } else if let Some(wt) = worktree_id.as_deref()
+                && crate::daemon::validate_worktree_identifier(wt, "worktree_id").is_err()
+            {
+                record_audit(
+                    auth,
+                    now_ns,
+                    "daemon_run_create",
+                    &session.role,
+                    "form",
+                    "DENY",
+                );
+                ("alert-bad", "Invalid worktree_id.".to_owned())
             } else {
                 match &cfg.state_dir {
                     Some(sd) => match create_daemon_run(
@@ -26385,9 +26428,15 @@ fn dispatch(
                             .map(|s| s.trim())
                             .filter(|s| !s.is_empty())
                             .map(ToOwned::to_owned);
+                        let worktree_id = form
+                            .get("worktree_id")
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned);
                         let create_req = ChatSessionCreateReq {
                             agent_mode,
                             parent_session_id: parent_session_id.clone(),
+                            worktree_id,
                             ..ChatSessionCreateReq::default()
                         };
                         match validate_web_chat_session_create_request(&create_req) {
@@ -35360,6 +35409,11 @@ fn validate_web_chat_session_create_request(
         && (raw.trim().chars().count() > 256 || raw.contains("..") || has_unsafe_web_form_char(raw))
     {
         return Err("repo_id is invalid.");
+    }
+    if let Some(raw) = req.worktree_id.as_deref().filter(|s| !s.trim().is_empty())
+        && crate::daemon::validate_worktree_identifier(raw, "worktree_id").is_err()
+    {
+        return Err("worktree_id is invalid.");
     }
     if let Some(title) = req.title.as_deref()
         && (title.trim().chars().count() > 200 || has_unsafe_web_form_char(title))

@@ -2082,6 +2082,7 @@ impl SharbhDesktopView {
             let model_id = self.selected_chat_model_id();
             let show_archived = self.oc.show_archived;
             let repo_id = Self::canonical_desktop_repo_id(self.workspace.root.as_deref());
+            let worktree_id = self.selected_worktree.clone();
             if !btw {
                 self.chat_timeline.clear();
                 self.chat_turn_streamed_delta = false;
@@ -2091,6 +2092,7 @@ impl SharbhDesktopView {
                 let created = match client.create_chat_session(&srx_proto::ChatSessionCreateReq {
                     agent_mode: Some(agent_mode.clone()),
                     repo_id,
+                    worktree_id,
                     ..srx_proto::ChatSessionCreateReq::default()
                 }) {
                     Ok(c) => c,
@@ -2740,12 +2742,20 @@ impl SharbhDesktopView {
             self.oc.active_session_id.clone(),
         ) {
             let repo_id = Self::canonical_desktop_repo_id(self.workspace.root.as_deref());
+            let worktree_id = self
+                .oc
+                .sessions
+                .iter()
+                .find(|s| s.session_id == sid)
+                .and_then(|s| s.worktree_id.clone())
+                .or_else(|| self.selected_worktree.clone());
             let _ = self.dispatch_bg_ipc(move || {
                 let client = DesktopDaemonClient::new(sd);
                 let result = client
                     .create_chat_session(&srx_proto::ChatSessionCreateReq {
                         parent_session_id: Some(sid.clone()),
                         repo_id,
+                        worktree_id,
                         ..srx_proto::ChatSessionCreateReq::default()
                     })
                     .map(|forked| {

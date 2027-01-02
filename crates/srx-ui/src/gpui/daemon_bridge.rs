@@ -312,13 +312,18 @@ impl SharbhDesktopView {
         if is_kiosk {
             self.tv_disconnected_secs = 0;
         }
+        let prev_wt = self.selected_worktree.clone();
         if let Some(id) = &self.selected_worktree
             && !live_worktrees.contains(id)
         {
             self.selected_worktree = None;
         }
-        if self.selected_worktree.is_none() {
+        if self.selected_worktree.is_none() && !self.prefer_main_repo {
             self.selected_worktree = first_wt;
+        }
+        if self.selected_worktree != prev_wt {
+            let next_wt = self.selected_worktree.clone();
+            self.apply_worktree_workspace_scope(next_wt.as_deref());
         }
         if let Some(id) = &self.selected_run
             && !live_runs.contains(id)

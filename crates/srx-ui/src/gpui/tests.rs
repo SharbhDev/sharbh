@@ -21068,3 +21068,67 @@ fn rscode_phase5_status_branch_problems_jump_debug_testing_and_shortcuts()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn worktree_prefer_main_repo_persists_across_snapshot_and_syncs_scope() {
+    let base = std::env::temp_dir().join(format!(
+        "srx-ui-wt-scope-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let main_repo = base.join("main");
+    let wt_dir = base.join("wt-1");
+    std::fs::create_dir_all(&main_repo).ok();
+    std::fs::create_dir_all(&wt_dir).ok();
+
+    let mut view = SharbhDesktopView::with_workspace(
+        None,
+        Some(main_repo.clone()),
+        false,
+        ThemeId::SharbhDark,
+        false,
+    );
+    assert!(!view.prefer_main_repo);
+
+    let snap = crate::DesktopLiveState {
+        connected: true,
+        worktrees: vec![srx_proto::WorktreeRecord {
+            id: "wt-1".to_owned(),
+            slug: "wt-1".to_owned(),
+            branch: "task/wt-1".to_owned(),
+            path: wt_dir.to_string_lossy().into_owned(),
+            base_ref: "HEAD".to_owned(),
+            card_state: srx_proto::WorktreeCardState::InProgress,
+            created_ns: 1,
+            updated_ns: 1,
+        }],
+        ..crate::DesktopLiveState::default()
+    };
+
+    // Initial snapshot auto-selects first_wt AND updates workspace.root.
+    view.apply_daemon_snapshot(snap.clone());
+    assert_eq!(view.selected_worktree.as_deref(), Some("wt-1"));
+    assert_eq!(view.workspace.root.as_deref(), Some(wt_dir.as_path()));
+
+    // Explicit Main Repo choice persists across refresh ticks.
+    view.clear_selected_worktree();
+    assert!(view.prefer_main_repo);
+    assert_eq!(view.selected_worktree, None);
+    assert_eq!(view.workspace.root.as_deref(), Some(main_repo.as_path()));
+
+    view.apply_daemon_snapshot(snap.clone());
+    assert!(view.prefer_main_repo);
+    assert_eq!(view.selected_worktree, None);
+    assert_eq!(view.workspace.root.as_deref(), Some(main_repo.as_path()));
+
+    // Selecting a worktree clears prefer_main_repo and restores worktree scope.
+    view.select_worktree("wt-1".to_owned());
+    assert!(!view.prefer_main_repo);
+    assert_eq!(view.selected_worktree.as_deref(), Some("wt-1"));
+    assert_eq!(view.workspace.root.as_deref(), Some(wt_dir.as_path()));
+
+    let _ = std::fs::remove_dir_all(&base);
+}

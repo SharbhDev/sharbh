@@ -3239,7 +3239,7 @@ impl DaemonRuntime {
             }
         }
 
-        let workspace = self.resolve_session_workspace(session_id);
+        let workspace = self.resolve_session_workspace_strict(session_id)?;
         let same_primary =
             fs::canonicalize(&workspace).ok() == fs::canonicalize(&self.config.workspace_root).ok();
         let mut run_root = workspace.clone();
@@ -3967,15 +3967,43 @@ impl DaemonRuntime {
         }
     }
 
-    pub(crate) fn resolve_session_workspace(&self, session_id: &str) -> PathBuf {
+    pub(crate) fn resolve_session_workspace_strict(
+        &self,
+        session_id: &str,
+    ) -> Result<PathBuf, DaemonError> {
         if let Some(uuid) = parse_session_uuid(session_id)
             && let Ok(db) = self.kernel_db.lock()
             && let Ok(Some(row)) = db.get_chat_session(*uuid.as_bytes())
-            && let Some(valid) = validate_session_workspace_dir(&row.repo_id)
         {
-            return valid;
+            if let Some(wt_id) = row
+                .worktree_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let rec = self.orch.find_worktree(wt_id).map_err(|_| {
+                    eprintln!(
+                        "srxd: bound worktree missing session_id={session_id} worktree_id={wt_id}"
+                    );
+                    DaemonError::BadRequest(format!("bound worktree {wt_id} is unavailable"))
+                })?;
+                return self.orch.verified_worktree_dir(&rec).map_err(|e| {
+                    eprintln!(
+                        "srxd: bound worktree unverified session_id={session_id} worktree_id={wt_id} reason={e}"
+                    );
+                    DaemonError::BadRequest(format!("bound worktree {wt_id} is unavailable"))
+                });
+            }
+            if let Some(valid) = validate_session_workspace_dir(&row.repo_id) {
+                return Ok(valid);
+            }
         }
-        self.config.workspace_root.clone()
+        Ok(self.config.workspace_root.clone())
+    }
+
+    pub(crate) fn resolve_session_workspace(&self, session_id: &str) -> PathBuf {
+        self.resolve_session_workspace_strict(session_id)
+            .unwrap_or_else(|_| self.config.workspace_root.clone())
     }
 
     pub fn cuj1_save_restore_point(
@@ -4026,7 +4054,7 @@ impl DaemonRuntime {
         session_id: &str,
         stems: &[String],
     ) -> Result<(), DaemonError> {
-        let workspace = self.resolve_session_workspace(session_id);
+        let workspace = self.resolve_session_workspace_strict(session_id)?;
         for stem in stems {
             undo_restore_point(
                 &self.config.state_dir,
@@ -4044,7 +4072,7 @@ impl DaemonRuntime {
         session_id: &str,
         stems: &[String],
     ) -> Result<(), DaemonError> {
-        let workspace = self.resolve_session_workspace(session_id);
+        let workspace = self.resolve_session_workspace_strict(session_id)?;
         for stem in stems.iter().rev() {
             redo_restore_point(&self.config.state_dir, &workspace, stem)?;
         }
@@ -4058,7 +4086,7 @@ impl DaemonRuntime {
         session_id: &str,
         stems: &[String],
     ) -> Result<Vec<String>, DaemonError> {
-        let workspace = self.resolve_session_workspace(session_id);
+        let workspace = self.resolve_session_workspace_strict(session_id)?;
         undo_changed_files(
             &self.config.state_dir,
             &workspace,
@@ -8676,5 +8704,58 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_session_workspace_honors_bound_worktree_and_fails_closed_when_missing() {
+        let base = std::env::temp_dir().join(format!("srxd-cuj1-wt-bound-{}", uuid::Uuid::now_v7()));
+        let state = base.join("state");
+        let ws = base.join("ws");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&state).ok();
+        fs::create_dir_all(&ws).ok();
+
+        let rt = crate::DaemonRuntime::open(crate::DaemonConfig::zero_config(
+            state.clone(),
+            ws.clone(),
+        ))
+        .unwrap_or_else(|e| panic!("runtime: {e}"));
+        let wt = rt
+            .orch
+            .worktree_create(&srx_proto::WorktreeCreateReq {
+                slug: "wt-bound".to_owned(),
+                branch: None,
+                base_ref: None,
+                cow_seed: false,
+            })
+            .unwrap_or_else(|e| panic!("worktree_create: {e}"));
+        let wt_canon = fs::canonicalize(&wt.path).unwrap_or_else(|e| panic!("canon wt: {e}"));
+
+        let sess = rt
+            .handle_chat_session_create(&srx_proto::ChatSessionCreateReq {
+                repo_id: Some(ws.to_string_lossy().into_owned()),
+                worktree_id: Some(wt.id.clone()),
+                ..Default::default()
+            })
+            .unwrap_or_else(|e| panic!("create session: {e}"));
+
+        assert_eq!(rt.resolve_session_workspace(&sess.session_id), wt_canon);
+        assert_eq!(
+            rt.resolve_session_workspace_strict(&sess.session_id)
+                .unwrap_or_else(|e| panic!("strict resolve: {e}")),
+            wt_canon
+        );
+
+        rt.orch
+            .worktree_remove(&srx_proto::WorktreeRemoveReq {
+                id: wt.id.clone(),
+                force: true,
+            })
+            .unwrap_or_else(|e| panic!("worktree_remove: {e}"));
+
+        // Must fail closed instead of silently falling back to the primary workspace.
+        assert!(rt.resolve_session_workspace_strict(&sess.session_id).is_err());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

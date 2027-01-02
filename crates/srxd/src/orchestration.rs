@@ -428,12 +428,14 @@ impl OrchestrationStore {
         ensure_approvals_binding_cols(&conn)?;
         srx_store::verify_sidecars_0600_lstat(&db_path)
             .map_err(|e| DaemonError::Store(e.to_string()))?;
-        Ok(Self {
+        let store = Self {
             conn: Mutex::new(conn),
             workspace_root,
             worktrees_dir,
             _custody_lock: Some(custody_lock),
-        })
+        };
+        let _ = store.reconcile_worktrees_on_boot();
+        Ok(store)
     }
 
     /// Creates an isolated Git worktree (or seeded directory fallback) and persists its card.
@@ -765,6 +767,129 @@ impl OrchestrationStore {
             .filter(|s| !s.is_empty())
     }
 
+    /// Removes a stale `worktree-owners/<worktree_id>` sidecar when its owning session is gone.
+    pub fn clear_stale_worktree_owner(
+        &self,
+        worktree_id: &str,
+        is_live: impl Fn(&str) -> bool,
+    ) -> bool {
+        if !is_valid_worktree_id(worktree_id) {
+            return false;
+        }
+        let Some(owner) = self.worktree_owner(worktree_id) else {
+            return false;
+        };
+        if is_live(&owner) {
+            return false;
+        }
+        srx_sys::remove_regular_file_nofollow(
+            &self.state_root().join("worktree-owners").join(worktree_id),
+            "worktree-owner",
+        )
+        .is_ok()
+    }
+
+    /// Checks whether `path`'s parent matches `worktrees_dir`, canonicalizing symlinked OS prefixes.
+    fn worktree_parent_matches(&self, path: &Path) -> bool {
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        if parent == self.worktrees_dir.as_path() {
+            return true;
+        }
+        matches!(
+            (
+                std::fs::canonicalize(parent),
+                std::fs::canonicalize(&self.worktrees_dir),
+            ),
+            (Ok(canon_p), Ok(canon_w)) if canon_p == canon_w
+        )
+    }
+
+    /// Removes only the `.git/worktrees/<entry>` admin dir whose `gitdir` targets `target`.
+    /// Never runs a global `git worktree prune`, so concurrent `worktree_create` calls stay safe.
+    fn remove_stale_git_worktree_admin_entry(&self, target: &Path) -> bool {
+        let admin_root = self.workspace_root.join(".git").join("worktrees");
+        let Ok(meta) = std::fs::symlink_metadata(&admin_root) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return false;
+        }
+        let expected_gitfile = target.join(".git");
+        let expected_canon = std::fs::canonicalize(target).ok().map(|p| p.join(".git"));
+        let Ok(entries) = std::fs::read_dir(&admin_root) else {
+            return false;
+        };
+        let mut removed = false;
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            let Ok(entry_meta) = std::fs::symlink_metadata(&entry_path) else {
+                continue;
+            };
+            if entry_meta.file_type().is_symlink() || !entry_meta.file_type().is_dir() {
+                continue;
+            }
+            let gitdir_file = entry_path.join("gitdir");
+            let Ok(bytes) = srx_sys::read_regular_file_capped(&gitdir_file, 4096, "gitdir") else {
+                continue;
+            };
+            let recorded = PathBuf::from(String::from_utf8_lossy(&bytes).trim());
+            let matches_raw = recorded == expected_gitfile;
+            let matches_canon = expected_canon.as_deref().is_some_and(|exp| {
+                recorded == exp || std::fs::canonicalize(&recorded).ok().as_deref() == Some(exp)
+            });
+            if (matches_raw || matches_canon)
+                && srx_sys::remove_dir_all_nofollow(&entry_path, "git-worktree-admin").is_ok()
+            {
+                removed = true;
+            }
+        }
+        removed
+    }
+
+    /// Cleans only clearly incomplete `.tmp-*` or empty unregistered dirs left by a crash.
+    pub fn reconcile_worktrees_on_boot(&self) -> usize {
+        if reject_if_symlink_or_nondir(&self.worktrees_dir).is_err() {
+            return 0;
+        }
+        let Ok(rows) = self.worktree_list() else {
+            return 0;
+        };
+        let known_paths: std::collections::BTreeSet<PathBuf> =
+            rows.into_iter().map(|r| PathBuf::from(r.path)).collect();
+        let Ok(entries) = std::fs::read_dir(&self.worktrees_dir) else {
+            return 0;
+        };
+        let mut cleaned = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                continue;
+            }
+            if known_paths.contains(&path) {
+                continue;
+            }
+            let is_tmp = name_str.starts_with(".tmp-");
+            let is_empty = std::fs::read_dir(&path)
+                .ok()
+                .and_then(|mut it| it.next())
+                .is_none();
+            if (is_tmp || is_empty)
+                && srx_sys::remove_dir_all_nofollow(&path, "worktree-reconcile").is_ok()
+            {
+                let _ = self.remove_stale_git_worktree_admin_entry(&path);
+                cleaned += 1;
+            }
+        }
+        cleaned
+    }
+
     /// Returns the isolated `CARGO_TARGET_DIR` for `worktree_id`.
     pub fn worktree_target_dir(&self, worktree_id: &str) -> PathBuf {
         self.state_root().join("worktree-targets").join(worktree_id)
@@ -802,7 +927,7 @@ impl OrchestrationStore {
         reject_if_symlink_or_nondir(&self.worktrees_dir)?;
         let record = self.find_worktree(&req.id)?;
         let path = Path::new(&record.path);
-        if path.parent() != Some(self.worktrees_dir.as_path()) {
+        if !self.worktree_parent_matches(path) {
             return Err(DaemonError::BadRequest(
                 "worktree path escapes state directory".to_owned(),
             ));
@@ -867,7 +992,7 @@ impl OrchestrationStore {
         reject_if_symlink_or_nondir(&self.worktrees_dir)?;
         let record = self.find_worktree(&req.id)?;
         let raw_path = Path::new(&record.path);
-        if raw_path.parent() != Some(self.worktrees_dir.as_path()) {
+        if !self.worktree_parent_matches(raw_path) {
             return Err(DaemonError::BadRequest(
                 "worktree path escapes state directory".to_owned(),
             ));
@@ -1050,7 +1175,7 @@ impl OrchestrationStore {
             }
         }
         let path = Path::new(&rec.path);
-        if path.parent() != Some(self.worktrees_dir.as_path()) {
+        if !self.worktree_parent_matches(path) {
             return Err(DaemonError::BadRequest(format!(
                 "refusing to remove worktree outside managed dir: {}",
                 path.display()
@@ -1110,31 +1235,12 @@ impl OrchestrationStore {
                 srx_sys::remove_dir_all_nofollow(&verified, "worktree-delete")
                     .map_err(|e| DaemonError::Io(e.to_string()))?;
                 if is_git_wt {
-                    let mut prune_cmd = hardened_git_command(&self.workspace_root);
-                    prune_cmd.arg("worktree").arg("prune");
-                    let _ = run_command_bounded(
-                        &mut prune_cmd,
-                        "git worktree prune",
-                        None,
-                        GIT_WRITE_TIMEOUT,
-                        MAX_GIT_STDOUT_BYTES,
-                        MAX_GIT_STDERR_BYTES,
-                    );
+                    let _ = self.remove_stale_git_worktree_admin_entry(&verified);
                 }
             }
         } else if self.workspace_root.join(".git").exists() {
-            // The worktree directory is already gone, for example deleted by
-            // hand. Prune the stale Git registration so it does not linger.
-            let mut prune_cmd = hardened_git_command(&self.workspace_root);
-            prune_cmd.arg("worktree").arg("prune");
-            let _ = run_command_bounded(
-                &mut prune_cmd,
-                "git worktree prune",
-                None,
-                GIT_WRITE_TIMEOUT,
-                MAX_GIT_STDOUT_BYTES,
-                MAX_GIT_STDERR_BYTES,
-            );
+            // The worktree directory is already gone; remove only its own admin entry.
+            let _ = self.remove_stale_git_worktree_admin_entry(path);
         }
         let conn = self.conn.lock().map_err(|_| lock_err())?;
         conn.execute("DELETE FROM worktrees WHERE id = ?1", params![rec.id])
@@ -3435,10 +3541,10 @@ impl OrchestrationStore {
         }
     }
 
-    fn verified_worktree_dir(&self, wt: &WorktreeRecord) -> Result<PathBuf, DaemonError> {
+    pub(crate) fn verified_worktree_dir(&self, wt: &WorktreeRecord) -> Result<PathBuf, DaemonError> {
         reject_if_symlink_or_nondir(&self.worktrees_dir)?;
         let path = PathBuf::from(&wt.path);
-        if path.parent() != Some(self.worktrees_dir.as_path()) {
+        if !self.worktree_parent_matches(&path) {
             return Err(DaemonError::BadRequest(
                 "worktree path escapes state directory".to_owned(),
             ));
@@ -3489,7 +3595,7 @@ impl OrchestrationStore {
         Ok(())
     }
 
-    fn find_worktree(&self, id_or_slug: &str) -> Result<WorktreeRecord, DaemonError> {
+    pub(crate) fn find_worktree(&self, id_or_slug: &str) -> Result<WorktreeRecord, DaemonError> {
         if id_or_slug.trim().is_empty() {
             return Err(DaemonError::BadRequest(
                 "worktree id cannot be empty".to_owned(),
@@ -3517,6 +3623,19 @@ impl OrchestrationStore {
         .map_err(store_err)?
         .ok_or_else(|| DaemonError::BadRequest(format!("worktree not found: {id_or_slug}")))
     }
+}
+
+/// Validates a worktree identifier or slug across daemon, UI, web, and relay boundaries.
+pub(crate) fn is_valid_worktree_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 128
+        && !raw.contains("..")
+        && !raw.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || srx_policy::is_invisible_format(c)
+                || matches!(c, '/' | '\\')
+        })
 }
 
 fn validate_slug(slug: &str) -> Result<(), DaemonError> {
@@ -7633,6 +7752,59 @@ mod tests {
             true,
         );
         assert!(store.git_branch_exists("task/preexisting"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_wave0_stale_owner_clear_and_path_scoped_admin_removal() {
+        let dir = std::env::temp_dir().join(format!("srxd-wave0-orch-{}", uuid::Uuid::now_v7()));
+        let ws = dir.join("repo");
+        let state = dir.join("state");
+        std::fs::create_dir_all(&ws).ok();
+        std::fs::create_dir_all(&state).ok();
+        let store = OrchestrationStore::open(&state, ws.clone()).expect("open store");
+        let wt = store
+            .worktree_create(&WorktreeCreateReq {
+                slug: "wt-keep".to_owned(),
+                branch: None,
+                base_ref: None,
+                cow_seed: false,
+            })
+            .expect("create wt-keep");
+
+        // Owner clearance keeps live sessions and drops dead ones.
+        store
+            .set_worktree_owner(&wt.id, "sess-live")
+            .expect("set owner");
+        assert!(!store.clear_stale_worktree_owner(&wt.id, |o| o == "sess-live"));
+        assert_eq!(store.worktree_owner(&wt.id).as_deref(), Some("sess-live"));
+        assert!(store.clear_stale_worktree_owner(&wt.id, |_| false));
+        assert!(store.worktree_owner(&wt.id).is_none());
+
+        // Path-scoped admin removal touches only the targeted entry.
+        let admin_a = ws.join(".git/worktrees/entry-a");
+        let admin_b = ws.join(".git/worktrees/entry-b");
+        std::fs::create_dir_all(&admin_a).ok();
+        std::fs::create_dir_all(&admin_b).ok();
+        let target_a = store.worktrees_dir.join("wt-a");
+        let target_b = store.worktrees_dir.join("wt-b");
+        std::fs::write(admin_a.join("gitdir"), format!("{}\n", target_a.join(".git").display())).ok();
+        std::fs::write(admin_b.join("gitdir"), format!("{}\n", target_b.join(".git").display())).ok();
+        assert!(store.remove_stale_git_worktree_admin_entry(&target_a));
+        assert!(!admin_a.exists());
+        assert!(admin_b.exists());
+
+        // worktree_parent_matches accepts direct child and rejects escaped path.
+        assert!(store.worktree_parent_matches(&PathBuf::from(&wt.path)));
+        assert!(!store.worktree_parent_matches(&ws.join("escape")));
+
+        // boot reconciliation removes empty unregistered dir without touching valid worktree.
+        let empty_orphan = store.worktrees_dir.join("orphan-empty");
+        std::fs::create_dir_all(&empty_orphan).ok();
+        assert_eq!(store.reconcile_worktrees_on_boot(), 1);
+        assert!(!empty_orphan.exists());
+        assert!(PathBuf::from(&wt.path).exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

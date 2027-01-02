@@ -114,6 +114,7 @@ impl SharbhDesktopView {
 
     /// Switches the active worktree selection, workspace root, scoped terminal, and chat session.
     pub fn select_worktree(&mut self, worktree_id: String) {
+        self.prefer_main_repo = false;
         self.selected_worktree = Some(worktree_id.clone());
         self.shell.diff_review.hunks.clear();
         self.hunk_headers.clear();
@@ -132,6 +133,7 @@ impl SharbhDesktopView {
 
     /// Clears the active worktree selection and restores the primary repository workspace.
     pub fn clear_selected_worktree(&mut self) {
+        self.prefer_main_repo = true;
         self.selected_worktree = None;
         self.shell.diff_review.hunks.clear();
         self.hunk_headers.clear();
@@ -205,6 +207,7 @@ impl SharbhDesktopView {
                 force,
             }))?;
         self.selected_worktree = None;
+        self.apply_worktree_workspace_scope(None);
         self.shell.diff_review.hunks.clear();
         self.hunk_headers.clear();
         self.last_rejected_patches.clear();

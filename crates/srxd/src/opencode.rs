@@ -972,11 +972,13 @@ impl DaemonRuntime {
         {
             Some(trimmed) => {
                 let raw = req.worktree_id.as_deref().unwrap_or(trimmed);
-                if trimmed.len() > 128
-                    || trimmed.chars().any(char::is_whitespace)
+                if !crate::orchestration::is_valid_worktree_id(trimmed)
                     || has_unsafe_opencode_field_char(raw)
                 {
                     return Err(DaemonError::BadRequest("invalid worktree_id".to_owned()));
+                }
+                if self.orch.find_worktree(trimmed).is_err() {
+                    return Err(DaemonError::BadRequest("unknown worktree_id".to_owned()));
                 }
                 Some(trimmed.to_owned())
             }
@@ -1600,7 +1602,7 @@ impl DaemonRuntime {
         let roam_ctx =
             self.resolve_roam_context_for_session(&req.session_id, sess_worktree_id.as_deref());
 
-        let workspace = self.resolve_session_workspace(&req.session_id);
+        let workspace = self.resolve_session_workspace_strict(&req.session_id)?;
         let turn_prompt = match expand_workspace_skill_prompt(&workspace, &req.prompt, &matcher)? {
             Some(expanded) => match req.cas_prompt_digest() {
                 Some(digest) => format!("[cas-prompt:{digest}] {expanded}"),
@@ -5439,12 +5441,38 @@ mod tests {
 
         // Forking clones parent transcript nodes verbatim, isolates follow-up turns,
         // and rejects nonexistent parent session IDs.
+        let wt_alpha = rt.orch.worktree_create(&srx_proto::WorktreeCreateReq {
+            slug: "wt-alpha".to_owned(),
+            branch: None,
+            base_ref: None,
+            cow_seed: false,
+        })?;
+        assert!(
+            rt.handle_chat_session_create(&ChatSessionCreateReq {
+                repo_id: Some("repo-fork".to_owned()),
+                title: None,
+                agent_mode: Some("Plan".to_owned()),
+                parent_session_id: None,
+                worktree_id: Some("wt-does-not-exist".to_owned()),
+            })
+            .is_err()
+        );
+        assert!(
+            rt.handle_chat_session_create(&ChatSessionCreateReq {
+                repo_id: Some("repo-fork".to_owned()),
+                title: None,
+                agent_mode: Some("Plan".to_owned()),
+                parent_session_id: None,
+                worktree_id: Some("../escape".to_owned()),
+            })
+            .is_err()
+        );
         let parent_sess = rt.handle_chat_session_create(&ChatSessionCreateReq {
             repo_id: Some("repo-fork".to_owned()),
             title: None,
             agent_mode: Some("Plan".to_owned()),
             parent_session_id: None,
-            worktree_id: Some("wt-alpha".to_owned()),
+            worktree_id: Some(wt_alpha.slug.clone()),
         })?;
         assert_eq!(parent_sess.worktree_id.as_deref(), Some("wt-alpha"));
         assert_eq!(

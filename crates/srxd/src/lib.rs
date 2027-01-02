@@ -3333,6 +3333,16 @@ impl DaemonRuntime {
             }
             CMD_WORKTREE_APPLY_PATCH => {
                 let req: WorktreeApplyPatchReq = decode_json(&env.body_bytes)?;
+                if let Ok(live) = self.pty_mgr.list() {
+                    let live_ids: std::collections::BTreeSet<String> = live
+                        .into_iter()
+                        .filter(|s| s.alive)
+                        .map(|s| s.session_id)
+                        .collect();
+                    let _ = self
+                        .orch
+                        .clear_stale_worktree_owner(&req.id, |owner| live_ids.contains(owner));
+                }
                 encode_json(&self.orch.worktree_apply_patch(&req)?)
             }
             CMD_WORKTREE_COMMIT => {

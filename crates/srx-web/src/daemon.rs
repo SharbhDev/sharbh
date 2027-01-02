@@ -227,6 +227,25 @@ fn validate_identifier(val: &str, label: &str) -> Result<(), WebError> {
     Ok(())
 }
 
+pub(crate) fn validate_worktree_identifier(val: &str, label: &str) -> Result<(), WebError> {
+    let trimmed = val.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_ID_BYTES
+        || trimmed.contains("..")
+        || trimmed.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || srx_policy::is_invisible_format(c)
+                || matches!(c, '/' | '\\')
+        })
+    {
+        return Err(WebError::BadRequest(format!(
+            "Invalid {label}: must be 1..={MAX_ID_BYTES} bytes with no whitespace, path separators, traversal, or control characters."
+        )));
+    }
+    Ok(())
+}
+
 fn validate_text_payload(
     val: &str,
     label: &str,
@@ -2452,6 +2471,7 @@ mod unix {
         state_dir: &Path,
         req: &WorktreeCardUpdateReq,
     ) -> Result<WorktreeRecord, WebError> {
+        super::validate_worktree_identifier(&req.id, "worktree_id")?;
         let mut client = connect(state_dir)?;
         let body = serde_json::to_vec(req)
             .map_err(|e| WebError::BadRequest(format!("Invalid worktree card payload: {e}")))?;
@@ -2462,6 +2482,7 @@ mod unix {
     }
 
     pub fn remove_worktree(state_dir: &Path, req: &WorktreeRemoveReq) -> Result<(), WebError> {
+        super::validate_worktree_identifier(&req.id, "worktree_id")?;
         let mut client = connect(state_dir)?;
         let body = serde_json::to_vec(req)
             .map_err(|e| WebError::BadRequest(format!("Invalid worktree remove payload: {e}")))?;
@@ -2473,6 +2494,9 @@ mod unix {
     }
 
     pub fn create_run(state_dir: &Path, req: &RunCreateReq) -> Result<RunRecord, WebError> {
+        if let Some(wt_id) = req.worktree_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            super::validate_worktree_identifier(wt_id, "worktree_id")?;
+        }
         let mut client = connect(state_dir)?;
         let body = serde_json::to_vec(req)
             .map_err(|e| WebError::BadRequest(format!("Invalid run create payload: {e}")))?;
@@ -3816,6 +3840,7 @@ mod unix {
         state_dir: &Path,
         req: &WorktreeCommitReq,
     ) -> Result<WorktreeCommitResp, WebError> {
+        super::validate_worktree_identifier(&req.worktree_id, "worktree_id")?;
         let mut client = connect(state_dir)?;
         let body = serde_json::to_vec(req)
             .map_err(|e| WebError::BadRequest(format!("Invalid commit payload: {e}")))?;
@@ -3826,6 +3851,7 @@ mod unix {
         state_dir: &Path,
         req: &WorktreePushReq,
     ) -> Result<WorktreePushResp, WebError> {
+        super::validate_worktree_identifier(&req.worktree_id, "worktree_id")?;
         let mut client = connect(state_dir)?;
         let body = serde_json::to_vec(req)
             .map_err(|e| WebError::BadRequest(format!("Invalid push payload: {e}")))?;
@@ -3836,6 +3862,7 @@ mod unix {
         state_dir: &Path,
         req: &WorktreePrDraftReq,
     ) -> Result<WorktreePrDraftResp, WebError> {
+        super::validate_worktree_identifier(&req.worktree_id, "worktree_id")?;
         let mut client = connect(state_dir)?;
         let body = serde_json::to_vec(req)
             .map_err(|e| WebError::BadRequest(format!("Invalid PR draft payload: {e}")))?;
@@ -3888,6 +3915,9 @@ mod unix {
         state_dir: &Path,
         req: &ChatSessionCreateReq,
     ) -> Result<ChatSessionRecord, WebError> {
+        if let Some(wt_id) = req.worktree_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            super::validate_worktree_identifier(wt_id, "worktree_id")?;
+        }
         let mut client = connect(state_dir)?;
         let body = serde_json::to_vec(req)
             .map_err(|e| WebError::BadRequest(format!("Invalid chat session payload: {e}")))?;
@@ -3948,6 +3978,9 @@ mod unix {
         state_dir: &Path,
         req: &DiffCommentListReq,
     ) -> Result<Vec<DiffCommentRecord>, WebError> {
+        if let Some(wt_id) = req.worktree_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            super::validate_worktree_identifier(wt_id, "worktree_id")?;
+        }
         let mut client = connect(state_dir)?;
         let body = serde_json::to_vec(req)
             .map_err(|e| WebError::BadRequest(format!("Invalid diff comment list payload: {e}")))?;
@@ -3961,6 +3994,9 @@ mod unix {
         state_dir: &Path,
         req: &DiffCommentAddReq,
     ) -> Result<DiffCommentRecord, WebError> {
+        if let Some(wt_id) = req.worktree_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            super::validate_worktree_identifier(wt_id, "worktree_id")?;
+        }
         let matcher = LinearSecretMatcher::new();
         let mut clean = req.clone();
         clean.body = matcher.redact(&req.body).0;
@@ -9246,5 +9282,30 @@ mod tests {
             validate_proximity_change_id(Some("console-01")),
             Ok(Some("console-01"))
         ));
+    }
+
+    #[test]
+    fn worktree_id_validation_rejects_traversal_and_accepts_valid_ids() {
+        for bad in [
+            "",
+            "   ",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "wt space",
+            "wt\u{202E}bidi",
+            "wt\0nul",
+        ] {
+            assert!(
+                crate::daemon::validate_worktree_identifier(bad, "worktree_id").is_err(),
+                "expected Err for {bad:?}"
+            );
+        }
+        for good in ["wt-alpha", "wt_123", "01950f40-1234-7000-8000-000000000001"] {
+            assert!(
+                crate::daemon::validate_worktree_identifier(good, "worktree_id").is_ok(),
+                "expected Ok for {good:?}"
+            );
+        }
     }
 }
