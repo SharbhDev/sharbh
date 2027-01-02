@@ -15,6 +15,8 @@ pub const CMD_CONFIG_EXPLAIN: u16 = 0x0382;
 pub const CMD_HOST_USAGE_ROLLUP: u16 = 0x0383;
 /// Daemon event topic published when Phase 1A or Phase 1B updates the snapshot.
 pub const HOST_DISCOVERY_EVENT_TOPIC: &str = "host_discovery.updated";
+/// Daemon event topic published when opt-in offline session usage rollups advance `rollup_epoch`.
+pub const HOST_USAGE_ROLLUP_EVENT_TOPIC: &str = "host_usage_rollup.updated";
 
 /// Hard upper bound for `HostDiscoveryStatusReq::wait_budget_ms`.
 pub const MAX_DISCOVERY_WAIT_BUDGET_MS: u16 = 150;
@@ -368,6 +370,31 @@ pub struct OfflineProviderRollupDto {
     pub last_event_epoch_ms: Option<i64>,
 }
 
+/// Push event payload emitted on `HOST_USAGE_ROLLUP_EVENT_TOPIC`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostUsageRollupEventPayload {
+    pub enabled: bool,
+    pub rollup_epoch: u64,
+    pub files_tracked: u32,
+    pub provider_count: u16,
+}
+
+/// Compact diagnostic summary emitted for `srx doctor --json` (`"host_usage_rollup"`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostUsageRollupDiagnostics {
+    pub enabled: bool,
+    pub rollup_epoch: u64,
+    pub scan_ms: u32,
+    pub files_tracked: u32,
+    pub bytes_read_total: u64,
+    pub symlink_skips: u16,
+    pub truncated_files: u16,
+    pub provider_count: u16,
+    pub model_count: u16,
+}
+
 /// Response payload for `CMD_HOST_USAGE_ROLLUP` (`0x0383`, `EXT_CAP_HOST_USAGE_ROLLUP_V1`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -390,6 +417,22 @@ impl HostUsageRollupResp {
     #[must_use]
     pub fn disabled() -> Self {
         Self::default()
+    }
+
+    /// Projects non-PII diagnostic counters without modifying frozen `DoctorReport`.
+    #[must_use]
+    pub fn diagnostics(&self) -> HostUsageRollupDiagnostics {
+        HostUsageRollupDiagnostics {
+            enabled: self.enabled,
+            rollup_epoch: self.rollup_epoch,
+            scan_ms: self.scan_ms,
+            files_tracked: self.files_tracked,
+            bytes_read_total: self.bytes_read_total,
+            symlink_skips: self.symlink_skips,
+            truncated_files: self.truncated_files,
+            provider_count: u16::try_from(self.providers.len()).unwrap_or(u16::MAX),
+            model_count: u16::try_from(self.models.len()).unwrap_or(u16::MAX),
+        }
     }
 
     /// Verifies collection counts and label lengths stay within hard wire caps.
@@ -705,9 +748,43 @@ mod tests {
         assert_eq!(back, resp);
         assert!(serde_json::from_str::<HostUsageRollupResp>(r#"{"unknown":1}"#).is_err());
 
-        let mut oversize = resp;
+        let mut oversize = resp.clone();
         oversize.models[0].model = "m".repeat(MAX_USAGE_MODEL_NAME_BYTES + 1);
         assert!(oversize.validate_bounds().is_err());
+
+        assert_eq!(HOST_USAGE_ROLLUP_EVENT_TOPIC, "host_usage_rollup.updated");
+        let diag = resp.diagnostics();
+        assert_eq!(
+            diag,
+            HostUsageRollupDiagnostics {
+                enabled: true,
+                rollup_epoch: 3,
+                scan_ms: 4,
+                files_tracked: 2,
+                bytes_read_total: 1024,
+                symlink_skips: 1,
+                truncated_files: 0,
+                provider_count: 1,
+                model_count: 1,
+            }
+        );
+        let diag_json = serde_json::to_string(&diag).map_err(|e| alloc::format!("{e}"))?;
+        let diag_back: HostUsageRollupDiagnostics =
+            serde_json::from_str(&diag_json).map_err(|e| alloc::format!("{e}"))?;
+        assert_eq!(diag_back, diag);
+        assert!(serde_json::from_str::<HostUsageRollupDiagnostics>(r#"{"unknown":1}"#).is_err());
+
+        let ev = HostUsageRollupEventPayload {
+            enabled: true,
+            rollup_epoch: 3,
+            files_tracked: 2,
+            provider_count: 1,
+        };
+        let ev_json = serde_json::to_string(&ev).map_err(|e| alloc::format!("{e}"))?;
+        let ev_back: HostUsageRollupEventPayload =
+            serde_json::from_str(&ev_json).map_err(|e| alloc::format!("{e}"))?;
+        assert_eq!(ev_back, ev);
+        assert!(serde_json::from_str::<HostUsageRollupEventPayload>(r#"{"unknown":1}"#).is_err());
         Ok(())
     }
 }
