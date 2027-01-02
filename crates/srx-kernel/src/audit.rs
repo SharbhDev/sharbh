@@ -1522,6 +1522,119 @@ impl EnvelopeExtV1 {
     }
 }
 
+/// JSON namespace key for versioned reply grounding, inspector, restart, and `ToolWhy` metadata
+/// (`design/grounding.md`, keeps `srx-audit.db` frozen at `user_version = 1`).
+pub const GROUNDING_EXT_JCS_KEY: &str = srx_proto::GROUNDING_AUDIT_EXT_NAMESPACE;
+/// Supported schema version for [`GroundingExtV1`].
+pub const GROUNDING_EXT_SCHEMA_VER: u32 = 1;
+/// Maximum serialized byte size of the `"srx_grounding_v1"` entry (`2 KiB`).
+pub const MAX_GROUNDING_EXT_JCS_BYTES: usize = srx_proto::MAX_GROUNDING_AUDIT_EXT_BYTES;
+
+/// Namespaced `"srx_grounding_v1"` payload persisted in `audit_events.ext_jcs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroundingExtV1 {
+    pub schema_ver: u32,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_id_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_option: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest_blake3: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings_count: Option<u32>,
+}
+
+impl GroundingExtV1 {
+    /// Validates schema version, action enum, lowercase hex fields, `ToolWhy` syntax,
+    /// `K-INV-12` secret hygiene, and the `2 KiB` serialized cap.
+    pub fn validate(&self) -> Result<(), KernelError> {
+        if self.schema_ver != GROUNDING_EXT_SCHEMA_VER {
+            return Err(KernelError::Storage(format!(
+                "srx_grounding_v1 schema_ver must equal {GROUNDING_EXT_SCHEMA_VER}"
+            )));
+        }
+        if !matches!(
+            self.action.as_str(),
+            "ground_check"
+                | "agent_inspect"
+                | "condition_halt"
+                | "restart_invoke"
+                | "ptc_replay"
+                | "tool_why"
+        ) {
+            return Err(KernelError::Storage(format!(
+                "invalid srx_grounding_v1 action '{}'",
+                self.action
+            )));
+        }
+        for (hex_opt, label) in [
+            (self.session_id_hex.as_deref(), "session_id_hex"),
+            (self.condition_id_hex.as_deref(), "condition_id_hex"),
+        ] {
+            if let Some(hex) = hex_opt
+                && !is_lower_hex_exact(hex, 32)
+            {
+                return Err(KernelError::Storage(format!(
+                    "srx_grounding_v1 {label} must be 32 lowercase hex chars"
+                )));
+            }
+        }
+        if let Some(hex) = self.digest_blake3.as_deref()
+            && !is_lower_hex_exact(hex, 64)
+        {
+            return Err(KernelError::Storage(
+                "srx_grounding_v1 digest_blake3 must be 64 lowercase hex chars".to_owned(),
+            ));
+        }
+        validate_bootstrap_opt_text(self.restart_option.as_deref(), 32, "restart_option")?;
+        if let Some(why) = self.tool_why.as_deref() {
+            srx_proto::validate_tool_why_syntax(why)
+                .map_err(|e| KernelError::Storage(format!("srx_grounding_v1 tool_why: {e}")))?;
+            validate_bootstrap_opt_text(Some(why), srx_proto::MAX_TOOL_WHY_BYTES, "tool_why")?;
+        }
+        let encoded = crate::to_jcs(
+            &serde_json::to_value(self)
+                .map_err(|e| KernelError::Storage(format!("serialize srx_grounding_v1: {e}")))?,
+        )?;
+        if encoded.len() > MAX_GROUNDING_EXT_JCS_BYTES {
+            return Err(KernelError::Storage(format!(
+                "srx_grounding_v1 exceeds {MAX_GROUNDING_EXT_JCS_BYTES} bytes"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Merges `"srx_grounding_v1"` into an existing `ext_jcs` object, rejecting collisions.
+    pub fn merge_into_ext_jcs(&self, existing_ext_jcs: &str) -> Result<String, KernelError> {
+        self.validate()?;
+        let val = serde_json::to_value(self)
+            .map_err(|e| KernelError::Storage(format!("serialize srx_grounding_v1: {e}")))?;
+        merge_namespaced_ext_jcs(
+            existing_ext_jcs,
+            GROUNDING_EXT_JCS_KEY,
+            val,
+            MAX_GROUNDING_EXT_JCS_BYTES,
+        )
+    }
+
+    /// Extracts and validates `"srx_grounding_v1"` if present in an `ext_jcs` JSON object.
+    pub fn extract_from_ext_jcs(ext_jcs: &str) -> Result<Option<Self>, KernelError> {
+        let Some(raw) = extract_namespaced_ext_jcs(ext_jcs, GROUNDING_EXT_JCS_KEY)? else {
+            return Ok(None);
+        };
+        let ext: Self = serde_json::from_value(raw)
+            .map_err(|e| KernelError::Storage(format!("invalid srx_grounding_v1: {e}")))?;
+        ext.validate()?;
+        Ok(Some(ext))
+    }
+}
+
 /// JSON namespace key for versioned off-box evolution and LoRA audit metadata (`RFC-H3`).
 pub const EVOLUTION_EXT_JCS_KEY: &str = "srx_evolution_v1";
 /// Supported schema version for [`EvolutionExtV1`].
@@ -2643,6 +2756,47 @@ mod assurance_tests {
 
         let mut bad_secret = ext;
         bad_secret.reason = Some("sk-proj-1234567890abcdefghijklmnop".to_owned());
+        assert!(bad_secret.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn grounding_ext_roundtrip_and_rejects_bad_fields() -> Result<(), KernelError> {
+        let ext = GroundingExtV1 {
+            schema_ver: GROUNDING_EXT_SCHEMA_VER,
+            action: "tool_why".to_owned(),
+            session_id_hex: Some("aa".repeat(16)),
+            condition_id_hex: Some("bb".repeat(16)),
+            restart_option: Some("CompactAndRetry".to_owned()),
+            digest_blake3: Some("cc".repeat(32)),
+            tool_why: Some("update config path for release check".to_owned()),
+            findings_count: Some(2),
+        };
+        let merged = ext.merge_into_ext_jcs("{}")?;
+        assert_eq!(
+            GroundingExtV1::extract_from_ext_jcs(&merged)?,
+            Some(ext.clone())
+        );
+        assert!(ext.merge_into_ext_jcs(&merged).is_err());
+
+        let mut bad_action = ext.clone();
+        bad_action.action = "bypass".to_owned();
+        assert!(bad_action.validate().is_err());
+
+        let mut bad_hex = ext.clone();
+        bad_hex.digest_blake3 = Some("FF".repeat(32));
+        assert!(bad_hex.validate().is_err());
+
+        let mut bad_multiline = ext.clone();
+        bad_multiline.tool_why = Some("line1\nline2".to_owned());
+        assert!(bad_multiline.validate().is_err());
+
+        let mut bad_bidi = ext.clone();
+        bad_bidi.tool_why = Some("bad\u{202E}bidi".to_owned());
+        assert!(bad_bidi.validate().is_err());
+
+        let mut bad_secret = ext;
+        bad_secret.tool_why = Some("fix sk-proj-1234567890abcdefghijklmnop".to_owned());
         assert!(bad_secret.validate().is_err());
         Ok(())
     }

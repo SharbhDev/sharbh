@@ -10,6 +10,8 @@ pub mod datalog;
 pub use suchi::embed;
 #[cfg(feature = "store")]
 pub mod graph;
+#[cfg(feature = "store")]
+pub mod grounding;
 pub use suchi::language;
 #[cfg(feature = "store")]
 pub mod layout;
@@ -54,6 +56,11 @@ pub use graph::{
 pub use language::{
     BUILTIN_LANGUAGES, LanguageConfig, MAX_TOOLCHAIN_MANIFEST_BYTES, ToolchainInfo,
     ToolchainSelector, detect_language, language_by_id,
+};
+#[cfg(feature = "store")]
+pub use grounding::{
+    GroundingIndexConfig, check_grounding_candidates, collect_scip_symbol_names,
+    default_static_cli_flags,
 };
 #[cfg(feature = "store")]
 pub use layout::{
