@@ -599,6 +599,267 @@ pub fn discover_workspace_skills(workspace_root: &std::path::Path) -> Vec<Discov
         .collect()
 }
 
+/// Maximum byte size accepted for a workspace custom slash command markdown file.
+pub const MAX_CUSTOM_COMMAND_BYTES: usize = 16 * 1024;
+const MAX_DISCOVERED_COMMANDS: usize = 64;
+
+/// Discovered workspace custom command template under `.srx/commands/*.md` or `.opencode/commands/*.md`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomCommandTemplate {
+    pub slug: String,
+    pub command: String,
+    pub description: String,
+    pub agent: Option<String>,
+    pub body: String,
+}
+
+fn parse_command_frontmatter(raw: &str) -> (Option<String>, Option<String>, String) {
+    let after_open = if let Some(rest) = raw.strip_prefix("---\n") {
+        rest
+    } else if let Some(rest) = raw.strip_prefix("---\r\n") {
+        rest
+    } else {
+        return (None, None, raw.trim().to_owned());
+    };
+    let mut desc: Option<String> = None;
+    let mut agent: Option<String> = None;
+    let mut offset = 0usize;
+    let mut closed = false;
+    for chunk in after_open.split_inclusive('\n') {
+        let line = chunk.trim_end_matches(['\r', '\n']);
+        offset += chunk.len();
+        if line.trim() == "---" {
+            closed = true;
+            break;
+        }
+        if let Some(val) = line.strip_prefix("description:") {
+            let v = val.trim().trim_matches('"').trim_matches('\'').trim();
+            if !v.is_empty() {
+                desc = Some(v.chars().take(80).collect());
+            }
+        } else if let Some(val) = line.strip_prefix("agent:") {
+            let v = val
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim()
+                .to_ascii_lowercase();
+            let norm = match v.as_str() {
+                "build" => Some("Build"),
+                "plan" => Some("Plan"),
+                "general" => Some("General"),
+                "explore" => Some("Explore"),
+                _ => None,
+            };
+            if let Some(n) = norm {
+                agent = Some(n.to_owned());
+            }
+        }
+    }
+    if !closed {
+        return (None, None, raw.trim().to_owned());
+    }
+    let body = after_open[offset..].trim().to_owned();
+    (desc, agent, body)
+}
+
+/// Expands `$ARGUMENTS` and positional `$1`..`$9` placeholders in a custom command template.
+///
+/// When no placeholder appears and `raw_args` is non-empty, appends `raw_args` after a blank line.
+pub fn expand_command_template(template: &str, raw_args: &str) -> String {
+    let trimmed = raw_args.trim();
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut used_placeholder = false;
+    let mut out = String::with_capacity(template.len() + trimmed.len());
+    let mut rest = template;
+    while let Some(idx) = rest.find('$') {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx..];
+        if let Some(tail) = after.strip_prefix("$ARGUMENTS") {
+            out.push_str(trimmed);
+            used_placeholder = true;
+            rest = tail;
+            continue;
+        }
+        let mut chars = after[1..].chars();
+        if let Some(ch) = chars.next()
+            && ('1'..='9').contains(&ch)
+        {
+            let pos = (ch as usize) - ('1' as usize);
+            if let Some(tok) = tokens.get(pos) {
+                out.push_str(tok);
+            }
+            used_placeholder = true;
+            rest = &after[2..];
+            continue;
+        }
+        out.push('$');
+        rest = &after[1..];
+    }
+    out.push_str(rest);
+    if !used_placeholder && !trimmed.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(trimmed);
+    }
+    out
+}
+
+fn verify_confined_commands_dir(
+    workspace_root: &std::path::Path,
+    canon_root: &std::path::Path,
+    parent_name: &str,
+) -> Option<std::path::PathBuf> {
+    let parent = workspace_root.join(parent_name);
+    let p_meta = std::fs::symlink_metadata(&parent).ok()?;
+    if p_meta.file_type().is_symlink() || !p_meta.file_type().is_dir() {
+        return None;
+    }
+    let dir = parent.join("commands");
+    let d_meta = std::fs::symlink_metadata(&dir).ok()?;
+    if d_meta.file_type().is_symlink() || !d_meta.file_type().is_dir() {
+        return None;
+    }
+    let canon_dir = std::fs::canonicalize(&dir).ok()?;
+    if !canon_dir.starts_with(canon_root) {
+        return None;
+    }
+    Some(canon_dir)
+}
+
+fn load_command_file(
+    canon_root: &std::path::Path,
+    canon_dir: &std::path::Path,
+    slug: &str,
+) -> Option<CustomCommandTemplate> {
+    if !is_valid_skill_slug(slug) {
+        return None;
+    }
+    let command = format!("/{slug}");
+    if SLASH_COMMAND_CATALOG.iter().any(|s| s.command == command) {
+        return None;
+    }
+    let file = canon_dir.join(format!("{slug}.md"));
+    let meta = std::fs::symlink_metadata(&file).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return None;
+    }
+    let canon_file = std::fs::canonicalize(&file).ok()?;
+    if !canon_file.starts_with(canon_dir) || !canon_file.starts_with(canon_root) {
+        return None;
+    }
+    let bytes = srx_sys::read_regular_file_capped(
+        &canon_file,
+        MAX_CUSTOM_COMMAND_BYTES as u64,
+        "workspace-command",
+    )
+    .ok()?;
+    let raw = String::from_utf8_lossy(&bytes);
+    let (desc, agent, body) = parse_command_frontmatter(&raw);
+    if body.is_empty() {
+        return None;
+    }
+    Some(CustomCommandTemplate {
+        slug: slug.to_owned(),
+        command,
+        description: desc.unwrap_or_else(|| "Workspace command".to_owned()),
+        agent,
+        body,
+    })
+}
+
+/// Discovers bounded, non-symlink workspace commands from `.srx/commands/*.md` and `.opencode/commands/*.md`.
+///
+/// Entries in `.srx/commands/` take precedence over `.opencode/commands/`.
+pub fn discover_workspace_commands(workspace_root: &std::path::Path) -> Vec<CustomCommandTemplate> {
+    let Ok(root_meta) = std::fs::symlink_metadata(workspace_root) else {
+        return Vec::new();
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return Vec::new();
+    }
+    let Ok(canon_root) = std::fs::canonicalize(workspace_root) else {
+        return Vec::new();
+    };
+    let mut map: std::collections::BTreeMap<String, CustomCommandTemplate> =
+        std::collections::BTreeMap::new();
+    for parent_name in [".srx", ".opencode"] {
+        let Some(canon_dir) =
+            verify_confined_commands_dir(workspace_root, &canon_root, parent_name)
+        else {
+            continue;
+        };
+        let Ok(entries) = std::fs::read_dir(&canon_dir) else {
+            continue;
+        };
+        for entry in entries.take(MAX_SKILL_SCAN_ENTRIES).flatten() {
+            let name_os = entry.file_name();
+            let Some(name) = name_os.to_str() else {
+                continue;
+            };
+            let Some(slug) = name.strip_suffix(".md") else {
+                continue;
+            };
+            if map.contains_key(slug) {
+                continue;
+            }
+            if let Some(tpl) = load_command_file(&canon_root, &canon_dir, slug) {
+                map.insert(slug.to_owned(), tpl);
+                if map.len() >= MAX_DISCOVERED_COMMANDS {
+                    return map.into_values().collect();
+                }
+            }
+        }
+    }
+    map.into_values().collect()
+}
+
+/// Resolves a single workspace custom command by `slug`, preferring `.srx/commands/` over `.opencode/commands/`.
+pub fn resolve_workspace_command(
+    workspace_root: &std::path::Path,
+    slug: &str,
+) -> Option<CustomCommandTemplate> {
+    if !is_valid_skill_slug(slug) {
+        return None;
+    }
+    let root_meta = std::fs::symlink_metadata(workspace_root).ok()?;
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return None;
+    }
+    let canon_root = std::fs::canonicalize(workspace_root).ok()?;
+    for parent_name in [".srx", ".opencode"] {
+        let Some(canon_dir) =
+            verify_confined_commands_dir(workspace_root, &canon_root, parent_name)
+        else {
+            continue;
+        };
+        if let Some(tpl) = load_command_file(&canon_root, &canon_dir, slug) {
+            return Some(tpl);
+        }
+    }
+    None
+}
+
+/// Returns slash completions combining built-in commands, discovered skills, and custom commands.
+pub fn slash_completions_with_commands(
+    prefix: &str,
+    skills: &[DiscoveredSkill],
+    commands: &[CustomCommandTemplate],
+) -> Vec<(String, String)> {
+    let trimmed = prefix.trim().to_ascii_lowercase();
+    let needle = if trimmed.starts_with('/') {
+        trimmed
+    } else {
+        format!("/{trimmed}")
+    };
+    let mut out = slash_completions_with_skills(prefix, skills);
+    for cmd in commands {
+        if cmd.command.starts_with(&needle) && !out.iter().any(|(c, _)| c == &cmd.command) {
+            out.push((cmd.command.clone(), cmd.description.clone()));
+        }
+    }
+    out
+}
+
 /// Returns slash command completions combining built-in commands and discovered workspace skills.
 pub fn slash_completions_with_skills(
     prefix: &str,
@@ -1509,6 +1770,67 @@ mod tests {
             let _ = std::os::unix::fs::symlink(&base, &link_root);
             assert!(discover_workspace_files(&link_root).is_empty());
         }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn workspace_commands_discover_expand_precedence_and_reject_symlinks() {
+        let base = std::env::temp_dir().join(format!(
+            "srx-tui-cmds-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let srx_cmds = base.join(".srx").join("commands");
+        let oc_cmds = base.join(".opencode").join("commands");
+        std::fs::create_dir_all(&srx_cmds).expect("create .srx/commands");
+        std::fs::create_dir_all(&oc_cmds).expect("create .opencode/commands");
+
+        std::fs::write(
+            srx_cmds.join("review-pr.md"),
+            "---\ndescription: Review a PR\nagent: plan\n---\nReview $1 and $2 ($ARGUMENTS).",
+        )
+        .expect("write srx review-pr");
+        std::fs::write(
+            oc_cmds.join("review-pr.md"),
+            "---\ndescription: Old PR review\n---\nOld body.",
+        )
+        .expect("write oc review-pr");
+        std::fs::write(oc_cmds.join("notes.md"), "Summarize recent notes.")
+            .expect("write oc notes");
+        std::fs::write(srx_cmds.join("compact.md"), "Must not shadow built-in.")
+            .expect("write shadowed built-in");
+
+        let escape_file = base.join("escape.md");
+        std::fs::write(&escape_file, "Escaped.").expect("write escape");
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(&escape_file, srx_cmds.join("sym.md"));
+
+        let discovered = discover_workspace_commands(&base);
+        let slugs: Vec<&str> = discovered.iter().map(|c| c.slug.as_str()).collect();
+        assert_eq!(slugs, vec!["notes", "review-pr"]);
+        assert_eq!(discovered[1].description, "Review a PR");
+        assert_eq!(discovered[1].agent.as_deref(), Some("Plan"));
+        assert!(resolve_workspace_command(&base, "compact").is_none());
+        #[cfg(unix)]
+        assert!(resolve_workspace_command(&base, "sym").is_none());
+
+        assert_eq!(
+            expand_command_template(&discovered[1].body, "src/lib.rs src/main.rs"),
+            "Review src/lib.rs and src/main.rs (src/lib.rs src/main.rs)."
+        );
+        assert_eq!(
+            expand_command_template(&discovered[0].body, "today"),
+            "Summarize recent notes.\n\ntoday"
+        );
+
+        let hits = slash_completions_with_commands("/review-", &[], &discovered);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, "/review-pr");
+        assert_eq!(hits[0].1, "Review a PR");
 
         let _ = std::fs::remove_dir_all(&base);
     }

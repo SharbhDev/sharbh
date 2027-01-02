@@ -1434,6 +1434,7 @@ pub struct TuiApp {
     /// Number of chat entries after the one that holds the streamed assistant text.
     pub lines_after_answer: usize,
     pub discovered_skills: Vec<crate::antigravity::DiscoveredSkill>,
+    pub discovered_commands: Vec<crate::antigravity::CustomCommandTemplate>,
     pub workspace_files: Vec<String>,
     pub roam: TuiRoamState,
     secrets: LinearSecretMatcher,
@@ -1735,6 +1736,7 @@ impl TuiApp {
             last_live_approval_poll: None,
             lines_after_answer: 0,
             discovered_skills: Vec::new(),
+            discovered_commands: Vec::new(),
             workspace_files: Vec::new(),
             host_discovery: None,
             host_usage_rollup: None,

@@ -2294,8 +2294,11 @@ pub fn handle_key_event(
                 && buf.starts_with('/')
                 && !buf.chars().any(char::is_whitespace)
             {
-                let hits =
-                    crate::antigravity::slash_completions_with_skills(&buf, &app.discovered_skills);
+                let hits = crate::antigravity::slash_completions_with_commands(
+                    &buf,
+                    &app.discovered_skills,
+                    &app.discovered_commands,
+                );
                 if let Some((first_cmd, _)) = hits.first() {
                     app.composer.buffer = format!("{first_cmd} ");
                     app.composer.slash_popup_open = false;
@@ -5901,10 +5904,16 @@ pub fn dispatch_submitted_line(
                         return TuiLoopAction::Continue;
                     };
                     match b.revert_chat(&first.session_id, phase) {
-                        Ok(r) => app.push_chat_line(&format!(
-                            "[{}] {} ({}) turns={}",
-                            r.phase, r.status, first.session_id, r.affected_turns
-                        )),
+                        Ok(r) => {
+                            if let Ok(detail) = b.get_chat_session(&first.session_id) {
+                                replay_session_nodes_into_chat(app, &detail.nodes);
+                            }
+                            refresh_tui_diff_review(app, Some(b), false);
+                            app.push_chat_line(&format!(
+                                "[{}] {} ({}) turns={}",
+                                r.phase, r.status, first.session_id, r.affected_turns
+                            ));
+                        }
                         Err(e) => {
                             app.push_chat_line(&format!("[{}] {e}", cmd.trim_start_matches('/')))
                         }
@@ -6781,6 +6790,42 @@ pub fn dispatch_submitted_line(
             }
             SlashCommandResult::None => {}
             SlashCommandResult::Unknown => {
+                if let Some(slug) = cmd.strip_prefix('/')
+                    && crate::antigravity::is_valid_skill_slug(slug)
+                    && let Some(tpl) = workspace_root
+                        .and_then(|root| crate::antigravity::resolve_workspace_command(root, slug))
+                        .or_else(|| {
+                            app.discovered_commands
+                                .iter()
+                                .find(|c| c.slug == slug)
+                                .cloned()
+                        })
+                {
+                    let Some(b) = bridge else {
+                        app.push_chat_line(&format!(
+                            "[cmd] /{slug} requires a live daemon (connect with `--state-dir <path>`)."
+                        ));
+                        return TuiLoopAction::Continue;
+                    };
+                    if app.live_chat.is_some() {
+                        app.push_chat_line(&format!(
+                            "[cmd] Wait for the active turn to finish before running /{slug}."
+                        ));
+                        return TuiLoopAction::Continue;
+                    }
+                    let expanded = crate::antigravity::expand_command_template(&tpl.body, rest);
+                    let prompt = app.scrub_text(&expanded);
+                    if keep_oversize_prompt(app, text, &prompt) {
+                        return TuiLoopAction::Continue;
+                    }
+                    if let Some(agent) = tpl.agent.as_deref() {
+                        app.active_mode = DaemonBridge::normalize_tui_agent_mode(agent).to_owned();
+                    }
+                    app.push_chat_line(&format!("> {trimmed}"));
+                    app.chat_scroll_to_bottom();
+                    start_live_chat(app, b, workspace_root, &prompt);
+                    return TuiLoopAction::Continue;
+                }
                 app.push_chat_line(
                     "[tui] Unknown command. Use /search, /open, /report, /mini, /context, /theme, /diff-scope.",
                 );
@@ -10423,6 +10468,7 @@ pub fn run_interactive(opts: &TuiRunOptions) -> io::Result<()> {
     let workspace_root = env::current_dir().ok();
     if let Some(root) = workspace_root.as_deref() {
         app.discovered_skills = crate::antigravity::discover_workspace_skills(root);
+        app.discovered_commands = crate::antigravity::discover_workspace_commands(root);
         app.workspace_files = crate::antigravity::discover_workspace_files(root);
     }
     let default_ctx = PathRedactionContext {
@@ -15779,6 +15825,59 @@ mod browser_add_to_chat_tests {
         assert_eq!(
             app.overlay,
             crate::app::TuiOverlay::Roam(crate::app::RoamOverlayTab::Info)
+        );
+    }
+
+    #[test]
+    fn custom_command_slash_dispatches_offline_and_autocompletes() {
+        let mut app = TuiApp::new();
+        app.discovered_commands
+            .push(crate::antigravity::CustomCommandTemplate {
+                slug: "review-pr".to_owned(),
+                command: "/review-pr".to_owned(),
+                description: "Review a PR".to_owned(),
+                agent: Some("Plan".to_owned()),
+                body: "Review $ARGUMENTS.".to_owned(),
+            });
+        let ctx = PathRedactionContext::default();
+
+        app.composer.buffer = "/review-".to_owned();
+        app.composer.slash_popup_open = true;
+        assert_eq!(
+            handle_key_event(
+                &mut app,
+                KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+                &ctx,
+                None,
+                None,
+            ),
+            TuiLoopAction::Continue
+        );
+        assert_eq!(app.composer.buffer, "/review-pr ");
+
+        app.composer.buffer = "/review-pr src/lib.rs".to_owned();
+        assert_eq!(
+            handle_key_event(
+                &mut app,
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                &ctx,
+                None,
+                None,
+            ),
+            TuiLoopAction::Continue
+        );
+        assert!(
+            app.chat_lines
+                .iter()
+                .any(|l| l.contains("[cmd] /review-pr requires a live daemon")),
+            "expected custom command offline line, got: {:?}",
+            app.chat_lines
+        );
+        assert!(
+            app.chat_lines
+                .iter()
+                .all(|l| !l.contains("Unknown command")),
+            "custom command must not fall through to unknown command"
         );
     }
 }

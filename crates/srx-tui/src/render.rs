@@ -2003,7 +2003,11 @@ fn render_typeahead_popup(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         && buf.starts_with('/')
         && !buf.chars().any(char::is_whitespace)
     {
-        let hits = crate::antigravity::slash_completions_with_skills(buf, &app.discovered_skills);
+        let hits = crate::antigravity::slash_completions_with_commands(
+            buf,
+            &app.discovered_skills,
+            &app.discovered_commands,
+        );
         if hits.is_empty() {
             return;
         }
