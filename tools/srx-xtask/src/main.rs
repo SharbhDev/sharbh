@@ -103,7 +103,7 @@ fn print_usage() {
         "  wall <check>           Run unified Layer0Pure, K-INV-12 parity, and K-INV-15 gui wall checks"
     );
     println!(
-        "  ratchet <check|report|diff> [--base <ref>] [--bootstrap] [--as-of YYYY-MM-DD] [--json]  Run Composite Surface Ratchet (.srx/ratchet.toml)"
+        "  ratchet <check|report|diff|dynamic> [--base <ref>] [--bootstrap] [--as-of YYYY-MM-DD] [--bin-dir <dir>] [--lane0-receipt <path>] [--compile-secs <n>] [--idle-rss-mib <n>] [--json]  Run Composite Surface Ratchet (.srx/ratchet.toml)"
     );
     println!("  tdd verify-range --base <sha> [--offline]  Run trusted Red-First replay judge");
     println!("  check [--offline] --base <sha>  Run local lint, tests, and offline TDD replay");

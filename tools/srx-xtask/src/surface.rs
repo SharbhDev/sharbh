@@ -1,4 +1,4 @@
-//! Pure-Rust Composite Surface Ratchet (`cargo xtask ratchet <check|report|diff>`).
+//! Pure-Rust Composite Surface Ratchet (`cargo xtask ratchet <check|report|diff|dynamic>`).
 //!
 //! Enforces `.srx/ratchet.toml` (explicit TOML config exception per `design/rewrite.md`),
 //! keeping `tools/srx-xtask/src/ratchet.rs` dedicated to
@@ -72,6 +72,13 @@ pub struct DynamicBudgets {
     pub srxd_idle_rss_mib: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DynamicMeasurement {
+    pub shipped_binary_kib: Option<u64>,
+    pub cold_compile_secs: Option<u64>,
+    pub srxd_idle_rss_mib: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DenySunset {
     pub id: String,
@@ -141,6 +148,13 @@ impl JsonValue {
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn as_number_str(&self) -> Option<&str> {
+        match self {
+            Self::Number(s) => Some(s.as_str()),
             _ => None,
         }
     }
@@ -1422,9 +1436,243 @@ pub fn format_report_json(
     )
 }
 
+const NON_BINARY_EXTS: &[&str] = &[
+    "d", "rlib", "rmeta", "pdb", "a", "so", "dylib", "dll", "lib", "exp", "json", "toml", "txt",
+    "log",
+];
+
+pub fn measure_bin_dir_kib(bin_dir: &Path) -> Result<u64, String> {
+    if !bin_dir.is_dir() {
+        return Err(format!(
+            "Binary directory '{}' does not exist or is not a directory.",
+            bin_dir.display()
+        ));
+    }
+    let entries = std::fs::read_dir(bin_dir)
+        .map_err(|e| format!("Cannot read binary directory '{}': {e}", bin_dir.display()))?;
+    let mut total_bytes: u64 = 0;
+    let mut count: usize = 0;
+    for entry_res in entries {
+        let entry = entry_res.map_err(|e| format!("Cannot read directory entry: {e}"))?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("Cannot stat '{}': {e}", path.display()))?;
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') {
+            continue;
+        }
+        if let Some(ext) = path.extension().and_then(|e| e.to_str())
+            && NON_BINARY_EXTS
+                .iter()
+                .any(|skip| ext.eq_ignore_ascii_case(skip))
+        {
+            continue;
+        }
+        total_bytes = total_bytes
+            .checked_add(meta.len())
+            .ok_or_else(|| "Total binary byte size overflowed u64.".to_owned())?;
+        count += 1;
+    }
+    if count == 0 {
+        return Err(format!(
+            "Binary directory '{}' contains no regular binary files.",
+            bin_dir.display()
+        ));
+    }
+    Ok(total_bytes.div_ceil(1024))
+}
+
+pub fn parse_lane0_receipt_rss_mib(path: &Path) -> Result<u64, String> {
+    let text = read_regular_utf8_capped(path, MAX_RATCHET_BYTES)?;
+    let json = parse_json_value(&text)?;
+    let raw = json
+        .get("idle_rss_kib")
+        .and_then(JsonValue::as_number_str)
+        .ok_or_else(|| {
+            format!(
+                "Lane0 receipt '{}' missing numeric 'idle_rss_kib'.",
+                path.display()
+            )
+        })?;
+    let kib = raw.parse::<u64>().map_err(|_| {
+        format!(
+            "Lane0 receipt '{}' has invalid non-integer 'idle_rss_kib' value '{raw}'.",
+            path.display()
+        )
+    })?;
+    Ok(kib.div_ceil(1024))
+}
+
+pub fn check_dynamic_budgets(
+    budgets: &DynamicBudgets,
+    measured: &DynamicMeasurement,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    let checks = [
+        (
+            "shipped_binary_kib",
+            budgets.shipped_binary_kib,
+            measured.shipped_binary_kib,
+        ),
+        (
+            "cold_compile_secs",
+            budgets.cold_compile_secs,
+            measured.cold_compile_secs,
+        ),
+        (
+            "srxd_idle_rss_mib",
+            budgets.srxd_idle_rss_mib,
+            measured.srxd_idle_rss_mib,
+        ),
+    ];
+    for (name, budget, actual) in checks {
+        if budget == 0 {
+            continue;
+        }
+        match actual {
+            Some(val) if val > budget => errors.push(format!(
+                "dynamic_artifact.{name} {val} exceeds budget {budget}."
+            )),
+            Some(_) => {}
+            None => errors.push(format!(
+                "dynamic_artifact.{name} budget {budget} configured but no measurement provided."
+            )),
+        }
+    }
+    errors
+}
+
+fn format_opt_u64(val: Option<u64>) -> String {
+    match val {
+        Some(v) => v.to_string(),
+        None => "null".to_owned(),
+    }
+}
+
+pub fn format_dynamic_json(
+    cfg: &RatchetConfig,
+    measured: &DynamicMeasurement,
+    errors: &[String],
+) -> String {
+    format!(
+        "{{\"repo\":\"{}\",\"budgets\":{{\"shipped_binary_kib\":{},\"cold_compile_secs\":{},\"srxd_idle_rss_mib\":{}}},\"measured\":{{\"shipped_binary_kib\":{},\"cold_compile_secs\":{},\"srxd_idle_rss_mib\":{}}},\"passed\":{},\"error_count\":{}}}",
+        cfg.repo,
+        cfg.dynamic_artifact.shipped_binary_kib,
+        cfg.dynamic_artifact.cold_compile_secs,
+        cfg.dynamic_artifact.srxd_idle_rss_mib,
+        format_opt_u64(measured.shipped_binary_kib),
+        format_opt_u64(measured.cold_compile_secs),
+        format_opt_u64(measured.srxd_idle_rss_mib),
+        errors.is_empty(),
+        errors.len(),
+    )
+}
+
+fn run_dynamic(repo_root: &Path, tail: &[String]) -> Result<(), String> {
+    let mut bin_dir: Option<PathBuf> = None;
+    let mut lane0_receipt: Option<PathBuf> = None;
+    let mut compile_secs: Option<u64> = None;
+    let mut idle_rss_mib: Option<u64> = None;
+    let mut json_out = false;
+
+    let mut i = 0;
+    while i < tail.len() {
+        match tail[i].as_str() {
+            "--bin-dir" => {
+                i += 1;
+                let raw = tail
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --bin-dir.".to_owned())?;
+                bin_dir = Some(PathBuf::from(raw));
+            }
+            "--lane0-receipt" => {
+                i += 1;
+                let raw = tail
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --lane0-receipt.".to_owned())?;
+                lane0_receipt = Some(PathBuf::from(raw));
+            }
+            "--compile-secs" => {
+                i += 1;
+                let raw = tail
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --compile-secs.".to_owned())?;
+                compile_secs = Some(
+                    raw.parse::<u64>()
+                        .map_err(|_| format!("Invalid u64 for --compile-secs: '{raw}'."))?,
+                );
+            }
+            "--idle-rss-mib" => {
+                i += 1;
+                let raw = tail
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --idle-rss-mib.".to_owned())?;
+                idle_rss_mib = Some(
+                    raw.parse::<u64>()
+                        .map_err(|_| format!("Invalid u64 for --idle-rss-mib: '{raw}'."))?,
+                );
+            }
+            "--json" => json_out = true,
+            other => return Err(format!("Unknown ratchet dynamic argument '{other}'.")),
+        }
+        i += 1;
+    }
+
+    if lane0_receipt.is_some() && idle_rss_mib.is_some() {
+        return Err("Pass either --lane0-receipt or --idle-rss-mib, not both.".to_owned());
+    }
+
+    let cfg_text = read_regular_utf8_capped(&repo_root.join(RATCHET_REL_PATH), MAX_RATCHET_BYTES)?;
+    let cfg = parse_ratchet_toml(&cfg_text)?;
+
+    let shipped_binary_kib = match bin_dir.as_deref() {
+        Some(dir) => Some(measure_bin_dir_kib(dir)?),
+        None => None,
+    };
+    let srxd_idle_rss_mib = match lane0_receipt.as_deref() {
+        Some(path) => Some(parse_lane0_receipt_rss_mib(path)?),
+        None => idle_rss_mib,
+    };
+    let measured = DynamicMeasurement {
+        shipped_binary_kib,
+        cold_compile_secs: compile_secs,
+        srxd_idle_rss_mib,
+    };
+    let errors = check_dynamic_budgets(&cfg.dynamic_artifact, &measured);
+
+    if json_out {
+        println!("{}", format_dynamic_json(&cfg, &measured, &errors));
+    }
+    if !errors.is_empty() {
+        for err in &errors {
+            eprintln!("ERROR: {err}");
+        }
+        return Err(format!(
+            "Dynamic artifact ratchet failed with {} error(s).",
+            errors.len()
+        ));
+    }
+    if !json_out {
+        println!(
+            "OK: dynamic ratchet passed (bin_kib={}, compile_secs={}, idle_rss_mib={}).",
+            format_opt_u64(measured.shipped_binary_kib),
+            format_opt_u64(measured.cold_compile_secs),
+            format_opt_u64(measured.srxd_idle_rss_mib),
+        );
+    }
+    Ok(())
+}
+
 pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let sub = args.first().map(String::as_str).unwrap_or("check");
     let tail = if args.is_empty() { &[] } else { &args[1..] };
+    if sub == "dynamic" {
+        return run_dynamic(repo_root, tail);
+    }
     let mut base_ref: Option<String> = None;
     let mut bootstrap = false;
     let mut as_of: Option<String> = None;
@@ -1554,7 +1802,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         other => Err(format!(
-            "Unknown ratchet subcommand '{other}'. Use check, report, or diff."
+            "Unknown ratchet subcommand '{other}'. Use check, report, diff, or dynamic."
         )),
     }
 }

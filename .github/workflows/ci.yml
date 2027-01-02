@@ -1221,7 +1221,10 @@ jobs:
         run: cargo run --release -p srx-drive -- cold-start --bin-dir target/release --runs 5 --budget-ms 100 --json
 
       - name: Enforce VerifyLane0 budget (<200 ms warm, <40 MB idle)
-        run: cargo xtask bench lane0 --skip-build --bin-dir target/release --runs 5 --max-warm-ms 200 --max-idle-rss-mb 40 --json
+        run: cargo xtask bench lane0 --skip-build --bin-dir target/release --runs 5 --max-warm-ms 200 --max-idle-rss-mb 40 --out target/lane0-receipt.json --json
+
+      - name: Enforce dynamic artifact ratchet (.srx/ratchet.toml)
+        run: cargo xtask ratchet dynamic --bin-dir target/release --lane0-receipt target/lane0-receipt.json --json
 
   ver-surf-gates:
     name: ver-surf-gates (${{ matrix.os }})

@@ -1,7 +1,8 @@
 use srx_xtask::release::parse_semver;
 use srx_xtask::surface::{
-    GraphCeiling, GraphMeasurement, check_against_base, check_ceilings, check_deny_parity,
-    format_report_json, parse_ratchet_toml, run,
+    DynamicBudgets, DynamicMeasurement, GraphCeiling, GraphMeasurement, check_against_base,
+    check_ceilings, check_deny_parity, check_dynamic_budgets, format_dynamic_json,
+    format_report_json, measure_bin_dir_kib, parse_lane0_receipt_rss_mib, parse_ratchet_toml, run,
 };
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -214,6 +215,124 @@ fn fails_closed_on_missing_base_and_formats_json() -> Result<(), Box<dyn std::er
         ],
     );
     assert!(err.is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn dynamic_check_passes_within_budgets() -> Result<(), Box<dyn std::error::Error>> {
+    let budgets = DynamicBudgets {
+        shipped_binary_kib: 1024,
+        cold_compile_secs: 60,
+        srxd_idle_rss_mib: 50,
+    };
+    let measured = DynamicMeasurement {
+        shipped_binary_kib: Some(1024),
+        cold_compile_secs: Some(45),
+        srxd_idle_rss_mib: Some(40),
+    };
+    let errs = check_dynamic_budgets(&budgets, &measured);
+    assert!(errs.is_empty(), "expected pass, got {errs:?}");
+
+    let cfg = parse_ratchet_toml(SAMPLE_CONFIG)?;
+    let json = format_dynamic_json(&cfg, &measured, &errs);
+    assert!(json.contains("\"passed\":true"));
+    assert!(json.contains("\"srxd_idle_rss_mib\":40"));
+    Ok(())
+}
+
+#[test]
+fn dynamic_check_rejects_binary_compile_and_rss_overruns() {
+    let budgets = DynamicBudgets {
+        shipped_binary_kib: 100,
+        cold_compile_secs: 30,
+        srxd_idle_rss_mib: 50,
+    };
+    let over = DynamicMeasurement {
+        shipped_binary_kib: Some(101),
+        cold_compile_secs: Some(31),
+        srxd_idle_rss_mib: Some(51),
+    };
+    let errs = check_dynamic_budgets(&budgets, &over);
+    assert_eq!(errs.len(), 3);
+    assert!(errs.iter().any(|e| e.contains("shipped_binary_kib")));
+    assert!(errs.iter().any(|e| e.contains("cold_compile_secs")));
+    assert!(errs.iter().any(|e| e.contains("srxd_idle_rss_mib")));
+
+    let missing = DynamicMeasurement::default();
+    let missing_errs = check_dynamic_budgets(&budgets, &missing);
+    assert_eq!(missing_errs.len(), 3);
+    assert!(
+        missing_errs
+            .iter()
+            .all(|e| e.contains("no measurement provided"))
+    );
+}
+
+#[test]
+fn dynamic_check_skips_zero_unconfigured_budgets() {
+    let budgets = DynamicBudgets {
+        shipped_binary_kib: 0,
+        cold_compile_secs: 0,
+        srxd_idle_rss_mib: 50,
+    };
+    let measured = DynamicMeasurement {
+        shipped_binary_kib: None,
+        cold_compile_secs: None,
+        srxd_idle_rss_mib: Some(32),
+    };
+    assert!(check_dynamic_budgets(&budgets, &measured).is_empty());
+}
+
+#[test]
+fn parse_lane0_receipt_rss_mib_extracts_and_rounds_up_or_rejects_malformed()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = make_temp_repo("lane0")?;
+    let exact = dir.join("exact.json");
+    fs::write(&exact, r#"{"idle_rss_kib":40960,"passed":true}"#)?;
+    assert_eq!(parse_lane0_receipt_rss_mib(&exact)?, 40);
+
+    let rounded = dir.join("rounded.json");
+    fs::write(&rounded, r#"{"idle_rss_kib":40961}"#)?;
+    assert_eq!(parse_lane0_receipt_rss_mib(&rounded)?, 41);
+
+    let missing_key = dir.join("missing.json");
+    fs::write(&missing_key, r#"{"passed":true}"#)?;
+    assert!(parse_lane0_receipt_rss_mib(&missing_key).is_err());
+
+    let negative = dir.join("neg.json");
+    fs::write(&negative, r#"{"idle_rss_kib":-1}"#)?;
+    assert!(parse_lane0_receipt_rss_mib(&negative).is_err());
+
+    let float_val = dir.join("float.json");
+    fs::write(&float_val, r#"{"idle_rss_kib":1024.5}"#)?;
+    assert!(parse_lane0_receipt_rss_mib(&float_val).is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn measure_bin_dir_kib_sums_regular_binaries_and_rejects_empty_dir()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = make_temp_repo("bindir")?;
+    let empty = dir.join("empty");
+    fs::create_dir_all(&empty)?;
+    assert!(measure_bin_dir_kib(&empty).is_err());
+
+    let bins = dir.join("release");
+    fs::create_dir_all(&bins)?;
+    fs::write(bins.join("srxd"), vec![0u8; 2048])?;
+    fs::write(bins.join("srx"), vec![0u8; 1025])?;
+    fs::write(bins.join("libsrx.rlib"), vec![0u8; 8192])?;
+    fs::write(bins.join("srxd.d"), vec![0u8; 4096])?;
+    fs::write(bins.join("receipt.json"), vec![0u8; 4096])?;
+    fs::write(bins.join(".cargo-lock"), vec![0u8; 4096])?;
+    fs::create_dir_all(bins.join("deps"))?;
+
+    // 2048 + 1025 = 3073 bytes -> ceil(3073 / 1024) = 4 KiB
+    assert_eq!(measure_bin_dir_kib(&bins)?, 4);
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
