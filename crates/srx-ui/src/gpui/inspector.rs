@@ -561,6 +561,7 @@ fn render_diff_comments_section(
             div()
                 .flex()
                 .flex_col()
+                .min_w_0()
                 .gap_1()
                 .p_2()
                 .rounded(px(chip_r))
@@ -571,11 +572,14 @@ fn render_diff_comments_section(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
+                        .min_w_0()
                         .items_center()
                         .justify_between()
                         .gap_2()
                         .child(
                             div()
+                                .min_w_0()
                                 .text_xs()
                                 .text_color(rgba8(if is_orphaned {
                                     chrome.status_warn
@@ -596,6 +600,7 @@ fn render_diff_comments_section(
                             div()
                                 .flex()
                                 .flex_row()
+                                .flex_shrink_0()
                                 .items_center()
                                 .gap_1()
                                 .child(
@@ -622,6 +627,7 @@ fn render_diff_comments_section(
                                             .bg(rgba8(chrome.bg_elevated))
                                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                             .text_xs()
+                                            .whitespace_nowrap()
                                             .text_color(rgba8(chrome.accent_primary))
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -647,6 +653,7 @@ fn render_diff_comments_section(
                                             .bg(rgba8(chrome.bg_elevated))
                                             .hover(|s| s.bg(rgba8(chrome.bg_hover)))
                                             .text_xs()
+                                            .whitespace_nowrap()
                                             .text_color(rgba8(chrome.accent_primary))
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
