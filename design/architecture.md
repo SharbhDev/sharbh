@@ -235,7 +235,7 @@ Note: `srxd` links only the `srx-sandbox` supervisor facade (`srx-proxy` and `sr
 
 Local IPC uses Unix Domain Sockets (`0600` in `0700` dir, `O_NOFOLLOW`) or Windows Named Pipes with owner-only DACLs for `Client` and `Admin` planes. The `Worker` plane uses anonymous `socketpair` FDs (inherited handles on Windows) with no on-disk socket path.
 
-* **Frame format:** Fixed header (`28 B`, little-endian) holds `"SRX\x01"`, `hdr_ver` (`1 B`), `plane` (`1 B`), `flags` (`2 B`), `payload_len` (`4 B`), and `seq_id` (`8 B`). It ends with `payload_crc32c` (`4 B`) and `header_crc32` (`4 B`) from allowlisted CRC crates.
+* **Frame format:** Fixed header (`28 B`, little-endian) holds `"SRX\x01"`, `hdr_ver` (`1 B`), `plane` (`1 B`), `flags` (`2 B`), `payload_len` (`4 B`), and `seq_id` (`8 B`). It ends with `payload_crc32c` (`4 B`) and `header_crc32` (`4 B`) from pure-Rust lookup tables inside `codec.rs`.
 * **Size caps and bulk transfer:** Reject unauthenticated handshake frames over `4 KiB` and header CRC errors before allocation. Inline payloads cap at `64 KiB`. Larger transfers use UDS streaming first, with sealed shared-memory rings (`memfd_create` + `F_SEAL_*` / `shm_open` / `CreateFileMappingW`, `4 MiB` slots, max 4 FDs) passed by `SCM_RIGHTS`.
 * **Mutual auth and reconnect:** `ClientHello`, `ServerHello`, `Reject`, and `Ready` check OS peer creds, monotonic `seq_id`, and ephemeral `CapabilityToken` (FD-only). After daemon restart, `srxd` proves the OS-keyring `ReconnectSecret` using `HMAC-SHA256` inside `Ready`, then calls `CMD_LIST_MANIFESTS` for `SessionManifest` rows.
 * **Version skew:** `RpcEnvelope` splits `major.0` `body_bytes` from trailing `ext_bytes`. `1.0` decoders accept `1.1` peers (`N-1` skew) and reject `N-2` or major mismatches.
@@ -413,7 +413,7 @@ All items in Sections 2–9 are `(Create)` unless marked `(Existing)` or `(Modif
 
 #### 2. Protocol and WIT Contracts ([specs/proto.md](../specs/proto.md))
 
-* `crates/srx-proto/Cargo.toml` and `src/{lib,types,codec,ipc,policy,verify}.rs` — `default = ["std"]`, `no_std + alloc` core, `crc32fast`/`crc32c`, `blake3`, `sha2`, `hmac`, `subtle`, `zeroize`.
+* `crates/srx-proto/Cargo.toml` and `src/{lib,types,codec,ipc,policy,verify}.rs` — `default = ["std"]`, `no_std + alloc` core, pure-Rust CRC32/CRC32C LUTs, `blake3`, `sha2`, `hmac`, `subtle`, `zeroize`.
 * `crates/srx-proto/tests/{codec,skew,security}.rs` — Header CRC, length bombs, `N-1`/`N-2` skew, `Oid`, secret redaction.
 * `crates/srx-proto-sys/Cargo.toml` and `src/lib.rs` — Audited Windows/OS FFI leaf (Unix reuses safe `rustix`).
 * `crates/srx-wit/wit/core.wit`, `Cargo.toml`, and `src/lib.rs` — `WASI 0.3` async WIT (`sharbh:core@0.3.0`).

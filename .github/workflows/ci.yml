@@ -1340,7 +1340,7 @@ jobs:
           path: target/confinement-report.json
 
   provenance:
-    uses: Tantrh/.github/.github/workflows/reusable-provenance.yml@6dea8b8408c7a9e6f27451159e884bf0f5c1dc58 # reusable-provenance
+    uses: Tantrh/.github/.github/workflows/reusable-provenance.yml@e7cfca6edb133e370af24a24be72d5dc8b04f6a0 # reusable-provenance
     with:
       run_cargo_deny: true
       run_surface_ratchet: true
